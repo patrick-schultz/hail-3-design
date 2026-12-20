@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>df_kit · Hail 3 design</title>
+  <title>df_ext · Hail 3 design</title>
   <link rel="stylesheet" href="../assets/style.css" />
   <script src="../assets/doc.js"></script>
 </head>
@@ -13,12 +13,13 @@
       <div class="header-top">
         <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 2</div>
       </div>
-      <h1><code>df_kit</code></h1>
+      <h1><code>df_ext</code></h1>
     </header>
 
     <h2 id="holds">What it holds</h2>
     <p>
-      Everything that presents a tier 0 module to a DataFusion session, and the few custom plan nodes.
+      Our DataFusion extensions: everything that presents a tier 0 module to a DataFusion session, the two custom plan nodes, and the two physical rules.
+      Nothing here is specific to Hail’s data model.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -27,7 +28,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="functions.html"><code>functions</code></a>, <a href="aggregators.html"><code>aggregators</code></a>, <a href="fibers.html"><code>fibers</code></a>, <a href="tiles.html"><code>tiles</code></a>, <a href="interval_merge.html"><code>interval_merge</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="primitives.html"><code>primitives</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="primitives.html"><code>primitives</code></a>, <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -37,7 +38,9 @@
     <pre><code>pub fn register(ctx: &amp;SessionContext);               // functions::udfs(), and every aggregator
 pub fn aggregate_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; AggregateUDF;   // also the window and list-scalar forms
 pub struct OrderedIntervalJoin { /* logical node, with its operator driving interval_merge */ }
-pub struct AssertOrdered { /* logical node and operator */ }</code></pre>
+pub struct AssertOrdered { /* logical node and operator */ }
+
+pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;   // ordered join selection, range co-partition alignment</code></pre>
 
     <h2 id="contract">Contract</h2>
     <p>
@@ -45,18 +48,20 @@ pub struct AssertOrdered { /* logical node and operator */ }</code></pre>
       The weight reaches an aggregator as its last argument column.
       <code>OrderedIntervalJoin</code> declares the output ordering it produces.
       <code>AssertOrdered</code> passes sorted input through and fails on unsorted input.
+      A plan with the physical rules applied returns the same rows as the plan without them.
     </p>
 
     <h2 id="suite">Suite</h2>
     <p>
       One generic suite over the aggregator registry, running each entry through a plan over an in-memory table in each of its three forms.
       The declared orderings, checked on output.
+      Each physical rule on generated plans over sorted, range-partitioned in-memory tables, against the same plan without the rule.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
     <p>
       The three entry points of an aggregator are on <a href="aggregators.html#design-detail"><code>aggregators</code></a>.
-      The custom physical pieces are under <a href="../topics/physical-planning.html#the-four-remaining-physical-pieces">the four remaining physical pieces</a>.
+      The plan nodes and the physical rules are described under <a href="../topics/physical-planning.html#the-four-remaining-physical-pieces">the four remaining physical pieces</a>.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>

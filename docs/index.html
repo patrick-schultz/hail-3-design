@@ -267,14 +267,14 @@ Tier 1   pure planning: no plans, no execution
   <a href="modules/model.html">model</a>           -&gt; <a href="modules/ir.html">ir</a>, <a href="modules/expr.html">expr</a>, <a href="modules/aggregators.html">aggregators</a>, <a href="modules/fibers.html">fibers</a>
 
 Tier 2   plan building
-  <a href="modules/df_kit.html">df_kit</a>          -&gt; <a href="modules/functions.html">functions</a>, <a href="modules/aggregators.html">aggregators</a>, <a href="modules/fibers.html">fibers</a>, <a href="modules/tiles.html">tiles</a>, <a href="modules/interval_merge.html">interval_merge</a>
+  <a href="modules/df_ext.html">df_ext</a>          -&gt; <a href="modules/functions.html">functions</a>, <a href="modules/aggregators.html">aggregators</a>, <a href="modules/fibers.html">fibers</a>, <a href="modules/tiles.html">tiles</a>, <a href="modules/interval_merge.html">interval_merge</a>
   <a href="modules/storage.html">storage</a>         -&gt; <a href="modules/layout.html">layout</a>, <a href="modules/types.html">types</a>
-  <a href="modules/primitives.html">primitives</a>      -&gt; <a href="modules/layout.html">layout</a>, <a href="modules/combine.html">combine</a>, <a href="modules/df_kit.html">df_kit</a>, <a href="modules/expr.html">expr</a>
+  <a href="modules/primitives.html">primitives</a>      -&gt; <a href="modules/layout.html">layout</a>, <a href="modules/combine.html">combine</a>, <a href="modules/df_ext.html">df_ext</a>, <a href="modules/expr.html">expr</a>
   <a href="modules/lower.html">lower</a>           -&gt; <a href="modules/ir.html">ir</a>, <a href="modules/demand.html">demand</a>, <a href="modules/combine.html">combine</a>, <a href="modules/primitives.html">primitives</a>
 
 Tier 3   execution and bridge
   <a href="modules/distributed.html">distributed</a>     (DataFusion physical plans only; nothing Hail-specific)
-  <a href="modules/engine.html">engine</a>          -&gt; <a href="modules/lower.html">lower</a>, <a href="modules/storage.html">storage</a>, <a href="modules/distributed.html">distributed</a>, <a href="modules/model.html">model</a>
+  <a href="modules/engine.html">engine</a>          -&gt; <a href="modules/lower.html">lower</a>, <a href="modules/storage.html">storage</a>, <a href="modules/df_ext.html">df_ext</a>, <a href="modules/distributed.html">distributed</a>, <a href="modules/model.html">model</a>
   <a href="modules/bridge.html">bridge</a>          -&gt; <a href="modules/engine.html">engine</a>
   <a href="modules/hail-python.html">hail (Python)</a>   -&gt; <a href="modules/bridge.html">bridge</a>
 
@@ -313,7 +313,7 @@ Test support
             <td><a href="modules/aggregators.html"><code>aggregators</code></a></td>
             <td>Tier 0</td>
             <td>The ~30 leaf aggregators, their declared properties, scaling with the doubling default, and the four combinators.
-            The interface mirrors DataFusion’s <code>GroupsAccumulator</code> so that the adapter in <code>df_kit</code> is thin, with one addition: a weight.</td>
+            The interface mirrors DataFusion’s <code>GroupsAccumulator</code> so that the adapter in <code>df_ext</code> is thin, with one addition: a weight.</td>
           </tr>
           <tr>
             <td><a href="modules/fibers.html"><code>fibers</code></a></td>
@@ -330,7 +330,7 @@ Test support
             <td><a href="modules/interval_merge.html"><code>interval_merge</code></a></td>
             <td>Tier 0</td>
             <td>The ordered interval join as a streaming algorithm over sorted batches.
-            The physical operator that drives it lives in <code>df_kit</code>.</td>
+            The physical operator that drives it lives in <code>df_ext</code>.</td>
           </tr>
           <tr>
             <td><a href="modules/expr.html"><code>expr</code></a></td>
@@ -362,7 +362,7 @@ Test support
             Nothing here is optimized, and it uses no layout: a group is a map from coordinates to structs, and a run group is a list of intervals.</td>
           </tr>
           <tr>
-            <td><a href="modules/df_kit.html"><code>df_kit</code></a></td>
+            <td><a href="modules/df_ext.html"><code>df_ext</code></a></td>
             <td>Tier 2</td>
             <td>Everything that presents a tier 0 module to a DataFusion session, and the few custom plan nodes.</td>
           </tr>
@@ -444,7 +444,7 @@ Test support
       <li><strong>The storage documents are not reconciled with the layout design.</strong>
       See <a href="#storage-format">storage format</a>.</li>
       <li><strong>The module interfaces are not checked against existing code.</strong>
-      The <code>datafusion-sandbox</code> code (<code>stored</code>, <code>sink</code>, <code>write</code>, <code>ordering_assertion</code>, <code>ordered_frame</code>) already implements parts of <code>storage</code> and <code>df_kit</code>.</li>
+      The <code>datafusion-sandbox</code> code (<code>stored</code>, <code>sink</code>, <code>write</code>, <code>ordering_assertion</code>, <code>ordered_frame</code>) already implements parts of <code>storage</code> and <code>df_ext</code>.</li>
       <li>The risks that span modules, and the first experiments, are on <a href="topics/risks.html">key risks and first experiments</a>.
       Each module page lists its own.</li>
     </ul>

@@ -19,6 +19,7 @@
     <h2 id="holds">What it holds</h2>
     <p>
       The session: it takes an action, runs demand, lowering, DataFusion’s optimizer and physical planning, and execution.
+      It registers the functions, plan nodes and physical rules of <a href="df_ext.html"><code>df_ext</code></a> with the session.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -26,7 +27,7 @@
       <strong>Tier 3</strong> (execution and bridge).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="lower.html"><code>lower</code></a>, <a href="storage.html"><code>storage</code></a>, <a href="distributed.html"><code>distributed</code></a>, <a href="model.html"><code>model</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="lower.html"><code>lower</code></a>, <a href="storage.html"><code>storage</code></a>, <a href="df_ext.html"><code>df_ext</code></a>, <a href="distributed.html"><code>distributed</code></a>, <a href="model.html"><code>model</code></a>.</li>
       <li><strong>Used by:</strong> <a href="bridge.html"><code>bridge</code></a>.</li>
     </ul>
 
