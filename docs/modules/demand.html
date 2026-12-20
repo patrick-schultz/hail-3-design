@@ -35,10 +35,12 @@
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
     <pre><code>pub struct Demand {
-    pub live_fields: FieldSet,
-    pub entry_presence: bool,
-    pub restrictions: BTreeMap&lt;Axis, Restriction&gt;,   // a layout::AxisRestriction, or an entry-independent predicate
-    pub scan_shape: ScanShape,
+    pub live_fields: FieldSet,           // which G, R, C and entry-group fields are actually read
+    pub entry_presence: bool,            // can a consumer tell "no entry" from NA?
+    // Per axis: a layout::AxisRestriction (an interval set or a kept set), or an entry-independent predicate.
+    // Two axes today: Row (row_restr) and Col (col_restr).
+    pub restrictions: BTreeMap&lt;Axis, Restriction&gt;,
+    pub scan_shape: ScanShape,           // ColBlock | RowRangeBlocked | RowRangeFullWidth
 }
 pub fn node_demand(node: &amp;Node, out: &amp;Demand) -&gt; Vec&lt;Demand&gt;;   // one per input
 pub fn plan_demand(action: &amp;Action) -&gt; DemandMap;               // every node, joined over its consumers</code></pre>
@@ -59,15 +61,9 @@ pub fn plan_demand(action: &amp;Action) -&gt; DemandMap;               // every 
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      Every <code>Demand</code> struct carries just <strong>four fields</strong>, one of them a restriction per axis—a direct generalization of Hail&nbsp;2’s <code>PruneDeadFields</code> from fields to axes and layout:
+      Every <code>Demand</code> struct carries just <strong>four fields</strong>, one of them a restriction per axis—a direct generalization of Hail&nbsp;2’s <code>PruneDeadFields</code> from fields to axes and layout.
+      The struct is under <a href="#interface">Interface</a>; what entry presence means is on <a href="combine.html#design-detail"><code>combine</code></a>.
     </p>
-<pre><code>struct Demand {
-    live_fields: ComponentFields,        // which G, R, C and entry-group fields are actually read
-    entry_presence: bool,                // can a consumer tell "no entry" from NA? (presence, fills and combining)
-    restrictions: AxisMap&lt;Restriction&gt;,  // per axis, an entry-independent predicate, interval set, or kept set.
-                                         // Two axes today: Row (row_restr) and Col (col_restr)
-    scan_shape: ScanShape,               // ColBlock | RowRangeBlocked | RowRangeFullWidth
-}</code></pre>
 
     <div class="figure">
       <div class="figure-title">Demand-Driven Lowering on <code>vds.to_dense_mt().filter_rows().filter_cols().select_entries("GT")</code></div>

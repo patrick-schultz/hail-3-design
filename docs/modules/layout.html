@@ -35,12 +35,18 @@
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
     <pre><code>pub struct Layout {
-    pub order:  Vec&lt;Axis&gt;,           // outer to inner
-    pub levels: Vec&lt;Level&gt;,          // one per axis, in that order
-    pub tile:   TileGrid,
-    pub fill:   Option&lt;Vec&lt;Value&gt;&gt;,  // None: unstored means not in the group. Some: the group is total
+    pub order:  Vec&lt;Axis&gt;,   // outer to inner. Two axes today: [Row, Col] (row-major) or [Col, Row] (column-major)
+    pub levels: Vec&lt;Level&gt;,  // one per axis, in that order
+    pub tile:   TileGrid,    // strip height and column-block width
+    // None: an unstored coordinate is not in the group (the usual case).
+    // Some: the group is total, with one fill per field (NA or a constant).
+    pub fill:   Option&lt;Vec&lt;Value&gt;&gt;,
 }
-pub struct Level { pub format: Format, pub place: Place, pub coord: Coord }
+pub struct Level {
+    pub format: Format,      // Dense | Bitmap | Sparse | Run
+    pub place:  Place,       // TopLevel | Nested
+    pub coord:  Coord,       // Position (rid, j) or Key (e.g. locus); searchsorted converts Key to Position
+}
 pub enum Format { Dense, Bitmap, Sparse, Run }
 pub enum Place  { TopLevel, Nested }
 pub enum Coord  { Position, Key }
@@ -180,22 +186,8 @@ run,    top-level   (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 1
       The last ingredient is <strong>level order</strong>: which axis is outer.
       Dense MatrixTable entries are row-major (rows outer, columns inside each fiber).
       The call and reference-block groups of a VDS are column-major (samples outer, loci inner), because reference blocks only compress well along one sample’s genome.
-      The whole descriptor is small:
+      The whole descriptor is small: the <code>Layout</code> and <code>Level</code> structs under <a href="#interface">Interface</a>.
     </p>
-
-<pre><code>struct Layout {
-    order:  Vec&lt;Axis&gt;,   // outer to inner. Two axes today: [Row, Col] (row-major) or [Col, Row] (column-major)
-    levels: Vec&lt;Level&gt;,  // one per axis, in that order
-    tile:   TileGrid,    // strip height and column-block width
-    // None: an unstored coordinate is not in the group (the usual case).
-    // Some: the group is total, with one fill per field (NA or a constant).
-    fill:   Option&lt;Vec&lt;Value&gt;&gt;,
-}
-struct Level {
-    format: Format,      // Dense | Bitmap | Sparse | Run
-    place:  Place,       // TopLevel | Nested
-    coord:  Coord,       // Position (rid, j) or Key (e.g. locus); searchsorted converts Key to Position
-}</code></pre>
 
     <p>These are the layouts the design uses:</p>
 
