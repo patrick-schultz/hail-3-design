@@ -36,28 +36,28 @@
       <div class="toc-grid">
         <div>
           <strong>The mechanism</strong><br />
-          <a href="#sec-summary">1. Summary</a><br />
-          <a href="#sec-cost">2. What the generic path costs</a><br />
-          <a href="#sec-shapes">3. Describing indices instead of building them</a><br />
-          <a href="#sec-loops">4. The four loops</a><br />
-          <a href="#sec-compose">5. How combinators compose shapes</a>
+          <a href="#sec-summary">Summary</a><br />
+          <a href="#sec-cost">What the generic path costs</a><br />
+          <a href="#sec-shapes">Describing indices instead of building them</a><br />
+          <a href="#sec-loops">The four loops</a><br />
+          <a href="#sec-compose">How combinators compose shapes</a>
         </div>
         <div>
           <strong>Scope and fit</strong><br />
-          <a href="#sec-kernels">6. Which aggregators get kernels</a><br />
-          <a href="#sec-datafusion">7. Fit with DataFusion’s aggregators</a><br />
-          <a href="#sec-correctness">8. Order and floating point</a><br />
-          <a href="#sec-plan">9. Build order, tests and open questions</a>
+          <a href="#sec-kernels">Which aggregators get kernels</a><br />
+          <a href="#sec-datafusion">Fit with DataFusion’s aggregators</a><br />
+          <a href="#sec-correctness">Order and floating point</a><br />
+          <a href="#sec-plan">Build order, tests and open questions</a>
         </div>
       </div>
       <div class="toc-note">
         Claims marked <em>(checked)</em> were read in the DataFusion&nbsp;55.2.0 crate sources.
-        Performance figures are estimates until the experiment in <a href="#sec-plan">Section&nbsp;9</a> is run.
+        Performance figures are estimates until the experiment in <a href="#sec-plan">Build order, tests and open questions</a> is run.
       </div>
     </nav>
 
     <!-- =================================================================== -->
-    <h2 id="sec-summary">1. Summary</h2>
+    <h2 id="sec-summary">Summary</h2>
 
     <div class="callout">
       <div class="callout-title">The plan in five points</div>
@@ -81,7 +81,7 @@
     </p>
 
     <!-- =================================================================== -->
-    <h2 id="sec-cost">2. What the Generic Path Costs</h2>
+    <h2 id="sec-cost">What the Generic Path Costs</h2>
 
     <p>
       DataFusion’s grouped aggregate interface takes one group index per value <em>(checked: <code>datafusion-expr-common/src/groups_accumulator.rs:126</code>)</em>:
@@ -126,7 +126,7 @@
     </p>
 
     <!-- =================================================================== -->
-    <h2 id="sec-shapes">3. Describing Indices Instead of Building Them</h2>
+    <h2 id="sec-shapes">Describing Indices Instead of Building Them</h2>
 
     <p>
       DataFusion calls only the outermost combinator.
@@ -338,9 +338,9 @@ pub trait HailAgg: Send {
     </div>
 
     <!-- =================================================================== -->
-    <h2 id="sec-loops">4. The Four Loops</h2>
+    <h2 id="sec-loops">The Four Loops</h2>
 
-    <h3>4.1 <code>Runs</code>: one slice, one group</h3>
+    <h3><code>Runs</code>: one slice, one group</h3>
     <p>
       The entries of strip <em>i</em> are a contiguous slice that all go to one group.
       The loop is a reduction that keeps its accumulator in a register, followed by one combine per strip:
@@ -358,7 +358,7 @@ pub trait HailAgg: Send {
       It is <code>Runs</code> with <code>group[i] = i</code>, and the kernel writes its results straight into the output array.
     </p>
 
-    <h3>4.2 <code>Ramp</code>: a slice zipped against the state vector</h3>
+    <h3><code>Ramp</code>: a slice zipped against the state vector</h3>
     <p>
       Entry <em>j</em> of strip <em>i</em> goes to group <code>base[i] + j</code>.
       State is stored as one array per accumulator field, so the update is element-wise over two contiguous ranges:
@@ -475,7 +475,7 @@ pub trait HailAgg: Send {
       Here it is a choice inside one kernel.
     </p>
 
-    <h3>4.3 <code>Pattern</code>: grouped by a column field</h3>
+    <h3><code>Pattern</code>: grouped by a column field</h3>
     <p>
       Canary&nbsp;1 computes call statistics per cohort for every variant: <code>over(by(call_stats))(cohort, GT)</code>.
       The <code>cohort</code> list is a column field, so it is the same for every strip of a column block.
@@ -507,7 +507,7 @@ pub trait HailAgg: Send {
       </p>
     </div>
 
-    <h3>4.4 Masks and missing values</h3>
+    <h3>Masks and missing values</h3>
     <p>
       Two bitmaps travel with the values and both are bit-per-entry:
     </p>
@@ -523,7 +523,7 @@ pub trait HailAgg: Send {
     </p>
 
     <!-- =================================================================== -->
-    <h2 id="sec-compose">5. How Combinators Compose Shapes</h2>
+    <h2 id="sec-compose">How Combinators Compose Shapes</h2>
 
     <p>
       Each combinator receives a shape from outside and passes one inward.
@@ -600,7 +600,7 @@ pub trait HailAgg: Send {
     </p>
 
     <!-- =================================================================== -->
-    <h2 id="sec-kernels">6. Which Aggregators Get Kernels</h2>
+    <h2 id="sec-kernels">Which Aggregators Get Kernels</h2>
 
     <p>
       A kernel is a pair of functions: a masked reduction of a slice (for <code>Runs</code>) and a masked element-wise update (for <code>Ramp</code>).
@@ -659,14 +659,14 @@ pub trait HailAgg: Send {
     </ul>
 
     <!-- =================================================================== -->
-    <h2 id="sec-datafusion">7. Fit with DataFusion’s Aggregators</h2>
+    <h2 id="sec-datafusion">Fit with DataFusion’s Aggregators</h2>
 
     <p>
       DataFusion’s built-in aggregators are used at three levels.
       Only the innermost duplicates any code.
     </p>
 
-    <h3>7.1 Row-level aggregates use DataFusion’s own functions</h3>
+    <h3>Row-level aggregates use DataFusion’s own functions</h3>
     <p>
       An aggregate over scalar fields with no combinator lowers to the built-in function wherever the semantics match after a finalizer.
       DataFusion’s planner knows these functions, so they keep whatever planning it does for them.
@@ -726,7 +726,7 @@ pub trait HailAgg: Send {
       <code>approx_cdf</code> is one of them even though DataFusion has percentile sketches, because Hail exposes the sketch itself and uses a different algorithm.
     </p>
 
-    <h3>7.2 Inside a combinator, any DataFusion aggregator still works</h3>
+    <h3>Inside a combinator, any DataFusion aggregator still works</h3>
     <p>
       An adapter implements <code>HailAgg</code> for any <code>GroupsAccumulator</code>, including DataFusion’s built-ins and third-party functions.
       It passes <code>Explicit</code> indices straight through, which is why that case carries <code>&amp;[usize]</code>.
@@ -741,14 +741,14 @@ pub trait HailAgg: Send {
       An element-wise update of a range of states is not possible from outside.</li>
     </ul>
 
-    <h3>7.3 The fast kernels own their state</h3>
+    <h3>The fast kernels own their state</h3>
     <p>
-      <code>Ramp</code> and <code>Pattern</code> need a state layout we control, so the primitives in Section&nbsp;6 exist a second time in <code>aggregators</code>.
+      <code>Ramp</code> and <code>Pattern</code> need a state layout we control, so the primitives <a href="#sec-kernels">that get kernels</a> exist a second time in <code>aggregators</code>.
       That is the only duplication.
       The stock versions would need wrapping in any case to fix the empty-group and NaN differences above.
     </p>
 
-    <h3>7.4 How <code>HailAgg</code> faces DataFusion</h3>
+    <h3>How <code>HailAgg</code> faces DataFusion</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -784,13 +784,13 @@ pub trait HailAgg: Send {
       <div class="callout-title">The resulting lowering rule</div>
       <ul>
         <li>Scalar field, no combinator: the DataFusion function plus a finalizer.</li>
-        <li>Combinator around a primitive from Section&nbsp;6: our kernel.</li>
+        <li>Combinator around a primitive <a href="#sec-kernels">that has a kernel</a>: our kernel.</li>
         <li>Combinator around anything else: the adapter, correct but generic.</li>
       </ul>
     </div>
 
     <!-- =================================================================== -->
-    <h2 id="sec-correctness">8. Order and Floating Point</h2>
+    <h2 id="sec-correctness">Order and Floating Point</h2>
 
     <p>
       Hail aggregators are monoids, not commutative monoids.
@@ -798,14 +798,14 @@ pub trait HailAgg: Send {
       The fast paths have to respect both facts.
     </p>
 
-    <h3>8.1 Order-sensitive aggregators</h3>
+    <h3>Order-sensitive aggregators</h3>
     <p>
       <code>collect</code>, <code>fold</code> and unordered <code>take</code> depend on the order of their inputs.
       All four shapes preserve it: <code>Runs</code> reduces a strip left to right, and <code>Ramp</code> gives each column its entries in strip order under both traversals in Figure&nbsp;2.
       The fast paths change nothing about the ordering requirements across partitions, which are handled where partial states are merged.
     </p>
 
-    <h3>8.2 Floating-point sums</h3>
+    <h3>Floating-point sums</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -837,15 +837,15 @@ pub trait HailAgg: Send {
       The fix is to define one summation order, for example a fixed number of lanes combined in a fixed order, and use it in the generic path as well.
     </p>
     <p>
-      The same point applies across Section&nbsp;7.
+      The same point applies across <a href="#sec-datafusion">the fit with DataFusion’s aggregators</a>.
       A float <code>sum</code> on a table field would run DataFusion’s function, and the same sum over entries would run ours.
       Either our order matches what <code>arrow::compute::sum</code> does, or row-level float sums use our kernel too.
     </p>
 
     <!-- =================================================================== -->
-    <h2 id="sec-plan">9. Build Order, Tests and Open Questions</h2>
+    <h2 id="sec-plan">Build Order, Tests and Open Questions</h2>
 
-    <h3>9.1 Build order</h3>
+    <h3>Build order</h3>
     <p>
       Each step is useful without the next, and the first is the design’s baseline.
     </p>
@@ -864,7 +864,7 @@ pub trait HailAgg: Send {
       This step depends on Opt&nbsp;4 for shared column context and on narrow genotype types from Opt&nbsp;3, step&nbsp;1.</li>
     </ol>
 
-    <h3>9.2 Tests</h3>
+    <h3>Tests</h3>
     <ul>
       <li><strong>Differential.</strong>
       For every aggregator and shape, the fast path must equal the expansion to <code>Explicit</code> on random batches, masks and missing values.
@@ -875,7 +875,7 @@ pub trait HailAgg: Send {
       <code>each</code> over lists of unequal length must raise Hail’s error, not read out of bounds.</li>
     </ul>
 
-    <h3>9.3 The measurement to make first</h3>
+    <h3>The measurement to make first</h3>
     <p>
       One micro-benchmark decides how much of this to build: <code>sum</code> and biallelic <code>call_stats</code> over a 256 × 4,096 window of one-byte values, in both directions, comparing the <code>Explicit</code> path, the fast path and a hand-written loop.
       My expectation is a 5–20× gain on the inner loop for the additive family, mostly from removing the index array and vectorizing.
@@ -883,7 +883,7 @@ pub trait HailAgg: Send {
       The design’s figure of 2–10× for Opt&nbsp;3 as a whole is over full entry pipelines, where decoding and expression evaluation share the time.
     </p>
 
-    <h3>9.4 Open questions</h3>
+    <h3>Open questions</h3>
     <ol>
       <li><strong>Window functions.</strong>
       I believe DataFusion evaluates aggregate window functions through <code>Accumulator</code>, one per partition.
@@ -901,7 +901,7 @@ pub trait HailAgg: Send {
       That is a shift of each array, cheap at these sizes but not yet designed.</li>
     </ol>
 
-    <h3>9.5 Planned extension: sparse fibers</h3>
+    <h3>Planned extension: sparse fibers</h3>
     <p>
       The four shapes describe dense and bitmap lists, where element <em>p</em> of a strip belongs to column <em>p</em>.
       The design also allows sparse fibers (<a href="../modules/layout.html#levels-format-placement-and-presence">levels</a>): an <code>idx</code> list plus value lists that hold only the stored entries.
