@@ -19,7 +19,7 @@
     <h2 id="key-risks-open-questions">Key risks &amp; open questions</h2>
     <ol>
       <li><strong>DataFusion ordering soundness</strong> (apache/datafusion <code>#25052</code> &amp; <code>#26745</code>): already tracked in the sandbox; ordered genomics plans depend on upstream fixes and our <code>AssertOrdered</code> safety net.</li>
-      <li><strong>Unplanned growth of the Rust dataset layer:</strong> the baseline has two methods per node (<code>demand</code> / <code>lower</code>) and no rewrite rules.
+      <li><strong>Unplanned growth of the Rust dataset layer:</strong> the baseline has two passes over the nodes (<code>demand</code> and <code>lower</code>) and no rewrite rules.
       Rewrites and cost-based choices are legitimate additions (<a href="optimizations.html#opt-8">Opt&nbsp;8</a>, <a href="optimizations.html#opt-9">Opt&nbsp;9</a>).
       The risk is adding them one at a time without a measured gain or a stated scope, until the ~20-node layer is a second query optimizer nobody designed.</li>
       <li><strong>Large values in row-oriented operators:</strong> joins copy columns via Arrow <code>take</code>.
