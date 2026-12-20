@@ -43,7 +43,8 @@
     <h2 id="suite">Suite</h2>
     <p>
       Runs on the model backend, so it builds no plans and needs no cluster.
-      Methods that exist in Hail 2 are compared with checked-in fixtures computed by Hail 2, following the sandbox’s ADR 0021 for sharing fixtures between Rust and Python.
+      Methods that exist in Hail 2 are compared with checked-in fixtures computed by Hail 2.
+      Each fixture is written once, checked in, and read by both the Rust and the Python suites through their real loading code, so the two cannot drift apart.
     </p>
 
     <h2 id="design-detail">Design detail</h2>

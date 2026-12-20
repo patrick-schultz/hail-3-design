@@ -76,7 +76,7 @@ pub fn from_arrow(ty: &amp;HailType, array: &amp;dyn Array) -&gt; Vec&lt;Value&g
       DataFusion sees flat Arrow storage types carrying optional extension metadata.
       DataFusion&nbsp;55.2 has an extension-type registry, but its own documentation notes that only pretty-printing can be customized so far <em>(checked: <code>datafusion-common/src/types/extension.rs</code>)</em>.
       Our Rust lowering therefore picks type-specific functions explicitly and never depends on DataFusion dispatching on extension metadata (or preserving it through every operator).
-      Orderings are declared on flat primitive columns, matching ADR&nbsp;0009.
+      Orderings are declared on flat primitive columns.
     </p>
 
     <div class="table-wrap">
