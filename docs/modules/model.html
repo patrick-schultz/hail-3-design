@@ -82,9 +82,22 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; ModelDatas
     </p>
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <div class="decision" id="model-is-a-backend">
+      <div class="decision-title">The model is a production backend</div>
+      <p>
+        The naive evaluator is the second adapter of <code>engine</code>’s <code>Backend</code> seam, not test-only code.
+        Python can run any pipeline on it, the two backends can be compared on any action, and a model that falls behind <code>ir</code> fails to compile.
+        Which Python tests run on it is a <a href="hail-python.html#python-tests-backend">separate decision</a>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Keep the model as a test-only reference inside the Rust suites.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Keeping it complete on every change to <code>ir</code> costing more than a second backend is worth.
+      </p>
+    </div>
 
   </article>
 </body>

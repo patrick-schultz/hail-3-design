@@ -47,7 +47,7 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
     <p>
       <strong>Seam.</strong>
       <code>Backend</code>, with two production adapters.
-      <code>ModelBackend</code> is what the Python library’s own suite runs on.
+      Neither needs a cluster: <code>DataFusionBackend</code> runs in process as well as distributed, and <code>ModelBackend</code> builds no plans.
     </p>
 
     <h2 id="contract">Contract</h2>

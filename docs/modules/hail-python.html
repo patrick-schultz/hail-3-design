@@ -42,7 +42,8 @@
 
     <h2 id="suite">Suite</h2>
     <p>
-      Runs on the model backend, so it builds no plans and needs no cluster.
+      Needs no cluster on either backend: the DataFusion backend runs in process, and the model backend builds no plans.
+      Which tests run on which is <a href="#python-tests-backend">open</a>.
       Methods that exist in Hail 2 are compared with checked-in fixtures computed by Hail 2.
       Each fixture is written once, checked in, and read by both the Rust and the Python suites through their real loading code, so the two cannot drift apart.
     </p>
@@ -59,6 +60,13 @@
     </p>
 
     <h2 id="decisions">Decisions</h2>
+    <div class="decision open" id="python-tests-backend">
+      <div class="decision-title">Open: which Python tests run on the model backend</div>
+      <p>
+        Both backends run with no cluster.
+        Whether the Python library’s tests run on the model, on DataFusion in process, or on both is not decided.
+      </p>
+    </div>
     <div class="decision open" id="python-surface">
       <div class="decision-title">Open: the Python surface for groups, measures and a third axis</div>
       <p>
