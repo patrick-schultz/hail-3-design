@@ -394,9 +394,24 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
     </p>
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <div class="decision" id="associative-only">
+      <div class="decision-title">Aggregators are assumed associative only</div>
+      <p>
+        The framework assumes only that merging is associative, exactly or within a stated error bound.
+        Whether an aggregator is commutative, and which scalars it accepts, are declared per aggregator.
+        <code>collect</code> depends on order, so assuming more would give wrong answers.
+        The cost is that anything that reorders inputs must check the declaration first.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Assume every aggregator is a commutative monoid, as SDQL does.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Deciding that the order-sensitive aggregators, such as <code>collect</code>, are documented as returning their results in no particular order.
+        The engine would then be free to treat every aggregator as commutative.
+      </p>
+    </div>
 
   </article>
 </body>
