@@ -18,41 +18,135 @@
 
 
     <h2 id="complete-inventory-everything-that-is-not-stock">Complete inventory: everything that is <em>not</em> stock DataFusion</h2>
-    <div class="two-col">
-      <div class="card-box">
-        <h4>Frontend Seam &amp; Rust Dataset Layer</h4>
-        <ol>
-          <li>Thin <code>pyo3</code> bridge (DAG + Action in; Arrow C Stream out; cancellation &amp; error mapping).</li>
-          <li>Small ~20-node Rust dataset DAG with <code>demand()</code> and <code>lower()</code> (no rewrite passes in the baseline), written against the layout interface: the <code>Layout</code> descriptor, ten layout primitives, and conversion insertion (Sections&nbsp;2 and&nbsp;8).</li>
-          <li>Rust Hail expression type checker &amp; scope-aware translator to DataFusion <code>Expr</code>, including presence and fill tracking through entry expressions (<a href="../modules/combine.html#design-detail">presence, fills and combining</a>) and the run-group rules (<a href="run-groups.html">run groups</a>).</li>
-        </ol>
-        <h4>The Kit (Functions—Zero Planner Coupling)</h4>
-        <ol start="4">
-          <li>Higher-order functions: <code>zip_map</code>, <code>fold</code>, <code>let</code>, <code>iterate</code>.</li>
-          <li>Aggregator framework: ~30 leaf monoids, 4 combinators (<code>over</code>, <code>by</code>, <code>each</code>, <code>runs</code>), a weight argument with a doubling default, 3 entry points.</li>
-          <li>List/tile kernels: <code>take</code>, cross-block <code>gather</code>, <code>densify</code>, <code>nd_*</code> (BLAS/LAPACK), tile cache, genomics functions &amp; asset registry.</li>
-          <li>Mixed-layout pieces: the per-group presence marker after an outer join; and for sparse fibers, walk-and-look-up alignment, restrict by index, and sparsify (the four cells marked new in <a href="../modules/primitives.html#the-layout-interface-ten-primitives">the primitive table</a>).</li>
-        </ol>
-      </div>
-      <div class="card-box">
-        <h4>Storage Scans &amp; Sinks (<code>TableProvider</code> Leaves)</h4>
-        <ol start="8">
-          <li>Storage scans &amp; sinks: <code>ZippedScan</code> over row-aligned <code>R</code>/<code>E</code> Field Groups (with row-selection pruning), 2D tile/block pruning, <code>gt_missing_intervals</code> sidecar substitution, and <code>Attach</code> Field Group sinks.</li>
-        </ol>
-        <h4>Backend Logical, Physical &amp; Distributed Pieces</h4>
-        <ol start="9">
-          <li>Two custom logical nodes + planners: <code>OrderedIntervalJoin</code> (clip / first-match / band) and <code>AssertOrdered</code>.</li>
-          <li>Ordered join selection &amp; ordered full outer join (sandbox <code>#318</code>).</li>
-          <li>Range co-partition alignment (re-splitting scans before inserting exchanges).</li>
-          <li>Static stage planner (~1k lines), object-store exchange, driver bindings, and 2-phase prefix-scan protocol.</li>
-        </ol>
-        <h4>Explicitly <em>Not</em> Needed</h4>
-        <p>
-          No 2D rewrite optimizer, no 2D cost-based planner, no ~12 custom 2D physical operators, no <code>VariantDataset</code> or <code>BlockMatrix</code> planner types, no per-format code generation, no separate block-sparsity metadata tracker, and no window-to-scalar or join-recognition recovery rules.
-          Two things are absent from the baseline but may be added later: choosing layouts by density (<a href="optimizations.html#opt-8">Opt&nbsp;8</a>) and algebraic rewrites of linear-algebra expressions (<a href="optimizations.html#opt-9">Opt&nbsp;9</a>).
-        </p>
-      </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Tier</th>
+            <th>Module</th>
+            <th>What we build</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Tier 0</td>
+            <td><a href="../modules/types.html"><code>types</code></a></td>
+            <td>Hail’s types, the Arrow type each is stored as, and the encoding of calls, loci and intervals.</td>
+          </tr>
+          <tr>
+            <td>Tier 0</td>
+            <td><a href="../modules/layout.html"><code>layout</code></a></td>
+            <td>The <code>Layout</code> descriptor and the schema conventions for each layout.</td>
+          </tr>
+          <tr>
+            <td>Tier 0</td>
+            <td><a href="../modules/functions.html"><code>functions</code></a></td>
+            <td>Higher-order functions: <code>zip_map</code>, <code>fold</code>, <code>let</code>, <code>iterate</code>.
+            Genomics functions &amp; asset registry.</td>
+          </tr>
+          <tr>
+            <td>Tier 0</td>
+            <td><a href="../modules/aggregators.html"><code>aggregators</code></a></td>
+            <td>~30 leaf monoids, 4 combinators (<code>over</code>, <code>by</code>, <code>each</code>, <code>runs</code>), a weight argument with a doubling default.</td>
+          </tr>
+          <tr>
+            <td>Tier 0</td>
+            <td><a href="../modules/fibers.html"><code>fibers</code></a></td>
+            <td>List kernels: <code>take</code>, cross-block <code>gather</code>, <code>densify</code>.
+            For sparse fibers: walk-and-look-up alignment, restrict by index, and sparsify (three of the four cells marked new in <a href="../modules/primitives.html#the-layout-interface-ten-primitives">the primitive table</a>).</td>
+          </tr>
+          <tr>
+            <td>Tier 0</td>
+            <td><a href="../modules/tiles.html"><code>tiles</code></a></td>
+            <td>Tile kernels <code>nd_*</code> (BLAS/LAPACK) and the tile cache.</td>
+          </tr>
+          <tr>
+            <td>Tier 0</td>
+            <td><a href="../modules/interval_merge.html"><code>interval_merge</code></a></td>
+            <td>The ordered interval join as a streaming algorithm (clip / first-match / band).</td>
+          </tr>
+          <tr>
+            <td>Tier 1</td>
+            <td><a href="../modules/expr.html"><code>expr</code></a></td>
+            <td>Hail expression type checker &amp; scope-aware translator to DataFusion <code>Expr</code>.</td>
+          </tr>
+          <tr>
+            <td>Tier 1</td>
+            <td><a href="../modules/ir.html"><code>ir</code></a></td>
+            <td>Small ~20-node dataset DAG (no rewrite passes in the baseline), with the run-group rules (<a href="run-groups.html">run groups</a>).</td>
+          </tr>
+          <tr>
+            <td>Tier 1</td>
+            <td><a href="../modules/combine.html"><code>combine</code></a></td>
+            <td>Presence and fill tracking through entry expressions (<a href="../modules/combine.html#design-detail">presence, fills and combining</a>).</td>
+          </tr>
+          <tr>
+            <td>Tier 1</td>
+            <td><a href="../modules/demand.html"><code>demand</code></a></td>
+            <td>The backward demand pass.</td>
+          </tr>
+          <tr>
+            <td>Tier 1</td>
+            <td><a href="../modules/model.html"><code>model</code></a></td>
+            <td>A naive evaluator for every node, which is also the second backend.</td>
+          </tr>
+          <tr>
+            <td>Tier 2</td>
+            <td><a href="../modules/df_ext.html"><code>df_ext</code></a></td>
+            <td>The aggregators’ 3 entry points.
+            Two custom logical nodes + planners: <code>OrderedIntervalJoin</code> and <code>AssertOrdered</code>.
+            Ordered join selection &amp; ordered full outer join (sandbox <code>#318</code>).
+            Range co-partition alignment (re-splitting scans before inserting exchanges).</td>
+          </tr>
+          <tr>
+            <td>Tier 2</td>
+            <td><a href="../modules/storage.html"><code>storage</code></a></td>
+            <td>Storage scans &amp; sinks: <code>ZippedScan</code> over row-aligned <code>R</code>/<code>E</code> Field Groups (with row-selection pruning), 2D tile/block pruning, <code>gt_missing_intervals</code> sidecar substitution, and <code>Attach</code> Field Group sinks.</td>
+          </tr>
+          <tr>
+            <td>Tier 2</td>
+            <td><a href="../modules/primitives.html"><code>primitives</code></a></td>
+            <td>Ten layout primitives, including the per-group presence marker after an outer join (the fourth cell marked new in the primitive table).</td>
+          </tr>
+          <tr>
+            <td>Tier 2</td>
+            <td><a href="../modules/lower.html"><code>lower</code></a></td>
+            <td>The forward lowering pass, written against the layout interface, and conversion insertion.</td>
+          </tr>
+          <tr>
+            <td>Tier 3</td>
+            <td><a href="../modules/distributed.html"><code>distributed</code></a></td>
+            <td>Static stage planner (~1k lines), object-store exchange, driver bindings, and 2-phase prefix-scan protocol.</td>
+          </tr>
+          <tr>
+            <td>Tier 3</td>
+            <td><a href="../modules/engine.html"><code>engine</code></a></td>
+            <td>The session: demand, lowering, DataFusion’s optimizer and physical planning, and execution, behind one <code>Backend</code> seam.</td>
+          </tr>
+          <tr>
+            <td>Tier 3</td>
+            <td><a href="../modules/bridge.html"><code>bridge</code></a></td>
+            <td>Thin <code>pyo3</code> bridge (DAG + Action in; Arrow C Stream out; cancellation &amp; error mapping).</td>
+          </tr>
+          <tr>
+            <td>Tier 3</td>
+            <td><a href="../modules/hail-python.html"><code>hail (Python)</code></a></td>
+            <td>Expression builders, dataset classes, and the library methods.</td>
+          </tr>
+          <tr>
+            <td>Test support</td>
+            <td><a href="../modules/testing.html"><code>testing</code></a></td>
+            <td>Generators for property tests, and storing a model dataset in any layout and reading it back.</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
+
+    <h2 id="explicitly-not-needed">Explicitly <em>not</em> needed</h2>
+    <p>
+      No 2D rewrite optimizer, no 2D cost-based planner, no ~12 custom 2D physical operators, no <code>VariantDataset</code> or <code>BlockMatrix</code> planner types, no per-format code generation, no separate block-sparsity metadata tracker, and no window-to-scalar or join-recognition recovery rules.
+      Two things are absent from the baseline but may be added later: choosing layouts by density (<a href="optimizations.html#opt-8">Opt&nbsp;8</a>) and algebraic rewrites of linear-algebra expressions (<a href="optimizations.html#opt-9">Opt&nbsp;9</a>).
+    </p>
 
     <details class="deep-dive" id="dd-alternatives">
       <summary>
