@@ -183,14 +183,34 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
 
 
     <h2 id="risks">Risks and remaining work</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <ul>
+      <li><strong>DataFusion’s exchanges may not fall where we want to cut tasks.</strong>
+      Stages are cut at the exchanges DataFusion’s physical optimizer inserts.
+      Nothing yet shows that those match the task boundaries we want, such as one task per column block or per row range.
+      If they do not, the fallback is to cut tasks ourselves before physical planning.
+      That is not a local change, so it is recorded under <a href="../topics/risks.html">cross-cutting risks</a>.</li>
+    </ul>
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <div class="decision" id="static-stages-object-store-exchange">
+      <div class="decision-title">Plan stages statically, as Ballista does, and exchange through object storage</div>
+      <p>
+        DataFusion’s physical optimizer decides where exchanges belong.
+        A static planner of about 1,000 lines cuts the plan into stages, and each task is a slice of a stage’s partitions.
+        An exchange writes a temporary sorted dataset to object storage and then scans it.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        There are several.
+        Ballista’s own runtime, whose shuffle is served from executor-local storage over Flight.
+        An adaptive planner, perhaps modelled on Ballista’s, that plans later stages from what earlier ones produced.
+        Cutting the plan into distributed tasks before DataFusion’s physical planning, so that the task boundaries are ours.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        DataFusion’s exchange operators not falling where we want to break a plan into tasks.
+      </p>
+    </div>
 
   </article>
 </body>

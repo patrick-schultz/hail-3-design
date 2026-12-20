@@ -35,6 +35,9 @@
       <li><strong>Unmeasured layout costs:</strong> the unnest-join-pack fallback for sparse fibers, and top-level versus nested placement for the VDS groups, are both decided by benchmarks we have not run (<a href="#first-experiments-cheapest-highest-signal-first">the first experiments</a>).</li>
       <li><strong>Strip-sparse MatrixTables with row aggregates:</strong> a row with zero strips in <code>E</code> still requires the aggregator’s empty identity result (handled cleanly by left-joining against <code>R</code> and coalescing to the monoid identity).</li>
       <li><strong>Extension-type metadata preservation:</strong> DataFusion operators may drop Arrow field metadata; our design never relies on extension metadata surviving a plan.</li>
+      <li><strong>Task boundaries that are not DataFusion’s exchanges:</strong> <a href="../modules/distributed.html#risks"><code>distributed</code></a> cuts stages where DataFusion’s physical optimizer puts exchanges.
+      If those are not where we want tasks to break, we cut tasks ourselves before physical planning.
+      That touches <code>distributed</code> (it would no longer take a finished physical plan), <code>engine</code> (which calls it), and <code>lower</code> (which would have to mark the cuts).</li>
     </ol>
 
     <h2 id="first-experiments-cheapest-highest-signal-first">First experiments (cheapest &amp; highest signal first)</h2>
