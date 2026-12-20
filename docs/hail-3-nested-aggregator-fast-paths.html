@@ -11,7 +11,7 @@
   <article class="doc">
     <header class="doc-header">
       <div class="header-top">
-        <div class="eyebrow">Hail 3 Query IR &mdash; Design Note for Opt 3</div>
+        <div class="eyebrow">Hail 3 Query IR — Design Note for Opt 3</div>
         <button type="button" class="theme-toggle" id="btn-theme-toggle" aria-label="Toggle dark mode" aria-pressed="false" title="Switch light / dark theme">
           <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
           <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -20,12 +20,13 @@
       </div>
       <h1>Optimized Nested Aggregators: Index-Free Fast Paths for <code>over</code>, <code>each</code> and <code>by</code></h1>
       <p class="subtitle">
-        How entry aggregations can run as plain vector loops by describing group indices instead of building them, and how that fits with DataFusion&rsquo;s own aggregators.
+        How entry aggregations can run as plain vector loops by describing group indices instead of building them, and how that fits with DataFusion’s own aggregators.
       </p>
       <div class="meta-row">
-        <span><strong>Status:</strong> Design note (2026-12-18). Nothing here is implemented or measured.</span>
+        <span><strong>Status:</strong> Design note (2026-12-18).
+        Nothing here is implemented or measured.</span>
         <span><strong>Expands:</strong> <a href="hail-3-ir-datafusion-proposal.html#opt-3">Opt&nbsp;3, step&nbsp;2</a> of the Hail&nbsp;3 IR proposal</span>
-        <span><strong>Builds on:</strong> <a href="hail-3-ir-datafusion-proposal.html#sec-aggs">&sect;5 One aggregator framework</a></span>
+        <span><strong>Builds on:</strong> <a href="hail-3-ir-datafusion-proposal.html#sec-aggs">§5 One aggregator framework</a></span>
       </div>
     </header>
 
@@ -49,13 +50,14 @@
         <div>
           <strong>Scope and fit</strong><br />
           <a href="#sec-kernels">6. Which aggregators get kernels</a><br />
-          <a href="#sec-datafusion">7. Fit with DataFusion&rsquo;s aggregators</a><br />
+          <a href="#sec-datafusion">7. Fit with DataFusion’s aggregators</a><br />
           <a href="#sec-correctness">8. Order and floating point</a><br />
           <a href="#sec-plan">9. Build order, tests and open questions</a>
         </div>
       </div>
       <div class="toc-note">
-        Claims marked <em>(checked)</em> were read in the DataFusion&nbsp;55.2.0 crate sources. Performance figures are estimates until the experiment in <a href="#sec-plan">Section&nbsp;9</a> is run.
+        Claims marked <em>(checked)</em> were read in the DataFusion&nbsp;55.2.0 crate sources.
+        Performance figures are estimates until the experiment in <a href="#sec-plan">Section&nbsp;9</a> is run.
       </div>
     </nav>
 
@@ -65,23 +67,29 @@
     <div class="callout">
       <div class="callout-title">The plan in five points</div>
       <ul>
-        <li>In the proposal, every combinator rewrites a group index and delegates to an inner accumulator. The generic way to do that builds one 8-byte index per entry and runs a scatter loop.</li>
-        <li>The indices that <code>over</code> and <code>each</code> produce are regular. Four small descriptions cover them: <code>Explicit</code>, <code>Runs</code>, <code>Ramp</code> and <code>Pattern</code>.</li>
-        <li>Combinators pass a description inward. An aggregator that recognizes it runs a vector loop; one that does not expands it to explicit indices and stays correct.</li>
-        <li>About ten primitive aggregators need two kernels each. The rest of Hail&rsquo;s aggregators are finalizers over those, or stay on the generic path.</li>
-        <li>Plans, the dataset IR and the interfaces DataFusion sees do not change. All of this is inside the kit.</li>
+        <li>In the proposal, every combinator rewrites a group index and delegates to an inner accumulator.
+        The generic way to do that builds one 8-byte index per entry and runs a scatter loop.</li>
+        <li>The indices that <code>over</code> and <code>each</code> produce are regular.
+        Four small descriptions cover them: <code>Explicit</code>, <code>Runs</code>, <code>Ramp</code> and <code>Pattern</code>.</li>
+        <li>Combinators pass a description inward.
+        An aggregator that recognizes it runs a vector loop; one that does not expands it to explicit indices and stays correct.</li>
+        <li>About ten primitive aggregators need two kernels each.
+        The rest of Hail’s aggregators are finalizers over those, or stay on the generic path.</li>
+        <li>Plans, the dataset IR and the interfaces DataFusion sees do not change.
+        All of this is inside the kit.</li>
       </ul>
     </div>
 
     <p>
-      Throughout, a <em>strip</em> is one row of the entry relation <code>E(rid, cb; &hellip;)</code>: the entries of one variant for one column block, stored as list columns of width <em>n</em> (4,096 by default). A batch is a window of about 256 strips.
+      Throughout, a <em>strip</em> is one row of the entry relation <code>E(rid, cb; …)</code>: the entries of one variant for one column block, stored as list columns of width <em>n</em> (4,096 by default).
+      A batch is a window of about 256 strips.
     </p>
 
     <!-- =================================================================== -->
     <h2 id="sec-cost">2. What the Generic Path Costs</h2>
 
     <p>
-      DataFusion&rsquo;s grouped aggregate interface takes one group index per value <em>(checked: <code>datafusion-expr-common/src/groups_accumulator.rs:126</code>)</em>:
+      DataFusion’s grouped aggregate interface takes one group index per value <em>(checked: <code>datafusion-expr-common/src/groups_accumulator.rs:126</code>)</em>:
     </p>
 
 <pre><code>fn update_batch(
@@ -93,33 +101,41 @@
 ) -&gt; Result&lt;()&gt;;</code></pre>
 
     <p>
-      A combinator that follows this interface literally flattens its list arguments and writes a group index for every entry. Two costs follow.
+      A combinator that follows this interface literally flattens its list arguments and writes a group index for every entry.
+      Two costs follow.
     </p>
 
     <div class="two-col">
       <div class="card-box">
         <h4>Memory traffic</h4>
         <p>
-          A window of 256 strips of 4,096 one-byte genotype codes is 1&nbsp;MiB of data. Its index array is 8&nbsp;MiB. Each aggregate in the query builds and reads its own.
+          A window of 256 strips of 4,096 one-byte genotype codes is 1&nbsp;MiB of data.
+          Its index array is 8&nbsp;MiB.
+          Each aggregate in the query builds and reads its own.
         </p>
       </div>
       <div class="card-box">
         <h4>A loop that cannot vectorize</h4>
         <p>
-          The inner loop is <code>state[idx[k]] += v[k]</code>. Indices may repeat, so the compiler must load, modify and store one element at a time.
+          The inner loop is <code>state[idx[k]] += v[k]</code>.
+          Indices may repeat, so the compiler must load, modify and store one element at a time.
         </p>
       </div>
     </div>
 
     <p>
-      Neither cost is inherent. For <code>over</code>, every entry of a strip goes to the same group. For <code>each</code>, entry <em>j</em> goes to group <em>base</em> + <em>j</em>. The index array encodes a fact that fits in one integer per strip.
+      Neither cost is inherent.
+      For <code>over</code>, every entry of a strip goes to the same group.
+      For <code>each</code>, entry <em>j</em> goes to group <em>base</em> + <em>j</em>.
+      The index array encodes a fact that fits in one integer per strip.
     </p>
 
     <!-- =================================================================== -->
     <h2 id="sec-shapes">3. Describing Indices Instead of Building Them</h2>
 
     <p>
-      DataFusion calls only the outermost combinator. The interface between a combinator and its inner aggregator is ours on both sides, so it can carry a description of the indices.
+      DataFusion calls only the outermost combinator.
+      The interface between a combinator and its inner aggregator is ours on both sides, so it can carry a description of the indices.
     </p>
 
 <pre><code>pub enum Groups&lt;'a&gt; {
@@ -148,11 +164,15 @@ pub trait HailAgg: Send {
 }</code></pre>
 
     <p>
-      Every aggregator must handle <code>Explicit</code>. A shared helper expands the other three shapes into an explicit index array, so an aggregator that implements nothing else is still correct. The per-strip arrays (<code>group</code>, <code>base</code>) have one element per strip, about 256 per batch. <code>pat</code> has one element per column of the block.
+      Every aggregator must handle <code>Explicit</code>.
+      A shared helper expands the other three shapes into an explicit index array, so an aggregator that implements nothing else is still correct.
+      The per-strip arrays (<code>group</code>, <code>base</code>) have one element per strip, about 256 per batch.
+      <code>pat</code> has one element per column of the block.
     </p>
 
     <div class="figure">
-      <div class="figure-title">Figure 1. The four index shapes on the same batch of 3 strips &times; 4 entries</div>
+      <div class="figure-title">Figure 1.
+      The four index shapes on the same batch of 3 strips × 4 entries</div>
       <div class="svg-wrap">
           <svg viewBox="0 0 780 232" width="780" height="232" role="img" aria-label="Four panels showing which group each entry of a 3 by 4 batch is sent to under the Explicit, Runs, Ramp and Pattern index shapes">
           <rect x="12" y="10" width="180" height="212" rx="8" fill="rgba(225,29,72,0.06)" stroke="var(--chart-5, #e11d48)" stroke-width="1.5" />
@@ -277,7 +297,9 @@ pub trait HailAgg: Send {
           </svg>
       </div>
       <div class="figure-caption">
-        Each cell shows the group that entry is sent to. Below each grid is everything the description stores. Only <code>Explicit</code> grows with the number of entries.
+        Each cell shows the group that entry is sent to.
+        Below each grid is everything the description stores.
+        Only <code>Explicit</code> grows with the number of entries.
       </div>
     </div>
 
@@ -325,7 +347,8 @@ pub trait HailAgg: Send {
 
     <h3>4.1 <code>Runs</code>: one slice, one group</h3>
     <p>
-      The entries of strip <em>i</em> are a contiguous slice that all go to one group. The loop is a reduction that keeps its accumulator in a register, followed by one combine per strip:
+      The entries of strip <em>i</em> are a contiguous slice that all go to one group.
+      The loop is a reduction that keeps its accumulator in a register, followed by one combine per strip:
     </p>
 
 <pre><code>for i in 0..strips {
@@ -335,12 +358,15 @@ pub trait HailAgg: Send {
 }</code></pre>
 
     <p>
-      When the group is the strip itself, there is no state table. That is the proposal&rsquo;s third entry point, a scalar function from a list to a value. It is <code>Runs</code> with <code>group[i] = i</code>, and the kernel writes its results straight into the output array.
+      When the group is the strip itself, there is no state table.
+      That is the proposal’s third entry point, a scalar function from a list to a value.
+      It is <code>Runs</code> with <code>group[i] = i</code>, and the kernel writes its results straight into the output array.
     </p>
 
     <h3>4.2 <code>Ramp</code>: a slice zipped against the state vector</h3>
     <p>
-      Entry <em>j</em> of strip <em>i</em> goes to group <code>base[i] + j</code>. State is stored as one array per accumulator field, so the update is element-wise over two contiguous ranges:
+      Entry <em>j</em> of strip <em>i</em> goes to group <code>base[i] + j</code>.
+      State is stored as one array per accumulator field, so the update is element-wise over two contiguous ranges:
     </p>
 
 <pre><code>for i in 0..strips {
@@ -351,15 +377,18 @@ pub trait HailAgg: Send {
 }</code></pre>
 
     <p>
-      This needs every list in the batch to have length <em>n</em>. <code>each</code> already requires equal lengths within a group, as <code>hl.agg.array_agg</code> does, and one pass over the offsets confirms it.
+      This needs every list in the batch to have length <em>n</em>.
+      <code>each</code> already requires equal lengths within a group, as <code>hl.agg.array_agg</code> does, and one pass over the offsets confirms it.
     </p>
 
     <p>
-      Because the lists are regular, the batch is a dense <em>strips</em> &times; <em>n</em> matrix in the list&rsquo;s child array. The kernel may walk it in whichever order keeps the hot state small.
+      Because the lists are regular, the batch is a dense <em>strips</em> × <em>n</em> matrix in the list’s child array.
+      The kernel may walk it in whichever order keeps the hot state small.
     </p>
 
     <div class="figure">
-      <div class="figure-title">Figure 2. Two traversal orders for <code>Ramp</code> over one 256 &times; 4,096 window</div>
+      <div class="figure-title">Figure 2.
+      Two traversal orders for <code>Ramp</code> over one 256 × 4,096 window</div>
       <div class="svg-wrap">
           <svg viewBox="0 0 780 250" width="780" height="250" role="img" aria-label="Left: strip-outer traversal where every strip sweeps the whole state vector. Right: column-strip traversal where one group of columns is finished for the whole window before the next">
           <rect x="12" y="10" width="370" height="230" rx="8" fill="rgba(37,99,235,0.05)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
@@ -410,7 +439,9 @@ pub trait HailAgg: Send {
           </svg>
       </div>
       <div class="figure-caption">
-        Left: with small per-column state, each strip sweeps the whole state vector, which stays in L2. Right: with large per-column state, the kernel finishes one group of columns for the whole window before moving on, so only those states are hot. Both orders visit a given column&rsquo;s entries in strip order.
+        Left: with small per-column state, each strip sweeps the whole state vector, which stays in L2.
+        Right: with large per-column state, the kernel finishes one group of columns for the whole window before moving on, so only those states are hot.
+        Both orders visit a given column’s entries in strip order.
       </div>
     </div>
 
@@ -426,7 +457,8 @@ pub trait HailAgg: Send {
         <tbody>
           <tr>
             <td>A few machine words</td>
-            <td><code>count</code> and <code>sum</code>: 64&nbsp;KiB for 4,096 columns. <code>stats</code>: about 160&nbsp;KiB.</td>
+            <td><code>count</code> and <code>sum</code>: 64&nbsp;KiB for 4,096 columns.
+            <code>stats</code>: about 160&nbsp;KiB.</td>
             <td>Strip-outer, as in the code above</td>
           </tr>
           <tr>
@@ -444,28 +476,39 @@ pub trait HailAgg: Send {
     </div>
 
     <p>
-      This is the tiering that the earlier 2D design gave to a dedicated physical operator (<code>TileColReduceExec</code>). Here it is a choice inside one kernel.
+      This is the tiering that the earlier 2D design gave to a dedicated physical operator (<code>TileColReduceExec</code>).
+      Here it is a choice inside one kernel.
     </p>
 
     <h3>4.3 <code>Pattern</code>: grouped by a column field</h3>
     <p>
-      Canary&nbsp;1 computes call statistics per cohort for every variant: <code>over(by(call_stats))(cohort, GT)</code>. The <code>cohort</code> list is a column field, so it is the same for every strip of a column block. If the block has <em>k</em> distinct cohorts, entry <em>j</em> of strip <em>i</em> goes to group <code>i &times; k + code[j]</code>, where <code>code</code> is computed once per block. No hash lookup happens per entry.
+      Canary&nbsp;1 computes call statistics per cohort for every variant: <code>over(by(call_stats))(cohort, GT)</code>.
+      The <code>cohort</code> list is a column field, so it is the same for every strip of a column block.
+      If the block has <em>k</em> distinct cohorts, entry <em>j</em> of strip <em>i</em> goes to group <code>i × k + code[j]</code>, where <code>code</code> is computed once per block.
+      No hash lookup happens per entry.
     </p>
     <p>
       The kernel then has two options, chosen by <em>k</em>:
     </p>
     <ul>
-      <li><strong>Few keys.</strong> Build one bitmask per key once per block. Each count becomes a masked comparison and a population count over the strip.</li>
-      <li><strong>More keys.</strong> Fill a small per-strip histogram indexed by <code>code[j]</code> and the genotype code. The histogram fits in L1, and the index is computed from two bytes, not loaded from an 8-byte array.</li>
+      <li><strong>Few keys.</strong>
+      Build one bitmask per key once per block.
+      Each count becomes a masked comparison and a population count over the strip.</li>
+      <li><strong>More keys.</strong>
+      Fill a small per-strip histogram indexed by <code>code[j]</code> and the genotype code.
+      The histogram fits in L1, and the index is computed from two bytes, not loaded from an 8-byte array.</li>
     </ul>
     <p>
-      Hail&rsquo;s <code>group_by</code> returns only keys that received a record, and a mask can remove different entries in different strips. The dense numbering therefore needs a record count per (strip, key) pair, which <code>call_stats</code> has anyway.
+      Hail’s <code>group_by</code> returns only keys that received a record, and a mask can remove different entries in different strips.
+      The dense numbering therefore needs a record count per (strip, key) pair, which <code>call_stats</code> has anyway.
     </p>
 
     <div class="callout warn">
       <div class="callout-title">Dependency on shared column context</div>
       <p>
-        <code>Pattern</code> applies only when the kernel can see that the key list is shared. That requires column context to arrive dictionary-encoded or as a scalar, which is part of <a href="hail-3-ir-datafusion-proposal.html#opt-4">Opt&nbsp;4</a>. With a plain list column copied into every strip, <code>by</code> falls back to <code>Explicit</code>.
+        <code>Pattern</code> applies only when the kernel can see that the key list is shared.
+        That requires column context to arrive dictionary-encoded or as a scalar, which is part of <a href="hail-3-ir-datafusion-proposal.html#opt-4">Opt&nbsp;4</a>.
+        With a plain list column copied into every strip, <code>by</code> falls back to <code>Explicit</code>.
       </p>
     </div>
 
@@ -474,18 +517,23 @@ pub trait HailAgg: Send {
       Two bitmaps travel with the values and both are bit-per-entry:
     </p>
     <ul>
-      <li><strong><code>mask</code></strong> says whether the entry takes part at all. It combines the <code>present</code> list (absent or filtered entries) with any <code>FILTER</code> clause.</li>
-      <li><strong>Validity</strong> on the value array says whether the value is missing. Each aggregator decides what that means: <code>sum</code> skips missing values, <code>count</code> does not look at them, <code>collect</code> keeps them.</li>
+      <li><strong><code>mask</code></strong> says whether the entry takes part at all.
+      It combines the <code>present</code> list (absent or filtered entries) with any <code>FILTER</code> clause.</li>
+      <li><strong>Validity</strong> on the value array says whether the value is missing.
+      Each aggregator decides what that means: <code>sum</code> skips missing values, <code>count</code> does not look at them, <code>collect</code> keeps them.</li>
     </ul>
     <p>
-      Kernels apply both as vector masks. Neither needs an index.
+      Kernels apply both as vector masks.
+      Neither needs an index.
     </p>
 
     <!-- =================================================================== -->
     <h2 id="sec-compose">5. How Combinators Compose Shapes</h2>
 
     <p>
-      Each combinator receives a shape from outside and passes one inward. The table lists the cases worth keeping regular. Anything else becomes <code>Explicit</code>.
+      Each combinator receives a shape from outside and passes one inward.
+      The table lists the cases worth keeping regular.
+      Anything else becomes <code>Explicit</code>.
     </p>
 
     <div class="table-wrap">
@@ -508,7 +556,7 @@ pub trait HailAgg: Send {
           <tr>
             <td>One group per strip</td>
             <td><code>each</code></td>
-            <td><code>Ramp</code> with <code>base = group &times; n</code></td>
+            <td><code>Ramp</code> with <code>base = group × n</code></td>
             <td>Column aggregates: <code>sample_qc</code>, <code>agg.array_agg</code></td>
           </tr>
           <tr>
@@ -552,14 +600,16 @@ pub trait HailAgg: Send {
     </div>
 
     <p>
-      The rule that keeps this small: a combinator handles the shapes in its rows of the table and expands everything else. There is no general algebra of shapes to maintain.
+      The rule that keeps this small: a combinator handles the shapes in its rows of the table and expands everything else.
+      There is no general algebra of shapes to maintain.
     </p>
 
     <!-- =================================================================== -->
     <h2 id="sec-kernels">6. Which Aggregators Get Kernels</h2>
 
     <p>
-      A kernel is a pair of functions: a masked reduction of a slice (for <code>Runs</code>) and a masked element-wise update (for <code>Ramp</code>). Only primitives need them.
+      A kernel is a pair of functions: a masked reduction of a slice (for <code>Runs</code>) and a masked element-wise update (for <code>Ramp</code>).
+      Only primitives need them.
     </p>
 
     <div class="table-wrap">
@@ -600,21 +650,31 @@ pub trait HailAgg: Send {
     </div>
 
     <ul>
-      <li><strong>Sums of derived values.</strong> <code>inbreeding</code> and <code>info_score</code> sum expressions computed from each entry. They use the <code>sum</code> kernel once the expression is evaluated, and benefit further from the map-into-aggregate fusion in Opt&nbsp;3, step&nbsp;3.</li>
-      <li><strong>Generic path only.</strong> <code>collect</code>, <code>take</code>, <code>fold</code>, <code>counter</code>, <code>collect_as_set</code>, <code>linreg</code>, <code>downsample</code>, <code>approx_cdf</code> and its relatives. Their per-value work dominates the index cost, and under <code>each</code> they still gain from the column-strip traversal in Figure&nbsp;2.</li>
-      <li><strong>Variable-size state.</strong> <code>call_stats</code> at a multi-allelic site needs one bin per genotype. Under <code>Runs</code> the bin count is known per strip. Under <code>Ramp</code> it is fixed per group. The biallelic case gets the specialized loop first.</li>
+      <li><strong>Sums of derived values.</strong>
+      <code>inbreeding</code> and <code>info_score</code> sum expressions computed from each entry.
+      They use the <code>sum</code> kernel once the expression is evaluated, and benefit further from the map-into-aggregate fusion in Opt&nbsp;3, step&nbsp;3.</li>
+      <li><strong>Generic path only.</strong>
+      <code>collect</code>, <code>take</code>, <code>fold</code>, <code>counter</code>, <code>collect_as_set</code>, <code>linreg</code>, <code>downsample</code>, <code>approx_cdf</code> and its relatives.
+      Their per-value work dominates the index cost, and under <code>each</code> they still gain from the column-strip traversal in Figure&nbsp;2.</li>
+      <li><strong>Variable-size state.</strong>
+      <code>call_stats</code> at a multi-allelic site needs one bin per genotype.
+      Under <code>Runs</code> the bin count is known per strip.
+      Under <code>Ramp</code> it is fixed per group.
+      The biallelic case gets the specialized loop first.</li>
     </ul>
 
     <!-- =================================================================== -->
-    <h2 id="sec-datafusion">7. Fit with DataFusion&rsquo;s Aggregators</h2>
+    <h2 id="sec-datafusion">7. Fit with DataFusion’s Aggregators</h2>
 
     <p>
-      DataFusion&rsquo;s built-in aggregators are used at three levels. Only the innermost duplicates any code.
+      DataFusion’s built-in aggregators are used at three levels.
+      Only the innermost duplicates any code.
     </p>
 
-    <h3>7.1 Row-level aggregates use DataFusion&rsquo;s own functions</h3>
+    <h3>7.1 Row-level aggregates use DataFusion’s own functions</h3>
     <p>
-      An aggregate over scalar fields with no combinator lowers to the built-in function wherever the semantics match after a finalizer. DataFusion&rsquo;s planner knows these functions, so they keep whatever planning it does for them.
+      An aggregate over scalar fields with no combinator lowers to the built-in function wherever the semantics match after a finalizer.
+      DataFusion’s planner knows these functions, so they keep whatever planning it does for them.
     </p>
 
     <div class="table-wrap">
@@ -627,33 +687,70 @@ pub trait HailAgg: Send {
           </tr>
         </thead>
         <tbody>
-          <tr><td><code>sum</code></td><td><code>sum</code></td><td><code>coalesce(&hellip;, 0)</code>: SQL returns null for an empty group, Hail returns 0</td></tr>
-          <tr><td><code>count</code>, <code>count_where</code></td><td><code>count</code>, <code>count(&hellip;) FILTER</code></td><td>None</td></tr>
-          <tr><td><code>mean</code>, <code>min</code>, <code>max</code></td><td><code>avg</code>, <code>min</code>, <code>max</code></td><td>NaN handling in <code>min</code> and <code>max</code> is unchecked</td></tr>
-          <tr><td><code>any</code>, <code>all</code></td><td><code>bool_or</code>, <code>bool_and</code></td><td><code>coalesce</code> to <code>false</code> or <code>true</code></td></tr>
-          <tr><td><code>stats</code></td><td><code>count</code>, <code>sum</code>, <code>avg</code>, <code>var_pop</code>, <code>min</code>, <code>max</code></td><td>Pack into a struct</td></tr>
-          <tr><td><code>collect</code></td><td>Ordered <code>array_agg</code></td><td><code>coalesce</code> to an empty array</td></tr>
-          <tr><td><code>corr</code></td><td><code>corr</code></td><td>None expected</td></tr>
+          <tr>
+            <td><code>sum</code></td>
+            <td><code>sum</code></td>
+            <td><code>coalesce(…, 0)</code>: SQL returns null for an empty group, Hail returns 0</td>
+          </tr>
+          <tr>
+            <td><code>count</code>, <code>count_where</code></td>
+            <td><code>count</code>, <code>count(…) FILTER</code></td>
+            <td>None</td>
+          </tr>
+          <tr>
+            <td><code>mean</code>, <code>min</code>, <code>max</code></td>
+            <td><code>avg</code>, <code>min</code>, <code>max</code></td>
+            <td>NaN handling in <code>min</code> and <code>max</code> is unchecked</td>
+          </tr>
+          <tr>
+            <td><code>any</code>, <code>all</code></td>
+            <td><code>bool_or</code>, <code>bool_and</code></td>
+            <td><code>coalesce</code> to <code>false</code> or <code>true</code></td>
+          </tr>
+          <tr>
+            <td><code>stats</code></td>
+            <td><code>count</code>, <code>sum</code>, <code>avg</code>, <code>var_pop</code>, <code>min</code>, <code>max</code></td>
+            <td>Pack into a struct</td>
+          </tr>
+          <tr>
+            <td><code>collect</code></td>
+            <td>Ordered <code>array_agg</code></td>
+            <td><code>coalesce</code> to an empty array</td>
+          </tr>
+          <tr>
+            <td><code>corr</code></td>
+            <td><code>corr</code></td>
+            <td>None expected</td>
+          </tr>
         </tbody>
       </table>
     </div>
 
     <p>
-      Aggregators that exist only in Hail are registered as aggregate functions backed by <code>HailAgg</code>. <code>approx_cdf</code> is one of them even though DataFusion has percentile sketches, because Hail exposes the sketch itself and uses a different algorithm.
+      Aggregators that exist only in Hail are registered as aggregate functions backed by <code>HailAgg</code>.
+      <code>approx_cdf</code> is one of them even though DataFusion has percentile sketches, because Hail exposes the sketch itself and uses a different algorithm.
     </p>
 
     <h3>7.2 Inside a combinator, any DataFusion aggregator still works</h3>
     <p>
-      An adapter implements <code>HailAgg</code> for any <code>GroupsAccumulator</code>, including DataFusion&rsquo;s built-ins and third-party functions. It passes <code>Explicit</code> indices straight through, which is why that case carries <code>&amp;[usize]</code>.
+      An adapter implements <code>HailAgg</code> for any <code>GroupsAccumulator</code>, including DataFusion’s built-ins and third-party functions.
+      It passes <code>Explicit</code> indices straight through, which is why that case carries <code>&amp;[usize]</code>.
     </p>
     <ul>
-      <li><strong><code>Runs</code> comes for free.</strong> The adapter runs the function&rsquo;s ungrouped <code>Accumulator</code> on each strip&rsquo;s slice and merges the resulting state into the group. DataFusion&rsquo;s <code>sum</code> accumulator calls <code>arrow::compute::sum</code> on the slice, which is already a vector reduction <em>(checked: <code>datafusion-functions-aggregate/src/sum.rs:497</code>)</em>. The cost is one small state value per strip.</li>
-      <li><strong><code>Ramp</code> does not.</strong> The built-in grouped accumulators keep their state in a private vector and expose only the scatter interface <em>(checked: <code>PrimitiveGroupsAccumulator</code>, <code>groups_accumulator/prim_op.rs:41</code>)</em>. An element-wise update of a range of states is not possible from outside.</li>
+      <li><strong><code>Runs</code> comes for free.</strong>
+      The adapter runs the function’s ungrouped <code>Accumulator</code> on each strip’s slice and merges the resulting state into the group.
+      DataFusion’s <code>sum</code> accumulator calls <code>arrow::compute::sum</code> on the slice, which is already a vector reduction <em>(checked: <code>datafusion-functions-aggregate/src/sum.rs:497</code>)</em>.
+      The cost is one small state value per strip.</li>
+      <li><strong><code>Ramp</code> does not.</strong>
+      The built-in grouped accumulators keep their state in a private vector and expose only the scatter interface <em>(checked: <code>PrimitiveGroupsAccumulator</code>, <code>groups_accumulator/prim_op.rs:41</code>)</em>.
+      An element-wise update of a range of states is not possible from outside.</li>
     </ul>
 
     <h3>7.3 The fast kernels own their state</h3>
     <p>
-      <code>Ramp</code> and <code>Pattern</code> need a state layout we control, so the primitives in Section&nbsp;6 exist a second time inside the kit. That is the only duplication. The stock versions would need wrapping in any case to fix the empty-group and NaN differences above.
+      <code>Ramp</code> and <code>Pattern</code> need a state layout we control, so the primitives in Section&nbsp;6 exist a second time inside the kit.
+      That is the only duplication.
+      The stock versions would need wrapping in any case to fix the empty-group and NaN differences above.
     </p>
 
     <h3>7.4 How <code>HailAgg</code> faces DataFusion</h3>
@@ -670,7 +767,9 @@ pub trait HailAgg: Send {
           <tr>
             <td><code>GroupsAccumulator</code></td>
             <td>Grouped <code>Aggregate</code></td>
-            <td>Passes the indices as <code>Explicit</code>. A combinator at the top turns them into <code>Runs</code> or <code>Ramp</code>. Sorted streaming emits finished groups with <code>EmitTo::First</code> <em>(checked)</em>.</td>
+            <td>Passes the indices as <code>Explicit</code>.
+            A combinator at the top turns them into <code>Runs</code> or <code>Ramp</code>.
+            Sorted streaming emits finished groups with <code>EmitTo::First</code> <em>(checked)</em>.</td>
           </tr>
           <tr>
             <td><code>Accumulator</code></td>
@@ -699,12 +798,16 @@ pub trait HailAgg: Send {
     <h2 id="sec-correctness">8. Order and Floating Point</h2>
 
     <p>
-      Hail aggregators are monoids, not commutative monoids. Associativity is the only law all of them obey, and some obey it only up to rounding or an error bound. The fast paths have to respect both facts.
+      Hail aggregators are monoids, not commutative monoids.
+      Associativity is the only law all of them obey, and some obey it only up to rounding or an error bound.
+      The fast paths have to respect both facts.
     </p>
 
     <h3>8.1 Order-sensitive aggregators</h3>
     <p>
-      <code>collect</code>, <code>fold</code> and unordered <code>take</code> depend on the order of their inputs. All four shapes preserve it: <code>Runs</code> reduces a strip left to right, and <code>Ramp</code> gives each column its entries in strip order under both traversals in Figure&nbsp;2. The fast paths change nothing about the ordering requirements across partitions, which are handled where partial states are merged.
+      <code>collect</code>, <code>fold</code> and unordered <code>take</code> depend on the order of their inputs.
+      All four shapes preserve it: <code>Runs</code> reduces a strip left to right, and <code>Ramp</code> gives each column its entries in strip order under both traversals in Figure&nbsp;2.
+      The fast paths change nothing about the ordering requirements across partitions, which are handled where partial states are merged.
     </p>
 
     <h3>8.2 Floating-point sums</h3>
@@ -719,7 +822,8 @@ pub trait HailAgg: Send {
         <tbody>
           <tr>
             <td><code>Ramp</code></td>
-            <td><span class="good">Bit-identical.</span> Each state receives the same values in the same order.</td>
+            <td><span class="good">Bit-identical.</span>
+            Each state receives the same values in the same order.</td>
           </tr>
           <tr>
             <td><code>Runs</code> on integers</td>
@@ -727,16 +831,20 @@ pub trait HailAgg: Send {
           </tr>
           <tr>
             <td><code>Runs</code> on floats</td>
-            <td><span class="mid">Differs in low bits.</span> A vector reduction adds in lanes, which reassociates the sum within a strip.</td>
+            <td><span class="mid">Differs in low bits.</span>
+            A vector reduction adds in lanes, which reassociates the sum within a strip.</td>
           </tr>
         </tbody>
       </table>
     </div>
     <p>
-      The difference is within what Hail already accepts, but the answer should not depend on which path happened to run. The fix is to define one summation order, for example a fixed number of lanes combined in a fixed order, and use it in the generic path as well.
+      The difference is within what Hail already accepts, but the answer should not depend on which path happened to run.
+      The fix is to define one summation order, for example a fixed number of lanes combined in a fixed order, and use it in the generic path as well.
     </p>
     <p>
-      The same point applies across Section&nbsp;7. A float <code>sum</code> on a table field would run DataFusion&rsquo;s function, and the same sum over entries would run ours. Either our order matches what <code>arrow::compute::sum</code> does, or row-level float sums use our kernel too.
+      The same point applies across Section&nbsp;7.
+      A float <code>sum</code> on a table field would run DataFusion’s function, and the same sum over entries would run ours.
+      Either our order matches what <code>arrow::compute::sum</code> does, or row-level float sums use our kernel too.
     </p>
 
     <!-- =================================================================== -->
@@ -744,53 +852,82 @@ pub trait HailAgg: Send {
 
     <h3>9.1 Build order</h3>
     <p>
-      Each step is useful without the next, and the first is the proposal&rsquo;s baseline.
+      Each step is useful without the next, and the first is the proposal’s baseline.
     </p>
     <ol>
-      <li><strong>The trait and the adapter.</strong> <code>HailAgg</code>, the expansion helper, and the adapter for any <code>GroupsAccumulator</code>. Everything runs on <code>Explicit</code>.</li>
-      <li><strong><code>Runs</code>.</strong> Slice reductions for the primitives, the scalar-over-list entry point, and the per-strip <code>Accumulator</code> route for stock functions.</li>
-      <li><strong><code>Ramp</code>, small state.</strong> Field-per-array state and element-wise updates for the primitives.</li>
-      <li><strong><code>Ramp</code>, large state.</strong> Column-strip traversal, which also helps aggregators with no kernel.</li>
-      <li><strong><code>Pattern</code>.</strong> Shared key lists and the genotype histogram kernels. This step depends on Opt&nbsp;4 for shared column context and on narrow genotype types from Opt&nbsp;3, step&nbsp;1.</li>
+      <li><strong>The trait and the adapter.</strong>
+      <code>HailAgg</code>, the expansion helper, and the adapter for any <code>GroupsAccumulator</code>.
+      Everything runs on <code>Explicit</code>.</li>
+      <li><strong><code>Runs</code>.</strong>
+      Slice reductions for the primitives, the scalar-over-list entry point, and the per-strip <code>Accumulator</code> route for stock functions.</li>
+      <li><strong><code>Ramp</code>, small state.</strong>
+      Field-per-array state and element-wise updates for the primitives.</li>
+      <li><strong><code>Ramp</code>, large state.</strong>
+      Column-strip traversal, which also helps aggregators with no kernel.</li>
+      <li><strong><code>Pattern</code>.</strong>
+      Shared key lists and the genotype histogram kernels.
+      This step depends on Opt&nbsp;4 for shared column context and on narrow genotype types from Opt&nbsp;3, step&nbsp;1.</li>
     </ol>
 
     <h3>9.2 Tests</h3>
     <ul>
-      <li><strong>Differential.</strong> For every aggregator and shape, the fast path must equal the expansion to <code>Explicit</code> on random batches, masks and missing values. Equality is exact except for float <code>Runs</code> until the summation order is fixed, and exact after.</li>
-      <li><strong>Batch boundaries.</strong> Splitting the same input into different windows must not change integer results or the order seen by order-sensitive aggregators.</li>
-      <li><strong>Ragged input.</strong> <code>each</code> over lists of unequal length must raise Hail&rsquo;s error, not read out of bounds.</li>
+      <li><strong>Differential.</strong>
+      For every aggregator and shape, the fast path must equal the expansion to <code>Explicit</code> on random batches, masks and missing values.
+      Equality is exact except for float <code>Runs</code> until the summation order is fixed, and exact after.</li>
+      <li><strong>Batch boundaries.</strong>
+      Splitting the same input into different windows must not change integer results or the order seen by order-sensitive aggregators.</li>
+      <li><strong>Ragged input.</strong>
+      <code>each</code> over lists of unequal length must raise Hail’s error, not read out of bounds.</li>
     </ul>
 
     <h3>9.3 The measurement to make first</h3>
     <p>
-      One micro-benchmark decides how much of this to build: <code>sum</code> and biallelic <code>call_stats</code> over a 256 &times; 4,096 window of one-byte values, in both directions, comparing the <code>Explicit</code> path, the fast path and a hand-written loop. My expectation is a 5&ndash;20&times; gain on the inner loop for the additive family, mostly from removing the index array and vectorizing. That is an estimate. The proposal&rsquo;s figure of 2&ndash;10&times; for Opt&nbsp;3 as a whole is over full entry pipelines, where decoding and expression evaluation share the time.
+      One micro-benchmark decides how much of this to build: <code>sum</code> and biallelic <code>call_stats</code> over a 256 × 4,096 window of one-byte values, in both directions, comparing the <code>Explicit</code> path, the fast path and a hand-written loop.
+      My expectation is a 5–20× gain on the inner loop for the additive family, mostly from removing the index array and vectorizing.
+      That is an estimate.
+      The proposal’s figure of 2–10× for Opt&nbsp;3 as a whole is over full entry pipelines, where decoding and expression evaluation share the time.
     </p>
 
     <h3>9.4 Open questions</h3>
     <ol>
-      <li><strong>Window functions.</strong> I believe DataFusion evaluates aggregate window functions through <code>Accumulator</code>, one per partition. I have not re-checked this. If it holds, a row aggregate lowered as a window over a variant&rsquo;s strips creates one accumulator per variant, and the scalar-over-list route is the one that matters.</li>
-      <li><strong>The summation order.</strong> Whether to match <code>arrow::compute::sum</code> or to define our own and use it everywhere.</li>
-      <li><strong><code>min</code> and <code>max</code> on NaN.</strong> Hail&rsquo;s and DataFusion&rsquo;s rules need comparing before the row-level mapping in 7.1 is safe.</li>
-      <li><strong>Dense group numbering under <code>Pattern</code>.</strong> With many keys and few entries per key, <em>strips</em> &times; <em>k</em> states may be mostly empty. A threshold on <em>k</em> should send those cases to <code>Explicit</code>.</li>
-      <li><strong>Emitting <code>Ramp</code> state early.</strong> <code>EmitTo::First(g)</code> must drop <em>g</em> &times; <em>n</em> leading states from every field array. That is a shift of each array, cheap at these sizes but not yet designed.</li>
+      <li><strong>Window functions.</strong>
+      I believe DataFusion evaluates aggregate window functions through <code>Accumulator</code>, one per partition.
+      I have not re-checked this.
+      If it holds, a row aggregate lowered as a window over a variant’s strips creates one accumulator per variant, and the scalar-over-list route is the one that matters.</li>
+      <li><strong>The summation order.</strong>
+      Whether to match <code>arrow::compute::sum</code> or to define our own and use it everywhere.</li>
+      <li><strong><code>min</code> and <code>max</code> on NaN.</strong>
+      Hail’s and DataFusion’s rules need comparing before the row-level mapping in 7.1 is safe.</li>
+      <li><strong>Dense group numbering under <code>Pattern</code>.</strong>
+      With many keys and few entries per key, <em>strips</em> × <em>k</em> states may be mostly empty.
+      A threshold on <em>k</em> should send those cases to <code>Explicit</code>.</li>
+      <li><strong>Emitting <code>Ramp</code> state early.</strong>
+      <code>EmitTo::First(g)</code> must drop <em>g</em> × <em>n</em> leading states from every field array.
+      That is a shift of each array, cheap at these sizes but not yet designed.</li>
     </ol>
 
     <h3>9.5 Planned extension: sparse fibers</h3>
     <p>
-      The four shapes describe dense and bitmap lists, where element <em>p</em> of a strip belongs to column <em>p</em>. The proposal also allows sparse fibers (<a href="hail-3-ir-datafusion-proposal.html#sec-encodings">&sect;2.1</a>): an <code>idx</code> list plus value lists that hold only the stored entries.
+      The four shapes describe dense and bitmap lists, where element <em>p</em> of a strip belongs to column <em>p</em>.
+      The proposal also allows sparse fibers (<a href="hail-3-ir-datafusion-proposal.html#sec-encodings">§2.1</a>): an <code>idx</code> list plus value lists that hold only the stored entries.
     </p>
     <ul>
-      <li><strong>Reducing along a sparse fiber needs nothing new.</strong> The value list is just a shorter slice, so <code>Runs</code> applies. If the group is total, one weighted update adds its fill for the unstored coordinates (<a href="hail-3-ir-datafusion-proposal.html#sec-aggs">&sect;5.2</a>).</li>
-      <li><strong>Reducing across sparse fibers needs a fifth shape,</strong> <code>Gather { base, idx }</code>, where element <em>p</em> of a strip belongs to group <code>base[strip] + idx[p]</code>. Its loop scatters through <code>idx</code>, so it does not vectorize the way <code>Ramp</code> does, but it still avoids building the <code>usize</code> index array.</li>
+      <li><strong>Reducing along a sparse fiber needs nothing new.</strong>
+      The value list is just a shorter slice, so <code>Runs</code> applies.
+      If the group is total, one weighted update adds its fill for the unstored coordinates (<a href="hail-3-ir-datafusion-proposal.html#sec-aggs">§5.2</a>).</li>
+      <li><strong>Reducing across sparse fibers needs a fifth shape,</strong> <code>Gather { base, idx }</code>, where element <em>p</em> of a strip belongs to group <code>base[strip] + idx[p]</code>.
+      Its loop scatters through <code>idx</code>, so it does not vectorize the way <code>Ramp</code> does, but it still avoids building the <code>usize</code> index array.</li>
     </ul>
     <p>
-      <code>Gather</code> is not in the first version. Until it exists, an aggregate across sparse fibers is lowered with <code>Unnest</code> followed by a plain <code>GROUP BY</code> on the column index. That cost is unmeasured.
+      <code>Gather</code> is not in the first version.
+      Until it exists, an aggregate across sparse fibers is lowered with <code>Unnest</code> followed by a plain <code>GROUP BY</code> on the column index.
+      That cost is unmeasured.
     </p>
 
     <footer class="refs">
       <strong>References</strong>
       <ul>
-        <li>Parent proposal: <a href="hail-3-ir-datafusion-proposal.html">Hail 3 IR on DataFusion</a>, in particular <a href="hail-3-ir-datafusion-proposal.html#sec-aggs">&sect;5</a>, <a href="hail-3-ir-datafusion-proposal.html#opt-3">Opt&nbsp;3</a> and <a href="hail-3-ir-datafusion-proposal.html#opt-4">Opt&nbsp;4</a>.</li>
+        <li>Parent proposal: <a href="hail-3-ir-datafusion-proposal.html">Hail 3 IR on DataFusion</a>, in particular <a href="hail-3-ir-datafusion-proposal.html#sec-aggs">§5</a>, <a href="hail-3-ir-datafusion-proposal.html#opt-3">Opt&nbsp;3</a> and <a href="hail-3-ir-datafusion-proposal.html#opt-4">Opt&nbsp;4</a>.</li>
         <li>Storage design and the cache tiering for column reductions: <code>scratch/mt-vds-memory-hierarchy-storage.html</code> and <code>scratch/hail-3-proposed-ir-design.md</code>.</li>
         <li>Source read for the <em>(checked)</em> claims: Apache DataFusion 55.2.0 crates <code>datafusion-expr-common</code>, <code>datafusion-functions-aggregate</code> and <code>datafusion-functions-aggregate-common</code>.</li>
       </ul>
