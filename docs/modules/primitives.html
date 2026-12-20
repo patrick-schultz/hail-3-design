@@ -69,7 +69,7 @@ pub fn convert(r: &amp;Relation, to: &amp;Layout) -&gt; Result&lt;Relation&gt;;<
 
     <h3 id="the-layout-interface-ten-primitives">The layout interface: ten primitives</h3>
     <p>
-      A node’s <code>lower</code> method never builds a plan against a particular entry schema.
+      Lowering a node never builds a plan against a particular entry schema.
       It calls one or two of ten primitives, and each primitive is implemented once per kind of level.
       That is what lets a MatrixTable mix layouts without multiplying the lowerings: the table below has four columns, and the lowering table after it does not mention layouts at all.
     </p>

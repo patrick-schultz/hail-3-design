@@ -101,14 +101,15 @@ mt = mt.select_entries("GT")</code></pre>
       At lowering time—with the whole program visible—the backend decides whether to inline a node used once, broadcast a small reduction (like <code>annotate_cols</code> stats or a global), or materialize a large reused subplan as a temporary dataset.</li>
       <li><strong>Rust type-checks and lowers Hail expressions.</strong>
       Python keeps building Hail expressions (close to existing <code>hail/python/hail/ir</code> builders); Rust owns the single source of truth for Hail’s type system and translates expressions into DataFusion <code>Expr</code>s during lowering, when scope is known (an entry expression becomes a <code>zip_map</code> body; row fields become captured columns; column fields become list arguments).</li>
-      <li><strong>Two methods per node, and no rewrite rules in the baseline:</strong>
+      <li><strong>Two passes over the nodes, and no rewrite rules in the baseline:</strong>
         <ol>
-          <li><code>demand(out_demand) → Vec&lt;Demand&gt;</code> <em>(backward pass):</em> Given what consumers need from this node’s output, compute what this node needs from each input.</li>
-          <li><code>lower(lowered_inputs, demand) → Bundle</code> <em>(forward pass):</em> Given lowered input bundles and the final demand, emit the DataFusion <code>LogicalPlan</code> bundle.</li>
+          <li><a href="demand.html"><code>demand</code></a> <em>(backward pass):</em> Given what consumers need from a node’s output, compute what the node needs from each input.</li>
+          <li><a href="lower.html"><code>lower</code></a> <em>(forward pass):</em> Given lowered input bundles and the final demand, emit the DataFusion <code>LogicalPlan</code> bundle.</li>
         </ol>
+        Each pass is one function in its own module that handles every kind of node, so adding a node is a compile error in both until each handles it.
       </li>
       <li><strong>Nodes are written against layouts, not schemas.</strong>
-      A node’s <code>lower</code> calls the <a href="primitives.html#the-layout-interface-ten-primitives">layout primitives</a> and declares which layouts it handles natively.
+      Lowering a node calls the <a href="primitives.html#the-layout-interface-ten-primitives">layout primitives</a>, and each node declares which layouts it handles natively.
       For any other input layout, lowering inserts a conversion in front of the node (<a href="layout.html#converting-between-layouts">converting between layouts</a>).
       Demand passes through point-wise maps, indexing, and conversions; a restriction is translated into the source layout’s coordinates on the way (a set of surviving rows becomes a set of loci for a run group).</li>
     </ul>
