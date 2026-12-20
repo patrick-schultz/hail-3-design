@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>tiles · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 0</div>
+      </div>
+      <h1><code>tiles</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The tile value, the <code>nd_*</code> kernels over BLAS and LAPACK, tile references, and the tile cache.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 0</strong> (leaves: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="df_kit.html"><code>df_kit</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub struct Tile { pub rows: usize, pub cols: usize, pub data: Buffer }   // row-major f64
+pub enum TileRef { Loaded(Arc&lt;Tile&gt;), Stored { path: Path, range: Range&lt;u64&gt; } }
+
+pub fn matmul(a: &amp;Tile, b: &amp;Tile) -&gt; Tile;
+pub fn gram(a: &amp;Tile, b: &amp;Tile) -&gt; Tile;             // aᵀ b
+pub fn add(a: &amp;Tile, b: &amp;Tile) -&gt; Tile;              // and the other element-wise operators
+
+pub struct TileCache { /* … */ }
+impl TileCache {
+    pub fn new(store: Arc&lt;dyn ObjectStore&gt;, capacity_bytes: usize) -&gt; Self;
+    pub async fn load(&amp;self, tile: &amp;TileRef) -&gt; Result&lt;Arc&lt;Tile&gt;&gt;;
+}</code></pre>
+    <p>
+      <strong>Seam.</strong>
+      The object store.
+      Suites use the in-memory adapter.
+    </p>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      Each kernel agrees with a naive loop within a stated tolerance.
+      <code>load</code> returns the bytes that were written and never holds more than <code>capacity_bytes</code>.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      Kernels against naive loops on generated tiles, including shapes that are not multiples of the BLAS panel size.
+      The cache against the in-memory store, with a capacity smaller than the data.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+
+    <p>
+      In Hail&nbsp;3’s storage layout (<code>mt-vds-memory-hierarchy-storage.html</code>), a <code>BlockMatrix</code> is literally a single-field <code>MatrixTable</code> stored on a <code>4096 × 4096</code> tile grid.
+      In the planner it is exactly that: a MatrixTable whose one <code>float64</code> entry field has the tile layout and fill <code>0.0</code> (<a href="layout.html#levels-format-placement-and-presence">levels</a>).
+      Nothing below is a separate mechanism:
+    </p>
+
+    <ul>
+      <li><strong>Matrix multiplication is a join + aggregate over tiles.</strong>
+      Viewing a <code>BlockMatrix</code> as <code>T(rb, cb; x)</code> (packing a strip batch into a tensor value, or unpacking with <code>Unnest</code>), distributed GEMM is simply:
+        <pre><code>A @ B  =  γ[rb, cb'; nd_sum(nd_matmul(a.x, b.x))]( A ⋈ B  ON a.cb = b.rb )</code></pre>
+        where <code>nd_matmul</code> calls BLAS directly on contiguous Arrow buffers.
+      </li>
+      <li><strong>Join references, then load!</strong>
+      Copying 128&nbsp;MiB <code>float64</code> tiles through a hash or merge join would waste gigabytes of RAM bandwidth.
+      Instead, scanning a stored <code>BlockMatrix</code> yields tiny <code>(rb, cb, tile_ref)</code> rows straight from the manifest’s file table.
+      Filters, joins, and partitioning run over those tiny descriptors, and <code>nd_load(tile_ref)</code> runs in the projection <em>above</em> the join backed by a per-task tile cache.
+      The fused lazy <code>GT → standardized float64</code> path is the exact same plan with <code>nd_standardize(nd_load(ref), mean, sd)</code>.</li>
+      <li><strong>Block sparsity is just row absence (zero extra metadata).</strong>
+      The block level is top-level and sparse, and the group is total with fill <code>0.0</code>, so a tile with no row in <code>T(rb, cb; x)</code> is all zeros.
+      Every sparsity rule is then the combining rule of <a href="combine.html#design-detail">presence, fills and combining</a> applied at the block level:</li>
+    </ul>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>BlockMatrix Operation</th>
+            <th>Relational Lowering Over <code>T(rb, cb; x)</code></th>
+            <th>What the Fill Rule Says</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>sparsify_band</code>, <code>sparsify_triangle</code>, <code>sparsify_rectangles</code></td>
+            <td><code>Filter</code> on <code>(rb, cb)</code> + element mask on boundary tiles</td>
+            <td>Dropped tiles simply disappear from <code>T</code> (no separate block-index bitmap).</td>
+          </tr>
+          <tr>
+            <td><code>A + B</code>, <code>A - B</code></td>
+            <td><code>Full Outer Join</code> on <code>(rb, cb)</code> with <code>0.0</code> fill</td>
+            <td><code>0.0 + 0.0 = 0.0</code>, so the result fill stays <code>0.0</code> and only the union of stored blocks is needed; never densifies <em>O</em>(<em>V</em><sup>2</sup>) empty space.</td>
+          </tr>
+          <tr>
+            <td><code>A * B</code> (element-wise)</td>
+            <td><code>Inner Join</code> on <code>(rb, cb)</code></td>
+            <td><code>0.0</code> annihilates multiplication, so only the intersection of stored blocks is needed.</td>
+          </tr>
+          <tr>
+            <td><code>A + c</code>, <code>log(A)</code> (non-zero on 0)</td>
+            <td><code>Left Join</code> full block grid against <code>A</code> with <code>0.0</code> fill</td>
+            <td>The result fill would be <code>c</code> or <code>log(0)</code>, not <code>0.0</code>.
+            BLAS kernels and tile storage assume <code>0.0</code>, so the result is densified.</td>
+          </tr>
+          <tr>
+            <td><code>hl.nd.*</code>, LAPACK, logistic/Poisson solvers</td>
+            <td>Scalar tensor functions &amp; batched whole-row kernels</td>
+            <td>Zero new IR nodes; results attach back via Field Group <code>Attach</code> sink mode.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+
+    <div class="opt-note">
+      <a class="opt-ref" href="../topics/optimizations.html#opt-4">Opt 4 →</a>
+      <span>Because tiles travel as references and load inside our own tile cache, Vortex-encoded strips stay compressed in RAM across <em>P<sub>b</sub></em> multi-phenotype chunks and decode directly into BLAS panels—see <strong>Opt&nbsp;4</strong>.</span>
+    </div>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>Sparsity inside a tile is not built.</strong>
+      The baseline is sparse at the block level and dense within a tile, which is what today’s BlockMatrix offers.
+      A matrix that is sparse within tiles would use the sparse-fiber layout (<a href="layout.html#levels-format-placement-and-presence">levels</a>) with fill <code>0.0</code>; that needs sparse BLAS-style kernels (sparse × dense product at least), which are not in the inventory.</li>
+      <li><strong>Fills are constants.</strong>
+      Mean-centering a sparse matrix (<code>A − μ</code> with a per-column <code>μ</code>) produces a fill that varies by column, so the baseline densifies it.
+      Keeping it sparse means expanding the product so every term touches only stored entries, not adding per-column fills to every kernel: <code>(A − 1μ<sup>T</sup>)<sup>T</sup>(A − 1μ<sup>T</sup>) = A<sup>T</sup>A − nμμ<sup>T</sup></code> when <code>μ</code> holds the column means.
+      In the baseline the method author writes the expanded form; <a class="opt-ref" href="../topics/optimizations.html#opt-9">Opt 9 →</a> would make it a planner rewrite.</li>
+    </ul>
+
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

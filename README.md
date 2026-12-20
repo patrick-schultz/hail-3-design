@@ -11,23 +11,23 @@ This repo holds documents only. The code is expected to land in the main Hail re
 
 ## Reading
 
-Clone the repo and open the pages in a browser.
+Clone the repo and open `docs/index.html` in a browser.
 
-| Document | What it is |
+| Path | What it is |
 | --- | --- |
-| `docs/hail-3-ir-datafusion-proposal.html` | The design: layouts, the IR, aggregators, run groups, lowering, distributed execution, optional optimizations. |
-| `docs/hail-3-module-structure.md` | The modules, their dependencies, and each module's interface, contract and suite. |
-| `docs/hail-3-nested-aggregator-fast-paths.html` | A deep dive on one optional optimization: fast paths for nested aggregators. |
+| `docs/index.html` | The overview: the core idea, how the code is divided, and links to everything else. |
+| `docs/modules/` | One page per module: what it holds, its interface, contract and suite, the design detail, risks and decisions. |
+| `docs/topics/` | Content that spans modules: run groups, walkthroughs, physical planning, optimizations, risks. |
+| `docs/glossary.html` | The design's terms. |
 | `docs/background/` | The storage design and the requirements the design is checked against. |
 
 ## Status
 
-The documents above were imported whole. Still to do, in order:
+Nothing here is built. Still to do in the docs:
 
-1. Split the design into an overview, one page per module, and a few cross-cutting pages. This is a reorganization: the design does not change.
-2. Rewrite the storage documents in `docs/background/` as storage format pages. They predate the layout design, and the two have not been reconciled.
-3. On each module page, sketch the local fallback for each risk of the form "this assumption may not hold".
-4. Give the optional optimizations descriptive names in place of "Opt 1" to "Opt 9".
+1. Rewrite the storage documents in `docs/background/` as storage format pages under `docs/format/`. They predate the layout design, and the two have not been reconciled.
+2. On each module page, sketch the local fallback for each risk of the form "this assumption may not hold".
+3. Give the optional optimizations descriptive names in place of "Opt 1" to "Opt 9".
 
 `AGENTS.md` has the conventions the pages follow.
 

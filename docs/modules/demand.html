@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>demand · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 1</div>
+      </div>
+      <h1><code>demand</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The backward pass.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 1</strong> (pure planning: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="ir.html"><code>ir</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="lower.html"><code>lower</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub struct Demand {
+    pub live_fields: FieldSet,
+    pub entry_presence: bool,
+    pub restrictions: BTreeMap&lt;Axis, Restriction&gt;,   // a layout::AxisRestriction, or an entry-independent predicate
+    pub scan_shape: ScanShape,
+}
+pub fn node_demand(node: &amp;Node, out: &amp;Demand) -&gt; Vec&lt;Demand&gt;;   // one per input
+pub fn plan_demand(action: &amp;Action) -&gt; DemandMap;               // every node, joined over its consumers</code></pre>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      <em>Soundness.</em>
+      For any plan and any demand on its output, evaluating the plan on inputs cut down to the computed input demands gives the same result as far as the output demand can observe.
+      Tightness is not part of the contract; it is checked by named cases.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      One generic soundness property over generated plans, using <code>model::eval</code>.
+      The suite owns the two helpers that give a demand its meaning on a model dataset: cut a dataset down to a demand, and project a result onto what a demand observes.
+      Tightness cases: a <code>GT</code>-only <code>to_dense_mt</code> demands no field of <code>Ref</code>; a row filter reaches the scan through <code>to_dense_mt</code>.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      Every <code>Demand</code> struct carries just <strong>four fields</strong>, one of them a restriction per axis—a direct generalization of Hail&nbsp;2’s <code>PruneDeadFields</code> from fields to axes and layout:
+    </p>
+<pre><code>struct Demand {
+    live_fields: ComponentFields,        // which G, R, C and entry-group fields are actually read
+    entry_presence: bool,                // can a consumer tell "no entry" from NA? (presence, fills and combining)
+    restrictions: AxisMap&lt;Restriction&gt;,  // per axis, an entry-independent predicate, interval set, or kept set.
+                                         // Two axes today: Row (row_restr) and Col (col_restr)
+    scan_shape: ScanShape,               // ColBlock | RowRangeBlocked | RowRangeFullWidth
+}</code></pre>
+
+    <div class="figure">
+      <div class="figure-title">Demand-Driven Lowering on <code>vds.to_dense_mt().filter_rows().filter_cols().select_entries("GT")</code></div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 315" width="780" height="315" role="img" aria-label="Backward demand pass and forward lowering pass on a VDS densification pipeline with row filter, column filter, and GT-only projection">
+          <!-- Left: Backward Demand Pass -->
+          <rect x="14" y="14" width="366" height="288" rx="9" fill="rgba(13,148,136,0.06)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <text x="30" y="37" font-size="13" font-weight="700" fill="var(--chart-2, #0d9488)">Phase 1: Backward Demand Pass (Action → Leaves)</text>
+
+          <rect x="36" y="52" width="322" height="38" rx="6" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="48" y="69" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">Action: Write / Collect (select_entries "GT")</text>
+          <text x="48" y="83" class="mono" font-size="9.5" fill="var(--chart-2, #0d9488)">live: {E.GT}, entry presence  |  Ref fields: NONE</text>
+
+          <line x1="197" y1="90" x2="197" y2="108" stroke="var(--chart-2, #0d9488)" stroke-width="1.8" />
+          <polygon points="197,112 192,104 202,104" fill="var(--chart-2, #0d9488)" />
+
+          <rect x="36" y="114" width="322" height="44" rx="6" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="48" y="131" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">FilterCols(pop == 'EUR') &amp; FilterRows(chr22:1M-2M)</text>
+          <text x="48" y="147" class="mono" font-size="9.5" fill="var(--chart-2, #0d9488)">adds row_restr: chr22:1M-2M, col_restr: EUR</text>
+
+          <line x1="197" y1="158" x2="197" y2="176" stroke="var(--chart-2, #0d9488)" stroke-width="1.8" />
+          <polygon points="197,180 192,172 202,172" fill="var(--chart-2, #0d9488)" />
+
+          <rect x="36" y="182" width="322" height="48" rx="6" fill="rgba(13,148,136,0.12)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="48" y="199" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">The to_dense_mt entry map gets full demand</text>
+          <text x="48" y="214" font-size="10" fill="var(--muted-foreground, #475569)">Pushes row_restr &amp; col_restr into V and Called;</text>
+          <text x="48" y="226" font-size="10" fill="var(--chart-2, #0d9488)">marks Ref demand = EMPTY (zero fields live).</text>
+
+          <line x1="197" y1="230" x2="197" y2="246" stroke="var(--chart-2, #0d9488)" stroke-width="1.8" />
+          <polygon points="197,250 192,242 202,242" fill="var(--chart-2, #0d9488)" />
+
+          <rect x="36" y="252" width="322" height="36" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" />
+          <text x="48" y="268" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">Scan leaves:</text>
+          <text x="128" y="268" font-size="10.5" fill="var(--muted-foreground, #475569)">prunes strips, skips non-EUR samples,</text>
+          <text x="48" y="281" font-size="10" fill="var(--success, #15803d)">never open the Ref group’s files at all.</text>
+
+          <!-- Right: Forward Lowering Pass -->
+          <rect x="400" y="14" width="366" height="288" rx="9" fill="rgba(37,99,235,0.06)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="416" y="37" font-size="13" font-weight="700" fill="var(--chart-1, #2563eb)">Phase 2: Forward Lowering (Leaves → DataFusion)</text>
+
+          <rect x="420" y="54" width="152" height="58" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <text x="496" y="72" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-1, #2563eb)">Scan V (pruned)</text>
+          <text x="496" y="88" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">chr22:1M-2M ∩ EUR</text>
+          <text x="496" y="102" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">only LGT, locus</text>
+
+          <rect x="594" y="54" width="152" height="58" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.2" />
+          <text x="670" y="72" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-4, #7c3aed)">Scan Called (sidecar)</text>
+          <text x="670" y="88" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">chr22:1M-2M ∩ EUR</text>
+          <text x="670" y="102" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">~0.1% size of Ref!</text>
+
+          <!-- Crossed-out Ref box -->
+          <rect x="420" y="124" width="326" height="30" rx="5" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" stroke-dasharray="4,3" />
+          <text x="583" y="143" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #64748b)">Ref scan + left join NOT emitted (no EliminateJoin needed)</text>
+
+          <line x1="496" y1="112" x2="540" y2="176" stroke="var(--chart-1, #2563eb)" stroke-width="1.6" />
+          <line x1="670" y1="112" x2="626" y2="176" stroke="var(--chart-4, #7c3aed)" stroke-width="1.6" />
+
+          <rect x="420" y="176" width="326" height="50" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="583" y="195" text-anchor="middle" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">searchsorted(surviving_sites) → Union → densify</text>
+          <text x="583" y="213" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Densifies ONLY chr22:1M-2M × EUR samples (zero wasted work)</text>
+
+          <line x1="583" y1="226" x2="583" y2="246" stroke="var(--chart-1, #2563eb)" stroke-width="1.8" />
+          <polygon points="583,250 578,242 588,242" fill="var(--chart-1, #2563eb)" />
+
+          <rect x="420" y="252" width="326" height="36" rx="6" fill="rgba(21,128,61,0.10)" stroke="var(--success, #15803d)" stroke-width="1.3" />
+          <text x="583" y="274" text-anchor="middle" font-size="11" font-weight="700" fill="var(--success, #15803d)">Direct DataFusion Plan → Col-Block Tasks (0 Shuffles)</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Entry-independent row and column filters reach straight through <code>to_dense_mt</code> before lowering begins, exploiting the pruning advantage of the column-major (sample-outer) layout.
+        (An entry-dependent filter like <code>filter_rows(agg...)</code> cannot move past entries and stays where it is in the chain.)
+      </div>
+    </div>
+
+    <h3 id="five-concrete-payoffs-over-eager-lowering">Five concrete payoffs over eager lowering</h3>
+    <ol>
+      <li><strong>Restrictions cross barriers DataFusion cannot push through.</strong>
+      Both <code>filter_rows</code> and <code>filter_cols</code> prune the variant and reference scans <em>before</em> any dense tile is built—turning a full-cohort densify-and-discard into a narrow pruned read.</li>
+      <li><strong>Task shape is chosen before lowering.</strong>
+      The layer looks at all consumers of a stored dataset, picks its scan shape once (<a href="../topics/physical-planning.html#task-shape-is-the-scan-s-partitioning">task shapes</a>), and emits the direct plan: a scalar list aggregate in the full-width shape or an <code>Aggregate</code> in the blocked shape.
+      We no longer need a fragile physical rule to turn a window over a unique key back into a scalar call.</li>
+      <li><strong>Same-dataset joins never appear (<code>ZippedScan</code>).</strong>
+      Because a stored <code>MatrixTable</code>’s Row and Entry Field Group files are row-aligned within each partition, the layer does not scan <code>R</code> and <code>E</code> separately and join them on <code>rid</code>.
+      Instead, it emits a single DataFusion <code>TableScan</code> mode on our storage <code>TableProvider</code>—written <code>ZippedScan(R, E; …)</code> in the <a href="../topics/walkthroughs.html">walkthroughs</a>—that evaluates entry-independent row filters on <code>R</code> first, passes the surviving row-selection mask into <code>E</code>’s reader so dropped rows never decode entry pages, and zips the aligned columns row-for-row (or merges by <code>rid</code> when <code>E</code> is strip-sparse).</li>
+      <li><strong>Field liveness omits dead sources directly.</strong>
+      A GT-only <code>to_dense_mt</code> has no live fields in the <code>Ref</code> group and takes entry presence from <code>Called</code>, so lowering simply does not emit that scan, instead of betting on DataFusion’s <code>EliminateJoin</code> proving key uniqueness through lowered plans.</li>
+      <li><strong>Nothing has to be disguised.</strong>
+      Ordered interval joins (with clip &amp; first-match modes) and ordering assertions become clean, explicit custom logical nodes; aggregator combinators and <code>agg.fold</code> lambdas become real Rust function values instead of encoded function names; and bindings are plain shared DAG nodes instead of stub scans.</li>
+    </ol>
+
+    <div class="opt-note">
+      <a class="opt-ref" href="../topics/optimizations.html#opt-1">Opt 1 →</a>
+      <a class="opt-ref" href="../topics/optimizations.html#opt-2">Opt 2 →</a>
+      <span>Want <code>to_dense_mt(vds).variant_qc()</code> to skip densification completely in <em>O</em>(#ref + #var + <em>V</em>)?
+      <strong>Opt&nbsp;1</strong> lets the row aggregate read the run-level overlay directly.
+      Want entry-aggregate row filters to avoid reading unused fields on dropped rows?
+      See <strong>Opt&nbsp;2</strong>.</span>
+    </div>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

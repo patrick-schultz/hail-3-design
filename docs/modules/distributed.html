@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>distributed · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 3</div>
+      </div>
+      <h1><code>distributed</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      Stage cutting, object-store exchanges, and the scheduler.
+      It knows nothing about Hail: it takes a physical plan.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 3</strong> (execution and bridge).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> nothing of ours.
+      It takes DataFusion physical plans only; nothing in it is specific to Hail.</li>
+      <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>#[async_trait]
+pub trait Executor { async fn run(&amp;self, task: Task) -&gt; Result&lt;TaskOutput&gt;; }
+
+pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn ObjectStore&gt;,
+                     executor: Arc&lt;dyn Executor&gt;, config: &amp;DistConfig) -&gt; Result&lt;SendableRecordBatchStream&gt;;</code></pre>
+    <p>
+      <strong>Seams.</strong>
+      The object store and the executor.
+      Suites use the in-memory store and an in-process executor that can be told to fail chosen tasks.
+    </p>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      For any physical plan, the result equals running the plan in one process, including when tasks fail and are retried.
+      No stage reads an exchange file before the stage that writes it has committed.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      Generated plans against single-process execution, with and without injected failures.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+
+    <p>
+      To scale Hail&nbsp;3 across preemptible cloud workers (Hail Batch / Kubernetes), we studied Apache DataFusion Ballista (local DataFusion&nbsp;55 checkout) to see what to borrow and what to replace.
+      Ballista actually has <strong>two</strong> planners:
+    </p>
+    <ul>
+      <li><strong>Static planner (what we adopt as our blueprint):</strong> takes DataFusion’s already-optimized physical plan and cuts it cleanly at exchange operators (<code>CoalescePartitionsExec</code>, <code>SortPreservingMergeExec</code>, hash <code>RepartitionExec</code>, and <code>CollectLeft</code> broadcast build sides).
+      Each cut becomes a writer (computing the input once—e.g., writing a small <code>K</code> to object storage or returning it via the driver) and a reader placeholder in downstream tasks.
+      A plan with no exchanges runs as a single stage—so co-partitioned joins (including <code>E ⋈<sub>cb</sub> K</code> in column-block tasks) and streaming aggregates stay inlined and never shuffle!</li>
+      <li><strong>Adaptive planner (the default—avoid!):</strong> replans between stages, but wraps every join in a node that hash-shuffles <em>both sides</em> unless both are already key-partitioned with exactly <code>target_partitions</code> partitions.
+      Sorted, range-co-partitioned genomic scans get needlessly shuffled.</li>
+    </ul>
+
+    <div class="callout teal">
+      <div class="callout-title">Recommendation: Adopt Ballista’s Static Planning Model, Replace Its Runtime &amp; Shuffle</div>
+      <p>
+        Ballista’s static planner is only ~1,000 lines of Rust and fits our model like a glove: DataFusion’s physical optimizer decides where exchanges belong, plan fragments travel as <code>datafusion-proto</code> bytes with our physical codec, and each task is simply a slice of a stage’s partitions (so “one task per column block” and “one task per row range” are both just partitions!).
+        Where Ballista’s runtime breaks down for Hail is its executor-local Flight shuffle—which we replace with a single unifying primitive: <strong>write a temporary sorted dataset to object storage, then scan it.</strong>
+      </p>
+    </div>
+
+    <div class="figure">
+      <div class="figure-title">Static Stage Cutting With Object-Store Exchanges &amp; 2-Phase Prefix Scans</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 300" width="780" height="300" role="img" aria-label="Distributed execution diagram showing Stage 1 workers writing a sorted range-partitioned temporary dataset to GCS/S3, Stage 2 scanning it while preserving order and split points, and the driver mediating 2-phase prefix merges for hl.scan">
+          <!-- Stage 1 -->
+          <rect x="14" y="18" width="212" height="156" rx="8" fill="rgba(37,99,235,0.07)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="120" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">Stage 1 (Preemptible Workers)</text>
+          <rect x="28" y="52" width="184" height="32" rx="5" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="120" y="72" text-anchor="middle" font-size="10" fill="var(--foreground, #0f172a)">Task 0 (parts 0..k) → DF exec</text>
+          <rect x="28" y="90" width="184" height="32" rx="5" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="120" y="110" text-anchor="middle" font-size="10" fill="var(--foreground, #0f172a)">Task 1 (parts k..2k) → DF exec</text>
+          <text x="120" y="144" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Co-partitioned joins stay inside</text>
+          <text x="120" y="158" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Stage 1 (zero network shuffle!)</text>
+
+          <!-- Arrow 1 -> Object Store -->
+          <line x1="226" y1="96" x2="262" y2="96" stroke="var(--chart-2, #0d9488)" stroke-width="2" />
+          <polygon points="266,96 257,91 257,101" fill="var(--chart-2, #0d9488)" />
+
+          <!-- Object-Store Exchange -->
+          <rect x="268" y="18" width="244" height="156" rx="8" fill="rgba(13,148,136,0.09)" stroke="var(--chart-2, #0d9488)" stroke-width="1.6" />
+          <text x="390" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">Object-Store Exchange (GCS / S3)</text>
+          <text x="390" y="56" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Temporary dataset in Hail’s own format</text>
+          <rect x="282" y="66" width="216" height="94" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.1" />
+          <text x="292" y="85" font-size="10" fill="var(--foreground, #0f172a)">• <tspan font-weight="700">Preemption-safe:</tspan> outputs survive</text>
+          <text x="292" y="103" font-size="10" fill="var(--foreground, #0f172a)">• <tspan font-weight="700">Preserves order &amp; range splits</tspan></text>
+          <text x="292" y="121" font-size="10" fill="var(--foreground, #0f172a)">• <tspan font-weight="700">Unifies</tspan> shuffle, <tspan class="mono">persist</tspan>,</text>
+          <text x="302" y="136" font-size="10" fill="var(--muted-foreground, #475569)">checkpoint &amp; shared DAG bindings</text>
+          <text x="292" y="152" font-size="9.5" fill="var(--chart-2, #0d9488)">• Exact file-table stats for Stage 2</text>
+
+          <!-- Arrow Object Store -> Stage 2 -->
+          <line x1="512" y1="96" x2="548" y2="96" stroke="var(--chart-1, #2563eb)" stroke-width="2" />
+          <polygon points="552,96 543,91 543,101" fill="var(--chart-1, #2563eb)" />
+
+          <!-- Stage 2 -->
+          <rect x="554" y="18" width="212" height="156" rx="8" fill="rgba(37,99,235,0.07)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="660" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">Stage 2 (Consuming Workers)</text>
+          <rect x="568" y="52" width="184" height="44" rx="5" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="660" y="70" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">Scan temp dataset</text>
+          <text x="660" y="86" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Declares sort order &amp; range splits</text>
+          <rect x="568" y="106" width="184" height="52" rx="5" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="660" y="125" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">Downstream joins / aggs /</text>
+          <text x="660" y="142" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">Attach Field Group sink</text>
+
+          <!-- Driver Coordination strip at bottom -->
+          <rect x="14" y="198" width="752" height="88" rx="8" fill="rgba(124,58,237,0.07)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+          <text x="28" y="220" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">Driver-Mediated Small Results (Globals, Sort Cut-Points &amp; Distributed Prefix Scans)</text>
+          <text x="28" y="240" font-size="10.5" fill="var(--foreground, #1e293b)">• <tspan font-weight="700">Globals &amp; small bindings (skinny K, site lists):</tspan> returned to driver, then inlined/broadcast to downstream stages.</text>
+          <text x="28" y="258" font-size="10.5" fill="var(--foreground, #1e293b)">• <tspan font-weight="700">Distributed <tspan class="mono">hl.scan.*</tspan> &amp; <tspan class="mono">add_index</tspan>:</tspan> Pass 1 returns each partition’s <tspan class="mono">Accumulator::state</tspan> → driver runs exclusive prefix merge</text>
+          <text x="38" y="274" font-size="10.5" fill="var(--muted-foreground, #475569)">→ Pass 2 seeds each partition with its prefix state (exact protocol Ballista hard-wires, generalized here as a binding).</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Replacing executor-local Flight shuffle with temporary datasets in Hail’s own format eliminates preemptible-worker data loss, preserves sort order and range partitioning across stage boundaries, and collapses shuffle, <code>persist</code>, <code>checkpoint</code>, and reused DAG bindings into a single mechanism.
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Ballista Behavior</th>
+            <th>Why It Hurts Hail</th>
+            <th>Hail 3 Replacement</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Shuffle files on executor-local disk, served via Flight</td>
+            <td>Preempted spot workers lose intermediate outputs</td>
+            <td>Temporary dataset written in our own format to GCS/S3, scanned by next stage</td>
+          </tr>
+          <tr>
+            <td>Static readers advertise no order; hash is only shuffle partitioning</td>
+            <td>Sort order &amp; genomic range partitioning lost at every stage boundary</td>
+            <td>Temp dataset is a sorted, range-partitioned table with a file table → consuming scan declares both</td>
+          </tr>
+          <tr>
+            <td>Tree-only stages; repeated subplan runs twice; no <code>persist</code></td>
+            <td>Reused datasets &amp; multi-axis bindings re-execute</td>
+            <td>Materialized shared DAG node = the exact same temp dataset</td>
+          </tr>
+          <tr>
+            <td>Scan restriction hard-coded to stock leaf types</td>
+            <td>Wrapped sorted-table sources run unrestricted and duplicate output</td>
+            <td>Our own task builder (~1k-line static stage planner)</td>
+          </tr>
+          <tr>
+            <td>Scalar subqueries disabled across stages</td>
+            <td>Globals &amp; small <code>C</code> reductions cannot cross stages</td>
+            <td>Computed as driver-collected bindings and broadcast/inlined</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="opt-note">
+      <a class="opt-ref" href="../topics/optimizations.html#opt-7">Opt 7 →</a>
+      <span>Writing every exchange to object storage adds encode/upload/download latency.
+      <strong>Opt&nbsp;7</strong> puts the exchange behind a tiered interface (in-memory for broadcasts/small states, fast cheap codec for temp data, direct transfer on non-preemptible pools) and uses exact inter-stage file-table stats for adaptive coalescing.</span>
+    </div>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

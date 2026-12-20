@@ -49,6 +49,7 @@ BOUNDARY = re.compile(
     r"(?=(?:" + INLINE_OPEN + r"|[(\[\"\u201c\u2018])*(?:[A-Z]|<code\b))"
 )
 ABBREVIATION = re.compile(r"(?:^|[\s(>])(?:e\.g|i\.e|vs|etc|cf|Fig|Sec|approx|resp|al)$", re.I)
+INITIAL = re.compile(r"(?:^|[\s(>])[A-Z]$")  # "A. Shaikhha": an initial, not the end of a sentence
 LEADING_NUMBER = re.compile(r"(?:^|>)[ \t]*\d+(?:\.\d+)*$")
 CELL_TAG = re.compile(r"<(tr|td|th)\b|</tr\s*>", re.I)
 
@@ -159,7 +160,7 @@ def split_sentences(src):
             if src[max(0, end - 2) : end] == "..":
                 continue
             before = src[max(line_start(src, end), end - 40) : end]
-            if ABBREVIATION.search(before) or LEADING_NUMBER.search(before):
+            if ABBREVIATION.search(before) or INITIAL.search(before) or LEADING_NUMBER.search(before):
                 continue
         edits.append((ws, m.end("ws"), "\n" + indent_of(src, ws)))
     return apply(src, edits)

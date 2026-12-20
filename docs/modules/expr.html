@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>expr · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 1</div>
+      </div>
+      <h1><code>expr</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      Our own expression tree, the type checker, the analyses, and the translation to a DataFusion expression.
+      The tree is about a dozen node kinds and holds what has no DataFusion meaning until lowering: Hail types, field references by axis, and aggregation scopes.
+      Function bodies are not here; an <code>Apply</code> node names an entry of <code>functions</code>.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 1</strong> (pure planning: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>, <a href="functions.html"><code>functions</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="ir.html"><code>ir</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="model.html"><code>model</code></a>, <a href="primitives.html"><code>primitives</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub enum Expr { /* literals, references, Apply, If, Let, lambdas, struct and array forms, aggregations */ }
+
+pub struct Env { /* each bound name: its type, and the axes it varies along */ }
+pub struct TypedExpr { /* opaque: an Expr with a type and axes on every node */ }
+
+pub fn check(expr: &amp;Expr, env: &amp;Env) -&gt; Result&lt;TypedExpr, TypeError&gt;;
+
+impl TypedExpr {
+    pub fn ty(&amp;self) -&gt; &amp;HailType;
+    pub fn axes(&amp;self) -&gt; &amp;BTreeSet&lt;Axis&gt;;           // which of row, column, … the value varies along
+    pub fn fields_read(&amp;self) -&gt; FieldSet;           // per group, row, column, globals
+    pub fn strict_in(&amp;self, name: &amp;Name) -&gt; bool;    // from the functions' declarations
+}
+
+/// How each bound name is available: a column, a list column to zip, or a lambda variable.
+pub struct Scope { /* … */ }
+pub fn translate(expr: &amp;TypedExpr, scope: &amp;Scope) -&gt; Result&lt;datafusion_expr::Expr&gt;;
+
+/// Translate in the scalar scope (every name a column) and evaluate on one row.
+pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) -&gt; Result&lt;Value, EvalError&gt;;</code></pre>
+    <p>
+      <code>eval</code> is production code: <code>combine</code> folds constants with it and <code>model</code> evaluates with it.
+      Only a private child of this module matches on DataFusion’s <code>Expr</code>, so a change to that enum is contained here and in <code>functions</code>.
+    </p>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      <code>check</code> implements Hail’s typing rules and nothing else can produce a <code>TypedExpr</code>.
+      <code>eval</code> is the meaning of an expression.
+      In every other scope, evaluating <code>translate</code> on a batch equals <code>eval</code> on each row or element.
+      A fallible subexpression is not evaluated where the original would not have evaluated it.
+      <code>strict_in</code> is sound: if it returns true, binding that name to <code>NA</code> makes <code>eval</code> return <code>NA</code>.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      Accepted and rejected typings.
+      <code>eval</code> against hand-computed cases.
+      The nested scopes (a <code>zip_map</code> body over lists, a lambda) against <code>eval</code> per element, over generated expressions.
+      Guard cases: an <code>or_error</code> behind a false condition does not fire.
+      Soundness of <code>strict_in</code> and <code>fields_read</code> as properties.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      Why Rust type-checks expressions is on <a href="ir.html#design-detail"><code>ir</code></a>.
+      Plan-time evaluation is used by the combining rule on <a href="combine.html#design-detail"><code>combine</code></a>.
+      The functions an expression applies are on <a href="functions.html"><code>functions</code></a>.
+    </p>
+    <div class="callout">
+      <div class="callout-title">Hail Semantics Enforced During Rust Expression Lowering</div>
+      <p>
+        SQL three-valued logic covers almost all of Hail’s <code>NA</code> rules, with three explicit spellings emitted automatically by the Rust expression translator: <strong>(1)</strong> <code>hl.if_else(c, a, b)</code> lowers to <code>CASE WHEN c IS NULL THEN NULL WHEN c THEN a ELSE b</code>; <strong>(2)</strong> every sort key emits <code>NULLS LAST</code>; <strong>(3)</strong> an aggregate over zero surviving entries coalesces to the aggregator’s empty monoid identity.
+        Shared subexpressions in Hail’s expression DAG are emitted once via projected columns or <code>let</code> so trees never blow up.
+      </p>
+    </div>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <div class="decision" id="own-expression-tree">
+      <div class="decision-title">Keep our own expression tree</div>
+      <p>
+        The tree holds what has no DataFusion meaning until lowering: Hail types, field references by axis, and aggregation scopes.
+        We keep it, and let DataFusion define and evaluate the functions.
+        There are three reasons: the analyses are total matches over a dozen kinds, not DataFusion’s 37; only one module is exposed to changes in DataFusion’s enum; and scope-dependent constructs are nodes the compiler checks, not marker functions.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A DataFusion <code>Expr</code> with placeholder columns plus the Hail type of its root.
+        It would remove <code>translate</code>.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The tree ending up mirroring DataFusion’s nodes one for one.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

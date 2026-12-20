@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ir · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 1</div>
+      </div>
+      <h1><code>ir</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The ~20 dataset nodes as a DAG, and their typing rules.
+      A node can only be built through a constructor that type-checks it.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 1</strong> (pure planning: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="expr.html"><code>expr</code></a>, <a href="layout.html"><code>layout</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="demand.html"><code>demand</code></a>, <a href="model.html"><code>model</code></a>, <a href="lower.html"><code>lower</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>#[derive(Clone)]
+pub struct Dataset(Arc&lt;Node&gt;);
+
+impl Dataset {
+    pub fn read(source: SourceId, ty: DatasetType) -&gt; Dataset;
+    pub fn filter_rows(&amp;self, pred: Expr) -&gt; Result&lt;Dataset, TypeError&gt;;
+    pub fn annotate_entries(&amp;self, fields: Vec&lt;(Name, Expr)&gt;) -&gt; Result&lt;Dataset, TypeError&gt;;
+    pub fn key_rows_by(&amp;self, key: Vec&lt;Name&gt;) -&gt; Result&lt;Dataset, TypeError&gt;;
+    // … one per node
+    pub fn ty(&amp;self) -&gt; &amp;DatasetType;
+    pub fn node(&amp;self) -&gt; &amp;Node;
+}
+
+pub enum Node { Read { /* … */ }, FilterRows { child: Dataset, pred: TypedExpr }, /* … */ }
+pub enum Action { Collect(Dataset), Write { dataset: Dataset, target: WriteTarget }, /* … */ }</code></pre>
+    <p>
+      <code>Node</code> is public and matchable, because <code>demand</code>, <code>lower</code>, and <code>model</code> each handle every variant.
+      Adding a node is a compile error in all three until each handles it.
+    </p>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      A <code>Dataset</code> is well-typed.
+      The typing rules are the ones on these pages, including the <a href="../topics/run-groups.html">run-group rules</a>: a run group’s coordinate stays a leading part of the row key; a measure aggregate reads only run-group fields, column fields, and globals; a sampled group accepts no measure aggregate.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      For each rule, one accepted and one rejected construction, with the error naming the rule.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      The run-group typing rules are on <a href="../topics/run-groups.html">run groups</a>.
+      The list of operations is the <a href="lower.html#lowering-table">lowering table</a> on <code>lower</code>.
+    </p>
+
+    <p>
+      Why not lower every Hail call straight to a DataFusion plan inside Python as soon as the user writes it?
+      Consider a routine biobank pipeline:
+    </p>
+<pre><code>mt = hl.vds.to_dense_mt(vds)
+mt = mt.filter_rows(mt.locus.in_range("chr22:1M-2M"))
+mt = mt.filter_cols(mt.pop == "EUR")
+mt = mt.select_entries("GT")</code></pre>
+    <p>
+      If <code>to_dense_mt(vds)</code> lowers eagerly before seeing the next three lines, it fixes the site list across the whole genome, builds dense tiles from every sample’s calls and reference blocks, and only <em>afterwards</em> filters rows, slices columns with <code>take</code>, and hopes DataFusion’s join elimination drops the reference blocks.
+      DataFusion cannot push a row filter through the aggregate that builds the tiles!
+    </p>
+
+    <p>
+      Putting a <strong>tiny dataset-level IR in Rust</strong> behind our own <code>pyo3</code> bridge solves this cleanly—without building a second query optimizer.
+    </p>
+
+    <h3 id="nodes-expressions-and-the-two-method-contract">Nodes, expressions, and the two-method contract</h3>
+    <ul>
+      <li><strong>~20 dataset nodes, no 1D nodes.</strong>
+      A node produces a <code>Table</code>, a <code>MatrixTable</code>, or a scalar.
+      <code>BlockMatrix</code> and VDS are not planner types: they are MatrixTables whose entry groups have particular layouts (<a href="layout.html#dataset-bundles">dataset bundles</a>), and <code>hl.vds.*</code> methods build ordinary MatrixTable nodes (<a href="../topics/run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a>).
+      A <code>Table</code> node simply wraps a DataFusion <code>LogicalPlan</code> whose leaves may reference other nodes—so 1D operations need no nodes of their own.
+      Nodes exist only where a dataset spans multiple relations (roughly one per 2D operation in <a href="lower.html#design-detail">the lowering table</a>).</li>
+      <li><strong>A real DAG via <code>Arc</code>.</strong>
+      Reused datasets and shared subexpressions stay shared <code>Arc</code> pointers in Rust.
+      At lowering time—with the whole program visible—the backend decides whether to inline a node used once, broadcast a small reduction (like <code>annotate_cols</code> stats or a global), or materialize a large reused subplan as a temporary dataset.</li>
+      <li><strong>Rust type-checks and lowers Hail expressions.</strong>
+      Python keeps building Hail expressions (close to existing <code>hail/python/hail/ir</code> builders); Rust owns the single source of truth for Hail’s type system and translates expressions into DataFusion <code>Expr</code>s during lowering, when scope is known (an entry expression becomes a <code>zip_map</code> body; row fields become captured columns; column fields become list arguments).</li>
+      <li><strong>Two methods per node, and no rewrite rules in the baseline:</strong>
+        <ol>
+          <li><code>demand(out_demand) → Vec&lt;Demand&gt;</code> <em>(backward pass):</em> Given what consumers need from this node’s output, compute what this node needs from each input.</li>
+          <li><code>lower(lowered_inputs, demand) → Bundle</code> <em>(forward pass):</em> Given lowered input bundles and the final demand, emit the DataFusion <code>LogicalPlan</code> bundle.</li>
+        </ol>
+      </li>
+      <li><strong>Nodes are written against layouts, not schemas.</strong>
+      A node’s <code>lower</code> calls the <a href="primitives.html#the-layout-interface-ten-primitives">layout primitives</a> and declares which layouts it handles natively.
+      For any other input layout, lowering inserts a conversion in front of the node (<a href="layout.html#converting-between-layouts">converting between layouts</a>).
+      Demand passes through point-wise maps, indexing, and conversions; a restriction is translated into the source layout’s coordinates on the way (a set of surviving rows becomes a set of loci for a run group).</li>
+    </ul>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      The run-group rules are not yet written out operation by operation.
+      This module’s doc is where that list has to be completed.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

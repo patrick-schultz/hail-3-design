@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>bridge · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 3</div>
+      </div>
+      <h1><code>bridge</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The <code>pyo3</code> crate.
+      Python builds a plan by calling the <code>ir</code> constructors through it, so a type error surfaces on the line that caused it.
+      Results come back as an Arrow C stream.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 3</strong> (execution and bridge).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="engine.html"><code>engine</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="hail-python.html"><code>hail (Python)</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>class Dataset:                      # wraps ir::Dataset; one method per constructor
+    def filter_rows(self, pred: Expr) -&gt; "Dataset": ...
+class Backend:
+    def start(self, action: Action) -&gt; "Run": ...
+class Run:
+    def wait(self) -&gt; pyarrow.RecordBatchReader: ...
+    def cancel(self) -&gt; None: ...</code></pre>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      Every Rust error arrives as a Python exception of a documented class with the Rust message.
+      A <code>KeyboardInterrupt</code> during <code>wait</code> cancels the run.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      Python tests through these classes, on the model backend.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <details class="deep-dive purple" id="dd-adr22">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">Design Trade-Off: Reverting ADR 0022 vs. Eager Lowering on <code>datafusion-python</code></span>
+            <span class="dd-badge">Deep dive</span>
+          </div>
+          <div class="dd-preview">What we pay for our own pyo3 bridge + Rust layer, why it earns its weight, and why eager lowering is still a great fast prototype for early benchmarks.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>
+          An earlier draft of this proposal (kept in <code>hail-3-ir-datafusion-proposal.md</code>) treated <code>datafusion-sandbox</code> ADR&nbsp;0022 as fixed: Python built DataFusion plans using the stock <code>datafusion-python</code> wheel and sent unoptimized protobuf bytes across the seam, with zero custom logical nodes.
+        </p>
+        <p><strong>What reverting ADR 0022 costs us:</strong></p>
+        <ul>
+          <li><strong>A thin <code>pyo3</code> bridge crate:</strong> carries the dataset DAG and an Action into Rust, and streams results back via the Arrow C Stream interface with error mapping and cancellation.
+          (The rest of ADR&nbsp;0022’s clean seam—backend owns session/optimizers/sinks, start/wait/cancel lifecycle, in-process first and remote later—stays intact!)</li>
+          <li><strong>Our own expression surface &amp; Rust type checker:</strong> we no longer get <code>datafusion-python</code>’s <code>Expr</code>/<code>DataFrame</code> APIs for free (a user’s <code>DataFrame</code> needs a lightweight conversion).
+          In return, Hail’s type system lives in one place in Rust, we drop lockstep coupling to <code>datafusion-python</code> wheel releases (which may not even expose lambdas or parameterized UDAFs yet), and we drop the <code>DFPYCHN</code> wire format.</li>
+          <li><strong>Keeping the layer small:</strong> every 2D Hail operation has both a node and a lowering.
+          The baseline has no rewrite rules.
+          Rules we add later (<a href="../topics/optimizations.html">the optional optimizations</a>) should each come with a measured gain and a stated scope, so the layer does not turn into a second optimizer by accumulation.</li>
+        </ul>
+        <p><strong>Why it still makes sense to prototype eagerly first:</strong> the layouts, <code>zip_map</code>, monoid aggregators, continuous runs, and tile kernels are identical in both designs.
+        Running the decisive micro-benchmarks in <a href="../topics/risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> does not have to wait for the full Rust expression type checker.</p>
+      </div>
+    </details>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

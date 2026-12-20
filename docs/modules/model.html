@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>model · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 1</div>
+      </div>
+      <h1><code>model</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      A naive dataset and a naive evaluator for every node.
+      Nothing here is optimized, and it uses no layout: a group is a map from coordinates to structs, and a run group is a list of intervals.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 1</strong> (pure planning: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="ir.html"><code>ir</code></a>, <a href="expr.html"><code>expr</code></a>, <a href="aggregators.html"><code>aggregators</code></a>, <a href="fibers.html"><code>fibers</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub struct ModelTable  { pub globals: Value, pub rows: Vec&lt;Value&gt; }
+pub struct ModelMatrix { pub globals: Value, pub rows: Vec&lt;Value&gt;, pub cols: Vec&lt;Value&gt;,
+                         pub groups: BTreeMap&lt;Name, ModelGroup&gt; }
+pub enum ModelGroup {
+    AtRows { entries: BTreeMap&lt;(usize, usize), Value&gt;, fill: Option&lt;Value&gt; },
+    Runs   { runs: Vec&lt;Run&gt; },                       // (column, lo, hi, value) over the row key's leading part
+}
+pub enum ModelDataset { Table(ModelTable), Matrix(ModelMatrix) }
+
+pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; ModelDataset) -&gt; Result&lt;ModelResult, EvalError&gt;;</code></pre>
+    <p>
+      It evaluates expressions with <code>expr::eval</code>, one entry at a time, and uses each leaf aggregator from <code>aggregators</code> one row at a time, with none of the combinators or scaling.
+      So it shares scalar functions and leaf aggregators with production, and nothing else: scopes, layouts, joins, presence, and combinators are all independent.
+    </p>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      <code>eval</code> is the meaning of the IR.
+      Equal runs that touch are the same dataset as their union, so no result depends on where runs are cut.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      Hand-written cases for every node.
+      Checked-in fixtures computed by Hail 2 for the operations Hail 2 has.
+      Cut invariance as a property.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      The semantic statements the model implements are on <a href="layout.html"><code>layout</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="aggregators.html"><code>aggregators</code></a> and <a href="../topics/run-groups.html">run groups</a>.
+      This page becomes their specification.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      Every other suite trusts this module, and its only independent check is Hail 2.
+      It is not a check on scalar function semantics at all; that is the fixture suite of <code>functions</code>.
+      Where Hail 3 semantics differ from Hail 2 on purpose (group presence, run groups), the hand-written cases are the whole check and need review as specification.
+    </p>
+    <p>
+      <strong>The model must stay complete.</strong>
+      As a production backend it has to handle every node, on every change to <code>ir</code>.
+      The matchable <code>Node</code> enum makes a missing case a compile error.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>hail (Python) · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 3</div>
+      </div>
+      <h1><code>hail (Python)</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      Expression builders, dataset classes, and the library methods (<code>hl.vds.*</code>, <code>variant_qc</code>, <code>sample_qc</code>) written as compositions of the bridge’s operations.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 3</strong> (execution and bridge).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="bridge.html"><code>bridge</code></a>.</li>
+      <li><strong>Used by:</strong> nothing yet.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      Not sketched yet.
+    </p>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      The documented behaviour of each method.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      Runs on the model backend, so it builds no plans and needs no cluster.
+      Methods that exist in Hail 2 are compared with checked-in fixtures computed by Hail 2, following the sandbox’s ADR 0021 for sharing fixtures between Rust and Python.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      VDS methods written as compositions are under <a href="../topics/run-groups.html#vds-methods-are-compositions">run groups</a>.
+      The open questions about the Python surface are on <a href="combine.html#design-detail"><code>combine</code></a> and <a href="../topics/run-groups.html">run groups</a>.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

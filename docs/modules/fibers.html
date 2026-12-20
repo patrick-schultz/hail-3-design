@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>fibers · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 0</div>
+      </div>
+      <h1><code>fibers</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The fiber formats, their meaning, and every kernel that moves data between them.
+      Shown for one fiber; the real kernels take list arrays, one fiber per row.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 0</strong> (leaves: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>, <a href="layout.html"><code>layout</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="model.html"><code>model</code></a>, <a href="df_kit.html"><code>df_kit</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub enum Fiber {
+    Dense  { values: Vec&lt;ArrayRef&gt; },
+    Bitmap { values: Vec&lt;ArrayRef&gt;, present: BooleanArray },
+    Sparse { extent: usize, idx: UInt32Array, values: Vec&lt;ArrayRef&gt; },
+    Run    { extent: usize, lo: UInt32Array, hi: UInt32Array, values: Vec&lt;ArrayRef&gt; },
+}
+pub enum Cell { NoEntry, Stored(Vec&lt;Value&gt;) }        // one Value per field; a field may be NA
+
+/// The meaning of a fiber: one cell per position. `fill` is the group's fill, if it is total.
+pub fn denote(fiber: &amp;Fiber, fill: Option&lt;&amp;[Value]&gt;) -&gt; Vec&lt;Cell&gt;;
+
+pub fn convert(fiber: &amp;Fiber, to: Format, fill: Option&lt;&amp;[Value]&gt;) -&gt; Fiber;
+pub fn searchsorted(sorted: &amp;dyn Array, probes: &amp;dyn Array, side: Side) -&gt; UInt32Array;
+pub fn intersect(a: &amp;Fiber, b: &amp;Fiber) -&gt; (UInt32Array, UInt32Array);  // matching stored positions in a and in b
+pub fn restrict(fiber: &amp;Fiber, keep: &amp;UInt32Array) -&gt; Fiber;           // keep[i] = old position of new position i
+pub fn transpose(fibers: &amp;[Fiber]) -&gt; Vec&lt;Fiber&gt;;                      // row-major to column-major within a tile</code></pre>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      Every kernel is specified through <code>denote</code>:
+    </p>
+    <ul>
+      <li><code>denote(convert(f, to)) == denote(f)</code>.</li>
+      <li><code>intersect</code> returns exactly the positions where both cells are stored.</li>
+      <li><code>denote(restrict(f, keep))[i] == denote(f)[keep[i]]</code>.</li>
+      <li><code>denote(transpose(fs))[j][i] == denote(fs)[i][j]</code>.</li>
+    </ul>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      Those properties over generated fibers in every format, including empty fibers and fibers that are entirely stored.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      The formats are described under <a href="layout.html#levels-format-placement-and-presence">levels</a> and the conversions under <a href="layout.html#converting-between-layouts">converting between layouts</a>, both on <code>layout</code>.
+      Aligning two nested operands is on <a href="combine.html#design-detail"><code>combine</code></a>.
+      Sampling a run group with <code>searchsorted</code> is on <a href="../topics/run-groups.html">run groups</a>.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

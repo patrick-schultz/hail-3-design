@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Run groups and the continuous locus axis · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Run groups and the continuous locus axis</h1>
+    </header>
+
+
+    <p>
+      The reference data of a VDS defines a value at <strong>every base pair</strong> of the 3-billion-bp genome for every sample, yet stores almost all of it as run-length-encoded intervals <code>[lo, hi)</code>.
+      In layout terms, <code>Ref</code> and <code>Called</code> are <strong>run groups</strong>: entry field groups of the VDS MatrixTable whose row-axis level is a run level over <code>locus</code>, the leading part of the row key.
+      A run for one sample covers every row whose locus falls inside it, and it also has a value at the loci between rows.
+      Being continuous is a property of a field group.
+      The dataset is still an ordinary MatrixTable: its rows are the variants in <code>R</code>, and <code>V</code> stores calls at those rows.
+      Nothing in this section is specific to VDS; the same machinery applies to any ordered key type.
+    </p>
+
+    <p>A run group can be read in two ways, and each operation picks one:</p>
+    <ul>
+      <li><strong>As entries, at the rows of <code>R</code>.</strong>
+      In an entry expression, <code>mt.Ref.DP</code> is the value of the run that covers that row’s locus.
+      Densification and per-variant QC read it this way.</li>
+      <li><strong>As a function over the genome.</strong>
+      An aggregate that names a measure (base pairs, centimorgans) integrates over every locus a run covers, whether or not a row is there.
+      Coverage statistics read it this way.</li>
+    </ul>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>MatrixTable operation</th>
+            <th>What it does to a run group</th>
+            <th>Lowered DataFusion plan</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Entry map or per-group filter that reads only the group’s own fields, column fields, and globals</td>
+            <td>Applies once per run, because the value is constant along it</td>
+            <td><code>Projection</code> / <code>Filter</code> over value columns only (never touches <code>lo, hi</code>)</td>
+          </tr>
+          <tr>
+            <td><code>filter_intervals(intervals)</code></td>
+            <td>Restricts the row key space: rows outside leave <code>R</code> and <code>V</code>, and runs are clipped</td>
+            <td>Ordered interval overlap join, then clip: <code>lo = greatest(…)</code>, <code>hi = least(…)</code></td>
+          </tr>
+          <tr>
+            <td><code>filter_rows(p)</code></td>
+            <td>Nothing.
+            The rows leave <code>R</code> and <code>V</code>; the runs still cover those loci</td>
+            <td>None.
+            (When only sampled values are demanded, the demand pass still prunes the run scan to the surviving loci)</td>
+          </tr>
+          <tr>
+            <td>Entry expression that also reads a row field or a group stored at rows</td>
+            <td><strong>Samples</strong> the group at the rows of <code>R</code>: its coordinates change from loci to row positions</td>
+            <td>The <code>searchsorted</code> rank transform below, or an ordered point-in-interval join</td>
+          </tr>
+          <tr>
+            <td>Aggregate with no measure: <code>annotate_rows(agg…)</code>, <code>annotate_cols(agg…)</code></td>
+            <td>Aggregates the sampled entries</td>
+            <td>After <code>searchsorted</code>: <code>runs(A)</code> per row; per column, <code>A</code> weighted by the number of rows each run covers</td>
+          </tr>
+          <tr>
+            <td>Aggregate naming a measure: <code>group_rows_by(intervals).aggregate(…)</code>, <code>annotate_cols(agg…)</code>, <code>aggregate_entries</code></td>
+            <td>Integrates over the loci the runs cover</td>
+            <td><code>Aggregate</code> with weight column <code>w = F(hi) − F(lo)</code></td>
+          </tr>
+          <tr>
+            <td><code>blocks()</code> <em>(escape hatch)</em></td>
+            <td>Gives a MatrixTable with a row at every run start and each run as an entry there</td>
+            <td>Explicitly opts in to observing block boundaries (requires a canonical merge or documented storage dependence)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>Three rules keep this sound.
+    The Rust type checker enforces them:</p>
+    <ol>
+      <li><strong>A run group’s coordinate must be a leading part of the row key.</strong>
+      <code>key_rows_by</code> away from <code>locus</code> is a type error while a run group is live.
+      Drop the group or sample it first.</li>
+      <li><strong>Inside a measure aggregate, the expression may read only run-group fields, column fields, and globals.</strong>
+      A row field or a field of <code>V</code> has no value between rows.</li>
+      <li><strong>Sampling is one-way.</strong>
+      A sampled group is still run-encoded, one DataFusion row per block, but it has values only at rows, so measure aggregates no longer apply to it.
+      Whole-entry <code>filter_entries</code> is the main case: its predicate usually varies by row, so the run groups are sampled before entries are removed.</li>
+    </ol>
+
+    <h2 id="three-consequences">Three consequences</h2>
+    <ol>
+      <li><strong>Measures are just weights.</strong>
+      To integrate over base pairs, the cumulative measure is <code>F(x) = x</code>, so each run has weight <code>hi − lo</code>, a natural number.
+      To integrate over centimorgans, <code>F</code> is a genetic-map lookup and the weight is a real.
+      The type checker requires the aggregator’s scalars to accept the measure’s weight type (<a href="../modules/aggregators.html#design-detail">the aggregator framework</a>): <code>count</code> takes base pairs but not centimorgans.
+      No aggregate that passes can observe where storage cut the runs, because <code>(a + b)·m = a·m ⊕ b·m</code>.
+      For floating-point state that holds only up to rounding, so two storages of the same data can differ in a result’s last bits.</li>
+      <li><strong>Sampling at rows is a change of coordinates, with no row per site.</strong>
+      Given the sorted loci of the rows of <code>R</code> in a genomic strip (broadcast per strip), <code>site_lo = searchsorted(sites, lo)</code> and <code>site_hi = searchsorted(sites, hi)</code> turn every reference block into a run <code>[site_lo, site_hi)</code> over row positions.
+      Rows that share a locus fall in the same range.
+      It is still one DataFusion row per block.
+      An additive aggregator wrapped in <code>runs(A)</code> then updates a per-strip <strong>difference array</strong> in <em>O</em>(1) per block and recovers all <em>V</em> per-row results in one prefix sum: <strong><em>O</em>(#ref + #var + <em>V</em>)</strong> total work.
+      Converting to a dense tile is the same aggregate with “write value” as its monoid.</li>
+      <li><strong>Unobservable cuts give the VDS a cheap presence group.</strong>
+      Short of <code>blocks()</code>, no query can observe where equal runs are cut, so the VDS can carry a second, much coarser run group: <code>Called(strip, cb, j, lo, hi)</code>, the loci where the sample has an entry at all, meaning <code>V</code> or <code>Ref</code> stores one.
+      It is the presence group of <a href="../modules/combine.html#design-detail">presence, fills and combining</a>.
+      When the <code>gt_missing_intervals</code> sidecar (~0.1% of <code>Ref</code>) exists on disk, <code>Called</code> scans its complement within each strip (optionally carrying a <code>GQ &lt; 20</code> state column); otherwise it is derived from <code>Ref</code> and <code>V</code>.
+      A query that only reads <code>GT</code> has zero live fields in the <code>Ref</code> group and gets entry presence from <code>Called</code>, so the <a href="../modules/demand.html#design-detail">demand pass</a> <strong>never emits the <code>Ref</code> scan</strong>.</li>
+    </ol>
+
+    <div class="figure">
+      <div class="figure-title">Continuous Locus Axis: Clipping, <code>searchsorted</code> Coordinate Change &amp; <em>O</em>(1) Range Updates</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 285" width="780" height="285" role="img" aria-label="Genomic timeline showing sample reference blocks clipped to an exon interval and mapped via searchsorted onto discrete site indices for difference-array aggregation">
+          <!-- Genomic axis -->
+          <text x="20" y="28" font-size="11.5" font-weight="700" fill="var(--foreground, #0f172a)">1. Continuous locus axis (1 sample in a 20 kb strip)</text>
+          <line x1="30" y1="62" x2="750" y2="62" stroke="var(--muted-foreground, #64748b)" stroke-width="1.5" />
+
+          <!-- Reference blocks -->
+          <rect x="44" y="42" width="230" height="28" rx="4" fill="rgba(124,58,237,0.16)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.4" />
+          <text x="159" y="60" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="var(--chart-4, #7c3aed)">Ref block 1: [1000, 5000) DP=30</text>
+
+          <rect x="296" y="42" width="110" height="28" rx="4" fill="rgba(225,29,72,0.10)" stroke="var(--chart-5, #e11d48)" stroke-dasharray="4,2" />
+          <text x="351" y="60" text-anchor="middle" font-size="9.5" fill="var(--chart-5, #e11d48)">uncovered (no entry)</text>
+
+          <rect x="424" y="42" width="305" height="28" rx="4" fill="rgba(124,58,237,0.16)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.4" />
+          <text x="576" y="60" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="var(--chart-4, #7c3aed)">Ref block 2: [6500, 14000) DP=24</text>
+
+          <!-- Discrete sites (triangles) -->
+          <text x="20" y="96" font-size="11" font-weight="700" fill="var(--chart-1, #2563eb)">2. Discrete sites S = [1200, 3100, 4800, 5800, 7200, 11000]</text>
+          <!-- Site markers -->
+          <g fill="var(--chart-1, #2563eb)">
+            <circle cx="90" cy="112" r="4.5" /><text x="90" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">i=0 (1200)</text>
+            <circle cx="176" cy="112" r="4.5" /><text x="176" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">i=1 (3100)</text>
+            <circle cx="256" cy="112" r="4.5" /><text x="256" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">i=2 (4800)</text>
+            <circle cx="350" cy="112" r="4.5" /><text x="350" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--chart-5, #e11d48)">i=3 (5800)</text>
+            <circle cx="482" cy="112" r="4.5" /><text x="482" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">i=4 (7200)</text>
+            <circle cx="640" cy="112" r="4.5" /><text x="640" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">i=5 (11000)</text>
+          </g>
+          <!-- Vertical projection lines -->
+          <line x1="90" y1="70" x2="90" y2="106" stroke="var(--chart-1, #2563eb)" stroke-dasharray="2,2" />
+          <line x1="176" y1="70" x2="176" y2="106" stroke="var(--chart-1, #2563eb)" stroke-dasharray="2,2" />
+          <line x1="256" y1="70" x2="256" y2="106" stroke="var(--chart-1, #2563eb)" stroke-dasharray="2,2" />
+          <line x1="482" y1="70" x2="482" y2="106" stroke="var(--chart-1, #2563eb)" stroke-dasharray="2,2" />
+          <line x1="640" y1="70" x2="640" y2="106" stroke="var(--chart-1, #2563eb)" stroke-dasharray="2,2" />
+
+          <!-- Step 3: Change of coordinates -->
+          <rect x="20" y="148" width="356" height="122" rx="8" fill="rgba(13,148,136,0.08)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="34" y="170" font-size="11.5" font-weight="700" fill="var(--chart-2, #0d9488)">3. searchsorted(S, lo / hi) — 1 row per block!</text>
+          <text x="34" y="191" class="mono" font-size="10" fill="var(--foreground, #1e293b)">Block 1 [1000, 5000)  → site run [0, 3)  DP=30</text>
+          <text x="34" y="209" class="mono" font-size="10" fill="var(--foreground, #1e293b)">Block 2 [6500, 14000) → site run [4, 6)  DP=24</text>
+          <text x="34" y="233" font-size="10.5" fill="var(--muted-foreground, #475569)">Zero rows materialized per site! Even a 100 kb</text>
+          <text x="34" y="249" font-size="10.5" fill="var(--muted-foreground, #475569)">block spanning 500 sites stays 1 DataFusion row.</text>
+
+          <!-- Arrow -->
+          <line x1="376" y1="209" x2="400" y2="209" stroke="var(--chart-2, #0d9488)" stroke-width="2" />
+          <polygon points="404,209 395,204 395,214" fill="var(--chart-2, #0d9488)" />
+
+          <!-- Step 4: Difference array -->
+          <rect x="406" y="148" width="354" height="122" rx="8" fill="rgba(217,119,6,0.08)" stroke="var(--chart-3, #d97706)" stroke-width="1.4" />
+          <text x="420" y="170" font-size="11.5" font-weight="700" fill="var(--warning, #b45309)">4. runs(sum) via O(1) Difference Array</text>
+          <text x="420" y="191" class="mono" font-size="10" fill="var(--foreground, #1e293b)">diff[0] += 30;  diff[3] -= 30   // Block 1</text>
+          <text x="420" y="209" class="mono" font-size="10" fill="var(--foreground, #1e293b)">diff[4] += 24;  diff[6] -= 24   // Block 2</text>
+          <text x="420" y="233" class="mono" font-size="10" font-weight="700" fill="var(--success, #15803d)">prefix_sum(diff) → [30, 30, 30, 0, 24, 24]</text>
+          <text x="420" y="251" font-size="10.5" fill="var(--muted-foreground, #475569)">Total cost across all samples: O(#ref + #var + V).</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Loci are half-open integer ranges within a single contig, so the continuous-tensor paper’s <code>Limit</code> type for open/closed endpoints is unnecessary; inclusive <code>tinterval</code> endpoints normalize on conversion to runs.
+      </div>
+    </div>
+
+    <h2 id="vds-methods-are-compositions">VDS methods are compositions</h2>
+    <p>
+      Because the calls and the reference blocks are groups of one MatrixTable, the planner needs no VDS operations.
+      Densification, for example, is a single entry map:
+    </p>
+
+<pre><code># hl.vds.to_dense_mt, written with MatrixTable operations only. mt has entry groups V, Ref and Called.
+has_call = hl.is_defined(mt.V)                               # V stores this entry
+dense = mt.select_entries(
+    DP  = hl.if_else(has_call, mt.V.DP,  mt.Ref.DP),         # shared fields: the call if one is stored, else the covering block
+    GQ  = hl.if_else(has_call, mt.V.GQ,  mt.Ref.GQ),
+    LGT = hl.if_else(has_call, mt.V.LGT, hl.call(0, 0)),     # 0/0 where only a block covers the row
+    LA  = mt.V.LA,
+    LAD = mt.V.LAD)                                          # call-only fields: NA where V stores nothing</code></pre>
+
+    <p>
+      This is the per-entry choice Hail&nbsp;2’s <code>to_dense_mt</code> makes (<code>hl.if_else(hl.is_defined(var), var, ref)</code>), without the join that precedes it there.
+      Where neither group stores the entry, there is no entry.
+      The expression is strict in neither group, so by the rule in <a href="../modules/combine.html#design-detail">presence, fills and combining</a> the result needs the <em>union</em> of their coordinates.
+      Lowering samples the <code>Ref</code> runs at the rows (a <code>Projection</code> with <code>searchsorted</code>) and takes a plain <code>Union</code> with the call rows.
+      Only if a consumer needs dense row-major entries does it add the conversion: one scatter into the tile, reference runs first and calls on top.
+      A consumer that only aggregates can skip the tile entirely (<a class="opt-ref" href="optimizations.html#opt-1">Opt 1 →</a>).
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th><code>hl.vds</code> method</th>
+            <th>Composition over the one MatrixTable <code>mt</code></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>to_dense_mt</code></td>
+            <td>One entry map that chooses per entry between <code>V</code> and <code>Ref</code> (above)</td>
+          </tr>
+          <tr>
+            <td><code>to_merged_sparse_mt</code></td>
+            <td><code>mt.blocks()</code> (a row at every run start, each run an entry there), outer-joined on rows with <code>R</code> and <code>V</code></td>
+          </tr>
+          <tr>
+            <td><code>vds.variant_data</code>, <code>vds.reference_data</code></td>
+            <td>Views: <code>mt</code> with the <code>V</code> group alone; <code>blocks()</code> of the <code>Ref</code> group, keyed by <code>locus</code></td>
+          </tr>
+          <tr>
+            <td><code>filter_intervals</code>, <code>filter_chromosomes</code></td>
+            <td><code>filter_intervals</code>: rows leave <code>R</code> and <code>V</code>, and runs are clipped at the interval boundaries</td>
+          </tr>
+          <tr>
+            <td><code>segment_reference_blocks</code></td>
+            <td><code>filter_intervals</code> on the run groups with a partition of intervals, so runs are split, not dropped.
+            Only <code>blocks()</code> can observe the difference</td>
+          </tr>
+          <tr>
+            <td><code>filter_samples</code>, <code>filter_variants</code>, <code>union_rows</code></td>
+            <td><code>filter_cols</code>; <code>filter_rows</code>, which leaves the run groups alone; <code>union_rows</code>.
+            <code>remove_dead_alleles</code> adds a row aggregate over <code>V</code></td>
+          </tr>
+          <tr>
+            <td><code>split_multi</code></td>
+            <td><code>split_multi</code> rewrites <code>R</code> and <code>V</code>; the run groups are unchanged</td>
+          </tr>
+          <tr>
+            <td><code>interval_coverage</code></td>
+            <td><code>mt.filter_intervals(x).group_rows_by(interval).aggregate(…)</code> over <code>Ref</code> with a base-pair measure, giving an interval × sample <code>MatrixTable</code></td>
+          </tr>
+          <tr>
+            <td><code>sample_qc</code></td>
+            <td><code>annotate_cols</code> aggregates over <code>V</code>, plus <code>annotate_cols</code> aggregates over <code>Ref</code> with a base-pair measure</td>
+          </tr>
+          <tr>
+            <td><code>impute_sex_chromosome_ploidy</code></td>
+            <td>The <code>interval_coverage</code> plan over the calling intervals, then a column-level expression</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <div class="callout-title">Risk and remaining work in this section</div>
+      <ul>
+        <li><strong>The run-group rules are not yet written out operation by operation.</strong>
+        The table at the top of this section is the intent; the type checker needs an explicit list of which MatrixTable operations apply to a run group in place, which sample it, and which are errors.</li>
+        <li><strong>An entry filter that varies by row is expensive on a run group.</strong>
+        Removing single rows from a run means splitting it.
+        The baseline converts the sampled group to dense tiles first; splitting runs in place is a later option.
+        No <code>hl.vds</code> method needs this, because they filter <code>V</code> alone with a per-group filter.</li>
+        <li><strong><code>Called</code> is not yet defined precisely.</strong>
+        As a presence group it must mean “some group stores the entry”.
+        The <code>gt_missing_intervals</code> sidecar was designed as “<code>GT</code> is missing”, which differs wherever a stored call has <code>LGT = NA</code>.
+        The two have to be reconciled before the sidecar is used for presence.</li>
+        <li><strong>The Python surface is open.</strong>
+        How to name the two <code>DP</code> fields (<code>mt.V.DP</code> and <code>mt.Ref.DP</code> here are notation), how an aggregate names a measure, how a per-group filter is spelled, and whether a <code>VariantDataset</code> class remains as a wrapper are library questions.
+        The planner sees only MatrixTable nodes either way.</li>
+        <li><strong><code>blocks()</code> needs a canonical cut.</strong>
+        Either merge adjacent equal runs before exposing them, or document that the result depends on storage.</li>
+        <li><strong>Combining two different run groups over the genome is not built.</strong>
+        It needs the interval join in a splitting mode.
+        No existing Hail operation requires it: <code>Ref</code> fields share one run structure, and anything read at rows aligns both groups to row positions first.</li>
+      </ul>
+    </div>
+
+    <div class="opt-note">
+      <a class="opt-ref" href="optimizations.html#opt-1">Opt 1 →</a>
+      <a class="opt-ref" href="optimizations.html#opt-6">Opt 6 →</a>
+      <span>In the baseline, <code>runs(A)</code> is used when an aggregate reads a sampled run group directly, whereas <code>to_dense_mt(vds).variant_qc()</code> still builds dense tiles first; <strong>Opt&nbsp;1</strong> closes that gap asymptotically.
+      <strong>Opt&nbsp;6</strong> fuses the generic conversion subplan into one compressed-strips-to-tile sweep operator.</span>
+    </div>
+
+  </article>
+</body>
+</html>

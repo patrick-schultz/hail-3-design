@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>primitives · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 2</div>
+      </div>
+      <h1><code>primitives</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The ten layout primitives, each implemented once per kind of level.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 2</strong> (plan building).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="layout.html"><code>layout</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="df_kit.html"><code>df_kit</code></a>, <a href="expr.html"><code>expr</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="lower.html"><code>lower</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub struct Relation { pub plan: LogicalPlan, pub group: GroupType }   // one group, in its layout
+
+pub fn map_within(r: &amp;Relation, fields: &amp;[(Name, TypedExpr)], ctx: &amp;MapContext) -&gt; Result&lt;Relation&gt;;
+pub fn map_across(inputs: &amp;[Relation], fields: &amp;[(Name, TypedExpr)], decision: &amp;Decision) -&gt; Result&lt;Relation&gt;;
+pub fn reduce_along(r: &amp;Relation, aggs: &amp;[AggCall]) -&gt; Result&lt;LogicalPlan&gt;;    // one row per outer coordinate
+pub fn reduce_across(r: &amp;Relation, aggs: &amp;[AggCall]) -&gt; Result&lt;LogicalPlan&gt;;   // one row per inner coordinate
+pub fn restrict(r: &amp;Relation, axis: Axis, by: &amp;AxisRestriction) -&gt; Result&lt;Relation&gt;;
+pub fn reindex(r: &amp;Relation, axis: Axis, index_map: LogicalPlan) -&gt; Result&lt;Relation&gt;;
+pub fn concatenate(rs: &amp;[Relation], axis: Axis) -&gt; Result&lt;Relation&gt;;
+pub fn declare_total(r: &amp;Relation, fill: Vec&lt;Value&gt;) -&gt; Result&lt;Relation&gt;;
+pub fn convert(r: &amp;Relation, to: &amp;Layout) -&gt; Result&lt;Relation&gt;;</code></pre>
+    <p>
+      Scan and sink, the tenth primitive, are the <code>Source</code> seam of <code>lower</code> and <code>storage::write</code>.
+    </p>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      <em>Layout independence.</em>
+      Running a primitive on the same data in any supported layout and denoting the result gives the model’s answer for that operation.
+      A layout a primitive does not support is an error naming the conversion the caller should insert, never a wrong answer.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      A table-driven property over primitive and level kind: generate a model dataset, materialize it in each layout with <code>testing</code>, run the primitive, denote, compare.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+
+    <p>
+      Notation used below: <code>σ</code> filter, <code>π</code> projection, <code>γ[keys; aggs]</code> aggregate, <code>ω[part; aggs]</code> window, <code>⋈</code> join, and <code>K = γ[cb; f = array_agg(f ORDER BY j), …](C)</code> (the derived per-block column view from <a href="layout.html#dataset-bundles">dataset bundles</a>; broadcast when small in bytes, or co-partitioned on <code>cb</code>).
+    </p>
+
+    <h3 id="the-layout-interface-ten-primitives">The layout interface: ten primitives</h3>
+    <p>
+      A node’s <code>lower</code> method never builds a plan against a particular entry schema.
+      It calls one or two of ten primitives, and each primitive is implemented once per kind of level.
+      That is what lets a MatrixTable mix layouts without multiplying the lowerings: the table below has four columns, and the lowering table after it does not mention layouts at all.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Primitive</th>
+            <th>Dense / bitmap, nested</th>
+            <th>Sparse, top-level</th>
+            <th>Run, top-level</th>
+            <th>Sparse, nested</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Map</strong> within one group</td>
+            <td><code>zip_map</code></td>
+            <td><code>π</code></td>
+            <td><code>π</code> on value columns</td>
+            <td><code>zip_map</code> on the value lists</td>
+          </tr>
+          <tr>
+            <td><strong>Map</strong> across groups</td>
+            <td><code>zip_map</code> (lists have equal length)</td>
+            <td>Inner or full outer join by the presence and fill rule; <span class="mid">new:</span> per-group presence marker after an outer join</td>
+            <td>Interval join, clip mode.
+            Split mode is not built</td>
+            <td><span class="mid">new:</span> walk the sparser operand and look up in the other (index into a dense list; <code>searchsorted</code> into a sparse one).
+            Unions of two sparse fibers: fallback</td>
+          </tr>
+          <tr>
+            <td><strong>Reduce along</strong> the inner level</td>
+            <td><code>over(A)</code></td>
+            <td><code>γ</code></td>
+            <td><code>γ</code> with a weight per run</td>
+            <td><code>over(A)</code> on the value lists</td>
+          </tr>
+          <tr>
+            <td><strong>Reduce across</strong> the inner level</td>
+            <td><code>each(A)</code></td>
+            <td><code>γ</code></td>
+            <td><code>runs(A)</code>, after sampling at rows</td>
+            <td>Fallback (a dedicated index shape comes later)</td>
+          </tr>
+          <tr>
+            <td><strong>Restrict</strong> an axis</td>
+            <td><code>take(f, keep)</code></td>
+            <td><code>σ</code> or semi-join</td>
+            <td>Interval join, clip mode</td>
+            <td><span class="mid">new:</span> filter <code>idx</code> through the keep map</td>
+          </tr>
+          <tr>
+            <td><strong>Reindex</strong> an axis</td>
+            <td><code>take</code>, cross-block gather</td>
+            <td>Join on the index map</td>
+            <td>Not applicable</td>
+            <td>Fallback</td>
+          </tr>
+          <tr>
+            <td><strong>Concatenate</strong> along an axis</td>
+            <td>Shift <code>cb</code>, then <code>Union</code></td>
+            <td><code>Union</code></td>
+            <td><code>Union</code></td>
+            <td><code>Union</code> at block level</td>
+          </tr>
+          <tr>
+            <td><strong>Declare total</strong> (set a fill)</td>
+            <td>Merge <code>present</code> into validity</td>
+            <td>Metadata only</td>
+            <td>Metadata only</td>
+            <td>Metadata only</td>
+          </tr>
+          <tr>
+            <td><strong>Convert</strong> layout (<a href="layout.html#converting-between-layouts">converting between layouts</a>)</td>
+            <td><code>Unnest</code>; pack into tiles</td>
+            <td>Pack into lists</td>
+            <td>Sample at rows; scatter into tiles</td>
+            <td><span class="mid">new:</span> sparsify.
+            Pack, <code>Unnest</code>, scatter as elsewhere</td>
+          </tr>
+          <tr>
+            <td><strong>Scan and sink</strong></td>
+            <td>Zipped scan; tile sinks</td>
+            <td>Sorted scan</td>
+            <td>Sorted scan</td>
+            <td>Pack at scan from sorted coordinate storage</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>
+      Unmarked cells are stock DataFusion or functions already in <a href="../topics/build-inventory.html#complete-inventory-everything-that-is-not-stock">the build inventory</a>.
+      “Fallback” means unnest, join, and pack back (<a href="combine.html#design-detail">presence, fills and combining</a>).
+      The four cells marked <span class="mid">new</span> are the only kernels that exist purely because of mixed layouts, and each is small.
+      The larger cost is structural: the fifteen entry-touching rows below all go through this interface, so it has to be settled first.
+    </p>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      The set of ten was checked against the lowering table, not against the flagship methods.
+      If a node needs something outside it, the fix is a new primitive here, not plan-building code in <code>lower</code>.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>lower · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 2</div>
+      </div>
+      <h1><code>lower</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      For each node, a few primitive calls.
+      Conversion insertion.
+      The choice of scan shape.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 2</strong> (plan building).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="ir.html"><code>ir</code></a>, <a href="demand.html"><code>demand</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="primitives.html"><code>primitives</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub struct Bundle { pub ty: DatasetType, pub relations: BTreeMap&lt;RelationName, LogicalPlan&gt; }
+
+pub trait Source {
+    fn scan(&amp;self, source: SourceId, relation: &amp;RelationName, request: &amp;SourceRequest) -&gt; Result&lt;LogicalPlan&gt;;
+}
+pub fn lower(action: &amp;Action, demand: &amp;DemandMap, source: &amp;dyn Source) -&gt; Result&lt;LoweredAction&gt;;</code></pre>
+    <p>
+      <strong>Seam.</strong>
+      <code>Source</code>, with two adapters: in-memory relations (from <code>testing</code>) and stored datasets (the adapter lives in <code>engine</code>, which maps <code>SourceRequest</code> onto <code>storage::ScanRequest</code>).
+    </p>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      Executing the lowered plan and denoting the result equals <code>model::eval</code>, for every layout of the inputs.
+      The plan reads no relation and no field the demand does not name.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      The equivalence over generated plans and input layouts.
+      Plan-shape cases: no <code>Ref</code> scan for <code>GT</code>-only densification; no exchange where the task shape already splits the right axis.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      When conversions are inserted is under <a href="layout.html#converting-between-layouts">converting between layouts</a>.
+      The two passes are on <a href="ir.html#design-detail"><code>ir</code></a> and <a href="demand.html#design-detail"><code>demand</code></a>.
+      Worked examples are in the <a href="../topics/walkthroughs.html">walkthroughs</a>.
+      The notation in the table below is defined on <a href="primitives.html#design-detail"><code>primitives</code></a>.
+    </p>
+    <h3 id="lowering-table">Lowering table</h3>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Hail Operation</th>
+            <th>Primitives</th>
+            <th>Lowered DataFusion Plan on the Dense Layout</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>annotate_rows</code>, <code>filter_rows</code> (entry-independent)</td>
+            <td>Restrict</td>
+            <td><code>π</code>, <code>σ</code> on <code>R</code> (pushed into zipped scan of <code>R</code> &amp; <code>E</code>)</td>
+          </tr>
+          <tr>
+            <td><code>annotate_cols</code>, <code>filter_cols</code></td>
+            <td>Restrict</td>
+            <td><code>π</code>, <code>σ</code> on <code>C</code>; entry lists compacted with <code>take(f, keep)</code> (top-level column levels are pruned at the scan)</td>
+          </tr>
+          <tr>
+            <td><code>annotate_entries</code></td>
+            <td>Map</td>
+            <td><code>π</code> on <code>E</code> with <code>zip_map</code> over entry lists + <code>K</code> lists</td>
+          </tr>
+          <tr>
+            <td><code>filter_entries</code>, <code>unfilter_entries</code></td>
+            <td>Map; declare total</td>
+            <td>Remove failing entries from every group (clear <code>present</code>; a sparse level drops the coordinate; a run group is sampled at rows first, <a href="../topics/run-groups.html">run groups</a>).
+            <code>unfilter_entries</code> declares every group total with fill <code>NA</code></td>
+          </tr>
+          <tr>
+            <td><code>annotate_rows(x = agg…)</code>, <code>filter_rows(agg…)</code></td>
+            <td>Reduce</td>
+            <td>Full-width shape: scalar <code>over(A)(…)</code> in <code>π</code> on <code>E</code>.
+            Blocked shape: <code>γ[rid; over(A)]</code> or streaming window.
+            Then <code>σ</code> if filtering.</td>
+          </tr>
+          <tr>
+            <td><code>annotate_cols(x = agg…)</code></td>
+            <td>Reduce</td>
+            <td>Shared DAG node <code>γ[cb; each(A)(…)](E)</code>, unnested and joined to <code>C</code></td>
+          </tr>
+          <tr>
+            <td><code>aggregate_entries</code></td>
+            <td>Reduce</td>
+            <td><code>γ[; over(A)(…)](E)</code></td>
+          </tr>
+          <tr>
+            <td><code>group_rows_by(k).aggregate</code></td>
+            <td>Reduce</td>
+            <td><code>γ[k, cb; each(A)(…), row_aggs](E ⋈ R)</code></td>
+          </tr>
+          <tr>
+            <td><code>group_cols_by(k).aggregate</code></td>
+            <td>Reduce</td>
+            <td>Per row, a grouped list aggregate keyed by each column’s group index</td>
+          </tr>
+          <tr>
+            <td><code>choose_cols</code>, <code>trio_matrix</code>, <code>collect_cols_by_key</code></td>
+            <td>Reindex</td>
+            <td><code>take</code> within a block; across blocks, <code>γ[rid; gather(…)]</code> then <code>Unnest</code></td>
+          </tr>
+          <tr>
+            <td><code>explode_rows</code>, <code>split_multi</code></td>
+            <td>Reindex; map</td>
+            <td><code>Unnest</code> on <code>R</code>; <code>E</code> joins exploded <code>R</code> on old <code>rid</code>; new <code>rid = (rid, idx)</code></td>
+          </tr>
+          <tr>
+            <td><code>union_rows</code> / <code>union_cols</code></td>
+            <td>Concatenate</td>
+            <td><code>Union</code> + order-preserving merge / join <code>R</code> on key, shift right <code>cb</code>, <code>Union</code> strips</td>
+          </tr>
+          <tr>
+            <td><code>full_outer_join_mt</code>, <code>index_entries</code></td>
+            <td>Reindex; map across groups</td>
+            <td>1D joins on <code>R</code> and <code>C</code>, cross-block gather of each side, then join on <code>rid</code></td>
+          </tr>
+          <tr>
+            <td><code>mt.entries()</code></td>
+            <td>Convert</td>
+            <td><code>Unnest</code> field lists zipped with <code>K</code>’s lists, then <code>σ[present]</code></td>
+          </tr>
+          <tr>
+            <td><code>to_block_matrix</code>, <code>hl.vds.to_dense_mt</code></td>
+            <td>Map across groups; convert</td>
+            <td>Pack strips into tiles; for a VDS, sample the run groups at rows, union with the calls, and scatter (<a href="../topics/run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a>)</td>
+          </tr>
+          <tr>
+            <td><code>interval_coverage</code>, <code>vds.sample_qc</code>, ploidy</td>
+            <td>Restrict; reduce</td>
+            <td>On the run groups: <code>filter_intervals</code>, then a weighted aggregate (<a href="../topics/run-groups.html">run groups</a>)</td>
+          </tr>
+          <tr>
+            <td><code>hl.scan.*</code>, <code>add_index</code></td>
+            <td>None (1D)</td>
+            <td><code>Window</code> with frame <code>UNBOUNDED PRECEDING</code> to <code>1 PRECEDING</code> (+ 2-phase distributed prefix merge)</td>
+          </tr>
+          <tr>
+            <td>Table joins, <code>index</code>, interval joins</td>
+            <td>None (1D)</td>
+            <td><code>Join</code>; interval joins emit our explicit <code>OrderedIntervalJoin</code> logical node</td>
+          </tr>
+          <tr>
+            <td><code>multi_way_zip_join</code></td>
+            <td>None (1D)</td>
+            <td>Tagged <code>Union</code>, order-preserving merge, streaming <code>γ[key]</code> scattering by tag</td>
+          </tr>
+          <tr>
+            <td><code>hl.rand_*</code></td>
+            <td>None</td>
+            <td>Pure functions of call-site key + logical <code>(row_uid, col_uid)</code> (partition-invariant)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>
+      The third column shows the plan for the dense layout, because that is what most MatrixTables use.
+      On another layout the same row calls the same primitive and gets that layout’s cell from the first table.
+      A node that does not handle a layout natively gets a conversion inserted in front of it (<a href="layout.html#converting-between-layouts">converting between layouts</a>).
+    </p>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>The primitive set may not be closed.</strong>
+      It was checked against this table and against the MatrixTable, VDS and BlockMatrix sections of <code>hail-query-ir-requirements.md</code>.
+      The flagship methods section has not been checked.</li>
+      <li><strong>Cross-layout combinations.</strong>
+      Existing functionality needs exactly one family: <code>to_dense_mt</code> and <code>to_merged_sparse_mt</code>.
+      Any other pairing found later needs either a conversion or a kernel.</li>
+      <li><strong>Nothing here is built.</strong>
+      “In the inventory” means designed.
+      The first build step is the layout descriptor plus conversion insertion, with every node supporting only the dense layout; that step changes no plans and fixes the interface.</li>
+    </ul>
+
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

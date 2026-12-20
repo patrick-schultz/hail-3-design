@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>types · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 0</div>
+      </div>
+      <h1><code>types</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      Hail’s types, the Arrow type each is stored as, and the encoding of values (call, locus, interval).
+      Reference genomes.
+      An owned scalar <code>Value</code>, used by <code>expr::eval</code> and the model.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 0</strong> (leaves: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> nothing of ours.</li>
+      <li><strong>Used by:</strong> <a href="layout.html"><code>layout</code></a>, <a href="functions.html"><code>functions</code></a>, <a href="aggregators.html"><code>aggregators</code></a>, <a href="fibers.html"><code>fibers</code></a>, <a href="tiles.html"><code>tiles</code></a>, <a href="expr.html"><code>expr</code></a>, <a href="storage.html"><code>storage</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub enum HailType {
+    Bool, Int32, Int64, Float32, Float64, Str, Call,
+    Locus(ReferenceGenome), Interval(Box&lt;HailType&gt;),
+    Array(Box&lt;HailType&gt;), Set(Box&lt;HailType&gt;), Dict(Box&lt;HailType&gt;, Box&lt;HailType&gt;),
+    Struct(Vec&lt;(Name, HailType)&gt;), Tuple(Vec&lt;HailType&gt;), NdArray(Box&lt;HailType&gt;, usize),
+}
+impl HailType {
+    pub fn arrow(&amp;self) -&gt; arrow::datatypes::DataType;
+}
+
+pub enum Value { NA, Bool(bool), Int32(i32), /* … */ Struct(Vec&lt;Value&gt;), Array(Vec&lt;Value&gt;) }
+
+pub fn to_arrow(ty: &amp;HailType, values: &amp;[Value]) -&gt; ArrayRef;
+pub fn from_arrow(ty: &amp;HailType, array: &amp;dyn Array) -&gt; Vec&lt;Value&gt;;</code></pre>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      <code>from_arrow(ty, to_arrow(ty, vs)) == vs</code>.
+      The Arrow type alone does not determine the Hail type (a call and an <code>int32</code> are both Arrow <code>Int32</code>), so every caller carries the Hail type.
+      Nothing relies on Arrow extension metadata surviving a plan.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      The round trip over generated types and values.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+
+    <p>
+      Everything in the kit (functions, aggregators and tile kernels) is a <strong>registered Rust function</strong>—zero custom plan nodes and zero planner involvement.
+      Keeping domain logic inside functions means DataFusion’s optimizer treats our queries like ordinary relational SQL while our vectorized Rust kernels own the inner loops.
+    </p>
+
+    <h3 id="hail-types-mapped-to-arrow-storage">Hail types mapped to Arrow storage</h3>
+    <p>
+      Hail’s rich type system lives in the Rust dataset layer.
+      DataFusion sees flat Arrow storage types carrying optional extension metadata.
+      DataFusion&nbsp;55.2 has an extension-type registry, but its own documentation notes that only pretty-printing can be customized so far <em>(checked: <code>datafusion-common/src/types/extension.rs</code>)</em>.
+      Our Rust lowering therefore picks type-specific functions explicitly and never depends on DataFusion dispatching on extension metadata (or preserving it through every operator).
+      Orderings are declared on flat primitive columns, matching ADR&nbsp;0009.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Hail Type</th>
+            <th>Arrow Storage Representation</th>
+            <th>Why This Storage Works With DataFusion</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>tlocus&lt;RG&gt;</code></td>
+            <td><code>int64</code> packed as <code>(contig_idx &lt;&lt; 32) | pos</code></td>
+            <td>Sorts in biological contig order and prunes natively via Parquet/Vortex zone maps.</td>
+          </tr>
+          <tr>
+            <td><code>tcall</code></td>
+            <td><code>int32</code> (baseline)</td>
+            <td>Handles variable ploidy &amp; phasing cleanly; narrow 2-bit/1-byte variants available in <a class="opt-ref" href="../topics/optimizations.html#opt-3">Opt 3 →</a>.</td>
+          </tr>
+          <tr>
+            <td><code>tinterval&lt;P&gt;</code></td>
+            <td><code>Struct{start, end, includes_start, includes_end}</code></td>
+            <td>Normalized to half-open <code>[lo, hi)</code> when converted to continuous runs.</td>
+          </tr>
+          <tr>
+            <td><code>tset</code>, <code>tdict</code></td>
+            <td>Sorted <code>List</code> / sorted <code>List&lt;Struct{k, v}&gt;</code></td>
+            <td>Deterministic equality, ordering, and binary-search lookups.</td>
+          </tr>
+          <tr>
+            <td><code>tndarray</code></td>
+            <td>Fixed-shape or variable-shape tensor extension type</td>
+            <td>Zero-copy handoff to BLAS/LAPACK kernels.</td>
+          </tr>
+          <tr>
+            <td>MT entries</td>
+            <td>Dense layout: one <code>List</code> column per entry field (other layouts: <a href="layout.html#levels-format-placement-and-presence">levels</a>)</td>
+            <td>Free field pruning; flat primitive child buffer for SIMD &amp; BLAS.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

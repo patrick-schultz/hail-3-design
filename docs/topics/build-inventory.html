@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Build inventory and alternatives · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Build inventory and alternatives</h1>
+    </header>
+
+
+    <h2 id="complete-inventory-everything-that-is-not-stock">Complete inventory: everything that is <em>not</em> stock DataFusion</h2>
+    <div class="two-col">
+      <div class="card-box">
+        <h4>Frontend Seam &amp; Rust Dataset Layer</h4>
+        <ol>
+          <li>Thin <code>pyo3</code> bridge (DAG + Action in; Arrow C Stream out; cancellation &amp; error mapping).</li>
+          <li>Small ~20-node Rust dataset DAG with <code>demand()</code> and <code>lower()</code> (no rewrite passes in the baseline), written against the layout interface: the <code>Layout</code> descriptor, ten layout primitives, and conversion insertion (Sections&nbsp;2 and&nbsp;8).</li>
+          <li>Rust Hail expression type checker &amp; scope-aware translator to DataFusion <code>Expr</code>, including presence and fill tracking through entry expressions (<a href="../modules/combine.html#design-detail">presence, fills and combining</a>) and the run-group rules (<a href="run-groups.html">run groups</a>).</li>
+        </ol>
+        <h4>The Kit (Functions—Zero Planner Coupling)</h4>
+        <ol start="4">
+          <li>Higher-order functions: <code>zip_map</code>, <code>fold</code>, <code>let</code>, <code>iterate</code>.</li>
+          <li>Aggregator framework: ~30 leaf monoids, 4 combinators (<code>over</code>, <code>by</code>, <code>each</code>, <code>runs</code>), a weight argument with a doubling default, 3 entry points.</li>
+          <li>List/tile kernels: <code>take</code>, cross-block <code>gather</code>, <code>densify</code>, <code>nd_*</code> (BLAS/LAPACK), tile cache, genomics functions &amp; asset registry.</li>
+          <li>Mixed-layout pieces: the per-group presence marker after an outer join; and for sparse fibers, walk-and-look-up alignment, restrict by index, and sparsify (the four cells marked new in <a href="../modules/primitives.html#the-layout-interface-ten-primitives">the primitive table</a>).</li>
+        </ol>
+      </div>
+      <div class="card-box">
+        <h4>Storage Scans &amp; Sinks (<code>TableProvider</code> Leaves)</h4>
+        <ol start="8">
+          <li>Storage scans &amp; sinks: <code>ZippedScan</code> over row-aligned <code>R</code>/<code>E</code> Field Groups (with row-selection pruning), 2D tile/block pruning, <code>gt_missing_intervals</code> sidecar substitution, and <code>Attach</code> Field Group sinks.</li>
+        </ol>
+        <h4>Backend Logical, Physical &amp; Distributed Pieces</h4>
+        <ol start="9">
+          <li>Two custom logical nodes + planners: <code>OrderedIntervalJoin</code> (clip / first-match / band) and <code>AssertOrdered</code>.</li>
+          <li>Ordered join selection &amp; ordered full outer join (sandbox <code>#318</code>).</li>
+          <li>Range co-partition alignment (re-splitting scans before inserting exchanges).</li>
+          <li>Static stage planner (~1k lines), object-store exchange, driver bindings, and 2-phase prefix-scan protocol.</li>
+        </ol>
+        <h4>Explicitly <em>Not</em> Needed</h4>
+        <p>
+          No 2D rewrite optimizer, no 2D cost-based planner, no ~12 custom 2D physical operators, no <code>VariantDataset</code> or <code>BlockMatrix</code> planner types, no per-format code generation, no separate block-sparsity metadata tracker, and no window-to-scalar or join-recognition recovery rules.
+          Two things are absent from the baseline but may be added later: choosing layouts by density (<a href="optimizations.html#opt-8">Opt&nbsp;8</a>) and algebraic rewrites of linear-algebra expressions (<a href="optimizations.html#opt-9">Opt&nbsp;9</a>).
+        </p>
+      </div>
+    </div>
+
+    <details class="deep-dive" id="dd-alternatives">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">Alternatives Considered (and When to Reconsider Them)</span>
+            <span class="dd-badge">Deep dive</span>
+          </div>
+          <div class="dd-preview">Why we stopped short of the 17-node 2D optimizing IR, rejected pure long-form and full-width-only models, and skipped TACO/Finch-style per-format code generation.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <ul>
+          <li><strong>Dedicated 17-node 2D optimizing IR:</strong> Gives every 2D operation a named IR node and runs 5 rewrite passes, a cost-based 2D planner, and ~12 custom physical operators.
+          What still separates our Rust dataset layer from that design—even after reverting ADR&nbsp;0022—is that the baseline has <strong>zero rewrite passes, zero 2D physical operators, and zero separate cost model</strong>: DataFusion’s own optimizer handles projection/filter pushdown and join optimization, while our single backward demand pass handles 2D pruning and task shape.
+          <a href="optimizations.html#opt-8">Opt&nbsp;8</a> and <a href="optimizations.html#opt-9">Opt&nbsp;9</a> would add one narrow cost rule and one narrowly scoped rewrite pass, not a general optimizer.
+          <em>Reconsider if lowered plans prove too opaque for DataFusion to optimize cleanly.</em></li>
+          <li><strong>Pure long form (1 DataFusion row per entry, layout as a physical property):</strong> The purest reading of SDQL, but requires pattern-matching join-and-aggregate plans to recover dense tile/BLAS kernels—making performance fragile to optimizer shape changes.</li>
+          <li><strong>Full-width rows only (Hail&nbsp;2’s shape with struct-of-lists):</strong> Simplest lowering, but surrenders column-block parallelism, strip sparsity, and cache-sized working sets at large <em>N</em>.
+          Here it is simply one of three scan shapes, not the data model.</li>
+          <li><strong>Generating a kernel per format combination (TACO, Finch):</strong> Those compilers emit a loop nest for each combination of level formats, because their users combine arbitrary formats in arbitrary expressions.
+          We take their model (levels, fills, conversions) but not their code generator.
+          Top-level levels are co-iterated by DataFusion joins.
+          Nested levels use a small fixed kernel kit that first aligns the operands and then evaluates the body on plain vectors, with unnest-join-pack as the fallback (and Finch’s stepper/jumper vocabulary structures <code>OrderedIntervalJoinExec</code>).
+          <em>Reconsider if profiles on sparse-fiber workloads show the fallback or the align-then-evaluate split dominating.</em></li>
+        </ul>
+      </div>
+    </details>
+
+  </article>
+</body>
+</html>

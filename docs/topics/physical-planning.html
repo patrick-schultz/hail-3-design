@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Properties, task shapes and physical planning · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Properties, task shapes and physical planning</h1>
+    </header>
+
+
+    <h2 id="what-datafusion-55-already-tracks-vs-what">What DataFusion 55 already tracks vs. what we add</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Physical / Logical Property</th>
+            <th>What DataFusion 55 Already Has</th>
+            <th>Gap We Fill</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Sort order</strong></td>
+            <td>Equivalence properties; preserves order through streaming aggregates, sort-merge joins (except full outer), bounded windows, and ordered unions (<code>#318</code>)</td>
+            <td>Known upstream soundness bugs (tracked in sandbox <code>#325</code> / apache/datafusion <code>#25052</code>, <code>#26745</code>); explicit <code>AssertOrdered</code> logical/physical node</td>
+          </tr>
+          <tr>
+            <td><strong>Uniqueness &amp; functional deps</strong></td>
+            <td><code>Constraints</code> on providers &amp; <code>FunctionalDependencies</code> on logical schemas (<code>EliminateJoin</code> uses them) <em>(checked)</em></td>
+            <td>Unused by physical planning; our Rust dataset layer tracks key uniqueness directly during demand &amp; lowering</td>
+          </tr>
+          <tr>
+            <td><strong>Key co-location (range)</strong></td>
+            <td><code>Partitioning::Range</code> satisfies <code>Distribution::KeyPartitioned</code> <em>(checked: <code>partitioning.rs</code>)</em></td>
+            <td>Never compares split points between the two sides of a join, and no stock operator emits range partitioning → our range co-partition alignment rule</td>
+          </tr>
+          <tr>
+            <td><strong>2D grid partitioning</strong></td>
+            <td>None</td>
+            <td>Task-shape selection in the Rust demand pass (<a href="#task-shape-is-the-scan-s-partitioning">task shapes</a>)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="task-shape-is-the-scan-s-partitioning">Task shape is the scan’s partitioning</h2>
+    <p>
+      A stored <code>MatrixTable</code> sits on disk as a 2D grid of <code>4096 × 4096</code> tiles.
+      Depending on what a query computes, the exact same stored tiles can be scanned in <strong>three different task shapes</strong>—and because our Rust layer sees every consumer during the backward demand pass, it chooses the shape <em>before</em> lowering and declares the scan’s sort order and range partitioning so DataFusion’s <code>EnsureRequirements</code> inserts zero unnecessary shuffles.
+    </p>
+    <p>
+      Stated generally, a task shape is the choice of <strong>which axis is split across tasks</strong>, and an aggregate needs an exchange exactly when it reduces over a split axis.
+      Column-Block splits the column axis: each task holds every row of its block, so a per-column aggregate finishes inside the task, while a per-row aggregate must merge one partial state per column block.
+      The Row-Range shapes split the row axis, with the opposite result.
+      The same rule covers the column-major groups: <code>V</code> and <code>Ref</code> are stored one <code>(strip, cb)</code> file at a time, and a scan can hand each task either whole columns of files (best for per-sample aggregates) or whole strips (best for per-locus aggregates and for building tiles).
+      The baseline heuristic does not always pick the better of the two (<a class="opt-ref" href="optimizations.html#opt-7">Opt 7 →</a>).
+      <strong>Risk:</strong> this rule has been worked through for the dense layout only; for the column-major and sparse-fiber layouts it is unvalidated until Canary&nbsp;2 runs distributed.
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">One Stored 2D Tile Grid, Three Scan Shapes (Chosen by the Demand Pass)</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 265" width="780" height="265" role="img" aria-label="Comparison of three scan shapes over a 2D tile grid: Column-Block, Row-Range Blocked, and Row-Range Full-Width">
+          <!-- Shape 1: Column-Block -->
+          <rect x="14" y="14" width="238" height="238" rx="8" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="133" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">1. Column-Block (Default)</text>
+          <text x="133" y="51" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">1 partition / col-block, sorted by rid</text>
+
+          <!-- 3x3 grid highlighting 1 column -->
+          <g transform="translate(52, 64)">
+            <rect x="0" y="0" width="50" height="32" rx="3" fill="rgba(37,99,235,0.22)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+            <rect x="0" y="36" width="50" height="32" rx="3" fill="rgba(37,99,235,0.22)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+            <rect x="0" y="72" width="50" height="32" rx="3" fill="rgba(37,99,235,0.22)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+            <rect x="56" y="0" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="56" y="36" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="56" y="72" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="0" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="36" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="72" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <text x="25" y="55" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--chart-1, #2563eb)">Task 0</text>
+          </g>
+          <text x="26" y="190" font-size="10.5" fill="var(--foreground, #0f172a)"><tspan font-weight="700">Row:</tspan> 4,096-wide strip</text>
+          <text x="26" y="207" font-size="10.5" fill="var(--muted-foreground, #475569)"><tspan font-weight="700" fill="var(--foreground, #0f172a)">Suits:</tspan> sample_qc (each), VDS</text>
+          <text x="26" y="222" font-size="10.5" fill="var(--muted-foreground, #475569)">densify, writing col-block files.</text>
+          <text x="26" y="240" font-size="10" font-weight="600" fill="var(--success, #15803d)">Zero col-agg shuffle!</text>
+
+          <!-- Shape 2: Row-Range Blocked -->
+          <rect x="271" y="14" width="238" height="238" rx="8" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <text x="390" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">2. Row-Range, Blocked</text>
+          <text x="390" y="51" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">1 partition / row-range, sorted (rid, cb)</text>
+
+          <g transform="translate(309, 64)">
+            <rect x="0" y="0" width="50" height="32" rx="3" fill="rgba(13,148,136,0.22)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+            <rect x="56" y="0" width="50" height="32" rx="3" fill="rgba(13,148,136,0.22)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+            <rect x="112" y="0" width="50" height="32" rx="3" fill="rgba(13,148,136,0.22)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+            <rect x="0" y="36" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="56" y="36" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="36" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="0" y="72" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="56" y="72" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="72" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <text x="81" y="20" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--chart-2, #0d9488)">Task 0 (3 strips / row)</text>
+          </g>
+          <text x="283" y="190" font-size="10.5" fill="var(--foreground, #0f172a)"><tspan font-weight="700">Row:</tspan> 4,096-wide strip (L2-sized)</text>
+          <text x="283" y="207" font-size="10.5" fill="var(--muted-foreground, #475569)"><tspan font-weight="700" fill="var(--foreground, #0f172a)">Suits:</tspan> variant_qc (row aggs</text>
+          <text x="283" y="222" font-size="10.5" fill="var(--muted-foreground, #475569)">not fed back into entries).</text>
+          <text x="283" y="240" font-size="10" font-weight="600" fill="var(--chart-2, #0d9488)">No rid shuffle; cache-friendly!</text>
+
+          <!-- Shape 3: Row-Range Full-Width -->
+          <rect x="528" y="14" width="238" height="238" rx="8" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+          <text x="647" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">3. Row-Range, Full-Width</text>
+          <text x="647" y="51" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">1 partition / row-range, unique rid</text>
+
+          <g transform="translate(566, 64)">
+            <rect x="0" y="0" width="162" height="32" rx="3" fill="rgba(124,58,237,0.22)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+            <rect x="0" y="36" width="162" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="0" y="72" width="162" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <text x="81" y="20" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--chart-4, #7c3aed)">Task 0 (all N cols stitched)</text>
+          </g>
+          <text x="540" y="190" font-size="10.5" fill="var(--foreground, #0f172a)"><tspan font-weight="700">Row:</tspan> all N entries of 1 variant</text>
+          <text x="540" y="207" font-size="10.5" fill="var(--muted-foreground, #475569)"><tspan font-weight="700" fill="var(--foreground, #0f172a)">Suits:</tspan> row aggs fed back into</text>
+          <text x="540" y="222" font-size="10.5" fill="var(--muted-foreground, #475569)">entries, whole-row solvers (LR).</text>
+          <text x="540" y="240" font-size="10" font-weight="600" fill="var(--chart-4, #7c3aed)">Row agg = direct scalar call!</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        If nothing above the scan keys on <code>rid</code>, the demand pass defaults to <strong>Column-Block</strong>.
+        A row aggregate or cross-block gather selects a <strong>Row-Range</strong> shape—avoiding shuffling one partial state per row per column block.
+        In all shapes, cache tiling stays inside kernels (<code>zip_map</code> slices child buffers; <code>each(A)</code> walks full-width batches one 4,096-sample block at a time) and batch sizing follows <em>element count</em>, never fixed row count.
+      </div>
+    </div>
+
+    <div class="opt-note">
+      <a class="opt-ref" href="optimizations.html#opt-4">Opt 4 →</a>
+      <a class="opt-ref" href="optimizations.html#opt-5">Opt 5 →</a>
+      <span>Our scan provider should configure Vortex’s <code>SplitBy::RowCount</code> for 256-row window decoding (<strong>Opt&nbsp;4</strong>).
+      And for multi-step entry chains at <em>N</em> = 1M where full-width rows exceed L2, <strong>Opt&nbsp;5</strong> adds a streaming partitioned window so <strong>Row-Range Blocked</strong> becomes the cache-resident default.</span>
+    </div>
+
+    <h2 id="the-four-remaining-physical-pieces">The four remaining physical pieces</h2>
+    <ul>
+      <li><strong><code>OrderedIntervalJoinExec</code>:</strong> a streaming sweep over two inputs sorted by start coordinate, supporting <code>Clip</code> (for <code>filter_intervals</code> on a run level and <code>interval_coverage</code>) and <code>FirstMatch</code> / <code>AllMatches</code> modes (for <code>ht[mt.locus]</code>, indexing a run level at discrete sites, and LD band joins).
+      Planned directly from our custom <code>OrderedIntervalJoin</code> logical node.
+      A <code>Split</code> mode, which cuts two run groups at each other’s boundaries so they can be combined point-wise, is not built; no existing Hail operation needs it.</li>
+      <li><strong>Ordered join selection:</strong> choosing sort-merge join from input orderings, plus an ordered full outer join (already listed in sandbox <code>#318</code>).</li>
+      <li><strong>Range co-partition alignment:</strong> before joining two range-partitioned inputs (e.g., two genomics tables sorted by locus), re-split one scan’s file ranges to match the other’s split points—a pure metadata/file-pruning adjustment with zero shuffle!
+      Insert an exchange only when re-splitting is impossible.</li>
+      <li><strong>Column &amp; site-list context:</strong> small <code>K</code> and per-strip site lists arrive as broadcast/dictionary-encoded values so joining against them does not copy list buffers onto every strip; wide <code>K</code> (e.g., deep phenotypes) stays partitioned by <code>cb</code> so each task reads only its own block slice(s) (<a class="opt-ref" href="optimizations.html#opt-4">Opt 4 →</a>).</li>
+    </ul>
+
+  </article>
+</body>
+</html>

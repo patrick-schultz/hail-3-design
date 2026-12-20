@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>interval_merge · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 0</div>
+      </div>
+      <h1><code>interval_merge</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The ordered interval join as a streaming algorithm over sorted batches.
+      The physical operator that drives it lives in <code>df_kit</code>.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 0</strong> (leaves: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> nothing of ours.</li>
+      <li><strong>Used by:</strong> <a href="df_kit.html"><code>df_kit</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub enum Mode { Clip, FirstMatch, Band { width: i64 } }
+pub struct IntervalJoinSpec { pub mode: Mode, pub left: IntervalColumns, pub right: IntervalColumns }
+
+pub struct IntervalMerge { /* … */ }
+impl IntervalMerge {
+    pub fn new(spec: IntervalJoinSpec) -&gt; Self;
+    /// Feed the next sorted batch of one side; returns the output that is now final.
+    pub fn push(&amp;mut self, side: Side, batch: RecordBatch) -&gt; Result&lt;Vec&lt;RecordBatch&gt;&gt;;
+    pub fn finish(&amp;mut self, side: Side) -&gt; Result&lt;Vec&lt;RecordBatch&gt;&gt;;
+}</code></pre>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      The concatenated output equals a nested-loop overlap join of the concatenated inputs, in the left side’s order.
+      In clip mode <code>lo</code> and <code>hi</code> are clipped to the overlap.
+      Buffered rows are bounded by the number of intervals that overlap the current position.
+      A splitting mode, for combining two run groups, is not built.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      Against the nested loop on generated sorted inputs, with batch boundaries placed at random, including inside an overlap.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      The join’s place in the plan is under <a href="../topics/physical-planning.html#the-four-remaining-physical-pieces">the four remaining physical pieces</a>.
+      Clip mode serves <a href="../topics/run-groups.html">run groups</a>; band mode serves <a href="../topics/walkthroughs.html#canary-2-continuous-vds-exon-coverage-gt">canary 2</a>.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

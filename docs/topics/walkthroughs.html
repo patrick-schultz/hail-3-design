@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Walkthroughs: three canaries and the stress-test scorecard · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Walkthroughs: three canaries and the stress-test scorecard</h1>
+    </header>
+
+    <h2 id="canary-1-chained-multi-axis-qc">Canary 1: Chained Multi-Axis QC</h2>
+    <p>
+      This canary stress-tests multi-axis chaining without self-joins, window sorts, or redundant scans:
+    </p>
+    <div class="two-col">
+      <div class="card-box">
+        <h4>Hail Python Pipeline</h4>
+<pre><code>mt = mt.filter_cols(mt.pop == 'EUR')
+mt = mt.filter_rows(mt.AF &gt; 0.01)
+mt = mt.filter_entries(mt.DP &gt;= 10)
+mt = mt.annotate_entries(z = mt.DP / mt.mean_dp)
+mt = mt.annotate_rows(
+    qc = hl.agg.group_by(
+        mt.cohort, hl.agg.call_stats(mt.GT, mt.alleles)))
+mt = mt.filter_rows(mt.qc['A'].AN &gt; 100)
+mt = mt.annotate_cols(sqc = hl.agg.stats(mt.DP))</code></pre>
+      </div>
+      <div class="card-box">
+        <h4>Demand Pass Decisions</h4>
+        <ul>
+          <li><strong>Live fields:</strong> <code>R.{AF, alleles}</code>, <code>C.{pop, cohort, mean_dp}</code>, <code>E.{GT, DP}</code>.
+          All other Field Groups pruned.</li>
+          <li><strong>Row restriction:</strong> <code>AF &gt; 0.01</code> pushed directly into the zipped <code>(R, E)</code> scan—skipped rows never decode entry pages.</li>
+          <li><strong>Task shape:</strong> <code>annotate_rows(qc = …)</code> feeds into <code>filter_rows</code> → chooses <strong>Row-Range Full-Width</strong> shape so <code>qc</code> lowers to a direct per-row scalar call!</li>
+        </ul>
+      </div>
+    </div>
+
+<pre><code>-- Lowered DataFusion Plan (single linear pass over E, 0 self-joins, 0 sorts)
+C1 = σ[pop = 'EUR'](C)
+K  = γ[cb; keep = array_agg(j), cohort = array_agg(cohort), mean_dp = array_agg(mean_dp)](C1)
+
+RE = ZippedScan(R, E; row_filter = [AF &gt; 0.01], shape = RowRangeFullWidth)          -- skips filtered rows!
+E1 = π[GT = take(GT, keep), DP = take(DP, keep), alleles, …](RE ⋈cb K)           -- filter_cols
+E2 = π[…, present = zip_map(DP, d -&gt; coalesce(d &gt;= 10, false))](E1)                -- filter_entries
+E3 = π[…, z = zip_map(DP, mean_dp, present, (d, m) -&gt; d / m)](E2)                  -- annotate_entries
+E4 = π[…, qc = scalar_over(by(call_stats), mask = present)(cohort, GT, alleles)](E3) -- direct scalar call!
+E5 = σ[qc['A'].AN &gt; 100](E4)                                                        -- filter_rows
+B  = γ[cb; sqc = each(stats)(DP, present)](E5)                                      -- shared DAG node
+C2 = C1 ⋈ unnest(B)</code></pre>
+
+    <div class="opt-note">
+      <a class="opt-ref" href="optimizations.html#opt-5">Opt 5 →</a>
+      <a class="opt-ref" href="optimizations.html#opt-2">Opt 2 →</a>
+      <span>At <em>N</em> = 1M samples, a full-width row of <code>int32</code> is 4&nbsp;MB (spilling L2 between steps).
+      <strong>Opt&nbsp;5</strong> switches the default to cache-sized blocked strips using a streaming partitioned window.
+      <strong>Opt&nbsp;2</strong> avoids reading <code>z</code>-only fields before <code>qc['A'].AN &gt; 100</code>.</span>
+    </div>
+
+    <h2 id="canary-2-continuous-vds-exon-coverage-gt">Canary 2: Continuous VDS → Exon Coverage, GT-Only Densification &amp; Linear Algebra</h2>
+    <p>
+      The planner sees one MatrixTable here, with calls in group <code>V</code> and the run groups <code>Ref</code> and <code>Called</code>.
+      Starting from <code>vds.filter_intervals(exons, split_reference_blocks=True)</code>, we branch into <strong>(a)</strong> <code>interval_coverage(exons)</code> and <strong>(b)</strong> GT-only <code>to_dense_mt</code> → standardized <code>f64</code> → GRM (<code>bm.T @ bm</code>) + LD band matrix:
+    </p>
+<pre><code>-- (a) interval_coverage(exons): filter_intervals clips the Ref runs, then a base-pair-weighted aggregate per (exon, sample)
+Ref' = π[…, lo = greatest(r.lo, x.lo), hi = least(r.hi, x.hi)](OrderedIntervalJoin(Ref r, Exons x, mode=Clip))
+Cov  = γ[exon, cb, j; bp = sum(hi − lo), dp_sum = sum(DP × (hi − lo)),
+                      bp_over_10 = sum(hi − lo) FILTER (WHERE DP &gt;= 10)](Ref')
+       -- scatter (exon, cb, j) into strips → exon × sample MatrixTable
+
+-- (b) GT-only to_dense_mt → GRM + LD (Demand sees Ref fields = NONE → Ref scan never emitted!)
+-- one entry map over V and Called (presence), then one conversion to dense tiles (VDS methods as compositions)
+-- S = per-strip broadcast list of exon-filtered variant site loci
+Calls = π[i = searchsorted(S.sites, locus), j, dosage = n_alt(LGT)](V_pruned ⋈strip S)
+Cov   = π[lo_i = searchsorted(S.sites, lo), hi_i = searchsorted(S.sites, hi), j](Called_pruned ⋈strip S)
+X     = γ[strip, cb; x = densify(Calls ∪ Cov)]          -- dosage at call, 0 where covered, no entry elsewhere
+
+-- Linear algebra over tiles (each (strip, cb) file is self-contained → zero shuffle to build X!)
+G     = γ[cb1, cb2; nd_sum(gram(a.x, b.x, row_stats))](X a ⋈strip X b)                  -- bm.T @ bm
+LD    = γ[rb1, rb2; nd_sum(nd_matmul(a.x, b.x))](OrderedIntervalJoin(X a, X b, band=w)) -- same interval op!</code></pre>
+    <p>
+      Notice two structural wins: first, because reference blocks are clipped at strip boundaries in storage, every <code>(strip, cb)</code> file densifies independently with zero shuffle; second, the LD window band join reuses the exact same <code>OrderedIntervalJoinExec</code> physical operator as genomic interval joins!
+    </p>
+
+    <div class="opt-note">
+      <a class="opt-ref" href="optimizations.html#opt-6">Opt 6 →</a>
+      <a class="opt-ref" href="optimizations.html#opt-1">Opt 1 →</a>
+      <span><strong>Opt&nbsp;6</strong> replaces the <code>Projection → Union → densify</code> subplan with one fused compressed-strips-to-tile sweep operator (~2× faster on VDS densification).
+      If the user ran <code>variant_qc</code> instead of GRM, <strong>Opt&nbsp;1</strong> skips building <code>X</code> altogether.</span>
+    </div>
+
+    <h2 id="canary-3-structural-2d-transforms">Canary 3: Structural 2D Transforms</h2>
+    <ul>
+      <li><strong><code>split_multi_hts</code>:</strong> <code>Unnest</code> <code>R</code> over its alternate alleles, compute <code>min_rep</code>, and join <code>E</code> on the old <code>rid</code> with <code>zip_map</code> downcoding <code>GT</code>/<code>PL</code> via <code>LA</code>.
+      For the ~99% of rows whose locus does not move, filtering <code>new_locus = locus</code> automatically transfers the existing sort order onto <code>new_locus</code> because DataFusion’s <code>FilterExec</code> adds column equalities from its predicate to its equivalence classes <em>(checked: <code>filter.rs</code>)</em>!
+      Only the ~1% moved rows get sorted and merged back via <code>merge(σ[unmoved], sort(σ[moved]))</code> (plus a tiny partial sort on alleles within a locus).</li>
+      <li><strong><code>trio_matrix</code> &amp; <code>mendel_errors</code>:</strong> <code>C</code> becomes the trio table, and each entry field becomes three aligned lists gathered through nullable index lists (<code>take</code> within a block; cross-block gather aggregate on <code>rid</code> when a parent lives in another column block).
+      <code>mendel_errors</code> is then a single <code>zip_map</code> over the three genotype lists followed by <code>over</code>, <code>each</code>, and <code>by</code> aggregates.</li>
+      <li><strong><code>concordance</code> (via <code>full_outer_join_mt</code>):</strong> 1D full outer joins of <code>R</code> and <code>C</code> on their keys, a gather of each side into the unified column space, and a join on <code>rid</code>.
+      Each side’s entry presence (here, the <code>present</code> flags of its bitmap level) stays distinct from a stored <code>GT = NA</code>, so the result can tell the two apart.</li>
+    </ul>
+
+    <!-- =================================================================== -->
+    <!-- SECTION 9: 16-POINT STRESS-TEST SCORECARD                           -->
+    <!-- =================================================================== -->
+    <details class="deep-dive teal" id="sec-scorecard">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title sec">9. 16-Point Stress-Test Scorecard (<code>hail-ir-stress-test.md</code>)</span>
+            <span class="dd-badge">Scorecard: 0 Hard Walls</span>
+          </div>
+          <div class="dd-preview">11 capabilities handled natively (<strong>a</strong>), 4 mixed (<strong>a / b</strong>), 1 with friction (<strong>b</strong>: <code>full_outer_join_mt</code>), and <strong>0 hard walls (c)</strong>.
+          Click to expand the full 16-row evaluation.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>Ratings against the rubric in <code>hail-ir-stress-test.md</code>: <span class="badge-grade grade-a">a</span> native/clean, <span class="badge-grade grade-ab">a / b</span> mostly clean with one rough corner, <span class="badge-grade grade-b">b</span> works with friction, <strong>c</strong> hard wall (none found).</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Capability</th>
+                <th>Rating</th>
+                <th>How It Maps &amp; What Is Rough</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>1</td>
+                <td>Continuous VDS locus axis</td>
+                <td><span class="badge-grade grade-a">a</span></td>
+                <td><a href="run-groups.html">Run groups</a>: run groups over the locus part of the row key, in the same MatrixTable as the calls, lowered to the ordered interval join + <code>runs(A)</code>.
+                GT-only skipping is direct via field-liveness demand and the <code>Called</code> presence group.
+                <code>blocks()</code> must define a canonical cut, and the per-operation legality rules are not yet written out.</td>
+              </tr>
+              <tr>
+                <td>2</td>
+                <td>Entry filtering &amp; empty axes</td>
+                <td><span class="badge-grade grade-a">a</span></td>
+                <td>Per-group entry presence in every layout (a <code>present</code> flag in a bitmap level, an unstored coordinate in a sparse or run one), separate from each field’s <code>NA</code>; <code>R</code> and <code>C</code> preserve empty rows &amp; columns independently.</td>
+              </tr>
+              <tr>
+                <td>3</td>
+                <td>2D axis grouping → smaller matrix</td>
+                <td><span class="badge-grade grade-a">a</span></td>
+                <td><code>γ[k, cb; each(…)]</code> for rows, or per-row grouped list aggregate for cols.</td>
+              </tr>
+              <tr>
+                <td>4</td>
+                <td>Column gather &amp; remap</td>
+                <td><span class="badge-grade grade-ab">a / b</span></td>
+                <td><code>take</code> within a block; cross-block gathers need a regrouping aggregate on <code>rid</code> (prefers row-range shape).</td>
+              </tr>
+              <tr>
+                <td>5</td>
+                <td>Row explosion &amp; locus-moving rekey</td>
+                <td><span class="badge-grade grade-ab">a / b</span></td>
+                <td>Stock nodes.
+                Relies on <code>FilterExec</code> equality equivalence preserving order on unmoved rows (verified in source, not yet benchmarked end-to-end).</td>
+              </tr>
+              <tr>
+                <td>6</td>
+                <td>2D MatrixTable joins &amp; unions</td>
+                <td><span class="badge-grade grade-b">b</span></td>
+                <td>Composed from 1D joins + gathers.
+                <code>full_outer_join_mt</code> is the heaviest lowering in the system.</td>
+              </tr>
+              <tr>
+                <td>7</td>
+                <td>Interval joins &amp; range pruning</td>
+                <td><span class="badge-grade grade-a">a</span></td>
+                <td>Explicit <code>OrderedIntervalJoin</code> logical/physical node; pruning via filter pushdown.</td>
+              </tr>
+              <tr>
+                <td>8</td>
+                <td>Sortedness, uniqueness &amp; hoisting</td>
+                <td><span class="badge-grade grade-a">a</span></td>
+                <td>Order from DataFusion + assertions; uniqueness in Rust layer; hoisting from <code>R</code>/<code>C</code> vs. <code>E</code> placement.</td>
+              </tr>
+              <tr>
+                <td>9</td>
+                <td>Compositional nested aggregators</td>
+                <td><span class="badge-grade grade-a">a</span></td>
+                <td>Single-pass group-index rewriting; exact same implementation over local arrays and entries.</td>
+              </tr>
+              <tr>
+                <td>10</td>
+                <td>1D ordered exclusive prefix scans</td>
+                <td><span class="badge-grade grade-a">a</span></td>
+                <td>Stock bounded window on 1 partition; 2-phase driver prefix-merge protocol when distributed (<a href="../modules/distributed.html#design-detail">distributed execution</a>).</td>
+              </tr>
+              <tr>
+                <td>11</td>
+                <td>Block-sparse <code>BlockMatrix</code> algebra</td>
+                <td><span class="badge-grade grade-a">a</span></td>
+                <td>A sparse top-level block level with fill <code>0.0</code>; the fill rule picks inner vs. outer join, giving exact <code>+</code>/<code>*</code>/<code>+c</code> sparsity semantics.
+                Sparsity inside a tile is not built.</td>
+              </tr>
+              <tr>
+                <td>12</td>
+                <td>Dense 2D linear algebra &amp; GWAS</td>
+                <td><span class="badge-grade grade-ab">a / b</span></td>
+                <td>BLAS functions on tile refs &amp; strip batches; returning results is an <code>Attach</code> Field Group sink mode.</td>
+              </tr>
+              <tr>
+                <td>13</td>
+                <td>UDFs &amp; iterative per-row solvers</td>
+                <td><span class="badge-grade grade-ab">a / b</span></td>
+                <td>Solvers are Rust kernels; general loops use higher-order <code>iterate</code> rather than an IR loop node.</td>
+              </tr>
+              <tr>
+                <td>14</td>
+                <td>Deterministic partition-invariant RNG</td>
+                <td><span class="badge-grade grade-a">a</span></td>
+                <td>Pure functions of call-site key + logical <code>(row_uid, col_uid)</code>; zero volatility.</td>
+              </tr>
+              <tr>
+                <td>15</td>
+                <td>N-way VDS combiner &amp; 1D zip join</td>
+                <td><span class="badge-grade grade-a">a</span></td>
+                <td>Already prototyped in <code>datafusion-sandbox</code> as merge trees + self-contained 64-bit <code>allele_id</code>s.</td>
+              </tr>
+              <tr>
+                <td>16</td>
+                <td>Genomic types &amp; asset lookups</td>
+                <td><span class="badge-grade grade-a">a</span></td>
+                <td>Storage types + Rust type checker + worker-side asset registry.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p><strong>Weakest spots:</strong> item&nbsp;6 (<code>full_outer_join_mt</code>) and the cross-block half of item&nbsp;4 (e.g., <code>trio_matrix</code> when a parent is in a different 4,096-sample block), both of which route through a per-row regrouping aggregate.</p>
+      </div>
+    </details>
+
+  </article>
+</body>
+</html>

@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Glossary · Hail 3 design</title>
+  <link rel="stylesheet" href="assets/style.css" />
+  <script src="assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="index.html">Hail 3 design</a> / Glossary</div>
+      </div>
+      <h1>Glossary</h1>
+      <p class="subtitle">
+        The design’s own terms, each defined once.
+        A definition says what the term is; the page it links to says how it works.
+      </p>
+    </header>
+
+    <h2 id="stored-data">Stored data</h2>
+    <dl class="glossary">
+      <dt id="entry-field-group">Entry field group</dt>
+      <dd>
+        A set of entry fields that are stored together and share coordinates.
+        Usually just “group”.
+        See <a href="modules/layout.html"><code>layout</code></a>.
+      </dd>
+      <dt id="layout">Layout</dt>
+      <dd>
+        How one entry field group is stored: a level for each axis, the order of the levels, a tile grid, and an optional fill.
+        See <a href="modules/layout.html"><code>layout</code></a>.
+      </dd>
+      <dt id="level">Level</dt>
+      <dd>
+        A layout’s description of one axis: its format and its placement.
+      </dd>
+      <dt id="format">Format</dt>
+      <dd>
+        What a level stores along its axis: dense, bitmap, sparse, or run.
+      </dd>
+      <dt id="placement">Placement</dt>
+      <dd>
+        Where a level lives in the plan: top-level, as rows of a relation, or nested, inside list columns.
+      </dd>
+      <dt id="fiber">Fiber</dt>
+      <dd>
+        One list of a nested level: the entries of one row across a column block, or of one sample across a strip.
+        See <a href="modules/fibers.html"><code>fibers</code></a>.
+      </dd>
+      <dt id="tile">Tile</dt>
+      <dd>
+        One cell of the 4096 × 4096 grid a group is stored on.
+        See <a href="modules/tiles.html"><code>tiles</code></a>.
+      </dd>
+      <dt id="bundle">Bundle</dt>
+      <dd>
+        The named relations one dataset lowers to.
+        See <a href="modules/layout.html#dataset-bundles">dataset bundles</a>.
+      </dd>
+      <dt id="presence">Presence</dt>
+      <dd>
+        For every entry, whether a group stores it.
+        It is one bit per entry per group, never per field.
+        See <a href="modules/combine.html"><code>combine</code></a>.
+        <div class="avoid"><em>Avoid:</em> missing, which means <code>NA</code>.</div>
+      </dd>
+      <dt id="na"><code>NA</code></dt>
+      <dd>
+        A field value that is missing where its group stores the entry.
+        An entry that no group stores is not <code>NA</code>; it is no entry.
+      </dd>
+      <dt id="total">Total group</dt>
+      <dd>
+        A group that has a value at every coordinate.
+        At coordinates that are not physically stored, each field reads as its fill.
+      </dd>
+      <dt id="fill">Fill</dt>
+      <dd>
+        The value a field of a total group has at coordinates that are not physically stored: <code>NA</code> or a constant.
+      </dd>
+      <dt id="presence-group">Presence group</dt>
+      <dd>
+        A group, usually with no fields, whose stored coordinates are the union of every group’s stored coordinates.
+        For a VDS it is <code>Called</code>.
+      </dd>
+      <dt id="run-group">Run group</dt>
+      <dd>
+        An entry field group whose row-axis level is a run level over the leading part of the row key.
+        Each run covers an interval for one column, and so every row inside it.
+        See <a href="topics/run-groups.html">run groups</a>.
+      </dd>
+      <dt id="measure">Measure</dt>
+      <dd>
+        What an aggregate over a run group integrates against, such as base pairs or centimorgans.
+        It covers every locus a run covers, whether or not a row is there.
+      </dd>
+    </dl>
+
+    <h2 id="aggregation">Aggregation</h2>
+    <dl class="glossary">
+      <dt id="combinator">Combinator</dt>
+      <dd>
+        Something that wraps an aggregator and returns a new aggregator: <code>over</code>, <code>by</code>, <code>each</code>, <code>runs</code>.
+        See <a href="modules/aggregators.html"><code>aggregators</code></a>.
+      </dd>
+      <dt id="weight">Weight</dt>
+      <dd>
+        An optional number per input row that scales an update: 0 or 1 for a filter, a natural number for a run length or a fill, a signed integer for a difference array, a real for a measure.
+      </dd>
+      <dt id="scalars">Scalars</dt>
+      <dd>
+        The numbers an aggregator’s updates can be scaled by: naturals, Booleans, integers, or reals.
+        They decide which weight types the aggregator accepts.
+      </dd>
+    </dl>
+
+    <h2 id="planning">Planning</h2>
+    <dl class="glossary">
+      <dt id="demand">Demand</dt>
+      <dd>
+        What the consumers of a node’s output need from it: the live fields, whether entry presence is needed, a restriction per axis, and a scan shape.
+        See <a href="modules/demand.html"><code>demand</code></a>.
+      </dd>
+      <dt id="primitive">Primitive</dt>
+      <dd>
+        One of the ten operations through which every lowering touches entries, each implemented once per kind of level.
+        See <a href="modules/primitives.html"><code>primitives</code></a>.
+      </dd>
+      <dt id="task-shape">Task shape</dt>
+      <dd>
+        The choice of which axis is split across tasks.
+        See <a href="topics/physical-planning.html">physical planning</a>.
+      </dd>
+    </dl>
+
+    <h2 id="testing">Testing</h2>
+    <dl class="glossary">
+      <dt id="contract">Contract</dt>
+      <dd>
+        The logical properties callers of a module rely on beyond what the compiler checks.
+      </dd>
+      <dt id="suite">Suite</dt>
+      <dd>
+        The tests of one module.
+        Each test makes a claim about that module’s contract and reaches the module only through its interface.
+      </dd>
+      <dt id="model">Model</dt>
+      <dd>
+        A naive evaluator of every dataset node on a naive in-memory dataset.
+        Its result is the meaning of a plan.
+        See <a href="modules/model.html"><code>model</code></a>.
+      </dd>
+    </dl>
+  </article>
+</body>
+</html>

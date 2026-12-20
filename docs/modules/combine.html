@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>combine · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 1</div>
+      </div>
+      <h1><code>combine</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The presence and fill rule, as one function.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 1</strong> (pure planning: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="expr.html"><code>expr</code></a>, <a href="layout.html"><code>layout</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="primitives.html"><code>primitives</code></a>, <a href="lower.html"><code>lower</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub struct Operand {
+    pub group: Name,
+    pub coords: CoordsId,              // groups that share coordinates have the same id
+    pub fill: Option&lt;Vec&lt;Value&gt;&gt;,      // Some: the group is total
+}
+pub struct Decision {
+    pub read: Vec&lt;Name&gt;,               // groups to scan; may add the presence group
+    pub join: JoinKind,
+    pub result_fill: Option&lt;Vec&lt;Value&gt;&gt;,   // Some: the result is total
+    pub convert_to_dense: bool,        // the unstored result is not one constant, or not one the layout can carry
+}
+pub enum JoinKind { SameCoords, Intersection, Union, UnionWithPresence }
+
+pub fn decide(expr: &amp;TypedExpr, operands: &amp;[Operand],
+              needs_presence: bool, presence_group: Option&lt;&amp;Name&gt;) -&gt; Decision;</code></pre>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      Acting out the decision on the model gives the same entries as evaluating <code>expr</code> at every coordinate with unstored fields read as <code>NA</code> or the fill.
+      <code>read</code> contains no group whose omission leaves that true for the given <code>needs_presence</code>.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      The first property over generated expressions and small generated datasets.
+      Named cases for the second: <code>mean(LAD[0] / MIN_DP)</code> reads <code>V</code> and <code>Ref</code> with an inner join; <code>is_missing(LGT)</code> reads <code>V</code> and <code>Called</code>.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <h3 id="presence-fills-and-the-one-rule-for">Presence, fills, and the one rule for combining fields</h3>
+    <p>
+      Hail has two kinds of “nothing there”, and the model keeps them in two places.
+      A <em>field</em> can be <code>NA</code>: that is the Arrow null on its value.
+      An <em>entry</em> can be gone altogether, as after <code>filter_entries</code>: that is presence, recorded once per group.
+      Three rules say how the two interact:
+    </p>
+    <ol>
+      <li><strong>An entry exists where any group stores it.</strong>
+      Entry expressions are evaluated, and aggregators are updated, only at entries that exist.</li>
+      <li><strong>A field read from a group that does not store an existing entry is <code>NA</code>.</strong>
+      The group itself can be read as a struct, so <code>hl.is_defined(mt.V)</code> asks whether <code>V</code> stores this entry.</li>
+      <li><strong>A total group stores every entry.</strong>
+      At coordinates that are not physically stored, its fields read as their fill.
+      A <code>BlockMatrix</code> is total with fill <code>0.0</code>; <code>unfilter_entries</code> makes a dataset’s groups total with fill <code>NA</code>.</li>
+    </ol>
+    <p>
+      In an ordinary dense MatrixTable all groups have the same coordinates and share one <code>present</code> flag, so rule&nbsp;1 is that flag and rule&nbsp;2 never applies.
+      The rules do real work when groups have different coordinates.
+      In a VDS, <code>V</code> holds <code>LAD</code> and <code>Ref</code> holds <code>MIN_DP</code>.
+      For one sample, a row falls into one of four cases:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Case</th>
+            <th><code>V</code> stores the entry</th>
+            <th>A <code>Ref</code> run covers it</th>
+            <th><code>mt.LAD</code></th>
+            <th><code>mt.MIN_DP</code></th>
+            <th><code>z = mt.LAD[0] / mt.MIN_DP</code></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>A</td>
+            <td>yes</td>
+            <td>yes</td>
+            <td>value</td>
+            <td>value</td>
+            <td>computed</td>
+          </tr>
+          <tr>
+            <td>B</td>
+            <td>yes</td>
+            <td>no</td>
+            <td>value</td>
+            <td><code>NA</code></td>
+            <td><code>NA</code></td>
+          </tr>
+          <tr>
+            <td>C</td>
+            <td>no</td>
+            <td>yes</td>
+            <td><code>NA</code></td>
+            <td>value</td>
+            <td><code>NA</code></td>
+          </tr>
+          <tr>
+            <td>D</td>
+            <td>no</td>
+            <td>no</td>
+            <td>no entry</td>
+            <td>no entry</td>
+            <td>no entry</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      (Whether case A occurs in a stored VDS is the open question in <a class="opt-ref" href="../topics/optimizations.html#opt-1">Opt 1 →</a>.
+      The rules do not depend on the answer.)
+    </p>
+    <p>
+      <strong>Most queries never look at presence.</strong>
+      A strict function of <code>NA</code> is <code>NA</code>, and most aggregators skip <code>NA</code>.
+      To them it makes no difference whether <code>z</code> in cases B and C is a stored <code>NA</code> or was never computed, so they read only the groups they name.
+      <code>hl.agg.mean(mt.LAD[0] / mt.MIN_DP)</code> is an inner join of <code>V</code> and <code>Ref</code> that produces case A alone.
+    </p>
+    <p>
+      Three kinds of operation can tell <code>NA</code> (cases B and C) from no entry (case D), and so need to know where <em>any</em> group stores the entry:
+    </p>
+    <ul>
+      <li><strong>Functions that are not strict.</strong>
+      <code>hl.is_missing(mt.LAD)</code> is <code>True</code> in case C and has no entry in case D.</li>
+      <li><strong>Aggregators that count entries, not values.</strong>
+      <code>hl.agg.count()</code> and <code>hl.agg.collect(mt.LAD)</code> include cases B and C.</li>
+      <li><strong>Operations on whole entries.</strong>
+      <code>mt.entries()</code>, exports, and <code>filter_entries</code>, which removes an entry from every group.</li>
+    </ul>
+    <p>
+      Hail&nbsp;2 already draws this line.
+      <code>hl.variant_qc</code> reports <code>n_not_called</code> (entries whose <code>GT</code> is <code>NA</code>) and <code>n_filtered</code> (the column count minus <code>hl.agg.count()</code>) as separate numbers.
+    </p>
+    <p>
+      <strong>Entry presence is a demand fact.</strong>
+      The <a href="demand.html#design-detail">demand pass</a> tracks “a consumer needs entry presence” separately from the live fields.
+      When nothing needs it, lowering reads only the groups an expression names.
+      When something does, lowering needs the union of every group’s stored coordinates.
+      Reading every group to get that would be expensive, so a dataset whose groups have different coordinates should carry a <strong>presence group</strong>: a group, usually with no fields, whose stored coordinates are that union.
+      For a VDS it is <code>Called</code> (<a href="../topics/run-groups.html#three-consequences">run groups: three consequences</a>), so <code>hl.is_missing(mt.LGT)</code> reads <code>V</code> and <code>Called</code> and never opens <code>Ref</code>.
+      Without a presence group, lowering falls back to the union of all groups, which is correct but reads all of them.
+      Dropping a group never changes which entries exist: if a consumer needs presence, <code>select_entries</code> keeps it, through the presence group or through the dropped group’s coordinates alone.
+    </p>
+    <p>
+      <strong>Removing entries.</strong>
+      <code>filter_entries(p)</code> removes an entry from every group.
+      A <em>per-group filter</em> removes it from one group only, which is what <code>vds.variant_data.filter_entries(p)</code> means today.
+      By rule&nbsp;2 it is the same as assigning <code>NA</code> to the group struct, <code>V = hl.or_missing(p, mt.V)</code>; how Python spells it is open.
+      The distinction matters: whole-entry <code>filter_entries(mt.V.GQ &gt;= 20)</code> would also remove every entry <code>V</code> does not store, because the predicate is <code>NA</code> there.
+    </p>
+
+    <p>
+      <strong>Combining fields.</strong>
+      Fields in the same group share coordinates, so combining them needs no alignment at all.
+      To combine fields from <em>different</em> groups, lowering follows one rule: <strong>join on the top-level levels, and zip the nested ones.</strong>
+      Presence and fills choose the kind of join:
+    </p>
+    <ul>
+      <li>If the result has a real value only where both operands are stored, it needs only the <strong>intersection</strong> of the stored coordinates: an inner join.
+      That covers a strict function of two groups, and a constant fill that forces the result (<code>0.0</code> under multiplication).
+      In the example, <code>z</code> becomes a new group that stores case A only.
+      In cases B and C the entry still exists, because <code>V</code> or <code>Ref</code> stores it, and <code>z</code> reads as <code>NA</code> by rule&nbsp;2.</li>
+      <li>Otherwise it needs the <strong>union</strong>: a full outer join, with <code>NA</code> or the fill substituted on the unmatched side.
+      After an outer join, a group’s presence is its key column being non-null, so “not stored” stays distinct from a stored <code>NA</code>.</li>
+    </ul>
+
+    <p>
+      To apply this, lowering answers two questions about an entry expression.
+      Only the second needs to know anything about individual functions.
+    </p>
+    <ol>
+      <li><strong>What does the result read as where nothing is stored?</strong>
+      Evaluate the expression at plan time on what each operand reads as there: its fill, or <code>NA</code> for a group that is not total.
+      This is ordinary constant folding.
+      If any operand is total, so is the result, and the answer is its fill: <code>0.0 + 0.0</code> gives fill <code>0.0</code>.
+      If no operand is total and the answer is <code>NA</code>, the result needs no stored value there.
+      If the answer is a real value (<code>hl.is_missing(mt.LAD)</code> gives <code>True</code>), the result must be stored at every entry that exists, which is the case that needs entry presence.
+      The operands are converted to a dense layout first in two cases: the answer is not a single constant, because the expression is impure (<code>hl.rand_*</code>) or combines a constant fill with a row or column field; or it is a constant the layout cannot carry, such as <code>log(0.0)</code> for a <code>BlockMatrix</code>.</li>
+      <li><strong>Can a coordinate be skipped when one operand has nothing stored there?</strong>
+      That depends on what the operand reads as:</li>
+    </ol>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>The operand reads as</th>
+            <th>The coordinate can be skipped when</th>
+            <th>What has to be declared</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>NA</code> (a group that does not store the entry, or a total group with fill <code>NA</code>)</td>
+            <td>The function is strict in that argument</td>
+            <td>Strictness per argument, recorded once in the function registry.
+            Almost every Hail function is strict; the exceptions are a short list (<code>coalesce</code>, <code>is_missing</code>, <code>is_defined</code>, <code>if_else</code>, Kleene <code>&amp;</code> and <code>|</code>).</td>
+          </tr>
+          <tr>
+            <td>A constant fill</td>
+            <td>The constant annihilates the function in that argument</td>
+            <td>A handful of entries for <code>BlockMatrix</code>’s element-wise operators, such as “<code>0.0</code> annihilates <code>*</code>”.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Where nothing is declared, lowering assumes the coordinate cannot be skipped: it takes the union and substitutes <code>NA</code> or the fill.
+      That is always correct, only less sparse.
+      So the declarations are an optimization with a safe default, not something every user-visible function must carry.
+      The one flag every function does need is purity, which DataFusion requires anyway.
+      One semantic choice is buried here: <code>0.0 × NaN</code> is <code>NaN</code> in IEEE arithmetic, so treating <code>0.0</code> as annihilating <code>*</code> ignores NaN and infinity in the stored operand.
+      Block-sparse multiplication depends on that choice.
+      We adopt it as <code>BlockMatrix</code> semantics and have not checked how Hail&nbsp;2 documents it.
+    </p>
+
+    <div class="callout">
+      <div class="callout-title">Three examples of the same rule</div>
+      <p>
+        <strong>Block-sparse product.</strong>
+        <code>A * B</code> element-wise: <code>0.0</code> annihilates multiplication, so lowering emits an inner join on the block keys <code>(rb, cb)</code> and a tile kernel on the matched blocks.
+        <code>A + B</code> emits a full outer join.<br />
+        <strong>Dense entries with column fields.</strong>
+        <code>mt.DP / mt.mean_dp</code>: join <code>E</code> to <code>K</code> on <code>cb</code> (top-level), then <code>zip_map</code> over the two lists (nested).<br />
+        <strong>Densifying a VDS.</strong>
+        <code>hl.if_else(hl.is_defined(mt.V), mt.V.DP, mt.Ref.DP)</code>, the call if one is stored and otherwise the reference block covering that row, is strict in neither group.
+        So it takes the union of two column-major groups, scattered into a tile only if the consumer needs dense rows (<a href="../topics/run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a>).
+      </p>
+    </div>
+
+    <p>
+      <strong>Aligning two nested operands.</strong>
+      When the result needs only the intersection, the kernel walks the operand with fewer stored entries and looks each coordinate up in the other: an index into a dense list, or <code>searchsorted</code> into a sparse fiber’s <code>idx</code>.
+      That costs <em>O</em>(<em>n</em><sub>small</sub> log <em>n</em><sub>large</sub>) and uses only functions already in the kit.
+      When the result needs the union, both operands must be walked in full, and the baseline uses the fallback below.
+      A two-way merge kernel, <em>O</em>(<em>n</em> + <em>m</em>), would serve unions directly and would also beat look-up for intersections when the two lengths are comparable.
+      It is the first kernel to add if the measurement in <a href="../topics/risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> shows the need.
+    </p>
+
+    <p>
+      <strong>Fallback for nested levels.</strong>
+      A nested combination with no dedicated kernel is unnested to the top level, joined by DataFusion, and packed back into lists.
+      Stock <code>Unnest</code> expands several list columns together, row by row <em>(checked: <code>datafusion-physical-plan/src/unnest.rs:918</code>)</em>.
+      It keeps the order of the outer keys but does not know the unnested index is sorted within a fiber <em>(checked: <code>unnest.rs:164</code>)</em>, so a merge join after it needs our <code>AssertOrdered</code> node.
+      This fallback makes every combination of layouts correct from the start; dedicated kernels are added only where it is too slow.
+    </p>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>testing · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Test support</div>
+      </div>
+      <h1><code>testing</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      Most suites above need the same three things, so they are a module with its own suite:
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Test support</strong>.
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="model.html"><code>model</code></a>, <a href="fibers.html"><code>fibers</code></a>, <a href="layout.html"><code>layout</code></a>, <a href="expr.html"><code>expr</code></a>, <a href="ir.html"><code>ir</code></a>.</li>
+      <li><strong>Used by:</strong> nothing yet.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub mod gen {            // generators for property tests
+    pub fn hail_type() -&gt; impl Strategy&lt;Value = HailType&gt;;
+    pub fn value(ty: &amp;HailType) -&gt; impl Strategy&lt;Value = Value&gt;;
+    pub fn expr(env: &amp;Env, ty: &amp;HailType) -&gt; impl Strategy&lt;Value = Expr&gt;;
+    pub fn dataset(ty: &amp;DatasetType) -&gt; impl Strategy&lt;Value = ModelDataset&gt;;
+    pub fn plan(sources: &amp;[DatasetType]) -&gt; impl Strategy&lt;Value = Action&gt;;
+}
+/// Store a model dataset as record batches in the layouts its type names, and read one back.
+pub fn materialize(dataset: &amp;ModelDataset, ty: &amp;DatasetType) -&gt; BTreeMap&lt;RelationName, Vec&lt;RecordBatch&gt;&gt;;
+pub fn denote(relations: &amp;BTreeMap&lt;RelationName, Vec&lt;RecordBatch&gt;&gt;, ty: &amp;DatasetType) -&gt; ModelDataset;</code></pre>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      <code>denote(materialize(d, ty)) == d</code> for every layout.
+      Generators produce only well-typed values, and cover each layout, empty rows and columns, <code>NA</code> fields, and absent entries.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      None yet beyond the sections above.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      This is the largest piece of work not visible in the list of production modules, and the generator for plans decides how much the generic suites actually check.
+      A generator that rarely produces run groups or mixed layouts would leave the newest logic untested while every suite passes.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <div class="decision open" id="where-the-generators-live">
+      <div class="decision-title">Open: where the generators live</div>
+      <p>
+        As crates, this cannot be one crate.
+        A tier 0 suite that used it would depend on its own crate through <code>model</code>.
+        The generators have to sit at the tier of what they generate: types and values beside <code>types</code>, expressions beside <code>expr</code>, datasets and plans beside <code>model</code>.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

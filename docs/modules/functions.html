@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>functions · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 0</div>
+      </div>
+      <h1><code>functions</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      Every scalar function, defined once, as the DataFusion expression it becomes.
+      There are two kinds:
+    </p>
+    <ul>
+      <li><strong>Wrapped.</strong>
+      Most functions are a DataFusion function or a short composition of them.
+      Hail’s floored <code>//</code> is a division, a floor, and a cast.
+      Nothing is reimplemented.</li>
+      <li><strong>Our own.</strong>
+      Functions DataFusion does not have (locus and call operations, <code>local_to_global</code>) are Arrow kernels in this module, exposed as scalar UDFs.
+      So are the higher-order functions: <code>zip_map</code>, <code>fold</code>, <code>let</code>, <code>iterate</code>.</li>
+    </ul>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 0</strong> (leaves: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>.
+      It also uses DataFusion’s expression crates.</li>
+      <li><strong>Used by:</strong> <a href="expr.html"><code>expr</code></a>, <a href="df_kit.html"><code>df_kit</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>use datafusion_expr::Expr as DfExpr;
+
+pub struct ScalarFunction {
+    pub name: &amp;'static str,
+    pub signature: Signature,                    // Hail argument and return types
+    pub pure: bool,
+    pub strict: &amp;'static [bool],                 // per argument: an NA there makes the result NA
+    pub annihilators: &amp;'static [Annihilator],    // (argument, constant, result): 0.0 in either argument of * gives 0.0
+    pub build: fn(Vec&lt;DfExpr&gt;) -&gt; DfExpr,        // the DataFusion form, given translated arguments
+}
+
+pub fn registry() -&gt; &amp;'static [ScalarFunction];
+pub fn resolve(name: &amp;str, args: &amp;[HailType]) -&gt; Option&lt;(&amp;'static ScalarFunction, HailType)&gt;;
+pub fn udfs() -&gt; Vec&lt;ScalarUDF&gt;;                 // our own functions, for registration with a session
+
+/// Evaluate a DataFusion expression on one batch, with no plan and no session.
+pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;ArrayRef&gt;;</code></pre>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      For every entry, <code>build</code> has Hail’s semantics for that function, and each declaration is true of it.
+      A missing declaration is always safe; a false one is a bug this module owns.
+      DataFusion 55.2 declares volatility and short-circuiting for its functions but not per-argument strictness, so <code>strict</code> and <code>annihilators</code> are ours for wrapped functions too.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      Two generic suites over <code>registry()</code>, both through <code>evaluate</code>:
+    </p>
+    <ul>
+      <li><em>Declarations.</em>
+      <code>NA</code> in each argument declared strict, each annihilator against generated other arguments, repeated calls for purity.</li>
+      <li><em>Semantics.</em>
+      Each function against a checked-in fixture of inputs and the outputs Hail 2 computed for them.
+      A function with no fixture fails the suite unless it is listed as new in Hail 3, in which case it needs hand-written cases.</li>
+    </ul>
+    <p>
+      A hand-vectorized kernel of our own is also checked against its row-at-a-time form.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      The declarations (strictness and annihilators) are used by the combining rule on <a href="combine.html#design-detail"><code>combine</code></a>.
+      The genomics functions are listed in the <a href="../topics/build-inventory.html">build inventory</a>.
+    </p>
+    <h3 id="element-wise-higher-order-functions">Element-wise &amp; higher-order functions</h3>
+    <p>
+      DataFusion&nbsp;55 ships first-class lambda expressions: <code>Expr::Lambda</code>, <code>Expr::HigherOrderFunction</code>, a public <code>HigherOrderUDFImpl</code> trait, and protobuf serialization for all three <em>(checked)</em>.
+      Even better, stock <code>array_transform</code> already evaluates its lambda body once over the flattened child array and broadcasts captured outer columns via Arrow <code>take</code> <em>(checked: <code>datafusion-functions-nested/src/array_transform.rs</code>)</em>.
+      That is the exact execution kernel a <code>MatrixTable</code> entry map needs!
+    </p>
+
+    <ul>
+      <li><code>zip_map(l1, …, lk, [mask], (x1, …, xk) -&gt; body)</code>: maps across aligned entry lists.
+      Captured outer columns are <strong>row fields</strong> (from <code>R</code> or <code>E</code>); extra list arguments carry <strong>column fields</strong> (from <code>K</code>).
+      An optional boolean <code>present</code> mask ensures the body is never evaluated on filtered-out entries (protecting fallible expressions), and the function evaluates in cache-sized slices of the child buffer.
+      The list arguments must share coordinates.
+      Lists from one entry group always do; lists from different groups are aligned first by the rule in <a href="combine.html#design-detail">presence, fills and combining</a> (for a sparse fiber against a dense list, one gather by <code>idx</code>).</li>
+      <li><code>take(list, idx)</code>: gathers elements within a list.
+      A <code>NULL</code> index yields a <code>NULL</code> element—giving <code>trio_matrix</code> missing-parent semantics for free.</li>
+      <li><code>fold</code>, <code>let</code>, and <code>iterate(init, state -&gt; struct(done, next), max_iter)</code>: higher-order control flow as plain functions.
+      <code>iterate</code> steps only the rows that are not yet <code>done</code>, supporting <code>hl.experimental.loop</code> and iterative solvers without adding a loop node to the IR.</li>
+      <li><strong>Genomics &amp; utility scalars:</strong> <code>searchsorted(sorted_list, x)</code>, band/rectangle masks, <code>min_rep</code>, <code>lgt_to_gt</code>, <code>local_to_global</code>, liftover, and FASTA lookups—all plain scalar functions backed by a worker-side registry of reference genomes and external assets.</li>
+    </ul>
+
+    <div class="callout">
+      <div class="callout-title">Concrete Example: Why Local Arrays &amp; MatrixTable Entries Share One Codebase</div>
+      <p>
+        In <code>mt.annotate_entries(z = mt.DP / mt.mean_dp)</code>, <code>DP</code> is a <code>List&lt;i32&gt;</code> on <code>E</code> and <code>mean_dp</code> is a <code>List&lt;f64&gt;</code> on <code>K</code>.
+        Lowering emits <code>zip_map(E.DP, K.mean_dp, E.present, (d, m) -&gt; d / m)</code>.
+        Ordinary 1D Hail arrays (like <code>ht.arr.map(...)</code>) compile to the exact same function—so every optimization we make to <code>zip_map</code> speeds up both 1D arrays and 2D matrices simultaneously.
+      </p>
+    </div>
+
+    <div class="opt-note">
+      <a class="opt-ref" href="../topics/optimizations.html#opt-3">Opt 3 →</a>
+      <span>A multi-operator <code>zip_map</code> body currently evaluates step-by-step over Arrow vectors (allocating intermediates).
+      <strong>Opt&nbsp;3</strong> adds map-into-aggregate fusion, hand-fused genomics kernels, optional lambda compilation, and Vortex pushdown—behind this single function boundary.</span>
+    </div>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      Hail 2 is the only check on scalar semantics.
+      <code>model</code> evaluates expressions through the same <code>build</code>, so a wrapped function that differs from Hail (integer <code>/</code> returning a float, floored <code>//</code>, the sign of <code>%</code>) is caught by a fixture or not at all.
+      The fixtures have to cover edge values, and generating them needs a Hail 2 environment.
+      The list of functions where Hail and DataFusion differ has not been compiled.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

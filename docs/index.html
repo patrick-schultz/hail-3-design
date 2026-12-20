@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hail 3 design</title>
+  <link rel="stylesheet" href="assets/style.css" />
+  <script src="assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow">Hail 3 design</div>
+      </div>
+      <h1>Hail 3 design</h1>
+      <p class="subtitle">
+        Hail Query rebuilt on DataFusion: a thin, demand-driven dataset layer over stock execution, with storage and compute designed together.
+      </p>
+    </header>
+
+    <p>
+      <strong>Status:</strong> proposal for discussion.
+      Nothing here is built.
+    </p>
+    <p>
+      This page gives the core idea and how the code is divided.
+      The detail is on one page per <a href="#modules">module</a>, a few pages for <a href="#topics">topics</a> that span modules, and the <a href="glossary.html">glossary</a>.
+    </p>
+
+    <h2 id="core-idea">The core idea</h2>
+
+    <p>
+      Apache DataFusion is an extraordinary relational query engine: it gives us vectorized Arrow execution, filter and projection pushdown, join elimination, sort-order tracking, Parquet and Vortex integration, and a mature SQL/expression optimizer for free.
+      The catch is that DataFusion speaks <strong>1D relations</strong> (flat tables of rows), whereas Hail’s genomics workloads are <strong>2D, and stored many ways</strong>: dense <code>MatrixTable</code> entries, block-sparse <code>BlockMatrix</code> linear algebra, and the sparse calls and run-length-encoded reference blocks of a <code>VariantDataset</code> (VDS), whose locus axis is a continuous 3-billion-base-pair domain.
+    </p>
+
+    <p>
+      When bridging that gap, there are two classic extremes—and both hurt:
+    </p>
+    <ul>
+      <li><strong>Extreme A (Build a full 2D compiler above DataFusion):</strong> Invent a 2D logical IR with rewrite passes, a 2D cost-based planner, and a dozen custom 2D physical operators.
+      You end up rebuilding half a query engine and fighting DataFusion’s optimizer at every seam.</li>
+      <li><strong>Extreme B (Eagerly lower in Python to stock DataFusion):</strong> Translate every Hail call immediately into DataFusion plans with no layer in between.
+      Every operation then commits to a plan shape too early—for instance, building dense tiles from VDS data before seeing a downstream <code>filter_rows</code> or <code>filter_cols</code>—and forces you to disguise Hail concepts as stock SQL patterns that backend rules must later reverse-engineer.</li>
+    </ul>
+
+    <div class="callout teal">
+      <div class="callout-title">The Sweet Spot: A Thin Demand-Driven Dataset Layer + Layouts Encoded in Schemas</div>
+      <p>
+        This proposal sits squarely between the two extremes.
+        We put a <strong>small, rewrite-free dataset IR (~20 nodes) in the Rust backend</strong> that handles only what DataFusion cannot see (multi-relation 2D datasets and whole-program demand), and lowers directly into <strong>DataFusion logical plans</strong> where 2D and continuous structure live in <strong>schema conventions and registered functions</strong>—not in custom 2D physical operators.
+        The planner knows two dataset types, <code>Table</code> and <code>MatrixTable</code>; whether a MatrixTable’s entries are stored dense, sparse, or run-length-encoded is a per-field-group <strong>layout</strong> that lowering abstracts over.
+      </p>
+    </div>
+
+    <p>Six concrete pillars make up the entire architecture:</p>
+    <ol>
+      <li><strong>A small Rust dataset DAG, lowered once at action time.</strong>
+      Python sends a DAG of dataset nodes (plus Hail expressions) over a thin <code>pyo3</code> bridge. 1D <code>Table</code> operations are already DataFusion plans; dataset nodes exist only where an object spans multiple relations (~20 nodes total).</li>
+      <li><strong>One backward demand pass, and no rewrite rules in the baseline.</strong>
+      Before lowering, a single backward pass propagates four facts from the action to the leaves: <em>live fields</em>, <em>row restrictions</em>, <em>column restrictions</em>, and <em>scan shape</em>.
+      In the baseline that single pass is the layer’s entire optimizer.
+      That is where we start, not a rule: the <a href="topics/optimizations.html">optional optimizations</a> include a cost-based choice (<a class="opt-ref" href="topics/optimizations.html#opt-8">Opt 8 →</a>) and a rewrite pass (<a class="opt-ref" href="topics/optimizations.html#opt-9">Opt 9 →</a>) we may add where they pay.</li>
+      <li><strong>Layouts are encoded in Arrow schemas, not custom operators.</strong>
+      Each group of entry fields has a <em>layout</em>: per axis, a format (dense, bitmap, sparse, or run) and a placement (key columns of a relation, or positions inside list columns), plus what a coordinate with no stored value means: no entry in that group, or a <em>fill</em> value.
+      One MatrixTable can mix layouts, and every lowering is written against ten layout primitives instead of one fixed schema.</li>
+      <li><strong>Extend DataFusion with functions, not 2D operators.</strong>
+      Entry maps become a higher-order function (<code>zip_map</code>), all nested Hail aggregators share one monoid framework with four combinators and a weight argument, and linear algebra runs as BLAS functions over tile references.</li>
+      <li><strong>Keep custom logical/physical nodes minimal and purposeful.</strong>
+      Only two concepts earn custom logical nodes because stock relational algebra genuinely cannot carry them: an <em>ordered interval join</em> (with clip and first-match modes) and an <em>ordering assertion</em>.</li>
+      <li><strong>Static distributed stage cutting with object-store exchanges.</strong>
+      Following Ballista’s static planner (not its adaptive planner or runtime), we cut DataFusion’s optimized physical plan at exchange operators—but our exchange writes a sorted, range-partitioned temporary dataset in our own format to GCS/S3, unifying shuffle, <code>persist</code>, bindings, and fault tolerance.</li>
+    </ol>
+
+    <div class="figure">
+      <div class="figure-title">End-to-End Compilation &amp; Execution Pipeline</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 340" width="780" height="340" role="img" aria-label="End-to-end Hail 3 compilation pipeline from Python frontend through Rust dataset DAG, demand pass, DataFusion optimizer, physical plan, and distributed stages">
+          <!-- Stage 1: Python Frontend -->
+          <rect x="14" y="18" width="166" height="120" rx="8" fill="rgba(37,99,235,0.08)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="97" y="40" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-1, #2563eb)">1. Python Frontend</text>
+          <text x="97" y="59" text-anchor="middle" font-size="11" fill="var(--foreground, #0f172a)">Table, MT, BM, VDS</text>
+          <text x="97" y="76" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">Builds lazy DAG +</text>
+          <text x="97" y="91" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">Hail expressions</text>
+          <rect x="28" y="103" width="138" height="24" rx="5" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="97" y="119" text-anchor="middle" font-size="10" font-weight="600" fill="var(--foreground, #1e293b)">Thin pyo3 bridge →</text>
+
+          <!-- Arrow 1 -> 2 -->
+          <line x1="180" y1="78" x2="206" y2="78" stroke="var(--chart-1, #2563eb)" stroke-width="2" />
+          <polygon points="210,78 201,73 201,83" fill="var(--chart-1, #2563eb)" />
+
+          <!-- Stage 2: Rust Dataset IR -->
+          <rect x="212" y="18" width="268" height="120" rx="8" fill="rgba(13,148,136,0.09)" stroke="var(--chart-2, #0d9488)" stroke-width="1.6" />
+          <text x="346" y="40" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-2, #0d9488)">2. Rust Dataset Layer (~20 Nodes)</text>
+          <text x="346" y="57" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Type-checks exprs; shared Arc DAG (no rewrites)</text>
+
+          <rect x="226" y="68" width="114" height="58" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
+          <text x="283" y="85" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">← Demand Pass</text>
+          <text x="283" y="100" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Live fields, row/col</text>
+          <text x="283" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">pruning, task shape</text>
+
+          <rect x="352" y="68" width="114" height="58" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
+          <text x="409" y="85" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">Lower Forward →</text>
+          <text x="409" y="100" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Emits DF bundles</text>
+          <text x="409" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">(R, C, entry groups)</text>
+
+          <!-- Arrow 2 -> 3 -->
+          <line x1="480" y1="78" x2="506" y2="78" stroke="var(--chart-2, #0d9488)" stroke-width="2" />
+          <polygon points="510,78 501,73 501,83" fill="var(--chart-2, #0d9488)" />
+
+          <!-- Stage 3: DataFusion Logical & Optimizer -->
+          <rect x="512" y="18" width="254" height="120" rx="8" fill="rgba(124,58,237,0.08)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+          <text x="639" y="40" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-4, #7c3aed)">3. DataFusion Optimizer</text>
+          <text x="639" y="59" text-anchor="middle" font-size="11" fill="var(--foreground, #0f172a)">Stock Logical Plans + 2 Ext Nodes</text>
+          <text x="639" y="77" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">• Filter &amp; projection pushdown</text>
+          <text x="639" y="92" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">• CSE, constant folding, join elim.</text>
+          <text x="639" y="107" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">• Calls The Kit: zip_map, aggs, BLAS</text>
+          <text x="639" y="123" text-anchor="middle" font-size="9.5" fill="var(--chart-4, #7c3aed)">Custom logical: IntervalJoin, AssertOrdered</text>
+
+          <!-- Arrow 3 -> 4 (curved down) -->
+          <path d="M 639 138 L 639 166" stroke="var(--chart-4, #7c3aed)" stroke-width="2" fill="none" />
+          <polygon points="639,172 634,163 644,163" fill="var(--chart-4, #7c3aed)" />
+
+          <!-- Stage 4: Physical Plan -->
+          <rect x="398" y="174" width="368" height="148" rx="8" fill="rgba(217,119,6,0.08)" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
+          <text x="582" y="196" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--warning, #b45309)">4. DataFusion Physical Planner + Hail Extensions</text>
+          <rect x="414" y="208" width="162" height="98" rx="6" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="495" y="226" text-anchor="middle" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">Stock DF Operators</text>
+          <text x="424" y="244" font-size="10" fill="var(--muted-foreground, #475569)">• SortMergeJoin / HashJoin</text>
+          <text x="424" y="260" font-size="10" fill="var(--muted-foreground, #475569)">• Streaming Aggregate</text>
+          <text x="424" y="276" font-size="10" fill="var(--muted-foreground, #475569)">• BoundedWindow, Unnest</text>
+          <text x="424" y="292" font-size="10" fill="var(--muted-foreground, #475569)">• Projection, Filter, Merge</text>
+
+          <rect x="588" y="208" width="164" height="98" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-3, #d97706)" stroke-width="1.2" />
+          <text x="670" y="226" text-anchor="middle" font-size="11" font-weight="700" fill="var(--warning, #b45309)">Hail Physical Pieces</text>
+          <text x="598" y="244" font-size="10" fill="var(--muted-foreground, #475569)">• OrderedIntervalJoinExec</text>
+          <text x="598" y="260" font-size="10" fill="var(--muted-foreground, #475569)">• Range co-partition align</text>
+          <text x="598" y="276" font-size="10" fill="var(--muted-foreground, #475569)">• Ordered join rules (#318)</text>
+          <text x="598" y="292" font-size="10" fill="var(--muted-foreground, #475569)">• Zipped FG scans &amp; sinks</text>
+
+          <!-- Arrow 4 -> 5 (left) -->
+          <line x1="398" y1="248" x2="372" y2="248" stroke="var(--chart-3, #d97706)" stroke-width="2" />
+          <polygon points="368,248 377,243 377,253" fill="var(--chart-3, #d97706)" />
+
+          <!-- Stage 5: Distributed Stages -->
+          <rect x="14" y="174" width="352" height="148" rx="8" fill="rgba(37,99,235,0.07)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="190" y="196" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-1, #2563eb)">5. Static Stage Planner &amp; Distributed Workers</text>
+          <text x="190" y="214" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">Cuts optimized physical plan at exchange boundaries</text>
+
+          <rect x="28" y="226" width="152" height="80" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.1" />
+          <text x="104" y="244" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">Local / Batch Workers</text>
+          <text x="38" y="261" font-size="10" fill="var(--muted-foreground, #475569)">• Partition = 1 col-block</text>
+          <text x="38" y="275" font-size="10" fill="var(--muted-foreground, #475569)">&nbsp;&nbsp;or 1 row-range task</text>
+          <text x="36" y="291" font-size="9.5" fill="var(--muted-foreground, #475569)">• Proto bytes + custom codec</text>
+
+          <rect x="192" y="226" width="160" height="80" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.1" />
+          <text x="272" y="244" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-2, #0d9488)">Object-Store Exchange</text>
+          <text x="200" y="261" font-size="9.5" fill="var(--muted-foreground, #475569)">• Temp sorted dataset on GCS</text>
+          <text x="200" y="275" font-size="9.5" fill="var(--muted-foreground, #475569)">• Keeps order &amp; range splits</text>
+          <text x="200" y="291" font-size="9.5" fill="var(--muted-foreground, #475569)">• Unifies shuffle &amp; persist</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        DataFusion orchestrates coarse operators (scans, joins, streaming aggregates, exchanges), while hot inner loops stay inside our vectorized functions (<code>zip_map</code>, monoid aggregators, BLAS).
+        Because the hot loop never crosses an operator boundary, we can optimize kernels and storage layouts incrementally without redesigning the IR.
+      </div>
+    </div>
+
+    <details class="deep-dive">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">Intellectual Lineage: The Work That Shaped This Design</span>
+            <span class="dd-badge">Deep dive</span>
+          </div>
+          <div class="dd-preview">How SDQL (nested dictionaries &amp; monoids), the TACO compiler papers (level formats, fills &amp; conversions), and Continuous Tensors (piecewise-constant axes &amp; measures) translate into Arrow and DataFusion.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>You do not need to read any of these papers to understand Hail&nbsp;3’s IR, but each contributes an organizing principle that prevents ad-hoc complexity:</p>
+        <ul>
+          <li><strong>SDQL (Semi-Ring Dictionary Query Language, <a href="https://arxiv.org/abs/2103.06376">arXiv:2103.06376</a>):</strong> A table, matrix, or tensor is just a nested dictionary, and nesting <code>{r → {c → v}}</code> is mathematically identical to a compound key <code>{(r, c) → v}</code>.
+          Furthermore, every aggregator is a monoid, so arbitrarily nested reductions (like <code>agg.array_agg(agg.group_by(..., agg.call_stats(...)))</code>) flatten into <em>one single-pass sum under a compound group key</em>.
+          (SDQL assumes commutative monoids; Hail’s are only associative, which <a href="modules/aggregators.html#design-detail">the aggregator framework</a> accounts for.
+          SDQL’s semi-module laws are the scaling laws of <a href="modules/aggregators.html#design-detail">the aggregator framework</a>.)</li>
+          <li><strong>TACO (the Tensor Algebra Compiler, <a href="http://tensor-compiler.org/publications.html">publication list</a>):</strong> A stored tensor is a tree of <em>levels</em>, one per axis, each in its own format (dense, sparse, run-length), and an operation is written once against what a level can do, not once per format.
+          A coordinate with no stored value means a <em>fill value</em>, and the fill’s algebra decides whether combining two operands needs the intersection or the union of their stored coordinates.
+          Converting between formats is one generic recipe: remap coordinates, count, build.
+          The <a href="modules/layout.html#design-detail">layout design</a> adopts all three ideas; it does not adopt TACO’s code generator, because DataFusion joins and a fixed kernel kit do the co-iteration.
+          Finch (<a href="https://arxiv.org/abs/2404.16730">arXiv:2404.16730</a>) develops the same model further.</li>
+          <li><strong>Continuous Tensors (<a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>):</strong> The VDS locus axis is not a 3-billion-row table; it is a <em>piecewise-constant function over a continuous domain</em>.
+          Reductions along it name a measure (base pairs, centimorgans), sampling at discrete sites is a change of coordinates, and no legal query may observe where storage happened to cut adjacent equal reference blocks—which is what makes substituting a lightweight missingness sidecar sound.</li>
+        </ul>
+      </div>
+    </details>
+
+    <h2 id="structure">How the code is divided</h2>
+    <p>
+      The code is divided into modules.
+      Each module page says what the module holds, what it depends on, the contract of its interface, and how its suite tests that contract through the interface alone.
+      The types and signatures on those pages are sketches.
+      They are there to make each interface concrete enough to argue about, not to fix names.
+    </p>
+    <ul>
+      <li><strong>Module</strong>: anything with an interface and an implementation.</li>
+      <li><strong>Interface</strong>: everything a caller must know to use the module, including invariants and error modes, not only signatures.</li>
+      <li><strong>Seam</strong>: a dependency chosen outside the module.
+      <strong>Adapter</strong>: a concrete thing that fills a seam.</li>
+      <li><a href="glossary.html#contract"><strong>Contract</strong></a> and <a href="glossary.html#suite"><strong>suite</strong></a> are defined in the glossary.</li>
+    </ul>
+
+    <h3 id="goals">Goals</h3>
+    <ol>
+      <li><strong>Push behaviour toward leaves.</strong>
+      A leaf depends on nothing of ours, so its suite needs no setup and runs fast.</li>
+      <li><strong>Keep each contract short.</strong>
+      Where possible a contract is an algebraic law or "agrees with a naive reference", so one property test covers it.</li>
+      <li><strong>Keep plans and execution out of anything that decides.</strong>
+      Type checking, the presence rule, and demand are pure functions.
+      Modules that build DataFusion plans only assemble what those functions decided.</li>
+      <li><strong>Do not reimplement DataFusion.</strong>
+      Where a Hail function is a DataFusion function, DataFusion defines and evaluates it.
+      Tiers 0 and 1 therefore use DataFusion’s expression crates, but never its plans, execution, or IO.</li>
+    </ol>
+
+    <h3 id="three-ideas">Three ideas that shape the structure</h3>
+    <p>
+      <strong>One executable specification.</strong>
+      The <code>model</code> module evaluates every dataset node by definition on a naive in-memory dataset.
+      <code>fibers::denote</code> maps any stored layout to the dense form the model uses.
+      The contract of every planning module is then the same sentence: <em>it commutes with the model</em>.
+      For lowering:
+    </p>
+    <pre><code>denote(execute(lower(plan))) == model::eval(plan)        for every plan and every input layout</code></pre>
+    <p>
+      <strong>Registries with law suites.</strong>
+      Scalar functions, aggregators, and layout primitives are each registered once, with their declared properties.
+      One generic suite runs over the whole registry.
+      A new entry is tested without new test code, and a wrong declaration (strictness, scalars, annihilator) fails there, before it can silently drop entries in a plan.
+    </p>
+    <p>
+      <strong>Decisions separated from plan building.</strong>
+      The logic most likely to be subtly wrong is small and pure: <code>combine</code> decides inner join versus outer join, <code>demand</code> decides what to read, <code>ir</code> decides what type-checks.
+      Each returns a small value that a test can inspect or act out on the model.
+    </p>
+
+    <h2 id="modules">Modules</h2>
+    <p>
+      An arrow means “depends on”.
+      A module may depend on anything in a lower tier, but only on what is listed.
+    </p>
+    <pre>Tier 0   leaves: no plans, no execution
+  <a href="modules/types.html">types</a>
+  <a href="modules/layout.html">layout</a>          -&gt; <a href="modules/types.html">types</a>
+  <a href="modules/functions.html">functions</a>       -&gt; <a href="modules/types.html">types</a>   (and DataFusion’s expression crates)
+  <a href="modules/aggregators.html">aggregators</a>     -&gt; <a href="modules/types.html">types</a>
+  <a href="modules/fibers.html">fibers</a>          -&gt; <a href="modules/types.html">types</a>, <a href="modules/layout.html">layout</a>
+  <a href="modules/tiles.html">tiles</a>           -&gt; <a href="modules/types.html">types</a>
+  <a href="modules/interval_merge.html">interval_merge</a>
+
+Tier 1   pure planning: no plans, no execution
+  <a href="modules/expr.html">expr</a>            -&gt; <a href="modules/types.html">types</a>, <a href="modules/functions.html">functions</a>
+  <a href="modules/ir.html">ir</a>              -&gt; <a href="modules/expr.html">expr</a>, <a href="modules/layout.html">layout</a>
+  <a href="modules/combine.html">combine</a>         -&gt; <a href="modules/expr.html">expr</a>, <a href="modules/layout.html">layout</a>
+  <a href="modules/demand.html">demand</a>          -&gt; <a href="modules/ir.html">ir</a>
+  <a href="modules/model.html">model</a>           -&gt; <a href="modules/ir.html">ir</a>, <a href="modules/expr.html">expr</a>, <a href="modules/aggregators.html">aggregators</a>, <a href="modules/fibers.html">fibers</a>
+
+Tier 2   plan building
+  <a href="modules/df_kit.html">df_kit</a>          -&gt; <a href="modules/functions.html">functions</a>, <a href="modules/aggregators.html">aggregators</a>, <a href="modules/fibers.html">fibers</a>, <a href="modules/tiles.html">tiles</a>, <a href="modules/interval_merge.html">interval_merge</a>
+  <a href="modules/storage.html">storage</a>         -&gt; <a href="modules/layout.html">layout</a>, <a href="modules/types.html">types</a>
+  <a href="modules/primitives.html">primitives</a>      -&gt; <a href="modules/layout.html">layout</a>, <a href="modules/combine.html">combine</a>, <a href="modules/df_kit.html">df_kit</a>, <a href="modules/expr.html">expr</a>
+  <a href="modules/lower.html">lower</a>           -&gt; <a href="modules/ir.html">ir</a>, <a href="modules/demand.html">demand</a>, <a href="modules/combine.html">combine</a>, <a href="modules/primitives.html">primitives</a>
+
+Tier 3   execution and bridge
+  <a href="modules/distributed.html">distributed</a>     (DataFusion physical plans only; nothing Hail-specific)
+  <a href="modules/engine.html">engine</a>          -&gt; <a href="modules/lower.html">lower</a>, <a href="modules/storage.html">storage</a>, <a href="modules/distributed.html">distributed</a>, <a href="modules/model.html">model</a>
+  <a href="modules/bridge.html">bridge</a>          -&gt; <a href="modules/engine.html">engine</a>
+  <a href="modules/hail-python.html">hail (Python)</a>   -&gt; <a href="modules/bridge.html">bridge</a>
+
+Test support
+  <a href="modules/testing.html">testing</a>         -&gt; <a href="modules/model.html">model</a>, <a href="modules/fibers.html">fibers</a>, <a href="modules/layout.html">layout</a>, <a href="modules/expr.html">expr</a>, <a href="modules/ir.html">ir</a></pre>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Module</th>
+            <th>Tier</th>
+            <th>What it holds</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="modules/types.html"><code>types</code></a></td>
+            <td>Tier 0</td>
+            <td>Hail’s types, the Arrow type each is stored as, and the encoding of values (call, locus, interval).
+            Reference genomes.
+            An owned scalar <code>Value</code>, used by <code>expr::eval</code> and the model.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/layout.html"><code>layout</code></a></td>
+            <td>Tier 0</td>
+            <td>The vocabulary every other module shares for "what is stored where": the layout descriptor, dataset types, and the schema conventions that turn a field group with a layout into an Arrow schema.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/functions.html"><code>functions</code></a></td>
+            <td>Tier 0</td>
+            <td>Every scalar function, defined once, as the DataFusion expression it becomes.
+            There are two kinds:</td>
+          </tr>
+          <tr>
+            <td><a href="modules/aggregators.html"><code>aggregators</code></a></td>
+            <td>Tier 0</td>
+            <td>The ~30 leaf aggregators, their declared properties, scaling with the doubling default, and the four combinators.
+            The interface mirrors DataFusion’s <code>GroupsAccumulator</code> so that the adapter in <code>df_kit</code> is thin, with one addition: a weight.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/fibers.html"><code>fibers</code></a></td>
+            <td>Tier 0</td>
+            <td>The fiber formats, their meaning, and every kernel that moves data between them.
+            Shown for one fiber; the real kernels take list arrays, one fiber per row.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/tiles.html"><code>tiles</code></a></td>
+            <td>Tier 0</td>
+            <td>The tile value, the <code>nd_*</code> kernels over BLAS and LAPACK, tile references, and the tile cache.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/interval_merge.html"><code>interval_merge</code></a></td>
+            <td>Tier 0</td>
+            <td>The ordered interval join as a streaming algorithm over sorted batches.
+            The physical operator that drives it lives in <code>df_kit</code>.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/expr.html"><code>expr</code></a></td>
+            <td>Tier 1</td>
+            <td>Our own expression tree, the type checker, the analyses, and the translation to a DataFusion expression.
+            The tree is about a dozen node kinds and holds what has no DataFusion meaning until lowering: Hail types, field references by axis, and aggregation scopes.
+            Function bodies are not here; an <code>Apply</code> node names an entry of <code>functions</code>.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/ir.html"><code>ir</code></a></td>
+            <td>Tier 1</td>
+            <td>The ~20 dataset nodes as a DAG, and their typing rules.
+            A node can only be built through a constructor that type-checks it.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/combine.html"><code>combine</code></a></td>
+            <td>Tier 1</td>
+            <td>The presence and fill rule, as one function.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/demand.html"><code>demand</code></a></td>
+            <td>Tier 1</td>
+            <td>The backward pass.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/model.html"><code>model</code></a></td>
+            <td>Tier 1</td>
+            <td>A naive dataset and a naive evaluator for every node.
+            Nothing here is optimized, and it uses no layout: a group is a map from coordinates to structs, and a run group is a list of intervals.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/df_kit.html"><code>df_kit</code></a></td>
+            <td>Tier 2</td>
+            <td>Everything that presents a tier 0 module to a DataFusion session, and the few custom plan nodes.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/storage.html"><code>storage</code></a></td>
+            <td>Tier 2</td>
+            <td>The stored format: table providers, zipped scans, pruning, scan shapes, the <code>gt_missing_intervals</code> sidecar, and sinks.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/primitives.html"><code>primitives</code></a></td>
+            <td>Tier 2</td>
+            <td>The ten layout primitives, each implemented once per kind of level.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/lower.html"><code>lower</code></a></td>
+            <td>Tier 2</td>
+            <td>For each node, a few primitive calls.
+            Conversion insertion.
+            The choice of scan shape.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/distributed.html"><code>distributed</code></a></td>
+            <td>Tier 3</td>
+            <td>Stage cutting, object-store exchanges, and the scheduler.
+            It knows nothing about Hail: it takes a physical plan.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/engine.html"><code>engine</code></a></td>
+            <td>Tier 3</td>
+            <td>The session: it takes an action, runs demand, lowering, DataFusion’s optimizer and physical planning, and execution.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/bridge.html"><code>bridge</code></a></td>
+            <td>Tier 3</td>
+            <td>The <code>pyo3</code> crate.
+            Python builds a plan by calling the <code>ir</code> constructors through it, so a type error surfaces on the line that caused it.
+            Results come back as an Arrow C stream.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/hail-python.html"><code>hail (Python)</code></a></td>
+            <td>Tier 3</td>
+            <td>Expression builders, dataset classes, and the library methods (<code>hl.vds.*</code>, <code>variant_qc</code>, <code>sample_qc</code>) written as compositions of the bridge’s operations.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/testing.html"><code>testing</code></a></td>
+            <td>Test support</td>
+            <td>Most suites above need the same three things, so they are a module with its own suite:</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="storage-format">Storage format</h2>
+    <p>
+      The storage design is in two documents: <a href="background/mt-vds-memory-hierarchy-storage.html">the storage design around the memory hierarchy</a> and <a href="background/columnar-format-evolution-proposal.md">the proposal for evolving the columnar format</a>.
+      They predate the layout design and have not been reconciled with it.
+      The code that reads and writes the format is the <a href="modules/storage.html"><code>storage</code></a> module.
+    </p>
+
+    <h2 id="topics">Topics</h2>
+    <ul>
+      <li><a href="topics/run-groups.html">Run groups and the continuous locus axis</a>: a VDS as one MatrixTable, and the rules for groups stored as runs.</li>
+      <li><a href="topics/walkthroughs.html">Walkthroughs</a>: three canary pipelines lowered end to end, and the stress-test scorecard.</li>
+      <li><a href="topics/physical-planning.html">Physical planning</a>: what DataFusion tracks, task shapes, and the physical pieces we add.</li>
+      <li><a href="topics/optimizations.html">Optional optimizations</a>: Opt 1 to Opt 9, each an increment on the baseline.</li>
+      <li><a href="topics/nested-aggregator-fast-paths.html">Nested aggregator fast paths</a>: a deep dive on Opt 3.</li>
+      <li><a href="topics/build-inventory.html">Build inventory</a>: everything that is not stock DataFusion, and the alternatives considered.</li>
+      <li><a href="topics/risks.html">Key risks and first experiments</a>.</li>
+    </ul>
+
+    <h2 id="requirements">Requirements</h2>
+    <p>
+      The design is checked against <a href="background/hail-query-ir-requirements.md">the inventory of what Hail Query does today</a> and <a href="background/hail-ir-stress-test.md">the stress-test guide</a>.
+      The <a href="topics/walkthroughs.html">walkthroughs</a> page scores the design against the stress tests.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>The storage documents are not reconciled with the layout design.</strong>
+      See <a href="#storage-format">storage format</a>.</li>
+      <li><strong>The module interfaces are not checked against existing code.</strong>
+      The <code>datafusion-sandbox</code> code (<code>stored</code>, <code>sink</code>, <code>write</code>, <code>ordering_assertion</code>, <code>ordered_frame</code>) already implements parts of <code>storage</code> and <code>df_kit</code>.</li>
+      <li>The risks that span modules, and the first experiments, are on <a href="topics/risks.html">key risks and first experiments</a>.
+      Each module page lists its own.</li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+    <div class="decision open" id="crates-or-modules">
+      <div class="decision-title">Open: one crate per module</div>
+      <p>
+        We lean toward making every module its own crate, so that “no plans, no execution” in tiers 0 and 1 is checked by the compiler: those crates would depend on DataFusion’s expression crates and not on the <code>datafusion</code> facade.
+        That is not decided, and the compile time those crates add to each suite is not measured.
+      </p>
+    </div>
+    <div class="decision open" id="not-placed">
+      <div class="decision-title">Open: where the combiner, import and export, and the flagship methods go</div>
+      <p>
+        The VDS combiner, import and export formats, and the flagship statistical methods are not placed in a module.
+        Each is either a library method over the bridge or a new source and sink behind <code>storage</code>’s interface; which, is undecided.
+      </p>
+    </div>
+
+    <footer class="refs">
+      <strong>References</strong>
+      <ul>
+        <li>Storage design: <a href="background/mt-vds-memory-hierarchy-storage.html">mt-vds-memory-hierarchy-storage.html</a> &amp; <a href="background/columnar-format-evolution-proposal.md">columnar-format-evolution-proposal.md</a>.</li>
+        <li>Stress-test rubric &amp; requirements: <a href="background/hail-ir-stress-test.md">hail-ir-stress-test.md</a> &amp; <a href="background/hail-query-ir-requirements.md">hail-query-ir-requirements.md</a>.</li>
+        <li>A.
+        Shaikhha et al., <em>Functional Collection Programming with Semi-ring Dictionaries (SDQL)</em>, <a href="https://arxiv.org/abs/2103.06376">arXiv:2103.06376</a>.</li>
+        <li>TACO papers (<a href="http://tensor-compiler.org/publications.html">tensor-compiler.org/publications.html</a>): S. Chou et al., <em>Format Abstraction for Sparse Tensor Algebra Compilers</em> (OOPSLA 2018), for levels and capabilities; R. Henry, O. Hsu et al., <em>Compilation of Sparse Array Programming Models</em> (OOPSLA 2021), for fills; D. Donenfeld et al., <em>Unified Compilation for Lossless Compression and Sparse Computing</em> (CGO 2022), for run-length levels; S. Chou et al., <em>Automatic Generation of Efficient Sparse Tensor Format Conversion Routines</em> (PLDI 2020), for conversions; R. Senanayake et al., <em>A Sparse Iteration Space Transformation Framework for Sparse Tensor Algebra</em> (OOPSLA 2020), for coordinate vs. position space; F. Kjolstad et al., <em>Tensor Algebra Compilation with Workspaces</em> (CGO 2019), for when a dense temporary is needed; R. Yadav et al., <em>DISTAL: The Distributed Tensor Algebra Compiler</em> (PLDI 2022), for task shape.</li>
+        <li>W.
+        Ahrens et al., <em>Finch: Sparse and Structured Array Programming with Control Flow</em>, <a href="https://arxiv.org/abs/2404.16730">arXiv:2404.16730</a>.</li>
+        <li>K.
+        Deeds, W. Ahrens, M. Balazinska, D. Suciu, <em>Galley: Modern Query Optimization for Sparse Tensor Programs</em>, <a href="https://arxiv.org/abs/2408.14706">arXiv:2408.14706</a>, for declared algebraic properties, walk-and-look-up alignment, and the two optimizations in Opt&nbsp;8 and Opt&nbsp;9.</li>
+        <li>B.
+        Yuan et al., <em>Tensor Relational Algebra for Distributed Machine Learning System Design</em> (VLDB 2021), <a href="https://arxiv.org/abs/2009.00524">arXiv:2009.00524</a>, and D. Bourgeois et al., <em>EinDecomp</em>, <a href="https://arxiv.org/abs/2410.02682">arXiv:2410.02682</a>, for relations of tiles keyed by block index and the cost-based task shapes in Opt&nbsp;7.
+        Both are dense-only.</li>
+        <li>J.
+        Jaques, W. Ahrens et al., <em>Continuous Tensors</em>, <a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>.</li>
+        <li>Local source verification: Apache DataFusion&nbsp;55.2.0 (crates.io sources), Apache DataFusion Ballista (local checkout), Vortex (<code>vortex-datafusion</code>, <code>vortex-arrow</code>, <code>vortex-layout</code>), and <code>hail-is/datafusion-sandbox</code> ADR&nbsp;0022, issues #318, #323, #325.</li>
+      </ul>
+    </footer>
+
+  </article>
+</body>
+</html>

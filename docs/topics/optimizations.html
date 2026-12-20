@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Optional performance optimizations · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Optional performance optimizations</h1>
+    </header>
+
+    <p>
+      The optimizations are not modules.
+      Each one lands inside an existing module without changing its contract: Opt 3 in <a href="../modules/aggregators.html"><code>aggregators</code></a> and <a href="../modules/df_kit.html"><code>df_kit</code></a>, Opt 6 in <code>df_kit</code>, Opt 7 in <a href="../modules/distributed.html"><code>distributed</code></a> and <a href="../modules/lower.html"><code>lower</code></a>, and Opt 8 and Opt 9 as a new pass between <a href="../modules/demand.html"><code>demand</code></a> and <code>lower</code> whose contract is “the rewritten plan has the same <code>model::eval</code>”.
+    </p>
+
+
+    <p>
+      Because Hail users run massive distributed pipelines on grant-funded cloud budgets, every constant factor—and especially every asymptotic improvement—translates directly into more science per dollar.
+      At the same time, premature compiler complexity is how query engines bog down.
+    </p>
+
+    <div class="callout">
+      <div class="callout-title">Why Every Optimization Below Is Incremental (No Redesign Required)</div>
+      <p>
+        One structural invariant protects this architecture: <strong>DataFusion orchestrates coarse operators, and the hot loop never crosses an operator boundary.</strong>
+        Every optimization below swaps code cleanly behind an existing boundary—one field in <code>Demand</code>, a kernel inside <code>zip_map</code>/aggregators, a scan option, a local physical rule, or an exchange tier.
+        A redesign would only be forced if Arrow at operator boundaries were itself the bottleneck, and keeping inner loops inside our kernels contains that.
+      </p>
+    </div>
+
+    <p>
+      Opt&nbsp;1 through Opt&nbsp;7 below are ordered roughly by potential impact.
+      Opt&nbsp;8 and Opt&nbsp;9 are larger steps: they add a cost-based choice and a rewrite pass, which the baseline does not have, and their gains are the least certain.
+      Size estimates are engineering expectations prior to profiling; the habit we recommend is to <strong>write a hand-optimized kernel bound for each hot path and invest complexity only where the measured gap justifies it.</strong>
+    </p>
+
+    <!-- OPT 1 -->
+    <div class="opt-card" id="opt-1">
+      <div class="opt-card-head">
+        <h3 class="opt-card-title">Opt 1.
+        Aggregating Over Run Levels Without Building Tiles</h3>
+        <span class="pill pill-s">Asymptotic Win: O(V×N) → O(#ref + #var + V)</span>
+      </div>
+      <div class="opt-meta">
+        <span><strong>Applies to:</strong> <a href="../modules/ir.html#design-detail">Demand Pass</a> &amp; <a href="run-groups.html">Continuous Locus Axis</a></span>
+        <span><strong>Cost:</strong> 1 more natively supported layout on the row-aggregate nodes + 1 overlap check</span>
+      </div>
+      <p>
+        <strong>Baseline trade-off:</strong> <code>hl.vds.to_dense_mt(vds)</code> lowers to a per-entry choice between calls and sampled reference blocks (<a href="run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a>).
+        In the baseline, the row-aggregate nodes handle only the dense layout natively, so <code>hl.variant_qc(mt)</code> gets a conversion to dense tiles inserted in front of it and then aggregates across samples—an <em>O</em>(<em>V</em> × <em>N</em>) pipeline—even though the storage note’s difference-array kernel computes the same answer in <em>O</em>(#ref + #var + <em>V</em>).
+        The fast path is used only when an aggregate reads a run group directly.
+      </p>
+      <p>
+        <strong>Incremental fix:</strong> The rule behind this fix is that an aggregate over two groups whose stored coordinates are disjoint is the merge of one aggregate per group: the monoid form of Σ(A + B) = ΣA + ΣB.
+        After <code>searchsorted</code>, the overlay is already a run-level group over site positions: a block is a run <code>[site_lo, site_hi)</code> and a call is a run of length one.
+        Let the row-aggregate nodes declare that layout as natively supported, so no conversion is inserted and the aggregate lowers to <code>runs(A)</code> over the union.
+        No new <code>Demand</code> component and no rewrite rule is needed.
+        Lowering takes this path only when three conditions hold, and otherwise converts as in the baseline:
+      </p>
+      <ol>
+        <li>Every map between the overlay and the aggregate is point-wise and reads no row field, so its value is constant along a run.</li>
+        <li>The aggregator has integer scalars (<a href="../modules/aggregators.html#design-detail">the aggregator framework</a>), so it supports range updates.</li>
+        <li>For one sample, a call and a reference block never cover the same locus.
+        Otherwise the union double-counts where the entry map would have taken only the call.</li>
+      </ol>
+      <p>
+        <strong>Open question:</strong> condition 3 is a property of VDS storage that we have not confirmed.
+        If overlaps can occur, the fix needs a correction term (subtract the block’s contribution at each covered call), which costs one extra lookup join.
+        Aggregators that read a row field per site, such as <code>call_stats(GT, alleles)</code>, fail condition 1 as written and need a kernel that handles the hom-ref run case specially.
+      </p>
+    </div>
+
+    <!-- OPT 2 -->
+    <div class="opt-card" id="opt-2">
+      <div class="opt-card-head">
+        <h3 class="opt-card-title">Opt 2.
+        Two-Stage Late Materialization for Entry-Aggregate Row Filters</h3>
+        <span class="pill pill-e">I/O Win: Up to 10–100× on Selective QC</span>
+      </div>
+      <div class="opt-meta">
+        <span><strong>Applies to:</strong> <a href="../modules/ir.html#design-detail">Demand Pass</a> &amp; <a href="../modules/lower.html#design-detail">Canary 1</a></span>
+        <span><strong>Cost:</strong> 2-pass scan mode inside zipped scan</span>
+      </div>
+      <p>
+        <strong>Baseline trade-off:</strong> Entry-independent row filters (like <code>AF &gt; 0.01</code>) already prune entry pages via the zipped <code>(R, E)</code> scan.
+        However, when a row filter is itself an <em>entry aggregate</em> (like <code>mt.filter_rows(mt.qc['A'].AN &gt; 100)</code> in Canary&nbsp;1, followed by operations touching <code>AD</code>, <code>PL</code>, or <code>GQ</code>), the baseline scans all live entry fields before knowing which rows survive.
+      </p>
+      <p>
+        <strong>Incremental fix:</strong> Split the scan into two stages inside the scan/lowering boundary: read only the skinny Field Group needed by the row-aggregate predicate (e.g., <code>GT</code>), evaluate the filter to build a surviving row-ID selection mask, and fetch heavy entry Field Groups (<code>AD</code>, <code>PL</code>, <code>GQ</code>) <em>only for surviving rows</em>.
+      </p>
+    </div>
+
+    <!-- OPT 3 -->
+    <div class="opt-card" id="opt-3">
+      <div class="opt-card-head">
+        <h3 class="opt-card-title">Opt 3.
+        Narrow Types, Index-Free Combinator Fast Paths &amp; Fused / Compiled Kernels</h3>
+        <span class="pill pill-c">CPU Win: Plausibly 2–10× on Entry Inner Loops</span>
+      </div>
+      <div class="opt-meta">
+        <span><strong>Applies to:</strong> <a href="../modules/layout.html#design-detail">Layouts</a>, <a href="../modules/types.html#design-detail"><code>zip_map</code></a> &amp; <a href="../modules/aggregators.html#design-detail">Aggregators</a></span>
+        <span><strong>Cost:</strong> Local kernel additions behind existing function traits</span>
+        <span><strong>Design note:</strong> <a href="nested-aggregator-fast-paths.html">Optimized nested aggregators (step&nbsp;2 in detail)</a></span>
+      </div>
+      <p>
+        <strong>Baseline trade-off:</strong> Three constant-factor overheads accumulate in entry-heavy inner loops: (a) storing diploid 2-bit genotypes as <code>int32</code> expands memory traffic 4–16×; (b) DataFusion’s generic <code>GroupsAccumulator::update_batch</code> accepts group indices as <code>&amp;[usize]</code> <em>(checked)</em>, so rewriting indices materializes 8&nbsp;bytes of index per 1-byte entry; and (c) an interpreted <code>zip_map</code> body with <em>k</em> operators makes <em>k</em> passes and allocates <em>k</em> intermediate Arrow vectors (recomputing validity bits each time), whereas Hail&nbsp;2 JIT-compiled a fused loop.
+      </p>
+      <p>
+        <strong>Incremental fix (staged in order of payoff):</strong>
+      </p>
+      <ol>
+        <li><strong>Narrow storage types</strong> (e.g., 1-byte / 2-bit diploid unphased <code>tcall</code>) for common cases, behind the same Hail type interface.</li>
+        <li><strong>Index-free fast paths in <code>over</code> and <code>each</code>:</strong> their index patterns are regular (repeated row IDs or contiguous strides <code>0..b<sub>c</sub></code>), so specialized inner loops update accumulators without allocating an 8-byte <code>&amp;[usize]</code> buffer.
+        The full plan, including how it fits with DataFusion’s built-in aggregators, is in <a href="nested-aggregator-fast-paths.html">Optimized Nested Aggregators</a>.</li>
+        <li><strong>Map-into-aggregate fusion &amp; hand-fused genomics kernels:</strong> fuse a <code>zip_map</code> feeding directly into an aggregate, and register fused Rust kernels for hot idioms (<code>n_alt_alleles</code>, <code>call_stats</code>, genotype standardization).</li>
+        <li><strong>Compile hot lambda bodies &amp; push fragments into Vortex:</strong> if profiles still show interpretation overhead, swap in a JIT/compiled evaluator behind the single <code>zip_map</code> boundary—and push simple filters/aggregates directly onto Vortex bit-packed or run-end buffers inside the scan.</li>
+      </ol>
+    </div>
+
+    <!-- OPT 4 -->
+    <div class="opt-card" id="opt-4">
+      <div class="opt-card-head">
+        <h3 class="opt-card-title">Opt 4.
+        Keeping Cache-Resident Data &amp; Context Compressed in Vortex</h3>
+        <span class="pill pill-v">Memory &amp; Cache Residency Win</span>
+      </div>
+      <div class="opt-meta">
+        <span><strong>Applies to:</strong> <a href="../modules/layout.html#design-detail">Layouts</a>, <a href="../modules/tiles.html#design-detail">Linear Algebra</a> &amp; <a href="physical-planning.html">Scans</a></span>
+        <span><strong>Cost:</strong> Scan config → Arrow encodings → Vortex refs → fused scan+kernel</span>
+      </div>
+      <p>
+        <strong>What already stays compressed in the baseline (no extra work):</strong> DataFusion requires Arrow only at operator boundaries—anything inside scans, kernels, accumulators, and tile caches can stay Vortex-encoded.
+        Specifically:
+      </p>
+      <ul>
+        <li><strong>Entry tiles decode lazily one window at a time:</strong> stock <code>vortex-datafusion</code> converts each scan split to Arrow only as batches are pulled <em>(checked: <code>vortex-datafusion/src/persistent/opener.rs:448</code>)</em>.
+        Our provider only needs to expose Vortex’s existing <code>SplitBy::RowCount</code> (256-row windows instead of the 100k default, <em>checked: <code>vortex-layout/src/scan/split_by.rs</code></em>) so compressed tiles sit in RAM while only the active window decodes—provided downstream operators stream.</li>
+        <li><strong>Linear algebra tiles &amp; wide GWAS strips:</strong> tiles travel as references and load via our tile cache, keeping Vortex-encoded strips compressed in RAM across <em>P<sub>b</sub></em> phenotype chunks and decoding straight into BLAS panels.</li>
+        <li><strong>Pushed scan predicates:</strong> <code>vortex-datafusion</code> evaluates pushed filters in Vortex before any Arrow conversion <em>(checked: <code>opener.rs:412</code>)</em>.</li>
+      </ul>
+      <p>
+        <strong>What the baseline loses—and five incremental steps to recover it:</strong> In the baseline, deriving <code>K = γ[cb; array_agg(f ORDER BY j)](C)</code> routes <code>cb</code> through DataFusion’s grouped aggregate (hash-table group lookup and per-group list accumulator copies, even when streaming on ordered <code>C</code>), joining <code>E ⋈<sub>rid</sub> R</code> holds decoded Arrow row context in the join build side, joining <code>E ⋈<sub>cb</sub> K</code> copies per-block column lists onto every strip row, and FastLanes/FoR/ALP arrays decode at the scan boundary.
+        We eliminate these overheads in five stages:
+      </p>
+      <ol>
+        <li><strong>Zero-copy <code>K</code> packing from sorted <code>C</code> (no hash table):</strong> Because <code>C</code> is already sorted by <code>(cb, j)</code>, turning flat column arrays of <code>C</code> into <code>ListArray</code>s grouped by <code>cb</code> needs no hashing and no value copying at all—just a single <em>O</em>(<em>N</em>) linear scan over <code>cb</code> to find run boundaries and build one shared Arrow <code>OffsetBuffer</code> (or fixed strides <code>0, 4096, 8192, …</code> when <code>C</code> is unfiltered), then wrapping each existing column buffer of <code>C</code> directly as a <code>ListArray</code> child buffer.
+        This plugs in either as a small physical operator (<code>PackByOrderedKeyExec</code>) substituted for ordered <code>GROUP BY cb</code> + <code>array_agg(… ORDER BY j)</code>, or directly inside the broadcast builder when <code>C</code> is pinned for <code>E</code> (step&nbsp;3).</li>
+        <li><strong>Arrow-native encodings for context (do this next):</strong> Vortex exports directly to Arrow <code>Dictionary</code> and <code>RunEndEncoded</code> <em>(checked: <code>vortex-arrow/src/executor/mod.rs:181</code>)</em>.
+        Making <code>K</code> dictionary-encoded means <code>E ⋈<sub>cb</sub> K</code> emits tiny integer codes instead of copying lists onto every strip, and sample IDs <code>s</code> stay <code>RunEndEncoded</code> for <em>O</em>(1) slices.
+        (Verify zero-copy export and DataFusion&nbsp;55 REE operator coverage before enabling broadly.)</li>
+        <li><strong>Pass wide context as pinned Vortex handles:</strong> just like <code>BlockMatrix</code> tile references, hand wide column operands (1,000+ phenotypes, covariates) to kernels as handles to a pinned Vortex array that the kernel slices directly.</li>
+        <li><strong>Opaque compressed Arrow extension column:</strong> carry a Vortex-encoded strip inside an Arrow binary extension type (hooked via Vortex’s <code>ArrowExportVTable</code> plugin registry) so DataFusion passes it through untouched until our kernel decodes it.
+        (Verify whether FastLanes chunks slice without re-encoding.)</li>
+        <li><strong>Fuse scan + hot kernel into one operator:</strong> for the hottest paths (e.g., <code>variant_qc</code> / <code>sample_qc</code>), a single physical operator consumes Vortex arrays directly—matching the earlier bespoke <code>TileRowReduceExec</code> design without touching the logical IR.</li>
+      </ol>
+      <p>
+        <strong>To explore later (recorded, not investigated): delegating <code>zip_map</code> alignment to Vortex compute.</strong>
+        With sparse fibers (index list plus values), and any later run-length fibers (run ends plus values), our <code>zip_map</code> kernels align operands stored in different formats before evaluating (<a href="../modules/combine.html#design-detail">presence, fills and combining</a>).
+        Vortex already has <code>sparse</code>, <code>runend</code>, <code>constant</code> and <code>dict</code> array encodings with their own compute functions.
+        The question is whether our Arrow buffers for those encodings can be wrapped as Vortex arrays without copying, so that the alignment and element-wise work can be handed to Vortex instead of written by us.
+        This does not affect the logical design.
+        Fully exploiting Vortex encodings would also need DataFusion to pass Vortex arrays between operators, which it does not do today.
+      </p>
+    </div>
+
+    <!-- OPT 5 -->
+    <div class="opt-card" id="opt-5">
+      <div class="opt-card-head">
+        <h3 class="opt-card-title">Opt 5.
+        Streaming Partitioned Window &amp; Blocked Row-Range Default at Large <em>N</em></h3>
+        <span class="pill pill-r">Cache Win: Est. 1.5–3× at N = 1M</span>
+      </div>
+      <div class="opt-meta">
+        <span><strong>Applies to:</strong> <a href="../modules/lower.html#design-detail">Canary 1</a> &amp; <a href="physical-planning.html">Task Shapes</a></span>
+        <span><strong>Cost:</strong> 1 small streaming window operator</span>
+      </div>
+      <p>
+        <strong>Baseline trade-off:</strong> To make row aggregates fed back into entries (Canary&nbsp;1) a simple per-row scalar call, the baseline picks <strong>Row-Range Full-Width</strong>.
+        At <em>N</em> = 1,000,000 samples, even a single row of one 4-byte field is <strong>4&nbsp;MB</strong>—larger than per-core L2—so every operator in a multi-step entry chain makes a separate RAM-bound pass over the same row.
+        (And stock <code>WindowAggExec</code> cannot help in the blocked shape because it buffers its entire input before emitting anything <em>(checked: <code>windows/window_agg_exec.rs</code>)</em>.)
+      </p>
+      <p>
+        <strong>Incremental fix:</strong> Add a lightweight <strong>streaming partitioned window operator</strong> (flushing each <code>rid</code> group as soon as the sorted <code>rid</code> advances—buffering at most one row’s strips at a time) and make <strong>Row-Range Blocked</strong> the default shape.
+        Every step in the pipeline then executes over L2/L3-sized 4,096-column strips before moving to the next strip.
+      </p>
+    </div>
+
+    <!-- OPT 6 -->
+    <div class="opt-card" id="opt-6">
+      <div class="opt-card-head">
+        <h3 class="opt-card-title">Opt 6.
+        Fused Physical Sweep Operator for Run-to-Dense Conversion</h3>
+        <span class="pill pill-v">VDS Win: Est. ~2× on Densification</span>
+      </div>
+      <div class="opt-meta">
+        <span><strong>Applies to:</strong> <a href="run-groups.html">Run Groups</a> &amp; <a href="../modules/lower.html#design-detail">Canary 2</a></span>
+        <span><strong>Cost:</strong> 1 physical substitution rule + 1 fused sweep Exec</span>
+      </div>
+      <p>
+        <strong>Baseline trade-off:</strong> The generic conversion from the call and reference-block groups to dense tiles (<code>searchsorted Projection → Union → scatter Aggregate</code>, <a href="run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a>) moves run-form rows through intermediate Arrow batches before scattering into the output tile.
+      </p>
+      <p>
+        <strong>Incremental fix:</strong> Add one physical optimizer rule that recognizes that conversion subplan and substitutes a single <strong>fused sweep operator</strong> reading compressed column-major strips directly into the dense tile buffer.
+        The logical plan and Rust dataset layer remain completely unchanged.
+      </p>
+    </div>
+
+    <!-- OPT 7 -->
+    <div class="opt-card" id="opt-7">
+      <div class="opt-card-head">
+        <h3 class="opt-card-title">Opt 7.
+        Tiered Exchanges, Cost-Based Task Shapes &amp; Exact-Stats Adaptive Planning</h3>
+        <span class="pill pill-e">Distributed Latency &amp; Shuffle I/O Win</span>
+      </div>
+      <div class="opt-meta">
+        <span><strong>Applies to:</strong> <a href="../modules/distributed.html#design-detail">Distributed Execution</a></span>
+        <span><strong>Cost:</strong> Pluggable exchange trait + driver stats hooks + a task-shape cost model</span>
+      </div>
+      <p>
+        <strong>Baseline trade-off:</strong> Writing every exchange to object storage pays encode, upload, download, and decode latency—and using a heuristic for task shape can cause per-variant aggregates over the column-major groups (<code>V</code>, <code>Ref</code>) in column-block tasks to push one partial accumulator state <em>per variant site per column block</em> through an exchange.
+      </p>
+      <p>
+        <strong>Incremental fix:</strong>
+      </p>
+      <ul>
+        <li><strong>Prefer strip-range tasks for VDS per-variant aggregates:</strong> reading one genomic strip across all column-block files computes each variant’s full aggregate locally and avoids the exchange entirely.
+        This is one case of the next item.</li>
+        <li><strong>Choose task shapes by cost instead of by heuristic:</strong> describe a task shape as how many pieces each axis is cut into across tasks.
+        An aggregate needs an exchange only if an axis it reduces is cut (<a href="physical-planning.html#task-shape-is-the-scan-s-partitioning">task shapes</a>), and a consumer whose cut differs from its producer’s needs a repartition.
+        Cost each candidate by the bytes that cross exchanges, and choose cuts for the whole DAG by dynamic programming over the nodes in dependency order, as EinDecomp does.
+        For dense groups the block counts are exact, so nothing is estimated; sparse groups need the stored-entry counts of <a href="#opt-8">Opt&nbsp;8</a>.
+          <br /><em>Example.</em>
+          For a matrix product <code>C = A @ B</code>, cutting the summed axis gives the plan the baseline emits: each task joins one slab, produces a partial output, and the partials are exchanged and summed.
+          Cutting only the two output axes gives the “3D” plan: each task reads one row strip of <code>A</code> and one column strip of <code>B</code> and finishes its output block with no exchange, at the price of reading every input tile several times.
+          Because our tiles travel as references and load from object storage, that plan needs no new operator, only the different cut.
+          The tensor-relational-algebra paper measured about 2× between these two plans in either direction, depending on the matrix shapes (dense matrices, 10-node in-memory cluster).
+          <br /><em>Open questions.</em>
+          The published cost model counts values moved between processors; ours has to weigh exchange bytes against repeated tile reads.
+          Neither paper covers sparse data.
+          The dynamic program is exact only when each intermediate has one consumer.</li>
+        <li><strong>Put exchanges behind one interface with three tiers:</strong> (1) in-memory driver/worker broadcast for tiny tables (<code>K</code>, site lists, small partial states); (2) a cheap fast codec (e.g., LZ4/uncompressed) for ephemeral object-store shuffle datasets; and (3) direct worker-to-worker transfer when running on non-preemptible clusters.</li>
+        <li><strong>Use exact inter-stage stats:</strong> the file table left between stages gives exact row counts and byte sizes—enabling adaptive partition coalescing and broadcast-vs-merge join switching with zero runtime speculation.</li>
+      </ul>
+    </div>
+
+    <!-- OPT 8 -->
+    <div class="opt-card" id="opt-8">
+      <div class="opt-card-head">
+        <h3 class="opt-card-title">Opt 8.
+        Choosing Layouts by Density</h3>
+        <span class="pill pill-c">Memory &amp; CPU Win on Very Sparse or Nearly Full Results (Unmeasured)</span>
+      </div>
+      <div class="opt-meta">
+        <span><strong>Applies to:</strong> <a href="../modules/layout.html#design-detail">Conversions</a> &amp; <a href="../modules/distributed.html#design-detail">Exchanges</a></span>
+        <span><strong>Cost:</strong> 1 more conversion-insertion rule + stored-entry counts per tile in manifests</span>
+      </div>
+      <p>
+        <strong>Baseline trade-off:</strong> In the baseline a result keeps the layout its inputs imply, and a conversion is inserted only for a capability, a level order, or a sink option (<a href="../modules/layout.html#converting-between-layouts">converting between layouts</a>).
+        Two cases lose.
+        A <code>filter_entries</code> that keeps 0.1% of a dense group leaves a bitmap level: every row still carries 4,096 slots and flags per block for about four stored entries.
+        In the other direction, a union of sparse groups that comes out nearly full keeps paying for <code>idx</code> lists and gets no SIMD or BLAS.
+      </p>
+      <p>
+        <strong>Incremental fix:</strong> Make density a fourth reason to insert a conversion, in two steps:
+      </p>
+      <ol>
+        <li><strong>Where counts are exact.</strong>
+        A writer counts stored entries per tile as it writes, so a sink or an exchange can choose dense, bitmap, or sparse for what it writes, and the manifest carries the counts to the next stage’s scan.
+        Nothing is estimated.</li>
+        <li><strong>Mid-plan, from estimates.</strong>
+        For a top-level level the number of stored entries is a row count, so DataFusion’s cardinality estimates are sparsity estimates: an intersection is a join size, a union is a union, and an aggregate is a distinct projection (the correspondence the Galley optimizer is built on).
+        Lowering compares the estimate against fixed density cutoffs.</li>
+      </ol>
+      <p>
+        <strong>Open questions:</strong> The cutoffs have to be measured; Galley picks its own by hand.
+        A sparse level can only be built in coordinate order, so not every operator can produce one directly.
+        The first version would choose one layout per group per stage; letting it vary by tile means extending the <code>Layout</code> descriptor.
+        This optimization is about the Arrow form between operators: on disk, Vortex has sparse and run-end encodings and its compressor may already choose them, though we have not checked when it does.
+      </p>
+    </div>
+    <!-- OPT 9 -->
+    <div class="opt-card" id="opt-9">
+      <div class="opt-card-head">
+        <h3 class="opt-card-title">Opt 9.
+        Algebraic Rewrites for Linear-Algebra Expressions</h3>
+        <span class="pill pill-s">Asymptotic Win on Sparse or Badly Ordered Products (Unmeasured)</span>
+      </div>
+      <div class="opt-meta">
+        <span><strong>Applies to:</strong> <a href="../modules/tiles.html#design-detail">Linear Algebra</a></span>
+        <span><strong>Cost:</strong> 1 rewrite pass scoped to <code>BlockMatrix</code> expressions + algebraic declarations + block-level size estimates</span>
+      </div>
+      <p>
+        <strong>Baseline trade-off:</strong> <code>BlockMatrix</code> expressions lower exactly as written.
+        <code>A @ B @ C</code> runs as <code>(A @ B) @ C</code> even when <code>B @ C</code> is far smaller, and a centered product such as <code>(A − 1μ<sup>T</sup>)<sup>T</sup>(A − 1μ<sup>T</sup>)</code> densifies a sparse <code>A</code> first (<a href="../modules/tiles.html#design-detail">tiles and linear algebra</a>).
+        A method author can choose a good formulation by hand; user-written linear algebra gets the order the user typed.
+      </p>
+      <p>
+        <strong>Incremental fix:</strong> One rewrite pass over <code>BlockMatrix</code>-typed expression trees, run before lowering.
+        These would be the first rewrite rules in the dataset layer, scoped to one expression type.
+        Both rewrites come from Galley:
+      </p>
+      <ul>
+        <li><strong>Product order.</strong>
+        A chain of products is a sum over the shared indices, and choosing which index to sum out first chooses the multiplication order.
+        The pass searches orders greedily, then with branch-and-bound, costing each intermediate by its estimated stored size.
+        For fully dense operands the sizes follow from the dimensions alone, so nothing is estimated.</li>
+        <li><strong>Distribute to keep sparsity.</strong>
+        Expand a product over a sum when every resulting term touches only stored entries: <code>(A − 1μ<sup>T</sup>)<sup>T</sup>(A − 1μ<sup>T</sup>) = A<sup>T</sup>A − nμμ<sup>T</sup></code> when <code>μ</code> holds the column means.
+        Keep the expansion only if the estimated cost drops; with all-dense operands the unexpanded form is cheaper.</li>
+      </ul>
+      <p>
+        The pass needs two inputs: declarations of which operators distribute and associate (an extension of the declaration table in <a href="../modules/combine.html#design-detail">presence, fills and combining</a>), and block-level sizes, which are exact for stored inputs (the row count of <code>T</code>) and estimated for intermediates.
+      </p>
+      <p>
+        <strong>Open questions:</strong> Reordering floating-point products changes the last bits of the result.
+        We accept that for aggregators (<a href="../modules/aggregators.html#design-detail">the aggregator framework</a>), but here it changes an expression the user wrote, so it may need to be opt-in.
+        We do not know how much user-written linear algebra would benefit; Hail’s own methods already pick their formulations by hand.
+        The pass does not apply to MatrixTable entry expressions, which have only two indices and so leave little to search.
+      </p>
+    </div>
+    <h2 id="optimization-summary-impact-vs-effort">Optimization summary (impact vs. effort)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Opt</th>
+            <th>Bottleneck Addressed</th>
+            <th>Estimated Gain</th>
+            <th>Where It Plugs In</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="#opt-1"><strong>Opt 1</strong></a></td>
+            <td><code>to_dense_mt → variant_qc</code> densifies unnecessarily</td>
+            <td><span class="good">Asymptotic (<em>V×N</em> → #runs)</span></td>
+            <td>Run-level overlay supported natively by row aggregates</td>
+          </tr>
+          <tr>
+            <td><a href="#opt-2"><strong>Opt 2</strong></a></td>
+            <td>Entry-agg row filter reads unused fields on dropped rows</td>
+            <td><span class="good">10–100× I/O (selective)</span></td>
+            <td>2-stage zipped scan</td>
+          </tr>
+          <tr>
+            <td><a href="#opt-3"><strong>Opt 3</strong></a></td>
+            <td>Wide <code>tcall</code>, 8&nbsp;B group indices, interpreted <code>zip_map</code></td>
+            <td><span class="good">2–10× inner-loop CPU</span></td>
+            <td>Kernels behind <code>zip_map</code> / aggs</td>
+          </tr>
+          <tr>
+            <td><a href="#opt-4"><strong>Opt 4</strong></a></td>
+            <td>Hash-packed <code>K</code>, list copies on <code>E ⋈ K</code>, decompressed context, 100k splits</td>
+            <td><span class="mid">Memory &amp; cache bandwidth</span></td>
+            <td>Zero-copy <code>K</code> + <code>SplitBy</code> + Dict/REE</td>
+          </tr>
+          <tr>
+            <td><a href="#opt-5"><strong>Opt 5</strong></a></td>
+            <td>4&nbsp;MB full-width rows spill L2 at <em>N</em> = 1M</td>
+            <td><span class="mid">1.5–3× multi-step chains</span></td>
+            <td>Streaming partitioned window</td>
+          </tr>
+          <tr>
+            <td><a href="#opt-6"><strong>Opt 6</strong></a></td>
+            <td>Generic batch overhead converting run and sparse groups to dense tiles</td>
+            <td><span class="mid">~2× on VDS densify</span></td>
+            <td>1 physical rule + sweep Exec</td>
+          </tr>
+          <tr>
+            <td><a href="#opt-7"><strong>Opt 7</strong></a></td>
+            <td>Object-store shuffle latency; task shape chosen by heuristic</td>
+            <td><span class="mid">Lower stage latency / I/O; ~2× on mis-shaped matrix products</span></td>
+            <td>Exchange trait + stage planner + task-shape cost model</td>
+          </tr>
+          <tr>
+            <td><a href="#opt-8"><strong>Opt 8</strong></a></td>
+            <td>Results kept in a layout that no longer fits their density</td>
+            <td><span class="mid">Unmeasured; memory &amp; CPU at the density extremes</span></td>
+            <td>4th conversion-insertion rule + per-tile counts</td>
+          </tr>
+          <tr>
+            <td><a href="#opt-9"><strong>Opt 9</strong></a></td>
+            <td>Linear algebra lowered in the order written; centered products densify</td>
+            <td><span class="mid">Unmeasured; asymptotic where it applies</span></td>
+            <td>Rewrite pass on <code>BlockMatrix</code> expressions</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+  </article>
+</body>
+</html>

@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>engine · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 3</div>
+      </div>
+      <h1><code>engine</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The session: it takes an action, runs demand, lowering, DataFusion’s optimizer and physical planning, and execution.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 3</strong> (execution and bridge).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="lower.html"><code>lower</code></a>, <a href="storage.html"><code>storage</code></a>, <a href="distributed.html"><code>distributed</code></a>, <a href="model.html"><code>model</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="bridge.html"><code>bridge</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub trait Backend {
+    fn start(&amp;self, action: Action) -&gt; Result&lt;Run&gt;;
+}
+impl Run {
+    pub async fn wait(self) -&gt; Result&lt;Output&gt;;       // a record batch stream, a scalar, or a written dataset
+    pub fn cancel(&amp;self);
+}
+pub struct DataFusionBackend { /* config, object stores, local or distributed execution */ }
+pub struct ModelBackend { /* reads stored datasets into the model, evaluates, encodes the result */ }</code></pre>
+    <p>
+      <strong>Seam.</strong>
+      <code>Backend</code>, with two production adapters.
+      <code>ModelBackend</code> is what the Python library’s own suite runs on.
+    </p>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      The two backends return the same output for every action, within each aggregator’s error bound.
+      <code>cancel</code> stops the run and releases its resources.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      The three canaries of the <a href="../topics/walkthroughs.html">walkthroughs</a> and the stress-test list, each run on both backends and compared.
+      Cancellation mid-run.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      The two passes end to end are on <a href="ir.html#design-detail"><code>ir</code></a> and <a href="demand.html#design-detail"><code>demand</code></a>.
+      What happens after lowering is on <a href="../topics/physical-planning.html">physical planning</a>.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

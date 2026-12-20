@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>aggregators · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 0</div>
+      </div>
+      <h1><code>aggregators</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The ~30 leaf aggregators, their declared properties, scaling with the doubling default, and the four combinators.
+      The interface mirrors DataFusion’s <code>GroupsAccumulator</code> so that the adapter in <code>df_kit</code> is thin, with one addition: a weight.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 0</strong> (leaves: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="model.html"><code>model</code></a>, <a href="df_kit.html"><code>df_kit</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub trait Aggregator: Send + Sync {
+    fn signature(&amp;self) -&gt; AggSignature;             // argument types, state types, result type
+    fn properties(&amp;self) -&gt; AggProperties;
+    fn state(&amp;self) -&gt; Box&lt;dyn GroupedState&gt;;
+}
+pub struct AggProperties { pub commutative: bool, pub scalars: Scalars }
+pub struct Scalars { pub natural_o1: bool, pub boolean: bool, pub integer: bool, pub real: bool }
+impl Scalars { pub fn accepts(&amp;self, weight: WeightType) -&gt; bool; }
+pub enum WeightType { Bool, Natural, Integer, Real }
+
+pub trait GroupedState {
+    /// Row i updates group `groups[i]` with row i of `args`, scaled by `weights[i]` (1 if None).
+    fn update(&amp;mut self, args: &amp;[ArrayRef], groups: &amp;[usize],
+              weights: Option&lt;&amp;dyn Array&gt;, num_groups: usize) -&gt; Result&lt;()&gt;;
+    fn merge(&amp;mut self, states: &amp;[ArrayRef], groups: &amp;[usize], num_groups: usize) -&gt; Result&lt;()&gt;;
+    fn partial(&amp;mut self) -&gt; Result&lt;Vec&lt;ArrayRef&gt;&gt;;  // one row of state per group
+    fn finish(&amp;mut self) -&gt; Result&lt;ArrayRef&gt;;        // one result per group
+}
+
+pub fn registry() -&gt; &amp;'static [(&amp;'static str, fn(&amp;[HailType]) -&gt; Option&lt;Arc&lt;dyn Aggregator&gt;&gt;)];
+pub fn over(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Arc&lt;dyn Aggregator&gt;;                 // along a list argument
+pub fn each(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Arc&lt;dyn Aggregator&gt;;                 // one result per list position
+pub fn by(inner: Arc&lt;dyn Aggregator&gt;, key: HailType) -&gt; Arc&lt;dyn Aggregator&gt;;    // one result per key
+pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggregator&gt;, AggError&gt;; // error unless integer scalars</code></pre>
+
+    <h2 id="contract">Contract</h2>
+    <ul>
+      <li><em>Monoid laws.</em>
+      <code>merge</code> is associative with the empty state as identity, exactly or within the aggregator’s stated error bound.
+      Feeding rows one at a time, in batches, or as merged partial states gives the same result.
+      If <code>commutative</code> is declared, input order does not matter.</li>
+      <li><em>Scaling laws,</em> for each weight type <code>scalars</code> accepts: weight <code>n</code> equals <code>n</code> unweighted updates; <code>(a + b)·m = a·m ⊕ b·m</code>; <code>(a × b)·m = a·(b·m)</code>; weight 0 is no update.</li>
+      <li><em>Combinators.</em>
+      Each equals the inner aggregator applied to the expanded input: <code>over(A)</code> on a list equals <code>A</code> on its elements, <code>each(A)</code> equals one <code>A</code> per position, <code>runs(A)</code> equals <code>A</code> at every position each run covers.</li>
+    </ul>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      One generic law suite over the registry and one over the combinators applied to every registered aggregator.
+      Per aggregator, one check of <code>finish</code> against a direct formula.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <p>
+      The optional fast paths for nested aggregators have their own page: <a href="../topics/nested-aggregator-fast-paths.html">nested aggregator fast paths</a>.
+    </p>
+
+    <p>
+      Hail’s aggregator algebra is one of its greatest strengths—and historically one of the hardest things to embed in SQL engines—because users freely nest combinators like <code>hl.agg.group_by(mt.cohort, hl.agg.filter(mt.GQ &gt;= 20, hl.agg.call_stats(mt.GT, mt.alleles)))</code> across rows, across columns, inside <code>hl.scan.*</code>, and over local arrays.
+    </p>
+
+    <p>
+      Following SDQL, every Hail aggregator is a <strong>monoid</strong>—a state with an identity and an associative <code>merge</code>—implementing four methods: <code>init</code>, <code>update</code>, <code>merge</code>, and <code>finalize</code>.
+      We write each of Hail’s ~30 leaf aggregators (<code>stats</code>, <code>call_stats</code>, <code>hardy_weinberg_test</code>, <code>inbreeding</code>, <code>info_score</code>, <code>linreg</code>, <code>approx_quantiles</code>, <code>take</code>, <code>downsample</code>, …) <strong>once</strong>, and expose it through three entry points:
+    </p>
+    <ol>
+      <li><strong>Aggregate function</strong> (<code>AggregateUDFImpl</code> with a <code>GroupsAccumulator</code>) → used in <code>Aggregate</code> plans.</li>
+      <li><strong>Window function</strong> → used for ordered prefix scans (<code>hl.scan.*</code>).</li>
+      <li><strong>Scalar function over lists</strong> → used when a full-width row reduces its own entries in one shot (zero grouping overhead).</li>
+    </ol>
+
+    <p>
+      <strong>Associativity is the only property the framework assumes</strong>, and for some aggregators it holds only up to error we already accept: floating-point rounding in <code>sum</code> and <code>stats</code>, and the error bounds of sketches such as <code>approx_cdf</code>.
+      Each aggregator declares two further things, and lowering relies on them only where they are declared.
+    </p>
+    <p>
+      <strong>Whether it is commutative.</strong>
+      A commutative aggregator (<code>sum</code>, <code>count</code>, <code>stats</code>, <code>call_stats</code>, <code>counter</code>) can take input and merge partial states in any order.
+      The others (<code>collect</code>, <code>take</code>, <code>agg.fold</code>) are lowered with <code>ORDER BY</code> on the axis ordinal, and their partial states are merged in partition order.
+    </p>
+    <p>
+      <strong>Its scalars.</strong>
+      An aggregator state can be <em>scaled</em>: <code>n·m</code> is <code>m</code> merged with itself <code>n</code> times.
+      The declaration says which kinds of weight the aggregator can scale by in O(1).
+      (In SDQL’s terms the aggregator is a semi-module, and these are the scalars it is a module over.)
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Scalars</th>
+            <th>Aggregators</th>
+            <th>What a weight of that kind is used for</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Natural numbers</td>
+            <td><code>sum</code>, <code>count</code>, <code>mean</code>, <code>stats</code>, <code>hist</code>, <code>counter</code>, sketches</td>
+            <td><em>n</em> copies of one value in one update: the length of a run (<a href="../topics/run-groups.html">run groups</a>), or a fill (<a href="#entry-aggregates-on-any-layout">entry aggregates on any layout</a>)</td>
+          </tr>
+          <tr>
+            <td>Boolean (idempotent: <code>m ⊕ m = m</code>)</td>
+            <td><code>min</code>, <code>max</code>, <code>any</code>, <code>all</code></td>
+            <td>The same uses; only zero versus non-zero matters</td>
+          </tr>
+          <tr>
+            <td>Integers (invertible)</td>
+            <td><code>sum</code>, <code>count</code>, <code>mean</code>, <code>call_stats</code> (not <code>min</code>, <code>max</code>, or <code>stats</code>, which carries them)</td>
+            <td>Negative weights: the difference array of <code>runs(A)</code> (<a href="../topics/run-groups.html#three-consequences">run groups: three consequences</a>)</td>
+          </tr>
+          <tr>
+            <td>Reals</td>
+            <td>Floating-point <code>sum</code>, <code>mean</code>, the moments in <code>stats</code></td>
+            <td>Measures that are not whole numbers, such as centimorgans (<a href="../topics/run-groups.html#three-consequences">run groups: three consequences</a>)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      A weight type is accepted when it maps into the aggregator’s scalars in a way that preserves <code>+</code> and <code>×</code>.
+      Natural numbers map into all of them.
+      Non-negative reals map into Boolean (<code>r &gt; 0</code>) but integers do not, because <code>1 + (−1) = 0</code>.
+      So <code>min</code> accepts a centimorgan measure and rejects a difference array.
+      <code>stats</code> is a real part plus a Boolean part, so it accepts natural and non-negative real weights and rejects negative ones.
+      <code>count</code> and <code>call_stats</code> have integer state and reject real weights.
+    </p>
+    <p>Scaling obeys four laws.
+    The baseline relies on the first three:</p>
+    <ul>
+      <li><code>0·m = identity</code>.
+      An entry that does not exist contributes nothing (<a href="combine.html#design-detail">presence, fills and combining</a>).</li>
+      <li><code>(a + b)·m = a·m ⊕ b·m</code>.
+      A run split in two contributes what the whole run does.
+      This is why aggregates cannot observe where storage cut the runs (<a href="../topics/run-groups.html">run groups</a>).</li>
+      <li><code>(a × b)·m = a·(b·m)</code>.
+      Presence, run length, and measure multiply into one weight.</li>
+      <li><code>a·(m ⊕ n) = a·m ⊕ a·n</code>.
+      A weight shared by a whole group can be applied once, after aggregating.
+      This is the basis for factoring rewrites (<a class="opt-ref" href="../topics/optimizations.html#opt-9">Opt 9 →</a>), and the only law that needs commutativity.</li>
+    </ul>
+    <p>
+      Two defaults make these declarations a matter of cost, not correctness.
+      Scaling by a natural number has a default implementation, repeated doubling, which takes O(log&nbsp;<em>n</em>) merges for any aggregator.
+      And a non-commutative aggregator still has ordered powers, which satisfy the middle two laws; that is enough to reduce a run in order.
+      Negative and real weights have no default and must be declared.
+      <strong>Risk:</strong> the table is our own classification and has not been checked aggregator by aggregator.
+      A wrong declaration gives wrong answers on run and sparse data only, so each one needs a property test against the expanded input.
+    </p>
+
+    <h3 id="four-combinators-and-a-weight-one-trick">Four combinators and a weight, one trick: group-index rewriting</h3>
+    <p>
+      A combinator wraps an aggregator value in Rust and returns a new aggregator value.
+      Every combinator works by the exact same mechanism: <strong>rewrite the group index and delegate directly to the inner <code>GroupsAccumulator</code></strong>.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Combinator</th>
+            <th>Hail Source</th>
+            <th>How It Rewrites <code>group_id</code></th>
+            <th>Output Shape</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><em>none:</em> a filter is a weight</td>
+            <td><code>agg.filter(p, A)</code>, at any nesting depth</td>
+            <td>No rewrite.
+            The predicate is a weight of 0 or 1 (below)</td>
+            <td>Same as inner</td>
+          </tr>
+          <tr>
+            <td><code>over(A)</code></td>
+            <td><code>agg.explode</code>; entry aggregates <em>along</em> a nested level (per row on the dense layout)</td>
+            <td>Flattens list arguments; repeats each row’s <code>group_id</code> for every present element</td>
+            <td>Same as inner</td>
+          </tr>
+          <tr>
+            <td><code>by(A)</code></td>
+            <td><code>agg.group_by(k, A)</code></td>
+            <td>Hashes <code>(group_id, k) → fresh inner_gid</code></td>
+            <td><code>Map&lt;K, Inner&gt;</code></td>
+          </tr>
+          <tr>
+            <td><code>each(A)</code></td>
+            <td><code>agg.array_agg</code>; entry aggregates <em>across</em> a nested level (per column on the dense layout)</td>
+            <td>Maps <code>(group_id, pos) → group_id × len + pos</code></td>
+            <td><code>List&lt;Inner&gt;</code></td>
+          </tr>
+          <tr>
+            <td><code>runs(A)</code></td>
+            <td>Per-row reductions over a sampled run group (<a href="../topics/run-groups.html#three-consequences">run groups: three consequences</a>)</td>
+            <td>Two weighted updates per run, <code>+w</code> at <code>site_lo</code> and <code>−w</code> at <code>site_hi</code>, then one prefix merge.
+            Needs integer scalars</td>
+            <td>Per-row result</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>
+      <strong>The weight argument.</strong>
+      Every update takes an optional weight per input row: 0 or 1 for a filter, a natural number for a run length or a fill, a signed integer for a difference array, and a real for a measure.
+      Weights multiply (the third law), so a filter over a run is one weight, the 0 or 1 times the run length.
+    </p>
+
+    <p>
+      <strong>A filter is a weight of 0 or 1</strong>, with an <code>NA</code> predicate counting as 0.
+      Every aggregator accepts it, because <code>0·m</code> is the identity and <code>1·m = m</code> in any monoid, and it costs nothing: the update is skipped.
+      These are the natural numbers 0 and 1, not the Boolean scalars of the table above, which only idempotent aggregators have.
+      A filter reaches the accumulator in one of two ways:
+    </p>
+    <ul>
+      <li><strong>At the top of an aggregation</strong>, it is DataFusion’s own <code>FILTER (WHERE p)</code>, which arrives as the <code>opt_filter</code> mask of <code>GroupsAccumulator::update_batch</code> <em>(checked: <code>groups_accumulator.rs:130</code>)</em>.
+      Stock DataFusion aggregates need nothing else.</li>
+      <li><strong>Under a combinator</strong>, as in <code>hl.agg.explode(lambda x: hl.agg.filter(x &gt; 0, hl.agg.sum(x)), mt.xs)</code>, the predicate is evaluated where the filter appears and becomes the weight.
+      <code>over</code> flattens it alongside the arguments; <code>by</code> and <code>each</code> pass it to the inner aggregator unchanged.</li>
+    </ul>
+    <p>
+      DataFusion’s trait has no weight parameter beyond that mask, so every other weight travels as one extra argument column that our accumulators read.
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">Single-Pass Nested Aggregation via Group-Index Rewriting: <code>over(by(call_stats))</code></div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 265" width="780" height="265" role="img" aria-label="Step-by-step group index rewriting through over and by combinators into a single flat call_stats GroupsAccumulator">
+          <!-- Input batch -->
+          <rect x="14" y="20" width="212" height="175" rx="8" fill="rgba(37,99,235,0.07)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="26" y="42" font-size="11.5" font-weight="700" fill="var(--chart-1, #2563eb)">Input Strip Batch</text>
+          <text x="26" y="57" font-size="9.5" fill="var(--muted-foreground, #475569)">2 variant rows × 3 samples</text>
+          <rect x="24" y="66" width="192" height="54" rx="4" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="32" y="81" class="mono" font-size="9.5" font-weight="700" fill="var(--foreground, #0f172a)">g=0 (row 10):</text>
+          <text x="32" y="96" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">cohort: [A, B, A]</text>
+          <text x="32" y="111" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">GT:     [0/1, 0/0, 1/1]</text>
+
+          <rect x="24" y="128" width="192" height="54" rx="4" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="32" y="143" class="mono" font-size="9.5" font-weight="700" fill="var(--foreground, #0f172a)">g=1 (row 11):</text>
+          <text x="32" y="158" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">cohort: [A, B, A]</text>
+          <text x="32" y="173" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">GT:     [0/0, NA*, 0/1]</text>
+
+          <!-- Arrow 1 -->
+          <line x1="226" y1="108" x2="250" y2="108" stroke="var(--chart-2, #0d9488)" stroke-width="2" />
+          <polygon points="254,108 245,103 245,113" fill="var(--chart-2, #0d9488)" />
+
+          <!-- over() combinator -->
+          <rect x="256" y="20" width="148" height="175" rx="8" fill="rgba(13,148,136,0.08)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <text x="330" y="42" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--chart-2, #0d9488)">1. over(…)</text>
+          <text x="330" y="57" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Flattens lists, drops</text>
+          <text x="330" y="70" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">present=false (NA*)</text>
+          <rect x="266" y="80" width="128" height="104" rx="4" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="274" y="96" class="mono" font-size="9.5" font-weight="700" fill="var(--foreground, #0f172a)">g  | key | GT</text>
+          <line x1="266" y1="102" x2="394" y2="102" stroke="var(--border, #e2e8f0)" />
+          <text x="274" y="116" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">0  | A   | 0/1</text>
+          <text x="274" y="130" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">0  | B   | 0/0</text>
+          <text x="274" y="144" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">0  | A   | 1/1</text>
+          <text x="274" y="158" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">1  | A   | 0/0</text>
+          <text x="274" y="172" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">1  | A   | 0/1</text>
+
+          <!-- Arrow 2 -->
+          <line x1="404" y1="108" x2="428" y2="108" stroke="var(--chart-4, #7c3aed)" stroke-width="2" />
+          <polygon points="432,108 423,103 423,113" fill="var(--chart-4, #7c3aed)" />
+
+          <!-- by() combinator -->
+          <rect x="434" y="20" width="152" height="175" rx="8" fill="rgba(124,58,237,0.08)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+          <text x="510" y="42" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--chart-4, #7c3aed)">2. by(cohort, …)</text>
+          <text x="510" y="57" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Hashes (g, cohort)</text>
+          <text x="510" y="70" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">→ flat inner_gid</text>
+          <rect x="444" y="80" width="132" height="104" rx="4" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="452" y="96" class="mono" font-size="9.5" font-weight="700" fill="var(--foreground, #0f172a)">(g,k) → id | GT</text>
+          <line x1="444" y1="102" x2="576" y2="102" stroke="var(--border, #e2e8f0)" />
+          <text x="452" y="116" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">(0,A) →  0 | 0/1</text>
+          <text x="452" y="130" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">(0,B) →  1 | 0/0</text>
+          <text x="452" y="144" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">(0,A) →  0 | 1/1</text>
+          <text x="452" y="158" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">(1,A) →  2 | 0/0</text>
+          <text x="452" y="172" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">(1,A) →  2 | 0/1</text>
+
+          <!-- Arrow 3 -->
+          <line x1="586" y1="108" x2="610" y2="108" stroke="var(--chart-3, #d97706)" stroke-width="2" />
+          <polygon points="614,108 605,103 605,113" fill="var(--chart-3, #d97706)" />
+
+          <!-- Inner leaf accumulator -->
+          <rect x="616" y="20" width="150" height="175" rx="8" fill="rgba(217,119,6,0.09)" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
+          <text x="691" y="42" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--warning, #b45309)">3. call_stats</text>
+          <text x="691" y="57" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">1 flat GroupsAccumulator</text>
+          <text x="691" y="70" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">updated in one pass!</text>
+          <rect x="626" y="80" width="130" height="104" rx="4" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="634" y="96" class="mono" font-size="9.5" font-weight="700" fill="var(--foreground, #0f172a)">id | AC  | AN</text>
+          <line x1="626" y1="102" x2="756" y2="102" stroke="var(--border, #e2e8f0)" />
+          <text x="634" y="120" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)"> 0 | [3] | 4</text>
+          <text x="634" y="140" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)"> 1 | [0] | 2</text>
+          <text x="634" y="160" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)"> 2 | [1] | 4</text>
+
+          <!-- Bottom finalize banner -->
+          <rect x="14" y="210" width="752" height="42" rx="7" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+          <text x="28" y="229" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">On finalize:</text>
+          <text x="98" y="229" font-size="11" fill="var(--muted-foreground, #475569)">each combinator reassembles its container from the inner results: <tspan class="mono" fill="var(--foreground, #0f172a)">g=0 → {A: {AC:[3], AN:4}, B: {AC:[0], AN:2}}</tspan></text>
+          <text x="28" y="244" font-size="10.5" fill="var(--chart-2, #0d9488)">Arbitrary nesting such as <tspan class="mono">each(by(over(call_stats)))</tspan> composes identically—one flat accumulator, one pass over data!</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Because every combinator is a real Rust function value (not a disguised string name), arbitrary nestings—including <code>agg.fold</code> with its two lambdas—compose cleanly and run in a single streaming pass over flat child buffers.
+      </div>
+    </div>
+
+    <h3 id="entry-aggregates-on-any-layout">Entry aggregates on any layout</h3>
+    <p>
+      Which combinator an entry aggregate uses depends on two things: whether it reduces <em>along</em> the inner level (one result per outer coordinate) or <em>across</em> it (one result per inner coordinate), and where that level is placed.
+      The Reduce rows of <a href="primitives.html#the-layout-interface-ten-primitives">the primitive table</a> list every case; the common ones are:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Aggregate</th>
+            <th>Dense entries <code>E</code> (row-major, columns nested)</th>
+            <th>Variant calls <code>V</code> (column-major, both levels top-level)</th>
+            <th>Reference blocks <code>Ref</code> (column-major, run level)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>One result per row or locus</td>
+            <td>Along: <code>over(A)</code></td>
+            <td>Across: <code>γ[locus; A]</code></td>
+            <td>Across: <code>runs(A)</code> after sampling at rows</td>
+          </tr>
+          <tr>
+            <td>One result per column (sample)</td>
+            <td>Across: <code>each(A)</code></td>
+            <td>Along: <code>γ[cb, j; A]</code></td>
+            <td>Along: <code>γ[cb, j; A]</code> with a weight per run</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>State size.</strong>
+      Reducing along a fiber needs one state per fiber.
+      Reducing across fibers needs an array of states one block wide (4,096 states for a column block).
+      This is why nested levels are bounded by the tile grid.</li>
+      <li><strong>Entries a group does not store cost nothing.</strong>
+      Aggregators see only entries that exist, so an aggregate that reads one group and skips <code>NA</code> touches only what that group stores: <code>hl.agg.sum(mt.LAD[0])</code> scans <code>V</code> alone.
+      An aggregator that counts entries, such as <code>hl.agg.count()</code>, needs entry presence (<a href="combine.html#design-detail">presence, fills and combining</a>): on a VDS it reads <code>Called</code>.</li>
+      <li><strong>A total group’s fill is one weighted update.</strong>
+      The unstored coordinates contribute <code>update(fill, weight = domain size − stored count)</code>.
+      Example: over a sparse fiber of 4,096 genotypes with 12 stored and fill <code>0/0</code>, <code>call_stats</code> updates on the 12 stored calls and then adds 4,084 copies of <code>0/0</code> in one step.
+      Summing a block-sparse BlockMatrix needs no fill term at all, because 0.0 is the identity of <code>sum</code>.</li>
+      <li><strong>An aggregator with no O(1) scaling uses the doubling default.</strong>
+      For a non-commutative one (<code>collect</code>) the fill is applied gap by gap, in order, between the stored entries.
+      No conversion to a dense layout is needed; the result is as large as the dense fiber either way.</li>
+    </ul>
+
+    <div class="opt-note">
+      <a class="opt-ref" href="../topics/optimizations.html#opt-3">Opt 3 →</a>
+      <span>DataFusion’s <code>GroupsAccumulator::update_batch</code> takes group indices as <code>&amp;[usize]</code> (8 bytes per 1-byte entry) <em>(checked)</em>.
+      <strong>Opt&nbsp;3</strong> adds direct stride/range fast paths in <code>over</code> and <code>each</code> that skip materializing index buffers altogether.</span>
+    </div>
+
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      The scalars classification in <a href="#design-detail">the design detail above</a> is unchecked.
+      This suite is where it gets checked.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      None recorded for this module yet.
+    </p>
+
+  </article>
+</body>
+</html>

@@ -4,19 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Optimized Nested Aggregators: Index-Free Fast Paths for over, each and by</title>
-  <link rel="stylesheet" href="assets/style.css" />
-  <script src="assets/doc.js"></script>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
 </head>
 <body>
   <article class="doc">
     <header class="doc-header">
       <div class="header-top">
-        <div class="eyebrow">Hail 3 Query IR — Design Note for Opt 3</div>
-        <button type="button" class="theme-toggle" id="btn-theme-toggle" aria-label="Toggle dark mode" aria-pressed="false" title="Switch light / dark theme">
-          <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-          <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
-          <span id="theme-toggle-label">Dark mode</span>
-        </button>
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics / Design note for Opt 3</div>
       </div>
       <h1>Optimized Nested Aggregators: Index-Free Fast Paths for <code>over</code>, <code>each</code> and <code>by</code></h1>
       <p class="subtitle">
@@ -25,8 +20,8 @@
       <div class="meta-row">
         <span><strong>Status:</strong> Design note (2026-12-18).
         Nothing here is implemented or measured.</span>
-        <span><strong>Expands:</strong> <a href="hail-3-ir-datafusion-proposal.html#opt-3">Opt&nbsp;3, step&nbsp;2</a> of the Hail&nbsp;3 IR proposal</span>
-        <span><strong>Builds on:</strong> <a href="hail-3-ir-datafusion-proposal.html#sec-aggs">§5 One aggregator framework</a></span>
+        <span><strong>Expands:</strong> <a href="optimizations.html#opt-3">Opt&nbsp;3, step&nbsp;2</a></span>
+        <span><strong>Builds on:</strong> <a href="../modules/aggregators.html#design-detail">the aggregator framework</a></span>
       </div>
     </header>
 
@@ -67,7 +62,7 @@
     <div class="callout">
       <div class="callout-title">The plan in five points</div>
       <ul>
-        <li>In the proposal, every combinator rewrites a group index and delegates to an inner accumulator.
+        <li>In the design, every combinator rewrites a group index and delegates to an inner accumulator.
         The generic way to do that builds one 8-byte index per entry and runs a scatter loop.</li>
         <li>The indices that <code>over</code> and <code>each</code> produce are regular.
         Four small descriptions cover them: <code>Explicit</code>, <code>Runs</code>, <code>Ramp</code> and <code>Pattern</code>.</li>
@@ -359,7 +354,7 @@ pub trait HailAgg: Send {
 
     <p>
       When the group is the strip itself, there is no state table.
-      That is the proposal’s third entry point, a scalar function from a list to a value.
+      That is the design’s third entry point, a scalar function from a list to a value.
       It is <code>Runs</code> with <code>group[i] = i</code>, and the kernel writes its results straight into the output array.
     </p>
 
@@ -507,7 +502,7 @@ pub trait HailAgg: Send {
       <div class="callout-title">Dependency on shared column context</div>
       <p>
         <code>Pattern</code> applies only when the kernel can see that the key list is shared.
-        That requires column context to arrive dictionary-encoded or as a scalar, which is part of <a href="hail-3-ir-datafusion-proposal.html#opt-4">Opt&nbsp;4</a>.
+        That requires column context to arrive dictionary-encoded or as a scalar, which is part of <a href="optimizations.html#opt-4">Opt&nbsp;4</a>.
         With a plain list column copied into every strip, <code>by</code> falls back to <code>Explicit</code>.
       </p>
     </div>
@@ -852,7 +847,7 @@ pub trait HailAgg: Send {
 
     <h3>9.1 Build order</h3>
     <p>
-      Each step is useful without the next, and the first is the proposal’s baseline.
+      Each step is useful without the next, and the first is the design’s baseline.
     </p>
     <ol>
       <li><strong>The trait and the adapter.</strong>
@@ -885,7 +880,7 @@ pub trait HailAgg: Send {
       One micro-benchmark decides how much of this to build: <code>sum</code> and biallelic <code>call_stats</code> over a 256 × 4,096 window of one-byte values, in both directions, comparing the <code>Explicit</code> path, the fast path and a hand-written loop.
       My expectation is a 5–20× gain on the inner loop for the additive family, mostly from removing the index array and vectorizing.
       That is an estimate.
-      The proposal’s figure of 2–10× for Opt&nbsp;3 as a whole is over full entry pipelines, where decoding and expression evaluation share the time.
+      The design’s figure of 2–10× for Opt&nbsp;3 as a whole is over full entry pipelines, where decoding and expression evaluation share the time.
     </p>
 
     <h3>9.4 Open questions</h3>
@@ -909,12 +904,12 @@ pub trait HailAgg: Send {
     <h3>9.5 Planned extension: sparse fibers</h3>
     <p>
       The four shapes describe dense and bitmap lists, where element <em>p</em> of a strip belongs to column <em>p</em>.
-      The proposal also allows sparse fibers (<a href="hail-3-ir-datafusion-proposal.html#sec-encodings">§2.1</a>): an <code>idx</code> list plus value lists that hold only the stored entries.
+      The design also allows sparse fibers (<a href="../modules/layout.html#levels-format-placement-and-presence">levels</a>): an <code>idx</code> list plus value lists that hold only the stored entries.
     </p>
     <ul>
       <li><strong>Reducing along a sparse fiber needs nothing new.</strong>
       The value list is just a shorter slice, so <code>Runs</code> applies.
-      If the group is total, one weighted update adds its fill for the unstored coordinates (<a href="hail-3-ir-datafusion-proposal.html#sec-aggs">§5.2</a>).</li>
+      If the group is total, one weighted update adds its fill for the unstored coordinates (<a href="../modules/aggregators.html#entry-aggregates-on-any-layout">entry aggregates on any layout</a>).</li>
       <li><strong>Reducing across sparse fibers needs a fifth shape,</strong> <code>Gather { base, idx }</code>, where element <em>p</em> of a strip belongs to group <code>base[strip] + idx[p]</code>.
       Its loop scatters through <code>idx</code>, so it does not vectorize the way <code>Ramp</code> does, but it still avoids building the <code>usize</code> index array.</li>
     </ul>
@@ -927,8 +922,8 @@ pub trait HailAgg: Send {
     <footer class="refs">
       <strong>References</strong>
       <ul>
-        <li>Parent proposal: <a href="hail-3-ir-datafusion-proposal.html">Hail 3 IR on DataFusion</a>, in particular <a href="hail-3-ir-datafusion-proposal.html#sec-aggs">§5</a>, <a href="hail-3-ir-datafusion-proposal.html#opt-3">Opt&nbsp;3</a> and <a href="hail-3-ir-datafusion-proposal.html#opt-4">Opt&nbsp;4</a>.</li>
-        <li>Storage design and the cache tiering for column reductions: <code>scratch/mt-vds-memory-hierarchy-storage.html</code> and <code>scratch/hail-3-proposed-ir-design.md</code>.</li>
+        <li>The design: <a href="../index.html">Hail 3 design</a>, in particular <a href="../modules/aggregators.html#design-detail">the aggregator framework</a>, <a href="optimizations.html#opt-3">Opt&nbsp;3</a> and <a href="optimizations.html#opt-4">Opt&nbsp;4</a>.</li>
+        <li>Storage design and the cache tiering for column reductions: <a href="../background/mt-vds-memory-hierarchy-storage.html">the storage design</a>.</li>
         <li>Source read for the <em>(checked)</em> claims: Apache DataFusion 55.2.0 crates <code>datafusion-expr-common</code>, <code>datafusion-functions-aggregate</code> and <code>datafusion-functions-aggregate-common</code>.</li>
       </ul>
     </footer>
