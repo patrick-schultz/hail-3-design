@@ -115,7 +115,7 @@
           <text x="639" y="59" text-anchor="middle" font-size="11" fill="var(--foreground, #0f172a)">Stock Logical Plans + 2 Ext Nodes</text>
           <text x="639" y="77" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">• Filter &amp; projection pushdown</text>
           <text x="639" y="92" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">• CSE, constant folding, join elim.</text>
-          <text x="639" y="107" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">• Calls The Kit: zip_map, aggs, BLAS</text>
+          <text x="639" y="107" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">• Calls our functions: zip_map, aggs, BLAS</text>
           <text x="639" y="123" text-anchor="middle" font-size="9.5" fill="var(--chart-4, #7c3aed)">Custom logical: IntervalJoin, AssertOrdered</text>
 
           <!-- Arrow 3 -> 4 (curved down) -->
@@ -187,7 +187,7 @@
           <li><strong>TACO (the Tensor Algebra Compiler, <a href="http://tensor-compiler.org/publications.html">publication list</a>):</strong> A stored tensor is a tree of <em>levels</em>, one per axis, each in its own format (dense, sparse, run-length), and an operation is written once against what a level can do, not once per format.
           A coordinate with no stored value means a <em>fill value</em>, and the fill’s algebra decides whether combining two operands needs the intersection or the union of their stored coordinates.
           Converting between formats is one generic recipe: remap coordinates, count, build.
-          The <a href="modules/layout.html#design-detail">layout design</a> adopts all three ideas; it does not adopt TACO’s code generator, because DataFusion joins and a fixed kernel kit do the co-iteration.
+          The <a href="modules/layout.html#design-detail">layout design</a> adopts all three ideas; it does not adopt TACO’s code generator, because DataFusion joins and a fixed set of kernels do the co-iteration.
           Finch (<a href="https://arxiv.org/abs/2404.16730">arXiv:2404.16730</a>) develops the same model further.</li>
           <li><strong>Continuous Tensors (<a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>):</strong> The VDS locus axis is not a 3-billion-row table; it is a <em>piecewise-constant function over a continuous domain</em>.
           Reductions along it name a measure (base pairs, centimorgans), sampling at discrete sites is a change of coordinates, and no legal query may observe where storage happened to cut adjacent equal reference blocks—which is what makes substituting a lightweight missingness sidecar sound.</li>

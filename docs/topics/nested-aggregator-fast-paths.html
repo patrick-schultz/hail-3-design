@@ -71,7 +71,7 @@
         <li>About ten primitive aggregators need two kernels each.
         The rest of Hail’s aggregators are finalizers over those, or stay on the generic path.</li>
         <li>Plans, the dataset IR and the interfaces DataFusion sees do not change.
-        All of this is inside the kit.</li>
+        All of this is inside <code>aggregators</code> and its DataFusion adapters.</li>
       </ul>
     </div>
 
@@ -743,7 +743,7 @@ pub trait HailAgg: Send {
 
     <h3>7.3 The fast kernels own their state</h3>
     <p>
-      <code>Ramp</code> and <code>Pattern</code> need a state layout we control, so the primitives in Section&nbsp;6 exist a second time inside the kit.
+      <code>Ramp</code> and <code>Pattern</code> need a state layout we control, so the primitives in Section&nbsp;6 exist a second time in <code>aggregators</code>.
       That is the only duplication.
       The stock versions would need wrapping in any case to fix the empty-group and NaN differences above.
     </p>

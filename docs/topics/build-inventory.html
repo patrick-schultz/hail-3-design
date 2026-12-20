@@ -170,7 +170,7 @@
           <li><strong>Generating a kernel per format combination (TACO, Finch):</strong> Those compilers emit a loop nest for each combination of level formats, because their users combine arbitrary formats in arbitrary expressions.
           We take their model (levels, fills, conversions) but not their code generator.
           Top-level levels are co-iterated by DataFusion joins.
-          Nested levels use a small fixed kernel kit that first aligns the operands and then evaluates the body on plain vectors, with unnest-join-pack as the fallback (and Finch’s stepper/jumper vocabulary structures <code>OrderedIntervalJoinExec</code>).
+          Nested levels use a small fixed set of kernels that first aligns the operands and then evaluates the body on plain vectors, with unnest-join-pack as the fallback (and Finch’s stepper/jumper vocabulary structures <code>OrderedIntervalJoinExec</code>).
           <em>Reconsider if profiles on sparse-fiber workloads show the fallback or the align-then-evaluate split dominating.</em></li>
         </ul>
       </div>

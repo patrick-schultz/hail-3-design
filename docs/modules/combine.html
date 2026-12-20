@@ -257,7 +257,7 @@ pub fn decide(expr: &amp;TypedExpr, operands: &amp;[Operand],
     <p>
       <strong>Aligning two nested operands.</strong>
       When the result needs only the intersection, the kernel walks the operand with fewer stored entries and looks each coordinate up in the other: an index into a dense list, or <code>searchsorted</code> into a sparse fiber’s <code>idx</code>.
-      That costs <em>O</em>(<em>n</em><sub>small</sub> log <em>n</em><sub>large</sub>) and uses only functions already in the kit.
+      That costs <em>O</em>(<em>n</em><sub>small</sub> log <em>n</em><sub>large</sub>) and uses only kernels <a href="fibers.html"><code>fibers</code></a> already has.
       When the result needs the union, both operands must be walked in full, and the baseline uses the fallback below.
       A two-way merge kernel, <em>O</em>(<em>n</em> + <em>m</em>), would serve unions directly and would also beat look-up for intersections when the two lengths are comparable.
       It is the first kernel to add if the measurement in <a href="../topics/risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> shows the need.
