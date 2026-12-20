@@ -278,9 +278,24 @@ pub fn decide(expr: &amp;TypedExpr, operands: &amp;[Operand],
     </p>
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <div class="decision open" id="presence-per-group">
+      <div class="decision-title">Open: presence is per group, never per field</div>
+      <p>
+        This is what every page assumes, but it is not settled.
+        Whether an entry is stored is recorded once per entry field group.
+        A field has one kind of missingness, <code>NA</code>, which is the Arrow null on its value.
+        The two never mix, so a field needs no second validity bitmap and every kernel sees ordinary Arrow nulls.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Two kinds of missingness on every field: <code>NA</code>, and not stored.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A Hail operation whose result depends on one field of a stored entry being not stored, as distinct from <code>NA</code>.
+        We have not found one.
+      </p>
+    </div>
 
   </article>
 </body>
