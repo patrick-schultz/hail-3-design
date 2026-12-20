@@ -1,0 +1,8 @@
+#!/bin/sh
+# Block a commit when a page breaks the source rules or has a broken link.
+# Enable once per clone: git config core.hooksPath tools/hooks
+# It checks the working tree, so stage everything you changed under docs/.
+set -e
+root=$(git rev-parse --show-toplevel)
+python3 "$root/tools/fmt.py" --check "$root/docs"
+python3 "$root/tools/check.py" "$root/docs"

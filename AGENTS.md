@@ -71,6 +71,10 @@ A risk whose handling is not local goes on `docs/topics/risks.html`, with the mo
 
 ## HTML source
 
+`tools/fmt.py --write docs` applies the first three rules; `tools/check.py docs` checks the rest, and every link and anchor.
+The pre-commit hook runs both and blocks the commit on a failure. Enable it once per clone: `git config core.hooksPath tools/hooks`.
+`tools/check.py --decisions docs` lists every decision block.
+
 - One sentence per line in prose.
 - Literal Unicode characters, not entities. The exceptions are `&nbsp;`, `&lt;`, `&gt;` and `&amp;`.
 - One table cell per line.
