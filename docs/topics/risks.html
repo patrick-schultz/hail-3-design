@@ -39,7 +39,7 @@
 
     <h2 id="first-experiments-cheapest-highest-signal-first">First experiments (cheapest &amp; highest signal first)</h2>
     <p>
-      Because the layouts and function kit are identical whether lowered eagerly or through the Rust dataset layer, we can validate the central performance bets immediately before building the full Rust expression type checker:
+      The first experiments need the layouts, the kernels and the aggregators, not the Rust expression type checker, so they can run on hand-built plans before it exists:
     </p>
     <ol>
       <li><strong>Canary 1 on a dense MatrixTable</strong> (full-width shape with <code>zip_map</code>, <code>over</code>, <code>by</code>, and <code>each</code>) benchmarked against Hail&nbsp;2 and a hand-written Rust loop.

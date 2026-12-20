@@ -56,35 +56,21 @@ class Run:
     </p>
 
     <h2 id="design-detail">Design detail</h2>
-    <details class="deep-dive purple" id="dd-adr22">
-      <summary>
-        <div class="dd-head">
-          <div class="dd-title-row">
-            <span class="dd-title">Design Trade-Off: Reverting ADR 0022 vs. Eager Lowering on <code>datafusion-python</code></span>
-            <span class="dd-badge">Deep dive</span>
-          </div>
-          <div class="dd-preview">What we pay for our own pyo3 bridge + Rust layer, why it earns its weight, and why eager lowering is still a great fast prototype for early benchmarks.</div>
-        </div>
-      </summary>
-      <div class="dd-body">
-        <p>
-          An earlier draft of this proposal (kept in <code>hail-3-ir-datafusion-proposal.md</code>) treated <code>datafusion-sandbox</code> ADR&nbsp;0022 as fixed: Python built DataFusion plans using the stock <code>datafusion-python</code> wheel and sent unoptimized protobuf bytes across the seam, with zero custom logical nodes.
-        </p>
-        <p><strong>What reverting ADR 0022 costs us:</strong></p>
-        <ul>
-          <li><strong>A thin <code>pyo3</code> bridge crate:</strong> carries the dataset DAG and an Action into Rust, and streams results back via the Arrow C Stream interface with error mapping and cancellation.
-          (The rest of ADR&nbsp;0022’s clean seam—backend owns session/optimizers/sinks, start/wait/cancel lifecycle, in-process first and remote later—stays intact!)</li>
-          <li><strong>Our own expression surface &amp; Rust type checker:</strong> we no longer get <code>datafusion-python</code>’s <code>Expr</code>/<code>DataFrame</code> APIs for free (a user’s <code>DataFrame</code> needs a lightweight conversion).
-          In return, Hail’s type system lives in one place in Rust, we drop lockstep coupling to <code>datafusion-python</code> wheel releases (which may not even expose lambdas or parameterized UDAFs yet), and we drop the <code>DFPYCHN</code> wire format.</li>
-          <li><strong>Keeping the layer small:</strong> every 2D Hail operation has both a node and a lowering.
-          The baseline has no rewrite rules.
-          Rules we add later (<a href="../topics/optimizations.html">the optional optimizations</a>) should each come with a measured gain and a stated scope, so the layer does not turn into a second optimizer by accumulation.</li>
-        </ul>
-        <p><strong>Why it still makes sense to prototype eagerly first:</strong> the layouts, <code>zip_map</code>, monoid aggregators, continuous runs, and tile kernels are identical in both designs.
-        Running the decisive micro-benchmarks in <a href="../topics/risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> does not have to wait for the full Rust expression type checker.</p>
-      </div>
-    </details>
-
+    <p>
+      Building plans in Rust, and not in Python with the stock <code>datafusion-python</code> wheel, has three costs:
+    </p>
+    <ul>
+      <li><strong>A thin <code>pyo3</code> bridge crate:</strong> carries the dataset DAG and an Action into Rust, and streams results back via the Arrow C Stream interface with error mapping and cancellation.
+      The backend still owns the session, the optimizers and the sinks, with a start/wait/cancel lifecycle, in-process first and remote later.</li>
+      <li><strong>Our own expression surface &amp; Rust type checker:</strong> we no longer get <code>datafusion-python</code>’s <code>Expr</code>/<code>DataFrame</code> APIs for free (a user’s <code>DataFrame</code> needs a lightweight conversion).
+      In return, Hail’s type system lives in one place in Rust, and we drop lockstep coupling to <code>datafusion-python</code> wheel releases (which may not even expose lambdas or parameterized UDAFs yet).</li>
+      <li><strong>Keeping the layer small:</strong> every 2D Hail operation has both a node and a lowering.
+      The baseline has no rewrite rules.
+      Rules we add later (<a href="../topics/optimizations.html">the optional optimizations</a>) should each come with a measured gain and a stated scope, so the layer does not turn into a second optimizer by accumulation.</li>
+    </ul>
+    <p>
+      What the Rust layer buys is on <a href="demand.html#five-concrete-payoffs-over-eager-lowering"><code>demand</code></a>: five payoffs over lowering each call eagerly.
+    </p>
 
     <h2 id="risks">Risks and remaining work</h2>
     <p>
@@ -92,9 +78,23 @@ class Run:
     </p>
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <div class="decision" id="plans-built-in-rust">
+      <div class="decision-title">Build plans in Rust, behind our own bridge</div>
+      <p>
+        Python builds Hail expressions and dataset nodes.
+        A thin <code>pyo3</code> bridge carries them into Rust, where type checking, demand and lowering live.
+        That keeps Hail’s type system in one place, lets restrictions and field liveness cross operations before any plan exists, and removes the coupling to <code>datafusion-python</code> releases.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Build DataFusion plans eagerly in Python with the stock <code>datafusion-python</code> wheel.
+        It needs no bridge and no Rust type checker, but each call is lowered before its consumers are known.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        <code>datafusion-python</code> exposing lambdas and parameterized aggregate functions, together with the payoffs of demand-driven lowering proving small on real pipelines.
+      </p>
+    </div>
 
   </article>
 </body>

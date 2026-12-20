@@ -161,7 +161,7 @@
       <div class="dd-body">
         <ul>
           <li><strong>Dedicated 17-node 2D optimizing IR:</strong> Gives every 2D operation a named IR node and runs 5 rewrite passes, a cost-based 2D planner, and ~12 custom physical operators.
-          What still separates our Rust dataset layer from that design—even after reverting ADR&nbsp;0022—is that the baseline has <strong>zero rewrite passes, zero 2D physical operators, and zero separate cost model</strong>: DataFusion’s own optimizer handles projection/filter pushdown and join optimization, while our single backward demand pass handles 2D pruning and task shape.
+          What separates our Rust dataset layer from that design is that the baseline has <strong>zero rewrite passes, zero 2D physical operators, and zero separate cost model</strong>: DataFusion’s own optimizer handles projection/filter pushdown and join optimization, while our single backward demand pass handles 2D pruning and task shape.
           <a href="optimizations.html#opt-8">Opt&nbsp;8</a> and <a href="optimizations.html#opt-9">Opt&nbsp;9</a> would add one narrow cost rule and one narrowly scoped rewrite pass, not a general optimizer.
           <em>Reconsider if lowered plans prove too opaque for DataFusion to optimize cleanly.</em></li>
           <li><strong>Pure long form (1 DataFusion row per entry, layout as a physical property):</strong> The purest reading of SDQL, but requires pattern-matching join-and-aggregate plans to recover dense tile/BLAS kernels—making performance fragile to optimizer shape changes.</li>
