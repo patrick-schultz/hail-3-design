@@ -28,6 +28,7 @@ Nothing here is built. Still to do in the docs:
 1. Rewrite the storage documents in `docs/background/` as storage format pages under `docs/format/`. They predate the layout design, and the two have not been reconciled.
 2. On each module page, sketch the local fallback for each risk of the form "this assumption may not hold".
 3. Give the optional optimizations descriptive names in place of "Opt 1" to "Opt 9".
+4. Gather the semantic statements (presence, fills, run groups, aggregator laws) onto the `model` page as its specification. Today they sit with the modules that implement them.
 
 `AGENTS.md` has the conventions the pages follow.
 
