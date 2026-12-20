@@ -81,9 +81,23 @@ pub fn transpose(fibers: &amp;[Fiber]) -&gt; Vec&lt;Fiber&gt;;                  
     </p>
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <div class="decision" id="fixed-kernels">
+      <div class="decision-title">A fixed set of kernels with a fallback, not a kernel generated per format combination</div>
+      <p>
+        Top-level levels are co-iterated by DataFusion joins.
+        Nested levels use a small fixed set of kernels that first align the operands and then evaluate the body on plain vectors.
+        A combination with no kernel is unnested, joined and packed back, so every combination of layouts is correct from the start.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Generating a loop nest for each combination of level formats, as TACO and Finch do.
+        Their users combine arbitrary formats in arbitrary expressions.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Profiles on sparse-fiber workloads showing the fallback or the align-then-evaluate split dominating.
+      </p>
+    </div>
 
   </article>
 </body>

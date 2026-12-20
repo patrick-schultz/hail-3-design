@@ -293,6 +293,16 @@ dense = mt.select_entries(
       <strong>Opt&nbsp;6</strong> fuses the generic conversion subplan into one compressed-strips-to-tile sweep operator.</span>
     </div>
 
+    <h2 id="decisions">Decisions</h2>
+    <div class="decision open" id="what-called-stores">
+      <div class="decision-title">Open: what <code>Called</code> stores</div>
+      <p>
+        As the presence group it must mean “some group stores the entry”.
+        The <code>gt_missing_intervals</code> sidecar was designed as “<code>GT</code> is missing”, which differs wherever a stored call has <code>LGT = NA</code>.
+        The two have to be reconciled before the sidecar is used for presence.
+      </p>
+    </div>
+
   </article>
 </body>
 </html>

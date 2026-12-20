@@ -553,9 +553,65 @@ VDS = { G, C,
 
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <div class="decision" id="one-2d-type">
+      <div class="decision-title">One 2D type: a VDS and a BlockMatrix are MatrixTables with particular layouts</div>
+      <p>
+        The planner knows two dataset types, Table and MatrixTable.
+        Whether entries are stored dense, sparse or as runs is a layout per entry field group, which lowering abstracts over.
+        A VDS is one MatrixTable with three groups, and a BlockMatrix is a MatrixTable with one total group.
+        Every operation then works on every mix of layouts, and the <code>hl.vds.*</code> methods are compositions of MatrixTable operations.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Separate planner types for a sparse variant dataset and a block matrix, each with its own operations, as in Hail&nbsp;2.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The run-group rules needing so many special cases, operation by operation, that they amount to a separate type.
+      </p>
+    </div>
+    <div class="decision" id="dense-entries-as-lists">
+      <div class="decision-title">Dense entries are lists per row and block, not one row per entry</div>
+      <p>
+        A dense group stores each entry field as a list per row and column block.
+        That matches the stored tiles and hands kernels flat buffers.
+        The layout is part of the schema, not a physical property the optimizer has to preserve.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Pure long form: one DataFusion row per entry, with layout as a physical property.
+        It is the purest reading of SDQL, but it needs pattern-matching on join-and-aggregate plans to recover dense tile and BLAS kernels, so performance would depend on the plan shape the optimizer happens to produce.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        DataFusion being able to carry a dense layout as a physical property that its operators and optimizer preserve.
+      </p>
+    </div>
+    <div class="decision" id="constant-fills-only">
+      <div class="decision-title">Fills are constants only</div>
+      <p>
+        A total group’s fill is <code>NA</code> or one constant per field.
+        A fill that varied by row or column would have to be understood by every kernel and by the combining rule.
+        The main case that wants one, mean-centring a sparse matrix, is better handled by rewriting the matrix algebra (<a href="../topics/optimizations.html#opt-9">Opt&nbsp;9</a>).
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A fill per row or per column.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A workload where a varying fill cannot be expressed as algebra over a constant-fill matrix, and where densifying costs too much.
+      </p>
+    </div>
+    <div class="decision open" id="vds-placement">
+      <div class="decision-title">Open: top-level or nested placement for the VDS groups</div>
+      <p>
+        The two placements mean the same thing.
+        Top-level is the baseline because DataFusion joins it for free and its row count is our sparsity estimate.
+        Nested fibers, one row per sample per strip, may be faster.
+        The placement comparison among <a href="../topics/risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> settles it.
+      </p>
+    </div>
 
   </article>
 </body>

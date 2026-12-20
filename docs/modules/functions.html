@@ -135,9 +135,22 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
     </p>
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <div class="decision" id="datafusion-defines-functions">
+      <div class="decision-title">DataFusion defines and evaluates the functions</div>
+      <p>
+        Where a Hail function is a DataFusion function or a short composition of them, we wrap it and reimplement nothing.
+        Our own kernels exist only for what DataFusion lacks.
+        The price is that there is no independent implementation to test against, so scalar semantics are checked only by fixtures computed by Hail&nbsp;2.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Our own implementation of every function with no DataFusion dependency, used as the reference for the DataFusion form.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The functions where Hail and DataFusion semantics differ turning out to be most of the registry, so that wrapping saves little.
+      </p>
+    </div>
 
   </article>
 </body>

@@ -157,6 +157,25 @@
       <li><strong>Column &amp; site-list context:</strong> small <code>K</code> and per-strip site lists arrive as broadcast/dictionary-encoded values so joining against them does not copy list buffers onto every strip; wide <code>K</code> (e.g., deep phenotypes) stays partitioned by <code>cb</code> so each task reads only its own block slice(s) (<a class="opt-ref" href="optimizations.html#opt-4">Opt 4 →</a>).</li>
     </ul>
 
+    <h2 id="decisions">Decisions</h2>
+    <div class="decision" id="three-scan-shapes">
+      <div class="decision-title">Three scan shapes, not full-width rows only</div>
+      <p>
+        The same stored tiles can be scanned as column blocks, as blocked row ranges, or as full-width row ranges.
+        Which one is chosen per query, by the axis its aggregates reduce.
+        Full width is one of the three, not the data model.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Full-width rows only, Hail&nbsp;2’s shape.
+        It gives the simplest lowering but gives up column-block parallelism, strip sparsity, and cache-sized working sets at large N.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The task-shape comparison among <a href="risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> showing no gain from the other two shapes at the cohort sizes we target.
+      </p>
+    </div>
+
   </article>
 </body>
 </html>

@@ -122,9 +122,21 @@ mt = mt.select_entries("GT")</code></pre>
     </p>
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <div class="decision" id="thin-dataset-layer">
+      <div class="decision-title">A thin dataset layer, not a 2D optimizing IR</div>
+      <p>
+        The dataset layer is about twenty nodes, one backward demand pass and one forward lowering pass.
+        It has no rewrite passes, no 2D physical operators and no cost model of its own: DataFusion’s optimizer does projection and filter pushdown and join optimization on the lowered plans.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A dedicated 2D optimizing IR: a named node for every 2D operation, five rewrite passes, a cost-based 2D planner, and about twelve custom physical operators.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Lowered plans proving too opaque for DataFusion to optimize cleanly.
+      </p>
+    </div>
 
   </article>
 </body>
