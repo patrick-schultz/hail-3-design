@@ -1,0 +1,2111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Memory-Hierarchy-Aware Storage for Hail MatrixTables, BlockMatrices &amp; VDS</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    /* Standalone light & dark theme palettes (only activated via data-theme so embedded host themes remain untouched) */
+    html[data-theme="light"] {
+      color-scheme: light;
+      background: #ffffff;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --card: #f8fafc;
+      --border: #e2e8f0;
+      --code-background: #f1f5f9;
+      --primary: #2563eb;
+      --accent-surface: rgba(37, 99, 235, 0.1);
+      --warning-surface: rgba(217, 119, 6, 0.07);
+      --success: #15803d;
+      --warning: #b45309;
+      --destructive: #b91c1c;
+      --chart-1: #2563eb;
+      --chart-2: #0d9488;
+      --chart-3: #d97706;
+      --chart-4: #7c3aed;
+      --chart-5: #e11d48;
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      background: #0b1120;
+      --foreground: #e2e8f0;
+      --muted-foreground: #94a3b8;
+      --card: #111827;
+      --border: #263244;
+      --code-background: #1e293b;
+      --primary: #60a5fa;
+      --accent-surface: rgba(96, 165, 250, 0.16);
+      --warning-surface: rgba(245, 158, 11, 0.12);
+      --success: #4ade80;
+      --warning: #fbbf24;
+      --destructive: #f87171;
+      --chart-1: #60a5fa;
+      --chart-2: #2dd4bf;
+      --chart-3: #fbbf24;
+      --chart-4: #a78bfa;
+      --chart-5: #fb7185;
+    }
+
+    html[data-theme="light"] body {
+      background: #ffffff;
+    }
+
+    html[data-theme="dark"] body {
+      background: #0b1120;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
+      color: var(--foreground, #18181b);
+      line-height: 1.62;
+      font-size: 15px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .doc {
+      max-width: 880px;
+      margin: 0 auto;
+    }
+
+    @media (max-width: 819px) {
+      html[data-theme] .doc {
+        padding: 18px 16px 48px;
+      }
+    }
+
+    @media (min-width: 820px) {
+      .doc {
+        padding: 28px 24px 56px;
+      }
+    }
+
+    header.doc-header {
+      padding: 8px 0 20px;
+      border-bottom: 1px solid var(--border, #e2e8f0);
+      margin-bottom: 24px;
+    }
+
+    .header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+
+    .eyebrow {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--primary, #2563eb);
+      margin: 0;
+    }
+
+    .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border, #cbd5e1);
+      background: var(--card, #f8fafc);
+      color: var(--foreground, #1e293b);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .theme-toggle:hover {
+      border-color: var(--primary, #2563eb);
+      color: var(--primary, #2563eb);
+    }
+
+    .theme-toggle svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+
+    @media print {
+      .theme-toggle, .toc-controls {
+        display: none;
+      }
+    }
+
+    h1 {
+      font-size: 28px;
+      line-height: 1.22;
+      margin: 0 0 10px;
+      letter-spacing: -0.02em;
+      color: var(--foreground, #0f172a);
+    }
+
+    .subtitle {
+      font-size: 15.5px;
+      color: var(--muted-foreground, #475569);
+      margin: 0 0 14px;
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      font-size: 12.5px;
+      color: var(--muted-foreground, #64748b);
+    }
+
+    .toc {
+      background: var(--card, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: var(--radius, 10px);
+      padding: 16px 20px;
+      margin: 0 0 28px;
+    }
+
+    .toc-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      margin-bottom: 12px;
+    }
+
+    .toc-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted-foreground, #475569);
+      margin: 0;
+    }
+
+    .toc-controls {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .toc-btn {
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border, #cbd5e1);
+      background: var(--code-background, #f1f5f9);
+      color: var(--foreground, #1e293b);
+      cursor: pointer;
+    }
+
+    .toc-btn:hover {
+      border-color: var(--primary, #2563eb);
+      color: var(--primary, #2563eb);
+    }
+
+    .toc-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px 22px;
+      font-size: 13.5px;
+    }
+
+    .toc a {
+      color: var(--primary, #2563eb);
+      text-decoration: none;
+    }
+
+    .toc a:hover {
+      text-decoration: underline;
+    }
+
+    .toc-tag {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 0 5px;
+      border-radius: 4px;
+      margin-left: 4px;
+      background: var(--code-background, #e2e8f0);
+      color: var(--muted-foreground, #475569);
+      vertical-align: middle;
+    }
+
+    .toc-note {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border, #e2e8f0);
+      font-size: 12px;
+      color: var(--muted-foreground, #64748b);
+    }
+
+    .part-divider {
+      margin: 42px 0 18px;
+      padding-top: 18px;
+      border-top: 2px solid var(--border, #cbd5e1);
+    }
+
+    .part-label {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--accent-surface, rgba(37, 99, 235, 0.1));
+      color: var(--primary, #2563eb);
+      margin-bottom: 8px;
+    }
+
+    h2 {
+      font-size: 21px;
+      line-height: 1.3;
+      margin: 28px 0 10px;
+      letter-spacing: -0.015em;
+      color: var(--foreground, #0f172a);
+    }
+
+    .part-divider h2 {
+      margin-top: 4px;
+    }
+
+    h3 {
+      font-size: 16.5px;
+      line-height: 1.35;
+      margin: 22px 0 8px;
+      color: var(--foreground, #1e293b);
+    }
+
+    p {
+      margin: 0 0 13px;
+    }
+
+    ul, ol {
+      margin: 0 0 14px;
+      padding-left: 22px;
+    }
+
+    li {
+      margin-bottom: 6px;
+    }
+
+    code {
+      font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+      font-size: 0.89em;
+      background: var(--code-background, #f1f5f9);
+      padding: 1.5px 5px;
+      border-radius: 4px;
+    }
+
+    pre {
+      font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+      font-size: 12.5px;
+      line-height: 1.55;
+      background: var(--code-background, #f1f5f9);
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: var(--radius, 8px);
+      padding: 14px 16px;
+      overflow-x: auto;
+      margin: 12px 0 16px;
+    }
+
+    pre code {
+      background: transparent;
+      padding: 0;
+      font-size: inherit;
+    }
+
+    .callout {
+      background: var(--card, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+      border-left: 4px solid var(--primary, #2563eb);
+      border-radius: var(--radius, 10px);
+      padding: 16px;
+      margin: 16px 0 20px;
+    }
+
+    .callout.warn {
+      border-left-color: var(--warning, #d97706);
+      background: var(--warning-surface, rgba(217, 119, 6, 0.06));
+    }
+
+    .callout.teal {
+      border-left-color: var(--chart-2, #0d9488);
+    }
+
+    .callout.purple {
+      border-left-color: var(--chart-4, #7c3aed);
+    }
+
+    .callout-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      margin-bottom: 6px;
+      color: var(--foreground, #0f172a);
+    }
+
+    .callout p:last-child, .callout ul:last-child {
+      margin-bottom: 0;
+    }
+
+    /* Collapsible deep-dive sections */
+    details.deep-dive {
+      background: var(--card, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+      border-left: 4px solid var(--primary, #2563eb);
+      border-radius: var(--radius, 10px);
+      margin: 20px 0 24px;
+      overflow: hidden;
+    }
+
+    details.deep-dive.teal {
+      border-left-color: var(--chart-2, #0d9488);
+    }
+
+    details.deep-dive.purple {
+      border-left-color: var(--chart-4, #7c3aed);
+    }
+
+    details.deep-dive.amber {
+      border-left-color: var(--chart-3, #d97706);
+    }
+
+    details.deep-dive > summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 14px 16px;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      user-select: none;
+    }
+
+    details.deep-dive > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.deep-dive > summary::before {
+      content: "\25B8";
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--primary, #2563eb);
+      transition: transform 0.15s ease;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    details.deep-dive.teal > summary::before { color: var(--chart-2, #0d9488); }
+    details.deep-dive.purple > summary::before { color: var(--chart-4, #7c3aed); }
+    details.deep-dive.amber > summary::before { color: var(--chart-3, #d97706); }
+
+    details.deep-dive[open] > summary::before {
+      transform: rotate(90deg);
+    }
+
+    .dd-head {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .dd-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+    }
+
+    .dd-title {
+      font-weight: 700;
+      font-size: 15.5px;
+      color: var(--foreground, #0f172a);
+      line-height: 1.35;
+    }
+
+    .dd-title.sec {
+      font-size: 18px;
+      letter-spacing: -0.01em;
+    }
+
+    .dd-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--accent-surface, rgba(37, 99, 235, 0.11));
+      color: var(--primary, #2563eb);
+      white-space: nowrap;
+    }
+
+    details.deep-dive.teal .dd-badge {
+      background: rgba(13, 148, 136, 0.14);
+      color: var(--chart-2, #0d9488);
+    }
+
+    details.deep-dive.purple .dd-badge {
+      background: rgba(124, 58, 237, 0.14);
+      color: var(--chart-4, #7c3aed);
+    }
+
+    details.deep-dive.amber .dd-badge {
+      background: rgba(217, 119, 6, 0.15);
+      color: var(--chart-3, #b45309);
+    }
+
+    .dd-preview {
+      font-size: 13px;
+      color: var(--muted-foreground, #475569);
+      margin-top: 4px;
+      line-height: 1.48;
+    }
+
+    .dd-body {
+      padding: 16px 18px 18px;
+      border-top: 1px solid var(--border, #e2e8f0);
+    }
+
+    .dd-body > :first-child {
+      margin-top: 0;
+    }
+
+    .dd-body > :last-child {
+      margin-bottom: 0;
+    }
+
+    .figure {
+      background: var(--card, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: var(--radius, 10px);
+      padding: 16px;
+      margin: 18px 0 22px;
+    }
+
+    .figure-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      margin-bottom: 10px;
+      color: var(--foreground, #0f172a);
+    }
+
+    .figure-caption {
+      font-size: 12.5px;
+      color: var(--muted-foreground, #64748b);
+      margin-top: 10px;
+      line-height: 1.5;
+    }
+
+    .svg-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    .svg-wrap svg {
+      display: block;
+      margin: 0 auto;
+      max-width: 100%;
+      height: auto;
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 14px;
+      margin: 14px 0 18px;
+    }
+
+    .two-col pre {
+      font-size: 11.5px;
+      padding: 12px 13px;
+    }
+
+    .card-box {
+      background: var(--card, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: var(--radius, 10px);
+      padding: 16px;
+    }
+
+    .card-box h4 {
+      margin: 0 0 8px;
+      font-size: 14.5px;
+      color: var(--foreground, #0f172a);
+    }
+
+    .card-box p:last-child, .card-box ul:last-child {
+      margin-bottom: 0;
+    }
+
+    .pill {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      vertical-align: middle;
+      margin-right: 4px;
+    }
+
+    .pill-e { background: rgba(37, 99, 235, 0.14); color: var(--chart-1, #2563eb); }
+    .pill-r { background: rgba(13, 148, 136, 0.15); color: var(--chart-2, #0d9488); }
+    .pill-c { background: rgba(217, 119, 6, 0.16); color: var(--chart-3, #d97706); }
+    .pill-v { background: rgba(124, 58, 237, 0.15); color: var(--chart-4, #7c3aed); }
+
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      margin: 14px 0 20px;
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: var(--radius, 10px);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      background: var(--card, #ffffff);
+    }
+
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border, #e2e8f0);
+      vertical-align: top;
+    }
+
+    th {
+      font-weight: 700;
+      font-size: 12.5px;
+      background: var(--code-background, #f1f5f9);
+      color: var(--foreground, #0f172a);
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    .good { color: var(--success, #15803d); font-weight: 600; }
+    .mid  { color: var(--warning, #b45309); font-weight: 600; }
+    .bad  { color: var(--destructive, #b91c1c); font-weight: 600; }
+
+    .refs {
+      font-size: 13px;
+      color: var(--muted-foreground, #475569);
+      border-top: 1px solid var(--border, #e2e8f0);
+      padding-top: 16px;
+      margin-top: 32px;
+    }
+
+    .refs a {
+      color: var(--primary, #2563eb);
+    }
+
+    svg text {
+      font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+    }
+    svg .mono {
+      font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    }
+  </style>
+</head>
+<body>
+  <script>
+    (function () {
+      var r = document.documentElement;
+      if (getComputedStyle(r).getPropertyValue('--foreground').trim()) return;
+      var t = null;
+      try { t = window.localStorage.getItem('hail-storage-doc-theme'); } catch (e) {}
+      if (t !== 'dark' && t !== 'light') {
+        t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      r.setAttribute('data-theme', t);
+      r.setAttribute('data-standalone-theme', '1');
+    })();
+  </script>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow">Hail 3 Storage Architecture Note</div>
+        <button type="button" class="theme-toggle" id="btn-theme-toggle" aria-label="Toggle dark mode" aria-pressed="false" title="Switch light / dark theme">
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+          <span id="theme-toggle-label">Dark mode</span>
+        </button>
+      </div>
+      <h1>Designing Dense MatrixTable, BlockMatrix &amp; VDS Storage Around the Memory Hierarchy</h1>
+      <p class="subtitle">
+        A self-contained engineering guide to how on-disk ordering, 2D tiling, and Field Groups govern data movement across object storage, RAM, and CPU caches—unifying dense <code>MatrixTable</code>s with <code>BlockMatrix</code> linear algebra, explaining why sparse VDS flips the inner order, and showing how both map onto Apache Parquet and Vortex.
+      </p>
+      <div class="meta-row">
+        <span><strong>Audience:</strong> Hail engineers (no numerical-kernels or <code>datafusion-sandbox</code> background assumed)</span>
+        <span><strong>Scope:</strong> Foundations &rarr; Dense MT &amp; BlockMatrix &rarr; Sparse VDS &amp; Densification &rarr; Parquet &amp; Vortex</span>
+      </div>
+    </header>
+
+    <nav class="toc" aria-label="Contents">
+      <div class="toc-header">
+        <div class="toc-title">Contents</div>
+        <div class="toc-controls">
+          <button type="button" class="toc-btn" id="btn-expand-all">Expand all deep dives</button>
+          <button type="button" class="toc-btn" id="btn-collapse-all">Collapse deep dives (fast read)</button>
+        </div>
+      </div>
+      <div class="toc-grid">
+        <div>
+          <strong>Part I &mdash; Shared Foundations</strong><br />
+          <a href="#sec-hierarchy">1. The memory hierarchy &amp; the three operands</a><br />
+          <a href="#sec-loop-order">2. Row-major vs. col-major: symmetric baseline</a><br />
+          <a href="#sec-universal">3. Universal levers: 2D tiling, K-packing &amp; Field Groups</a>
+        </div>
+        <div>
+          <strong>Part II &mdash; Dense MatrixTable &amp; BlockMatrix</strong><br />
+          <a href="#sec-dense-square">4. Why square blocks unite linear algebra &amp; caches</a><br />
+          <a href="#sec-dense-unified">5. Unifying dense MT &amp; BlockMatrix on disk</a><br />
+          <a href="#sec-dense-filtering">6. Filtering edge cases &amp; rectilinear grids</a><span class="toc-tag">Deep dive</span>
+        </div>
+        <div>
+          <strong>Part III &mdash; Sparse VDS &amp; Densification</strong><br />
+          <a href="#sec-vds-model">7. The three-table VDS model &amp; why RLE breaks symmetry</a><br />
+          <a href="#sec-vds-tiling">8. 2D Tiled Col-Major VDS &amp; the four sizing rules</a><br />
+          <a href="#sec-vds-gt-opt">9. <code>GT</code>-only without <code>reference_data</code></a><span class="toc-tag">Optional opt</span><br />
+          <a href="#sec-vds-alternatives">10. Bespoke Variant-Major &amp; Split Hybrid</a><span class="toc-tag">Deep dive</span><br />
+          <a href="#sec-vds-densify">11. Shuffle-free VDS &rarr; Dense MT densification</a>
+        </div>
+        <div>
+          <strong>Part IV &mdash; Container Optimization</strong><br />
+          <a href="#sec-containers">12. Why Parquet and Vortex flip the file tree</a><br />
+          <a href="#sec-parquet">13. Apache Parquet optimization</a><span class="toc-tag">Details</span><br />
+          <a href="#sec-vortex">14. Vortex optimization &amp; <code>List</code> cliff</a><span class="toc-tag">Details</span><br />
+          <a href="#sec-summary">15. Unified tuning summary &amp; references</a>
+        </div>
+      </div>
+      <div class="toc-note">
+        <strong>Reading tip:</strong> Collapsible cards (<span class="toc-tag">Deep dive</span> / <span class="toc-tag">Optional opt</span> / <span class="toc-tag">Details</span>) can be skipped on a first pass to get the end-to-end architecture in ~5&nbsp;minutes—each header gives its key takeaway up front, and clicking any link above auto-opens its section.
+      </div>
+    </nav>
+
+    <!-- =================================================================== -->
+    <!-- PART I: SHARED FOUNDATIONS                                          -->
+    <!-- =================================================================== -->
+    <div class="part-divider" style="margin-top: 8px; border-top: none; padding-top: 0;">
+      <span class="part-label">Part I &mdash; Shared Foundations</span>
+      <h2 id="sec-hierarchy">1. The Memory Hierarchy &amp; the Three Operands</h2>
+    </div>
+
+    <p>
+      When designing a next-generation columnar format for Hail&rsquo;s <code>MatrixTable</code>, <code>BlockMatrix</code>, and Variant Dataset (VDS), it is easy to focus purely on file formats or high-level query plans. Yet once a biobank dataset reaches hundreds of thousands of samples and tens to hundreds of millions of loci, runtime cost is dominated by <strong>data movement across the memory hierarchy</strong>: how many times a byte must be fetched from object storage, main memory (RAM), or CPU caches before it is used.
+    </p>
+
+    <p>
+      Every 2D Hail query—whether <code>variant_qc</code>, <code>sample_qc</code>, multi-phenotype GWAS, <code>filter_cols</code>, linear algebra (GRM, PCA, LD), or densifying a VDS—combines <strong>three operands</strong>:
+    </p>
+
+    <ul>
+      <li><span class="pill pill-e">E</span> <strong>Entries</strong> (2D: <em>V</em> variants/loci &times; <em>N</em> samples): genotypes, dosages, depths, likelihoods, linear-algebra matrices, or—in VDS—sparse variant calls plus run-length-encoded (RLE) reference blocks. At 10&nbsp;TB&ndash;10&nbsp;PB, <strong>E is orders of magnitude larger than R or C</strong>.</li>
+      <li><span class="pill pill-r">R</span> <strong>Row data &amp; per-variant state</strong> (1D: <em>V</em> variants): locus/allele tables, variant annotations (<code>vep</code>, <code>info</code>), and per-variant output accumulators (allele counts, call rates, GWAS score vectors).</li>
+      <li><span class="pill pill-c">C</span> <strong>Column data &amp; per-sample state</strong> (1D: <em>N</em> samples): sample IDs, phenotypes, covariates, and per-sample QC accumulators (plus, in VDS, each sample&rsquo;s currently active reference interval).</li>
+    </ul>
+
+    <div class="figure">
+      <div class="figure-title">Figure 1. The Four Tiers That Govern Hail Performance (and What Belongs Where)</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 315" width="780" height="315" role="img" aria-label="Memory hierarchy ladder mapping Object Storage, RAM, L3, and L1/L2 to Entries, Rows, and Columns">
+          <rect x="20" y="14" width="465" height="62" rx="8" fill="rgba(37,99,235,0.10)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="36" y="37" font-size="13.5" font-weight="700" fill="var(--foreground, #0f172a)">Tier 0: Object Storage (GCS / S3)</text>
+          <text x="36" y="57" font-size="12" fill="var(--muted-foreground, #475569)">10 TB &ndash; 10 PB &bull; ~1&ndash;10 GB/s per worker &bull; 50&ndash;100 ms latency</text>
+
+          <rect x="44" y="88" width="441" height="62" rx="8" fill="rgba(124,58,237,0.09)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+          <text x="60" y="111" font-size="13.5" font-weight="700" fill="var(--foreground, #0f172a)">Tier 1: Worker RAM</text>
+          <text x="60" y="131" font-size="12" fill="var(--muted-foreground, #475569)">16 &ndash; 256 GB &bull; ~50&ndash;200 GB/s &bull; ~100 ns latency</text>
+
+          <rect x="68" y="162" width="417" height="62" rx="8" fill="rgba(13,148,136,0.10)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <text x="84" y="185" font-size="13.5" font-weight="700" fill="var(--foreground, #0f172a)">Tier 2: L3 Cache (Shared Across Cores)</text>
+          <text x="84" y="205" font-size="12" fill="var(--muted-foreground, #475569)">32 &ndash; 128 MB (~2&ndash;8 MB / core slice) &bull; ~500 GB/s &bull; ~15 ns</text>
+
+          <rect x="92" y="236" width="393" height="62" rx="8" fill="rgba(217,119,6,0.12)" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
+          <text x="108" y="259" font-size="13.5" font-weight="700" fill="var(--foreground, #0f172a)">Tier 3: L2 / L1 Cache &amp; CPU Registers (Per Core)</text>
+          <text x="108" y="279" font-size="12" fill="var(--muted-foreground, #475569)">L1: 32&ndash;48 KB &bull; L2: 256 KB&ndash;1 MB &bull; ~1&ndash;3 TB/s &bull; 1&ndash;4 ns</text>
+
+          <line x1="510" y1="24" x2="510" y2="288" stroke="var(--chart-1, #2563eb)" stroke-width="3" stroke-dasharray="6,4" />
+          <polygon points="510,298 503,284 517,284" fill="var(--chart-1, #2563eb)" />
+          <rect x="526" y="18" width="238" height="60" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <text x="538" y="38" font-size="12.5" font-weight="700" fill="var(--chart-1, #2563eb)">E (Entries): Streams Once</text>
+          <text x="538" y="55" font-size="11.5" fill="var(--muted-foreground, #475569)">Never re-read from GCS/S3. Pack into</text>
+          <text x="538" y="69" font-size="11.5" fill="var(--muted-foreground, #475569)">large contiguous files (~64&ndash;256 MB).</text>
+
+          <rect x="526" y="92" width="238" height="54" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.2" />
+          <text x="538" y="112" font-size="12.5" font-weight="700" fill="var(--chart-4, #7c3aed)">Tile, BLAS &amp; Transpose Buffer</text>
+          <text x="538" y="129" font-size="11.5" fill="var(--muted-foreground, #475569)">Holds 1 dense BLAS block (32&ndash;128 MB)</text>
+          <text x="538" y="142" font-size="11.5" fill="var(--muted-foreground, #475569)">or 1 VDS strip for wide reuse/transpose.</text>
+
+          <rect x="526" y="160" width="238" height="62" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
+          <text x="538" y="180" font-size="12.5" font-weight="700" fill="var(--chart-2, #0d9488)">Pinned Middle Operand (R or C)</text>
+          <text x="538" y="196" font-size="11.5" fill="var(--muted-foreground, #475569)">Touched on every entry in a tile.</text>
+          <text x="538" y="210" font-size="11.5" fill="var(--muted-foreground, #475569)">Must fit in L2/L3 or cache thrashes!</text>
+
+          <rect x="526" y="236" width="238" height="62" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-3, #d97706)" stroke-width="1.2" />
+          <text x="538" y="256" font-size="12.5" font-weight="700" fill="var(--chart-3, #d97706)">Pinned Inner Operand (1 Row / Col)</text>
+          <text x="538" y="272" font-size="11.5" fill="var(--muted-foreground, #475569)">Loaded once, reused across an entire</text>
+          <text x="538" y="286" font-size="11.5" fill="var(--muted-foreground, #475569)">inner run of entries (~100&ndash;4,000&times;).</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Each step down the hierarchy shrinks capacity by ~100&ndash;1,000&times; while boosting bandwidth by ~5&ndash;50&times;. Because Object Storage &rarr; RAM is ~100&times; slower than RAM &rarr; L2, the outermost rule is universal: stream <strong>E</strong> in large contiguous chunks from object storage, and tile <strong>E</strong> internally so the active slices of <strong>R</strong> and <strong>C</strong> fit cleanly inside L1, L2, and L3.
+      </div>
+    </div>
+
+    <details class="deep-dive">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">Background: Why This Framework Mirrors MOMMS (Smith &amp; van de Geijn, 2019)</span>
+            <span class="dd-badge">Deep dive</span>
+          </div>
+          <div class="dd-preview">Optional linear-algebra lineage: on-disk sort order picks which of R or C stays in L1 vs. L2/L3, and tile sizes couple inner caches to outer storage tiers.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>
+          In high-performance linear algebra, matrix multiplication (<code>C += A &middot; B</code>) faces the exact same three-operand problem across caches. In <em>The MOMMS Family of Matrix Multiplication Algorithms</em> (<a href="https://arxiv.org/pdf/1904.05717">arXiv:1904.05717</a>), Smith and van de Geijn showed that no single blocking strategy is universally optimal:
+        </p>
+        <ul>
+          <li><strong>Which operand should be pinned at each cache level</strong> depends on operand shapes/widths and the bandwidth gap between tiers.</li>
+          <li><strong>Inner-tier block sizes couple to outer tiers:</strong> shrinking a tile to fit L2 can hurt object-store I/O unless the storage tile and the physical file are sized separately.</li>
+        </ul>
+        <p>
+          You do not need any numerical-kernels background to apply this to Hail. The takeaway is concrete: <strong>on-disk sort order picks which of R or C stays in L1 vs. L2/L3, and 2D tile dimensions decide whether the L2/L3 operand actually fits.</strong>
+        </p>
+      </div>
+    </details>
+
+    <h2 id="sec-loop-order">2. Row-Major vs. Col-Major: The Symmetric Baseline</h2>
+
+    <p>
+      Consider a single 2D tile of entries covering <em>b<sub>r</sub></em> variants (rows) &times; <em>b<sub>c</sub></em> samples (columns). Because we stream <strong>E</strong> sequentially in whatever order it sits on disk, the within-tile ordering fixes our loop nest—and therefore fixes which of <strong>R</strong> or <strong>C</strong> stays pinned in L1 vs. L2/L3:
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">Figure 2. How Within-Tile Order Flips Cache Residency (Symmetric Dense Baseline: <em>b<sub>r</sub></em> &times; <em>b<sub>c</sub></em>)</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 345" width="780" height="345" role="img" aria-label="Comparison of row-major versus column-major traversal and CPU cache residency inside a symmetric tile">
+          <rect x="10" y="10" width="372" height="325" rx="9" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1.2" />
+          <text x="26" y="34" font-size="14" font-weight="700" fill="var(--foreground, #0f172a)">Option A: Row-Major (variant, sample)</text>
+          <text x="26" y="51" font-size="11.5" fill="var(--muted-foreground, #64748b)">Outer loop: variant v &rarr; Inner loop: sample s</text>
+
+          <rect x="76" y="68" width="230" height="22" rx="4" fill="rgba(217,119,6,0.18)" stroke="var(--chart-3, #d97706)" stroke-width="1.2" />
+          <text x="191" y="83" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-3, #b45309)">C[0..b_c] (L2 / L3 resident)</text>
+
+          <rect x="30" y="98" width="38" height="114" rx="4" fill="rgba(13,148,136,0.10)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
+          <rect x="30" y="124" width="38" height="22" rx="3" fill="rgba(13,148,136,0.35)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <text x="49" y="139" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">R[v]</text>
+          <text x="49" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #64748b)">v&minus;1</text>
+          <text x="49" y="164" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #64748b)">v+1</text>
+
+          <rect x="76" y="98" width="230" height="114" rx="4" fill="rgba(37,99,235,0.06)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <rect x="78" y="124" width="226" height="22" fill="rgba(37,99,235,0.18)" />
+          <line x1="90" y1="135" x2="288" y2="135" stroke="var(--chart-1, #2563eb)" stroke-width="2.2" />
+          <polygon points="295,135 285,130 285,140" fill="var(--chart-1, #2563eb)" />
+          <circle cx="115" cy="135" r="3.5" fill="var(--chart-1, #2563eb)" />
+          <circle cx="178" cy="135" r="3.5" fill="var(--chart-1, #2563eb)" />
+          <circle cx="255" cy="135" r="3.5" fill="var(--chart-1, #2563eb)" />
+          <line x1="115" y1="124" x2="115" y2="94" stroke="var(--chart-3, #d97706)" stroke-width="1.3" stroke-dasharray="3,2" />
+          <line x1="178" y1="124" x2="178" y2="94" stroke="var(--chart-3, #d97706)" stroke-width="1.3" stroke-dasharray="3,2" />
+          <line x1="255" y1="124" x2="255" y2="94" stroke="var(--chart-3, #d97706)" stroke-width="1.3" stroke-dasharray="3,2" />
+          <text x="191" y="198" text-anchor="middle" font-size="11" fill="var(--muted-foreground, #475569)">E streams horizontally (variant by variant)</text>
+
+          <rect x="26" y="226" width="340" height="30" rx="5" fill="rgba(13,148,136,0.12)" stroke="var(--chart-2, #0d9488)" stroke-width="1" />
+          <text x="36" y="245" font-size="11.5" fill="var(--foreground, #0f172a)"><tspan font-weight="700" fill="var(--chart-2, #0d9488)">L1 / Regs:</tspan> 1 variant R[v] (reused b_c times)</text>
+
+          <rect x="26" y="263" width="340" height="30" rx="5" fill="rgba(217,119,6,0.12)" stroke="var(--chart-3, #d97706)" stroke-width="1" />
+          <text x="36" y="282" font-size="11.5" fill="var(--foreground, #0f172a)"><tspan font-weight="700" fill="var(--chart-3, #b45309)">L2 / L3:</tspan> Tile&rsquo;s column slice C[0..b_c]</text>
+
+          <text x="26" y="317" font-size="11.5" fill="var(--muted-foreground, #64748b)">Unit-stride SIMD across <tspan font-weight="600" fill="var(--foreground, #1e293b)">samples</tspan> for both row &amp; col aggs.</text>
+
+          <rect x="398" y="10" width="372" height="325" rx="9" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1.2" />
+          <text x="414" y="34" font-size="14" font-weight="700" fill="var(--foreground, #0f172a)">Option B: Col-Major (sample, variant)</text>
+          <text x="414" y="51" font-size="11.5" fill="var(--muted-foreground, #64748b)">Outer loop: sample s &rarr; Inner loop: variant v</text>
+
+          <rect x="464" y="68" width="230" height="22" rx="4" fill="rgba(217,119,6,0.08)" stroke="var(--chart-3, #d97706)" stroke-width="1.2" />
+          <rect x="544" y="68" width="44" height="22" rx="3" fill="rgba(217,119,6,0.35)" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
+          <text x="566" y="83" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">C[s]</text>
+          <text x="504" y="83" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #64748b)">s&minus;1</text>
+          <text x="636" y="83" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #64748b)">s+1</text>
+
+          <rect x="418" y="98" width="38" height="114" rx="4" fill="rgba(13,148,136,0.20)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
+          <text x="437" y="150" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-2, #0d9488)">R</text>
+          <text x="437" y="164" text-anchor="middle" font-size="9.5" fill="var(--chart-2, #0d9488)">[0..b_r]</text>
+
+          <rect x="464" y="98" width="230" height="114" rx="4" fill="rgba(37,99,235,0.06)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <rect x="544" y="100" width="44" height="110" fill="rgba(37,99,235,0.18)" />
+          <line x1="566" y1="106" x2="566" y2="196" stroke="var(--chart-1, #2563eb)" stroke-width="2.2" />
+          <polygon points="566,204 561,194 571,194" fill="var(--chart-1, #2563eb)" />
+          <circle cx="566" cy="118" r="3.5" fill="var(--chart-1, #2563eb)" />
+          <circle cx="566" cy="150" r="3.5" fill="var(--chart-1, #2563eb)" />
+          <circle cx="566" cy="182" r="3.5" fill="var(--chart-1, #2563eb)" />
+          <line x1="544" y1="118" x2="460" y2="118" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" stroke-dasharray="3,2" />
+          <line x1="544" y1="150" x2="460" y2="150" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" stroke-dasharray="3,2" />
+          <line x1="544" y1="182" x2="460" y2="182" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" stroke-dasharray="3,2" />
+          <text x="640" y="155" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">E streams</text>
+          <text x="640" y="169" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">vertically</text>
+
+          <rect x="414" y="226" width="340" height="30" rx="5" fill="rgba(217,119,6,0.12)" stroke="var(--chart-3, #d97706)" stroke-width="1" />
+          <text x="424" y="245" font-size="11.5" fill="var(--foreground, #0f172a)"><tspan font-weight="700" fill="var(--chart-3, #b45309)">L1 / Regs:</tspan> 1 sample C[s] (reused b_r times)</text>
+
+          <rect x="414" y="263" width="340" height="30" rx="5" fill="rgba(13,148,136,0.12)" stroke="var(--chart-2, #0d9488)" stroke-width="1" />
+          <text x="424" y="282" font-size="11.5" fill="var(--foreground, #0f172a)"><tspan font-weight="700" fill="var(--chart-2, #0d9488)">L2 / L3:</tspan> Tile&rsquo;s row slice R[0..b_r]</text>
+
+          <text x="414" y="317" font-size="11.5" fill="var(--muted-foreground, #64748b)">Unit-stride SIMD across <tspan font-weight="600" fill="var(--foreground, #1e293b)">variants</tspan> for both col &amp; row aggs.</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        In a dense matrix with no interval state, Row-Major and Col-Major are exact mirror images in CPU cache behavior: whichever axis is the inner loop stays contiguous for SIMD while its 1D vector fits in L2/L3. Part&nbsp;II shows why Dense <code>MatrixTable</code>s choose <strong>Row-Major</strong>; Part&nbsp;III shows how VDS&rsquo;s unaligned RLE reference blocks break this symmetry in favor of <strong>Col-Major</strong>.
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="card-box">
+        <h4>Row-Major Loop Nest <code>(v, s)</code></h4>
+<pre><code>pin C[0..b_c]         # L2 / L3
+for v in 0..b_r:
+  pin R[v]            # L1 / regs
+  for s in 0..b_c:    # stream E once
+    update R[v], C[s] # unit-stride SIMD</code></pre>
+      </div>
+      <div class="card-box">
+        <h4>Col-Major Loop Nest <code>(s, v)</code></h4>
+<pre><code>pin R[0..b_r]         # L2 / L3
+for s in 0..b_c:
+  pin C[s]            # L1 / regs
+  for v in 0..b_r:    # stream E once
+    update R[v], C[s] # unit-stride SIMD</code></pre>
+      </div>
+    </div>
+
+    <h2 id="sec-universal">3. Three Universal Levers: 2D Tiling, <em>K</em>-Tile Packing &amp; Field Groups</h2>
+
+    <p>
+      Before diverging into Dense <code>MatrixTable</code> vs. Sparse VDS, three architectural levers apply universally across both:
+    </p>
+
+    <h3>3.1 Always bound <em>both</em> tile dimensions (2D tiling)</h3>
+    <p>
+      An untiled 1D partition always spills L2/L3 in one direction. If you store all <em>N</em> = 500,000 samples across each variant row (as Hail&nbsp;2&rsquo;s legacy row-major RVD does), <code>C[0..N]</code> is 16&nbsp;MB for 32-byte QC state and <strong>2&nbsp;GB</strong> for 1,000 phenotypes—thrashing L2/L3 on every row and forcing a full distributed shuffle to build a <code>BlockMatrix</code>. Conversely, if you sort an entire 100k-variant partition col-major without subdividing rows, <code>R[0..V]</code> blows out L3 (400&nbsp;MB for 1,000 phenotypes!) and transposing a partition takes ~10&nbsp;GB of RAM.
+    </p>
+    <p>
+      Bounding <em>both</em> the row height (<em>b<sub>r</sub></em> / <em>V<sub>strip</sub></em> &approx; 2k&ndash;5k variants) and the column width (<em>b<sub>c</sub></em> / <em>B<sub>block</sub></em> &approx; 2k&ndash;10k samples) keeps the L2/L3 operand under ~128&nbsp;KB&ndash;16&nbsp;MB, caps RAM transpose buffers, enables lock-free multi-core parallelism (one tile per core), and provides coarse pruning in both dimensions.
+    </p>
+
+    <h3>3.2 Decouple the logical tile from the physical file via vertical <em>K</em>-packing</h3>
+    <p>
+      A 2k&ndash;4k tile is ideal for CPU caches, but its compressed size on disk varies by <strong>100&times;</strong> depending on data type: a compressed <code>GT</code> tile might be ~1&nbsp;MB, while a <code>float64</code> linear-algebra tile is 128&nbsp;MB. Storing every small tile as its own GCS/S3 object would create millions of tiny files.
+    </p>
+    <p>
+      The fix is a two-level physical hierarchy: keep the <strong>logical tile</strong> sized for caches and compute, and stack <strong><em>K</em> consecutive row-tiles vertically</strong> inside a single column-block file <code>E<sub>file</sub></code> sized for Tier&nbsp;0 object storage (~64&ndash;256&nbsp;MB). Holding tile dimensions fixed, varying <em>K</em> does <strong>not</strong> change L1/L2/L3 residency at all—it purely trades Tier&nbsp;0 concerns:
+    </p>
+    <ul>
+      <li><strong>Too small <em>K</em> (tiny files, &lt;10&nbsp;MB):</strong> High GCS/S3 per-object TTFB latency (50&ndash;100&nbsp;ms each), millions of Class&nbsp;A/B API calls, bloated manifest file tables, and S3 key-prefix throttling.</li>
+      <li><strong>Too large <em>K</em> (huge files, &gt;1&nbsp;GB):</strong> Reduced write parallelism, huge Parquet Thrift footers that must be downloaded before reading a single tile, and larger Copy-on-Write blast radius when updating a genomic range.</li>
+      <li><strong>Sweet spot (~64&ndash;256&nbsp;MB/file):</strong> <em>K</em> adapts naturally to compressed tile size—<em>K</em> = 1 for 128&nbsp;MB <code>float64</code> blocks, <em>K</em> = 5&ndash;20 for VDS strips, and <em>K</em> = 64&ndash;128 for compressed <code>GT</code> tiles—while single-tile range reads remain O(1) via Parquet row groups or Vortex chunks.</li>
+    </ul>
+
+    <h3>3.3 Keep working slices skinny with Field Groups &amp; late materialization</h3>
+    <p>
+      In Hail&rsquo;s columnar format evolution (building on PR&nbsp;#15949), any component (<code>rows</code>, <code>cols</code>, or <code>entries</code>) can store its top-level fields across one or more <strong>Field Groups</strong>—separate sidecar file sets aligned on the same logical rows or 2D tiles. Field Groups solve two critical problems simultaneously:
+    </p>
+    <ol>
+      <li><strong>Zero-rewrite field additions:</strong> Attaching new VEP annotations to a 100&nbsp;TB variant table—or attaching a new linear-algebra result matrix as a new entry field—writes <em>only</em> the new Field Group and atomically swaps <code>manifest.json</code>. Existing files stay untouched.</li>
+      <li><strong>Skinny L2/L3 working sets:</strong> Joining a 2&nbsp;KB/variant VEP struct onto <code>R</code> <em>inside</em> an entry scan would bloat <code>R_strip</code> from 128&nbsp;KB to 10&nbsp;MB and thrash L2. Storing rich annotations in separate Field Groups lets entry kernels scan only the minimal key/accumulator slice and join heavy annotations <em>after</em> aggregation.</li>
+    </ol>
+
+    <!-- =================================================================== -->
+    <!-- PART II: DENSE MATRIXTABLE & BLOCKMATRIX                            -->
+    <!-- =================================================================== -->
+    <div class="part-divider">
+      <span class="part-label">Part II &mdash; Dense MatrixTable &amp; BlockMatrix</span>
+      <h2 id="sec-dense-square">4. Why Square Blocks Unite Linear Algebra &amp; Cache Residency</h2>
+    </div>
+
+    <p>
+      Dense <code>MatrixTable</code>s arise in three major Hail workflows: (1) QC&rsquo;d biobank cohorts densified from a VDS (typically 10<sup>5</sup>&ndash;10<sup>7</sup> common variants &times; 10<sup>4</sup>&ndash;5&middot;10<sup>5</sup> samples), (2) imputed dosage datasets (<code>DS: float32</code>, <code>GP</code>, <code>GT</code>), and (3) workflows that convert an entry field into a <code>BlockMatrix</code>, run distributed linear algebra (GRM <code>X<sup>T</sup>X</code>, LD <code>XX<sup>T</sup></code>, PCA, low-rank imputation, PC residualization), and bring the result back into the <code>MatrixTable</code> as a new entry field.
+    </p>
+
+    <div class="callout warn">
+      <div class="callout-title">Why Hail 2&rsquo;s MT &harr; BlockMatrix Bridge Was So Expensive</div>
+      <p>
+        In Hail&nbsp;2, a <code>MatrixTable</code> is stored row-major across <em>all N samples per row</em> (a 1D RVD), whereas a <code>BlockMatrix</code> is stored as 2D <code>4096 &times; 4096</code> binary blocks. Converting an entry expression via <code>MatrixWriteBlockMatrix</code> forced scanning the entire dataset, slicing every row into <em>N</em>/4096 column chunks, buffering gigabytes (or spilling/shuffling), and writing a complete duplicate 128&nbsp;MB/block copy to disk <em>before</em> linear algebra could begin—and bringing a result back required another full distributed join.
+      </p>
+    </div>
+
+    <p>
+      In Hail&nbsp;3, we eliminate that boundary by storing Dense <code>MatrixTable</code> entry fields on the <strong>same 2D square-targeted block grid</strong> as <code>BlockMatrix</code>. Why square—and why <code>4096 &times; 4096</code> rather than &ldquo;small&rdquo; square blocks like <code>512 &times; 512</code>?
+    </p>
+
+    <h3>4.1 The surface-area-to-volume rule in distributed GEMM</h3>
+    <p>
+      Suppose we compute a distributed matrix multiply <code>C = A &middot; B</code> where each output block <code>C<sub>i,j</sub></code> has shape <em>b<sub>r</sub></em> &times; <em>b<sub>c</sub></em> and element size <em>w</em> bytes (8&nbsp;B for <code>float64</code>, 4&nbsp;B for <code>float32</code>). Each step multiplies an input block <code>A<sub>i,k</sub></code> (<em>b<sub>r</sub></em> &times; <em>b<sub>k</sub></em>) by <code>B<sub>k,j</sub></code> (<em>b<sub>k</sub></em> &times; <em>b<sub>c</sub></em>):
+    </p>
+    <ul>
+      <li><strong>Compute performed (volume):</strong> <code>2 &middot; b<sub>r</sub> &middot; b<sub>c</sub> &middot; b<sub>k</sub></code> floating-point ops.</li>
+      <li><strong>Data moved over network / object storage (surface area):</strong> <code>w &middot; (b<sub>r</sub> &middot; b<sub>k</sub> + b<sub>k</sub> &middot; b<sub>c</sub>)</code> bytes.</li>
+      <li><strong>Arithmetic intensity (ops per byte moved):</strong> <code>(2 / w) &middot; (b<sub>r</sub> &middot; b<sub>c</sub>) / (b<sub>r</sub> + b<sub>c</sub>)</code>.</li>
+    </ul>
+    <p>
+      For any fixed block memory budget <em>b<sub>r</sub></em> &middot; <em>b<sub>c</sub></em>, that ratio is <strong>uniquely maximized when <em>b<sub>r</sub></em> = <em>b<sub>c</sub></em> = <em>b</em> (a square!)</strong>, giving <code>b / w</code> ops/byte. Square blocks are also <strong>transpose-symmetric</strong>: both <code>X<sup>T</sup>X</code> (GRM) and <code>XX<sup>T</sup></code> (LD) reuse the exact same grid without re-blocking.
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">Figure 3. Why Square Blocks Minimize I/O in Distributed GEMM (Same 16.78M Entries = 128 MiB <code>float64</code>)</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 250" width="780" height="250" role="img" aria-label="Surface-area-to-volume comparison of a 4096x4096 square GEMM block versus a 65536x256 tall-skinny block of equal area">
+          <rect x="10" y="10" width="372" height="230" rx="9" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.6" />
+          <text x="26" y="34" font-size="13.5" font-weight="700" fill="var(--chart-2, #0d9488)">Square Block: 4,096 &times; 4,096</text>
+          <text x="26" y="51" font-size="11.5" fill="var(--muted-foreground, #64748b)">Minimum perimeter for 16.78M entries</text>
+
+          <rect x="34" y="114" width="64" height="64" rx="4" fill="rgba(37,99,235,0.16)" stroke="var(--chart-1, #2563eb)" stroke-width="1.4" />
+          <text x="66" y="143" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-1, #2563eb)">A_ik</text>
+          <text x="66" y="158" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">4k &times; b_k</text>
+
+          <rect x="116" y="64" width="64" height="38" rx="4" fill="rgba(217,119,6,0.18)" stroke="var(--chart-3, #d97706)" stroke-width="1.4" />
+          <text x="148" y="81" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-3, #b45309)">B_kj</text>
+          <text x="148" y="95" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">b_k &times; 4k</text>
+
+          <rect x="116" y="114" width="64" height="64" rx="4" fill="rgba(13,148,136,0.22)" stroke="var(--chart-2, #0d9488)" stroke-width="1.8" />
+          <text x="148" y="143" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--foreground, #0f172a)">C_ij</text>
+          <text x="148" y="158" text-anchor="middle" font-size="9.5" fill="var(--foreground, #1e293b)">4k &times; 4k</text>
+
+          <rect x="198" y="72" width="168" height="106" rx="7" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #e2e8f0)" />
+          <text x="210" y="93" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">Per k-step (float64):</text>
+          <text x="210" y="112" font-size="11" fill="var(--muted-foreground, #475569)">Perimeter: 4k + 4k = <tspan font-weight="700" fill="var(--foreground, #0f172a)">8,192</tspan></text>
+          <text x="210" y="131" font-size="11" fill="var(--muted-foreground, #475569)">Intensity: <tspan font-weight="700" fill="var(--success, #15803d)">512 flops / B</tspan></text>
+          <text x="210" y="150" font-size="11" fill="var(--muted-foreground, #475569)">f32 intensity: <tspan font-weight="700" fill="var(--success, #15803d)">1,024 flops / B</tspan></text>
+          <text x="210" y="169" font-size="10.5" fill="var(--chart-2, #0d9488)">Transpose-symmetric grid!</text>
+
+          <text x="26" y="210" font-size="11" fill="var(--muted-foreground, #475569)">
+            Also fits CPU caches: <tspan font-weight="700" fill="var(--foreground, #0f172a)">R_tile &amp; C_tile = 128 KB (L2)</tspan>
+          </text>
+          <text x="26" y="226" font-size="11" fill="var(--muted-foreground, #475569)">
+            and 1,000-phenotype GWAS <tspan font-weight="700" fill="var(--foreground, #0f172a)">C_tile = 16 MB (L3)</tspan>.
+          </text>
+
+          <rect x="398" y="10" width="372" height="230" rx="9" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1.2" />
+          <text x="414" y="34" font-size="13.5" font-weight="700" fill="var(--destructive, #b91c1c)">Tall-Skinny: 65,536 &times; 256</text>
+          <text x="414" y="51" font-size="11.5" fill="var(--muted-foreground, #64748b)">Same 16.78M entries &mdash; 8&times; worse perimeter!</text>
+
+          <rect x="424" y="88" width="54" height="106" rx="4" fill="rgba(37,99,235,0.16)" stroke="var(--chart-1, #2563eb)" stroke-width="1.4" />
+          <text x="451" y="138" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-1, #2563eb)">A_ik</text>
+          <text x="451" y="153" text-anchor="middle" font-size="9" fill="var(--muted-foreground, #475569)">65k &times; b_k</text>
+
+          <rect x="498" y="64" width="24" height="18" rx="3" fill="rgba(217,119,6,0.22)" stroke="var(--chart-3, #d97706)" stroke-width="1.4" />
+          <text x="530" y="77" font-size="9.5" font-weight="700" fill="var(--chart-3, #b45309)">B_kj (256)</text>
+
+          <rect x="498" y="88" width="24" height="106" rx="3" fill="rgba(220,38,38,0.15)" stroke="var(--destructive, #dc2626)" stroke-width="1.5" />
+          <text x="510" y="144" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--destructive, #b91c1c)">C</text>
+
+          <rect x="540" y="88" width="214" height="106" rx="7" fill="rgba(220,38,38,0.05)" stroke="rgba(220,38,38,0.3)" />
+          <text x="552" y="109" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">Per k-step (float64):</text>
+          <text x="552" y="128" font-size="11" fill="var(--muted-foreground, #475569)">Perimeter: 65,536 + 256</text>
+          <text x="552" y="145" font-size="11" fill="var(--muted-foreground, #475569)">= <tspan font-weight="700" fill="var(--destructive, #b91c1c)">65,792 (8&times; more I/O!)</tspan></text>
+          <text x="552" y="164" font-size="11" fill="var(--muted-foreground, #475569)">Intensity: <tspan font-weight="700" fill="var(--destructive, #b91c1c)">64 flops / B</tspan></text>
+          <text x="552" y="182" font-size="10.5" fill="var(--muted-foreground, #475569)">Huge A_ik barely reused (256&times;)</text>
+
+          <text x="414" y="218" font-size="11" fill="var(--muted-foreground, #475569)">
+            Shrinking to <tspan font-weight="700" fill="var(--foreground, #0f172a)">512 &times; 512</tspan> square also drops to <tspan font-weight="700" fill="var(--destructive, #b91c1c)">64 flops/B</tspan> (8&times; worse).
+          </text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Distributed matrix multiplication is governed by surface area (bytes transferred) vs. volume (multiply-adds performed). A square <code>4096 &times; 4096</code> block maximizes flops per byte moved while keeping both <code>R_tile</code> and <code>C_tile</code> inside CPU L2/L3 caches.
+      </div>
+    </div>
+
+    <h3>4.2 Sizing <em>b</em> at biobank scale (10M variants &times; 500k samples)</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Square block <em>b</em> &times; <em>b</em></th>
+            <th>Total blocks</th>
+            <th><code>float64</code> (8&nbsp;B)</th>
+            <th><code>float32</code> (4&nbsp;B)</th>
+            <th><code>GT</code> comp (~0.5&nbsp;b)</th>
+            <th>L2 / L3 <code>R</code> &amp; <code>C</code> (32&nbsp;B / 1k-pheno)</th>
+            <th><code>f64</code> GEMM ops/B</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>512 &times; 512</code></td>
+            <td><span class="bad">19.1M</span></td>
+            <td>2&nbsp;MiB</td>
+            <td>1&nbsp;MiB</td>
+            <td>16&nbsp;KiB</td>
+            <td>16&nbsp;KiB / 2&nbsp;MiB</td>
+            <td><span class="bad">64 (8&times; worse)</span></td>
+          </tr>
+          <tr>
+            <td><code>1024 &times; 1024</code></td>
+            <td><span class="bad">4.78M</span></td>
+            <td>8&nbsp;MiB</td>
+            <td>4&nbsp;MiB</td>
+            <td>64&nbsp;KiB</td>
+            <td>32&nbsp;KiB / 4&nbsp;MiB</td>
+            <td><span class="mid">128 (4&times; worse)</span></td>
+          </tr>
+          <tr>
+            <td><code>2048 &times; 2048</code></td>
+            <td><span class="mid">1.20M</span></td>
+            <td>32&nbsp;MiB</td>
+            <td>16&nbsp;MiB</td>
+            <td>256&nbsp;KiB</td>
+            <td>64&nbsp;KiB / 8&nbsp;MiB</td>
+            <td><span class="mid">256 (2&times; worse)</span></td>
+          </tr>
+          <tr>
+            <td><strong><code>4096 &times; 4096</code></strong></td>
+            <td><span class="good"><strong>300K</strong></span></td>
+            <td><span class="good"><strong>128&nbsp;MiB</strong></span></td>
+            <td><span class="good"><strong>64&nbsp;MiB</strong></span></td>
+            <td><strong>1&nbsp;MiB</strong></td>
+            <td><span class="good"><strong>128&nbsp;KiB (L2) / 16&nbsp;MiB (L3)</strong></span></td>
+            <td><span class="good"><strong>512 (sweet spot)</strong></span></td>
+          </tr>
+          <tr>
+            <td><code>8192 &times; 8192</code></td>
+            <td>75.7K</td>
+            <td><span class="bad">512&nbsp;MiB (RAM heavy)</span></td>
+            <td>256&nbsp;MiB</td>
+            <td>4&nbsp;MiB</td>
+            <td>256&nbsp;KiB / <span class="bad">32&nbsp;MiB (spills L3)</span></td>
+            <td>1,024</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>
+      <strong><em>b</em> = 4096</strong> (matching Hail&rsquo;s <code>BlockMatrix.defaultBlockSize = 4096</code>) hits every tier at once: 128&nbsp;KiB skinny state in L2, 16&nbsp;MiB 1k-phenotype state in L3, 3&ndash;4 live <code>float64</code> GEMM blocks in worker RAM (~512&nbsp;MiB), 64&ndash;128&nbsp;MiB object throughput, and 512&nbsp;ops/B GEMM intensity. For smaller cohorts (<em>N</em> = 10k&ndash;30k), <strong><em>b</em> = 2048</strong> (a clean divisor of 4096) restores column parallelism; tile dimensions are recorded in <code>manifest.json</code> rather than hardcoded.
+    </p>
+
+    <h2 id="sec-dense-unified">5. Unifying Dense <code>MatrixTable</code> &amp; <code>BlockMatrix</code> on Disk</h2>
+
+    <p>
+      Notice the size spread at <em>b</em> = 4096: a <code>float64</code> block is <strong>128&nbsp;MiB</strong>, whereas a compressed <code>GT</code> block is <strong>~1&nbsp;MiB</strong>. Four design choices eliminate the tiny-file trap so that <strong>a <code>BlockMatrix</code> literally <em>is</em> a single-field Dense <code>MatrixTable</code> Entry Field Group</strong>:
+    </p>
+
+    <h3>5.1 Per-Field-Group rectangular packing (<em>K<sub>r</sub> &times; K<sub>c</sub></em> tiles per file) &amp; manifest byte ranges</h3>
+    <p>
+      Index the dataset by canonical <strong>logical tile coordinates <code>(row_tile_idx, col_tile_idx)</code></strong>, and record a per-Field-Group packing shape <strong><em>K<sub>r</sub> &times; K<sub>c</sub></em></strong> in the manifest targeting ~64&ndash;256&nbsp;MiB/file (<code>float64</code> BM: <code>1 &times; 1</code>; multi-field <code>GT,DP,GQ,AD,PL</code>: <code>2 &times; 1</code> or <code>2 &times; 2</code>; <code>GT</code>-only: <code>8 &times; 8</code> = 64 tiles/file, with vertical <code>64 &times; 1</code> / <em>K<sub>c</sub></em> = 1 as a special case). Why generalize from pure vertical stacks (<code>K &times; 1</code>) to <em>K<sub>r</sub> &times; K<sub>c</sub></em>? While <code>1 &times; 1</code> and <code>2 &times; 1</code> are already nearly direction-neutral, a <code>64 &times; 1</code> <code>GT</code> file spans 262k rows &times; 1 col-block—forcing a row-range task at <em>N</em> = 1M to issue ~245 tiny range reads across 245 files. Packing <code>GT</code> as <strong><code>8 &times; 8</code></strong> keeps the same ~64&nbsp;MiB file size while letting both column-block tasks and 8-tile-tall row-range tasks read ~31 whole files (trading whole-file <code>filter_cols</code> pruning from 1-block to 8-block / 32k-sample granularity, with intra-file chunk skipping below that). Keeping <em>K<sub>c</sub></em> = 1 valid in the same manifest preserves zero-shuffle single-column-block VDS densification and metadata-only cohort appends (<code>union_cols</code>). Finally, storing <strong>per-tile <code>(offset, len)</code> byte ranges in the manifest</strong> eliminates extra per-file footer fetches whenever a row-range task reads a single tile slice across many files.
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">Figure 4. Unified Dense <code>MatrixTable</code> &amp; <code>BlockMatrix</code> Architecture (Zero-Copy Round-Trip via Field Groups)</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 375" width="780" height="375" role="img" aria-label="Unified architecture showing rectilinear rows, cols, Entry Field Group 0 with K0=64 GT tiles per file, fused lazy GT to BLAS, and Entry Field Group 1 with K1=1 float64 BlockMatrix returning zero-copy">
+          <text x="146" y="20" font-size="11" font-weight="700" fill="var(--chart-3, #b45309)">cols (rectilinear widths [c_0, c_1, &hellip;], target b = 4,096)</text>
+          <rect x="146" y="28" width="226" height="28" rx="5" fill="rgba(217,119,6,0.08)" stroke="var(--border, #cbd5e1)" stroke-width="1.2" />
+          <rect x="204" y="28" width="110" height="28" rx="4" fill="rgba(217,119,6,0.20)" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
+          <text x="175" y="46" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #64748b)">c_0</text>
+          <text x="259" y="46" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-3, #b45309)">col_tile j (c_j)</text>
+          <text x="343" y="46" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #64748b)">c_2 &hellip;</text>
+
+          <text x="14" y="76" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">rows</text>
+          <text x="14" y="90" font-size="9.5" fill="var(--muted-foreground, #64748b)">[r_0, r_1, &hellip;]</text>
+          <rect x="14" y="98" width="114" height="176" rx="5" fill="rgba(13,148,136,0.07)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="71" y="116" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">row_tile 0 (r_0)</text>
+          <line x1="14" y1="124" x2="128" y2="124" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+          <rect x="18" y="128" width="106" height="44" rx="4" fill="rgba(13,148,136,0.26)" stroke="var(--chart-2, #0d9488)" stroke-width="1.6" />
+          <text x="71" y="147" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">row_tile i</text>
+          <text x="71" y="162" text-anchor="middle" font-size="9.5" fill="var(--foreground, #1e293b)">r_i &approx; 4,096 rows</text>
+          <line x1="14" y1="176" x2="128" y2="176" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+          <text x="71" y="198" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">row_tile i+1</text>
+          <text x="71" y="216" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #64748b)">&hellip;</text>
+          <text x="71" y="246" text-anchor="middle" font-size="9.5" fill="var(--chart-2, #0d9488)">1 rows file =</text>
+          <text x="71" y="260" text-anchor="middle" font-size="9.5" fill="var(--chart-2, #0d9488)">K_rows tiles</text>
+
+          <text x="146" y="76" font-size="11.5" font-weight="700" fill="var(--chart-1, #2563eb)">Field Group 0 (GT, DP, GQ)</text>
+          <text x="146" y="90" font-size="10" fill="var(--muted-foreground, #475569)">K_0 = 64 row-tiles / ~64 MiB file</text>
+          <rect x="146" y="98" width="226" height="176" rx="6" fill="rgba(37,99,235,0.04)" stroke="var(--border, #cbd5e1)" stroke-width="1.2" />
+          <rect x="204" y="102" width="110" height="168" rx="5" fill="rgba(37,99,235,0.09)" stroke="var(--chart-1, #2563eb)" stroke-width="1.6" />
+          <text x="259" y="118" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--chart-1, #2563eb)">1 file (tiles 0..63)</text>
+          <rect x="209" y="128" width="100" height="44" rx="4" fill="rgba(37,99,235,0.28)" stroke="var(--chart-1, #2563eb)" stroke-width="1.8" />
+          <text x="259" y="147" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">Tile (i, j)</text>
+          <text x="259" y="162" text-anchor="middle" font-size="9.5" fill="var(--foreground, #1e293b)">Row-Major (~1 MiB)</text>
+          <rect x="209" y="178" width="100" height="22" rx="3" fill="rgba(37,99,235,0.08)" stroke="var(--border, #94a3b8)" stroke-dasharray="3,2" />
+          <text x="259" y="193" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Tile (i+1, j)</text>
+          <rect x="209" y="206" width="100" height="22" rx="3" fill="rgba(37,99,235,0.05)" stroke="var(--border, #94a3b8)" stroke-dasharray="3,2" />
+          <text x="259" y="221" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #64748b)">&hellip; Tile (63, j)</text>
+          <text x="259" y="256" text-anchor="middle" font-size="9" fill="var(--muted-foreground, #475569)">Range-GET 1 chunk</text>
+
+          <line x1="312" y1="136" x2="376" y2="119" stroke="var(--chart-4, #7c3aed)" stroke-width="1.8" />
+          <polygon points="379,118 370,116 373,124" fill="var(--chart-4, #7c3aed)" />
+          <rect x="380" y="96" width="144" height="42" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.4" />
+          <text x="452" y="113" text-anchor="middle" font-size="10" font-weight="700" fill="var(--chart-4, #7c3aed)">1. Fused lazy GT &rarr; f64</text>
+          <text x="452" y="128" text-anchor="middle" font-size="9" fill="var(--muted-foreground, #475569)">Reads 1 MiB (not 128 MiB!)</text>
+          <line x1="524" y1="119" x2="544" y2="134" stroke="var(--chart-4, #7c3aed)" stroke-width="1.8" />
+          <polygon points="547,137 543,128 538,135" fill="var(--chart-4, #7c3aed)" />
+
+          <line x1="316" y1="156" x2="540" y2="156" stroke="var(--chart-2, #0d9488)" stroke-width="1.8" stroke-dasharray="4,3" />
+          <polygon points="544,156 536,152 536,160" fill="var(--chart-2, #0d9488)" />
+          <polygon points="312,156 320,152 320,160" fill="var(--chart-2, #0d9488)" />
+          <rect x="394" y="166" width="116" height="20" rx="4" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1" />
+          <text x="452" y="180" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--chart-2, #0d9488)">Aligns on (i, j)</text>
+
+          <text x="534" y="76" font-size="11.5" font-weight="700" fill="var(--chart-4, #7c3aed)">Field Group 1 (BlockMatrix)</text>
+          <text x="534" y="90" font-size="10" fill="var(--muted-foreground, #475569)">e.g. resid_gt: float64 &bull; K_1 = 1 tile/file</text>
+          <rect x="534" y="98" width="230" height="176" rx="6" fill="rgba(124,58,237,0.04)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.4" />
+
+          <rect x="548" y="106" width="202" height="18" rx="3" fill="rgba(124,58,237,0.08)" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+          <text x="649" y="119" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #64748b)">file (0, j) &mdash; 128 MiB</text>
+
+          <rect x="548" y="128" width="202" height="44" rx="4" fill="rgba(124,58,237,0.22)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.8" />
+          <text x="649" y="147" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">file (i, j) &mdash; 128 MiB flat f64</text>
+          <text x="649" y="162" text-anchor="middle" font-size="9.5" fill="var(--foreground, #1e293b)">Zero-copy BLAS buffer (r_i &times; c_j)</text>
+
+          <rect x="548" y="178" width="202" height="22" rx="3" fill="rgba(124,58,237,0.08)" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+          <text x="649" y="193" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #64748b)">file (i+1, j) &mdash; 128 MiB</text>
+
+          <text x="649" y="228" text-anchor="middle" font-size="10" font-weight="700" fill="var(--success, #15803d)">2. Zero-copy return to MT!</text>
+          <text x="649" y="244" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Register BM file table as FG 1 in</text>
+          <text x="649" y="258" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">manifest.json (0 bytes copied!)</text>
+
+          <rect x="14" y="292" width="750" height="70" rx="8" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+          <text x="28" y="312" font-size="11.5" font-weight="700" fill="var(--foreground, #0f172a)">End-to-End MT &rarr; BlockMatrix &rarr; Linear Algebra &rarr; MT Entry Field Round-Trip</text>
+          <text x="28" y="331" font-size="11" fill="var(--foreground, #1e293b)">
+            &bull; <tspan font-weight="700" fill="var(--chart-1, #2563eb)">MT &rarr; BM (numeric DS):</tspan> metadata-only view over 1 column.
+            <tspan dx="10" font-weight="700" fill="var(--chart-1, #2563eb)">MT &rarr; BM (standardized GT):</tspan> fused per-tile decode (1 MiB vs. 128 MiB!).
+          </text>
+          <text x="28" y="350" font-size="11" fill="var(--foreground, #1e293b)">
+            &bull; <tspan font-weight="700" fill="var(--chart-4, #7c3aed)">BM &rarr; new MT entry field:</tspan> register BM output directly as Field Group 1 &mdash; <tspan font-weight="700" fill="var(--success, #15803d)">zero shuffle, zero rewrite, independent K_1 = 1.</tspan>
+          </text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Aligning Entry Field Groups on logical tile coordinates <code>(i, j)</code>—rather than forcing identical physical file counts <em>K</em> across Field Groups—lets tiny compressed <code>GT</code> blocks share 64-tile files while 128&nbsp;MiB <code>float64</code> <code>BlockMatrix</code> outputs write 1 block per file and attach back to the <code>MatrixTable</code> via a metadata-only commit.
+      </div>
+    </div>
+
+    <h3>5.2 Rectilinear grids, Row-Major flat 1D tiles &amp; fused lazy <code>GT &rarr; float</code></h3>
+    <ul>
+      <li><strong>Rectilinear block grid <code>([r_0, &hellip;], [c_0, &hellip;])</code>:</strong> Unlike Hail&nbsp;2&rsquo;s rigid uniform <code>blockSize</code>, distributed linear algebra only requires contraction axes to match. <code>X<sup>T</sup>X</code> (GRM) and <code>XX<sup>T</sup></code> (LD) work on <em>any</em> rectilinear grid, and <code>X &middot; W</code> / <code>U &Sigma; V<sup>T</sup></code> automatically preserve <code>X</code>&rsquo;s exact row/col chunks for zero-reblock return to <code>mt</code>. Fresh writes still emit uniform <code>[4096, 4096, &hellip;, rem]</code>.</li>
+      <li><strong>Row-Major flat 1D columns inside each tile:</strong> Without VDS reference blocks, Row-Major and Col-Major tie on BLAS (zero-copy either way via transpose flags) and L1/L2 caches—so <strong>Row-Major</strong> wins cleanly on compression (allele frequency &amp; allele-count homogeneity across samples of a variant), per-variant nonlinear models (logistic/Firth, SKAT, VCF export), and genomic-window page pruning. Each field is stored as a flat 1D primitive array of length <code>b<sub>r</sub> &middot; b<sub>c</sub></code> (zero-copy BLAS when <code>null_count == 0</code>; biallelic <code>AD</code>/<code>PL</code> split into fixed sub-columns). Recording an optional <code>order: row_major | col_major</code> flag per Field Group makes <code>bm.T</code> (when <em>K</em> = 1) a zero-copy metadata flip.</li>
+      <li><strong>Fused lazy <code>GT &rarr; standardized float</code>:</strong> Because <code>mt.GT</code> already sits on the exact <code>(b<sub>r</sub> &times; b<sub>c</sub>)</code> grid, standardizing genotypes on the fly in RAM/L2 reads <strong>1&nbsp;MiB</strong> of compressed <code>GT</code> instead of writing and reading <strong>128&nbsp;MiB</strong> of <code>float64</code>—a <strong>128&times; I/O reduction</strong>.</li>
+      <li><strong>Row-window decoding (e.g., 256 rows at a time):</strong> Operators that require whole rows across all <em>N</em> samples—such as per-row logistic/Firth regression, row-dependent QC chains (<code>annotate_rows(qc) &rarr; filter_rows(qc) &rarr; annotate_cols</code>), or streaming row standardization—would buffer <code>4096 &times; N</code> cells (~4&nbsp;GB for 1-byte <code>GT</code>, 8&ndash;16&nbsp;GB for <code>DP</code> at <em>N</em> = 1M) if tiles only decoded whole. Making Row-Major tiles decodable in <strong>256-row windows</strong> cuts working memory 16&times; (down to ~256&nbsp;MB for <code>GT</code> at 1M samples), letting the query planner choose row-range vs. column-block task shapes based on the query rather than file-layout constraints.</li>
+    </ul>
+
+    <details class="deep-dive" id="sec-dense-filtering">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title sec">6. Practical Edge Cases: <code>filter_rows</code>, <code>filter_cols</code> &amp; Deletion Vectors</span>
+            <span class="dd-badge">Deep dive</span>
+          </div>
+          <div class="dd-preview">How rectilinear grids handle pre-linalg filtering: keep tiles when &ge;50% full, coalesce row-tiles locally (zero shuffle) under heavy filters, and use column-block masks/DVs for sample drops.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>
+          Users almost always filter variants and samples right before calling <code>to_block_matrix</code>. Because the grid is rectilinear rather than fixed-stride, both axes stay shuffle-free:
+        </p>
+        <div class="two-col">
+          <div class="card-box">
+            <h4><code>filter_rows</code> (Variant Filtering)</h4>
+            <ul>
+              <li><strong>Moderate filter (&ge;50% survive, e.g., <em>r<sub>i</sub></em> &in; [2048, 4096]):</strong> Keep the existing rectilinear tile grid as-is. GEMM arithmetic intensity stays healthy and there is <strong>zero re-blocking</strong>.</li>
+              <li><strong>Heavy filter (&lt;50% survive, e.g., 10M &rarr; 1M HapMap3 SNPs, leaving ~400 rows/tile):</strong> Un-coalesced <code>400 &times; 4096</code> tiles would hurt GEMM I/O by ~5&times;. Instead, <code>to_block_matrix</code> <strong>coalesces consecutive row-tiles locally within each column-block</strong> (zero distributed shuffle!) to restore <em>r<sub>i</sub>&prime;</em> &approx; 4096.</li>
+              <li><strong>Returning results:</strong> Attaching <code>bm2</code> to the filtered <code>mt2</code> matches its coalesced grid directly; attaching back to the <em>unfiltered</em> <code>mt</code> with nulls splits locally along <code>mt</code>&rsquo;s original <code>r_i</code> boundaries—still zero shuffle.</li>
+            </ul>
+          </div>
+          <div class="card-box">
+            <h4><code>filter_cols</code> (Sample Filtering)</h4>
+            <ul>
+              <li><strong>Moderate filter (e.g., dropping 20% QC-failing samples):</strong> Shrinking each column-block width <em>c<sub>j</sub></em> from 4,096 to ~3,200 works seamlessly with the rectilinear grid—no cross-block sample shuffling needed.</li>
+              <li><strong>Column-level Deletion Vectors / masks:</strong> Rather than rewriting terabytes of entry files when samples withdraw, a compact per-column-block boolean mask / Roaring bitmap marks excluded columns. Reads skip masked samples when populating BLAS tiles, and re-packing into fresh <em>c<sub>j</sub></em> = 4096 blocks only triggers below ~50% density.</li>
+              <li><strong>Combining two <em>different</em> MTs:</strong> Only if <code>A</code>&rsquo;s col chunks differ from <code>B</code>&rsquo;s row chunks does linear algebra run a lightweight 1D re-chunk along the contraction axis—never on self-products like <code>X<sup>T</sup>X</code> or <code>XX<sup>T</sup></code>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <!-- =================================================================== -->
+    <!-- PART III: SPARSE VDS & BRIDGING TO DENSE MT                         -->
+    <!-- =================================================================== -->
+    <div class="part-divider">
+      <span class="part-label">Part III &mdash; Sparse VDS &amp; Bridging to Dense MT</span>
+      <h2 id="sec-vds-model">7. The Three-Table VDS Model &amp; Why RLE Breaks Symmetry</h2>
+    </div>
+
+    <p>
+      Raw biobank whole-genome sequencing (WGS) cohorts cannot be stored densely: across 500,000&ndash;1,000,000 samples, &gt;99% of entries at the ~1&nbsp;billion polymorphic sites are homozygous-reference (<code>0/0</code>). Hail&rsquo;s Variant Dataset (VDS) avoids that explosion by storing non-reference calls sparsely alongside run-length-encoded (RLE) homozygous-reference intervals.
+    </p>
+
+    <div class="callout purple">
+      <div class="callout-title">Self-Contained Primer: The Three-Table VDS Schema &amp; Local Allele Encodings</div>
+      <p>
+        In Hail&nbsp;3&rsquo;s VDS design (prototyped in <code>hail-is/datafusion-sandbox</code>, #349&ndash;#353), a VDS consists of three tables—all keyed naturally on a <strong>packed 64-bit <code>locus: int64</code></strong> (<code>(contig_idx &lt;&lt; 32) | pos</code>, fixed-width, persistent, and preserving genomic sort order natively):
+      </p>
+      <ul>
+        <li><strong><code>allele_table</code> (1D rows):</strong> Distinct <code>(locus, REF, ALT)</code> alleles observed across the cohort.</li>
+        <li><strong><code>variant_data</code> (2D sparse):</strong> One row per non-reference call <code>(locus, s, LA, LGT, LAD, DP, GQ, LPL, gvcf_info)</code>, where <code>LGT</code>/<code>LAD</code>/<code>LPL</code> index that sample&rsquo;s <strong>local alleles <code>LA</code></strong> (99.4% of rows have <code>len(LA) == 2</code>: <code>REF</code> plus 1 <code>ALT</code>).</li>
+        <li><strong><code>reference_data</code> (2D RLE, 50&ndash;80% of WGS bytes):</strong> Contiguous homozygous-reference intervals <code>(s, locus, END, GQ, DP, MIN_DP)</code> per sample.</li>
+      </ul>
+      <p>
+        <strong>Local allele fork (#353):</strong> Traditionally, <code>LA</code> stores cohort-local <code>int32</code> indices into <code>allele_table</code> (compact, but appending a new cohort that discovers a new allele at an existing locus forces <em>renumbering</em> historical <code>LA</code> arrays). Storing self-describing <strong>64-bit <code>allele_id: list&lt;uint64&gt;</code></strong> (encoding short edits directly—the 4 SNV edits are 92.4% of all ALT alleles—or hashing long alleles) enables <strong>zero-rewrite cohort appends</strong> (see Section&nbsp;14.3 for compression).
+      </p>
+    </div>
+
+    <p>
+      Why doesn&rsquo;t VDS use Row-Major like Dense <code>MatrixTable</code>? Because <strong>unaligned RLE reference blocks break the symmetry of Figure&nbsp;2</strong>:
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">Figure 5. Joining Unaligned RLE Reference Blocks with Sparse Variant Sites</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 245" width="780" height="245" role="img" aria-label="Staggered RLE reference blocks across four samples with sparse variant calls">
+          <line x1="88" y1="30" x2="740" y2="30" stroke="var(--border, #94a3b8)" stroke-width="1.5" />
+          <text x="88" y="20" font-size="11" fill="var(--muted-foreground, #64748b)">locus &rarr;</text>
+          <line x1="175" y1="30" x2="175" y2="178" stroke="var(--chart-2, #0d9488)" stroke-width="1" stroke-dasharray="3,3" />
+          <line x1="290" y1="30" x2="290" y2="178" stroke="var(--chart-2, #0d9488)" stroke-width="1" stroke-dasharray="3,3" />
+          <line x1="410" y1="30" x2="410" y2="178" stroke="var(--chart-2, #0d9488)" stroke-width="1" stroke-dasharray="3,3" />
+          <line x1="560" y1="30" x2="560" y2="178" stroke="var(--chart-2, #0d9488)" stroke-width="1" stroke-dasharray="3,3" />
+          <line x1="675" y1="30" x2="675" y2="178" stroke="var(--chart-2, #0d9488)" stroke-width="1" stroke-dasharray="3,3" />
+          <text x="175" y="21" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--chart-2, #0d9488)">v0</text>
+          <text x="290" y="21" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--chart-2, #0d9488)">v1 (rare)</text>
+          <text x="410" y="21" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--chart-2, #0d9488)">v2 (common)</text>
+          <text x="560" y="21" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--chart-2, #0d9488)">v3 (rare)</text>
+          <text x="675" y="21" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--chart-2, #0d9488)">v4</text>
+
+          <text x="20" y="61" font-size="12" font-weight="700" fill="var(--foreground, #0f172a)">s = 0</text>
+          <rect x="92" y="45" width="305" height="22" rx="4" fill="rgba(37,99,235,0.13)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <text x="244" y="60" text-anchor="middle" font-size="10.5" fill="var(--foreground, #1e293b)">ref [GQ=40, DP=32] &mdash; spans v0, v1</text>
+          <circle cx="410" cy="56" r="6" fill="var(--chart-5, #dc2626)" />
+          <rect x="422" y="45" width="315" height="22" rx="4" fill="rgba(37,99,235,0.13)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <text x="579" y="60" text-anchor="middle" font-size="10.5" fill="var(--foreground, #1e293b)">ref [GQ=40, DP=30] &mdash; spans v3, v4</text>
+
+          <text x="20" y="95" font-size="12" font-weight="700" fill="var(--foreground, #0f172a)">s = 1</text>
+          <rect x="92" y="79" width="185" height="22" rx="4" fill="rgba(37,99,235,0.13)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <text x="184" y="94" text-anchor="middle" font-size="10.5" fill="var(--foreground, #1e293b)">ref [GQ=30]</text>
+          <circle cx="290" cy="90" r="6" fill="var(--chart-5, #dc2626)" />
+          <rect x="302" y="79" width="246" height="22" rx="4" fill="rgba(37,99,235,0.13)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <text x="425" y="94" text-anchor="middle" font-size="10.5" fill="var(--foreground, #1e293b)">ref [GQ=50]</text>
+          <rect x="572" y="79" width="165" height="22" rx="4" fill="rgba(37,99,235,0.13)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <text x="654" y="94" text-anchor="middle" font-size="10.5" fill="var(--foreground, #1e293b)">ref [GQ=30]</text>
+
+          <text x="20" y="129" font-size="12" font-weight="700" fill="var(--foreground, #0f172a)">s = 2</text>
+          <rect x="92" y="113" width="150" height="22" rx="4" fill="rgba(37,99,235,0.13)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <rect x="248" y="113" width="150" height="22" rx="4" fill="rgba(37,99,235,0.13)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <circle cx="410" cy="124" r="6" fill="var(--chart-5, #dc2626)" />
+          <rect x="422" y="113" width="128" height="22" rx="4" fill="rgba(37,99,235,0.13)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <circle cx="560" cy="124" r="6" fill="var(--chart-5, #dc2626)" />
+          <rect x="572" y="113" width="165" height="22" rx="4" fill="rgba(37,99,235,0.13)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+
+          <text x="20" y="163" font-size="12" font-weight="700" fill="var(--foreground, #0f172a)">s = 3</text>
+          <circle cx="175" cy="158" r="6" fill="var(--chart-5, #dc2626)" />
+          <rect x="187" y="147" width="210" height="22" rx="4" fill="rgba(37,99,235,0.13)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <circle cx="410" cy="158" r="6" fill="var(--chart-5, #dc2626)" />
+          <rect x="422" y="147" width="240" height="22" rx="4" fill="rgba(37,99,235,0.13)" stroke="var(--chart-1, #2563eb)" stroke-width="1.2" />
+          <circle cx="675" cy="158" r="6" fill="var(--chart-5, #dc2626)" />
+
+          <rect x="20" y="192" width="740" height="42" rx="6" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #e2e8f0)" />
+          <circle cx="38" cy="213" r="5" fill="var(--chart-5, #dc2626)" />
+          <text x="50" y="217" font-size="11.5" fill="var(--foreground, #1e293b)">Variant call</text>
+          <rect x="132" y="205" width="22" height="14" rx="3" fill="rgba(37,99,235,0.16)" stroke="var(--chart-1, #2563eb)" stroke-width="1" />
+          <text x="162" y="217" font-size="11.5" fill="var(--foreground, #1e293b)">RLE ref block</text>
+          <text x="252" y="217" font-size="11" fill="var(--muted-foreground, #475569)">
+            &bull; <tspan font-weight="700" fill="var(--foreground, #0f172a)">Col-major:</tspan> walk 1 sample left-to-right (O(1) active ref + O(1) diff update)
+          </text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        In <strong>Col-Major <code>(s, locus)</code></strong>, joining <code>reference_data</code> and <code>variant_data</code> walks one sample at a time with a single register-resident <code>active_ref</code>—mapping cleanly onto stock DataFusion sorted merge plans.
+      </div>
+    </div>
+
+    <ul>
+      <li><strong>Deterministic ~800&times; L1 reuse + O(1) difference-array updates:</strong> Inside a 30&nbsp;kb window, one sample has ~500&ndash;750 ref blocks and ~50&ndash;150 variant calls. Col-Major loads <code>C[s]</code> (even 1,000 phenotypes = 4&nbsp;KB!) + 1 <code>active_ref</code> into L1 once per sample. For additive aggregations (call rate, AF, HWE, linear GWAS), each ref block performs just <strong>two O(1) updates</strong> (<code>diff[v_lo] += w; diff[v_hi] -= w</code>) followed by one prefix sum—turning <em>O(V&middot;B)</em> into <em>O(#ref + #var + V)</em>.</li>
+      <li><strong>RLE <code>reference_data</code> compression (50&ndash;80% of VDS bytes):</strong> In Col-Major, <code>s</code> RLE-compresses to ~0.01&nbsp;bits/row, <code>start</code> advances monotonically with <code>next_locus &approx; prev_END + 1</code>, and <code>GQ</code>/<code>DP</code> stay smooth along one sample&rsquo;s chromosome.</li>
+      <li><strong>Pure-concatenation combiner &amp; <code>filter_cols</code> pruning:</strong> Combining <em>B</em> single-sample gVCFs simply concatenates sample&nbsp;0, 1, &hellip;, <em>B&minus;1</em> per strip with <strong>zero <em>B</em>-way merge-sort</strong> on payload rows, and subsetting samples (e.g., a trio or 5% cohort) prunes directly to those samples.</li>
+    </ul>
+
+    <details class="deep-dive">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">Cache-Line Nuance: When Common Variants Do (and Don&rsquo;t) Stay Hot in L2</span>
+            <span class="dd-badge">Deep dive</span>
+          </div>
+          <div class="dd-preview">64-byte cache lines mean scattered common variants don&rsquo;t shrink narrow 8-byte counters—but <em>do</em> stay hot in L2 for wide 1,000-phenotype GWAS (4 KB = 64 full lines per variant).</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>
+          CPU caches fetch <strong>64-byte cache lines</strong>, not individual scalars. If per-variant state in <code>R_strip</code> is narrow (e.g., an 8-byte <code>(ac, an)</code> counter packing 8 loci per line), ~300 common variants scattered across 5,000 loci still touch nearly every cache line—and RLE difference-array updates touch arbitrary indices too—so sparsity does <em>not</em> shrink the working set (though 8&nbsp;B &times; 5,000 = 40&nbsp;KB already fits L1/L2).
+        </p>
+        <p>
+          Where hot-subset caching <em>is</em> real is when each variant&rsquo;s state is already &ge;64&nbsp;bytes and stored contiguously per variant—most notably <strong>1,000-phenotype GWAS</strong> (4&nbsp;KB = 64 full cache lines per variant, where 300 common variants occupy ~1.2&nbsp;MB vs. 20&nbsp;MB for all 5,000 loci without pulling in cold neighbors). Even then, always size <em>V<sub>strip</sub></em> so the full skinny <code>R_strip</code> fits L2/L3.
+        </p>
+      </div>
+    </details>
+
+    <h2 id="sec-vds-tiling">8. 2D Tiled Col-Major VDS &amp; the Four Sizing Rules</h2>
+
+    <p>
+      To avoid untiled Col-Major&rsquo;s failure modes (Section&nbsp;3.1), subdivide each <code>(partition, column_block)</code> file into <strong>genomic strips</strong> of <em>V<sub>strip</sub></em> &approx; 2,000&ndash;5,000 loci (~15&ndash;30&nbsp;kb), sort by <code>(s, locus)</code> within each strip, and <strong>clip reference blocks crossing strip boundaries</strong> (~0.1&ndash;0.2% extra rows, completely eliminating backward <code>ref_block_max_length</code> lookback!).
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">Figure 6. Unified Anatomy of a Tiled VDS (How Every Operand &amp; Tier Relates)</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 430" width="780" height="430" role="img" aria-label="Unified 2D spatial diagram showing the relationship between R_part, R_strip, C_block, C[s], E_file, E_strip, V_part, V_strip, B_block, and P in a tiled VDS">
+          <text x="196" y="20" font-size="11" font-weight="700" fill="var(--chart-3, #b45309)">Column Data C (N samples &times; width c or P phenotypes)</text>
+          <rect x="196" y="28" width="520" height="46" rx="5" fill="rgba(217,119,6,0.06)" stroke="var(--border, #cbd5e1)" stroke-width="1.2" />
+          <line x1="326" y1="28" x2="326" y2="74" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+          <line x1="561" y1="28" x2="561" y2="74" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+          <text x="261" y="55" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #64748b)">block 0</text>
+          <text x="638" y="55" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #64748b)">blocks 2 &hellip;</text>
+          <rect x="326" y="28" width="235" height="46" rx="4" fill="rgba(217,119,6,0.16)" stroke="var(--chart-3, #d97706)" stroke-width="1.6" />
+          <text x="337" y="45" font-size="11.5" font-weight="700" fill="var(--chart-3, #b45309)">C_block</text>
+          <text x="337" y="61" font-size="10" fill="var(--muted-foreground, #475569)">B_block samples (L3 shared)</text>
+          <rect x="484" y="30" width="38" height="42" rx="3" fill="rgba(217,119,6,0.42)" stroke="var(--chart-3, #d97706)" stroke-width="1.8" />
+          <text x="503" y="49" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">C[s]</text>
+          <text x="503" y="64" text-anchor="middle" font-size="9" font-weight="700" fill="var(--foreground, #0f172a)">L1</text>
+          <text x="726" y="55" font-size="10.5" font-weight="600" fill="var(--chart-3, #b45309)">c / P</text>
+
+          <text x="16" y="96" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">Row Data R &amp; acc_R</text>
+          <text x="16" y="110" font-size="10" fill="var(--muted-foreground, #64748b)">(allele_table + acc_R)</text>
+          <rect x="16" y="118" width="144" height="196" rx="5" fill="rgba(13,148,136,0.06)" stroke="var(--border, #cbd5e1)" stroke-width="1.2" />
+          <text x="88" y="137" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #64748b)">partition 0</text>
+          <line x1="16" y1="146" x2="160" y2="146" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+          <line x1="16" y1="274" x2="160" y2="274" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+          <text x="88" y="298" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #64748b)">partitions 2 &hellip;</text>
+
+          <rect x="16" y="146" width="144" height="128" rx="4" fill="rgba(13,148,136,0.12)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <text x="24" y="163" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">R_part (V_part loci)</text>
+          <rect x="20" y="176" width="136" height="44" rx="4" fill="rgba(13,148,136,0.32)" stroke="var(--chart-2, #0d9488)" stroke-width="1.8" />
+          <text x="88" y="195" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--foreground, #0f172a)">R_strip (V_strip)</text>
+          <text x="88" y="211" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--foreground, #0f172a)">Pinned in L2 / L3</text>
+          <text x="88" y="244" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">next strips in R_part</text>
+          <text x="88" y="260" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">(Core 2, Core 3, &hellip;)</text>
+
+          <rect x="196" y="118" width="520" height="196" rx="5" fill="rgba(37,99,235,0.03)" stroke="var(--border, #cbd5e1)" stroke-width="1.2" />
+          <line x1="196" y1="146" x2="716" y2="146" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+          <line x1="196" y1="274" x2="716" y2="274" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+          <line x1="326" y1="118" x2="326" y2="314" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+          <line x1="561" y1="118" x2="561" y2="314" stroke="var(--border, #cbd5e1)" stroke-dasharray="3,2" />
+
+          <text x="261" y="244" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #64748b)">other (part, block)</text>
+          <text x="261" y="258" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #64748b)">entry files</text>
+          <text x="638" y="210" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #64748b)">other (part, block)</text>
+          <text x="638" y="224" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #64748b)">entry files</text>
+
+          <rect x="326" y="146" width="235" height="128" rx="4" fill="rgba(37,99,235,0.08)" stroke="var(--chart-1, #2563eb)" stroke-width="1.8" />
+          <text x="335" y="163" font-size="11" font-weight="700" fill="var(--chart-1, #2563eb)">E_file (K strips &times; B_block)</text>
+
+          <rect x="330" y="176" width="227" height="44" rx="3" fill="rgba(37,99,235,0.20)" stroke="var(--chart-1, #2563eb)" stroke-width="1.6" />
+          <text x="340" y="195" font-size="11.5" font-weight="700" fill="var(--foreground, #0f172a)">E_strip</text>
+          <text x="340" y="211" font-size="9.5" fill="var(--foreground, #1e293b)">V_strip &times; B_block (Core 1)</text>
+
+          <rect x="330" y="224" width="227" height="22" rx="3" fill="rgba(37,99,235,0.06)" stroke="var(--border, #94a3b8)" stroke-dasharray="3,2" />
+          <text x="443" y="239" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Strip 2 (Core 2) &mdash; clipped ref blocks</text>
+          <rect x="330" y="250" width="227" height="19" rx="3" fill="rgba(37,99,235,0.04)" stroke="var(--border, #94a3b8)" stroke-dasharray="3,2" />
+          <text x="443" y="263" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #64748b)">&hellip; Strips 3..K inside same file</text>
+
+          <rect x="484" y="178" width="38" height="40" rx="2" fill="rgba(37,99,235,0.38)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <line x1="503" y1="183" x2="503" y2="209" stroke="#ffffff" stroke-width="2" />
+          <polygon points="503,215 499,207 507,207" fill="#ffffff" />
+
+          <line x1="503" y1="74" x2="503" y2="174" stroke="var(--chart-3, #d97706)" stroke-width="1.8" stroke-dasharray="4,3" />
+          <polygon points="503,176 499,168 507,168" fill="var(--chart-3, #d97706)" />
+          <rect x="511" y="88" width="148" height="22" rx="4" fill="var(--card, #ffffff)" stroke="var(--chart-3, #d97706)" stroke-width="1" />
+          <text x="585" y="103" text-anchor="middle" font-size="10" font-weight="600" fill="var(--chart-3, #b45309)">C[s] reused ~800&times; in L1</text>
+
+          <line x1="330" y1="198" x2="164" y2="198" stroke="var(--chart-2, #0d9488)" stroke-width="1.8" stroke-dasharray="4,3" />
+          <polygon points="158,198 166,194 166,202" fill="var(--chart-2, #0d9488)" />
+          <rect x="206" y="176" width="110" height="19" rx="4" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1" />
+          <text x="261" y="189" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--chart-2, #0d9488)">probes / updates</text>
+
+          <line x1="724" y1="146" x2="724" y2="274" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <line x1="720" y1="146" x2="728" y2="146" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <line x1="720" y1="274" x2="728" y2="274" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="732" y="214" font-size="10.5" font-weight="700" fill="var(--chart-1, #2563eb)">V_part</text>
+
+          <line x1="326" y1="322" x2="561" y2="322" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
+          <line x1="326" y1="318" x2="326" y2="326" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
+          <line x1="561" y1="318" x2="561" y2="326" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
+          <text x="443" y="336" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-3, #b45309)">B_block (4,096 Vortex / 8,192 Parquet)</text>
+
+          <rect x="16" y="348" width="748" height="72" rx="8" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <text x="28" y="367" font-size="11.5" font-weight="700" fill="var(--foreground, #0f172a)">Piece-by-Piece Memory Budget (Biobank Scale: 1M samples &times; 3 Gb genome)</text>
+          <text x="28" y="387" font-size="11" fill="var(--foreground, #1e293b)">
+            <tspan font-weight="700" fill="var(--chart-1, #2563eb)">E_file:</tspan> K = 5&ndash;20 strips (~64&ndash;256 MB, GCS/S3)
+            <tspan dx="14" font-weight="700" fill="var(--chart-1, #2563eb)">E_strip:</tspan> 15&ndash;30 kb &times; B_block (streams once; ~10&ndash;30 MB in RAM)
+          </text>
+          <text x="28" y="406" font-size="11" fill="var(--foreground, #1e293b)">
+            <tspan font-weight="700" fill="var(--chart-2, #0d9488)">R_strip:</tspan> V_strip &approx; 2k&ndash;5k loci (0.5&ndash;4 MB, L2/L3 per core)
+            <tspan dx="14" font-weight="700" fill="var(--chart-3, #b45309)">C_block:</tspan> shared L3 &bull; <tspan font-weight="700" fill="var(--chart-3, #b45309)">C[s]:</tspan> 0.1&ndash;4 KB (L1/regs)
+          </text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Structural unity with Figure&nbsp;4: VDS uses the same vertical <em>K</em>-strip packing inside a column-block file, with <code>B<sub>block</sub></code> chosen as a clean multiple of Dense MT&rsquo;s <em>b</em> = 4,096 (<code>4,096</code> for Vortex, <code>8,192</code> for Parquet) to make densification shuffle-free (Section&nbsp;11).
+      </div>
+    </div>
+
+    <h3>Four Concrete Sizing Rules for Tiled VDS</h3>
+    <ol>
+      <li><strong>Enforce <code>V<sub>strip</sub> &le; B<sub>block</sub></code> (the multi-phenotype crossover):</strong> For <em>P</em> = 1,000 phenotypes across <em>B</em> = 8,192 samples, Tiled Col-Major with <em>V<sub>strip</sub></em> = 2,000 pins <code>C[s]</code> (<strong>4&nbsp;KB</strong>) in L1, keeps <code>acc_R</code> (8&nbsp;MB) in L3, and executes contiguous SIMD multiply-adds across all 1,000 phenotypes.</li>
+      <li><strong>Keep <code>R_strip</code> skinny via Field Groups &amp; late materialization:</strong> Keep <code>allele_table</code> minimal and join heavy variant annotations (VEP/gnomAD) from sidecar Field Groups <em>after</em> per-variant aggregation.</li>
+      <li><strong>Block ultra-wide accumulators in RAM, never on object storage:</strong> If <em>P</em> = 4,000 exceeds L3, hold <code>E<sub>strip</sub></code> once in RAM (~10&ndash;30&nbsp;MB) and loop over phenotype chunks <em>P<sub>b</sub></em> fitting L2/L3.</li>
+      <li><strong>Clip reference blocks at strip boundaries:</strong> Repeating the active ref interval at <code>strip_start</code> (~0.1&ndash;0.2% rows) makes every strip self-contained for interval queries and multi-core parallelism.</li>
+    </ol>
+
+    <!-- =================================================================== -->
+    <!-- SECTION 9: OPTIONAL GT-ONLY OPTIMIZATION (COLLAPSIBLE)              -->
+    <!-- =================================================================== -->
+    <details class="deep-dive teal" id="sec-vds-gt-opt">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title sec">9. Optional Optimization: Reading <code>GT</code> Without Touching <code>reference_data</code></span>
+            <span class="dd-badge">Optional opt &bull; 3&ndash;5&times; I/O win</span>
+          </div>
+          <div class="dd-preview">A tiny RLE <code>gt_missing_intervals</code> sidecar (~0.1% of <code>reference_data</code>, optionally encoding a <code>GQ &lt; 20</code> tier) lets <code>GT</code>-only queries (GWAS, PCA/GRM, <code>variant_qc</code>, burden tests) skip <code>reference_data</code> completely while staying 100% append-safe.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>
+          In a biobank WGS VDS, <code>reference_data</code> accounts for <strong>50&ndash;80% of total bytes</strong> and ~10&ndash;15&times; more rows than <code>variant_data</code>. Yet a huge share of downstream workflows—<code>variant_qc</code> on <code>GT</code>, GWAS, PCA/GRM, LD, rare-variant burden/SKAT, and <code>GT</code>-only densification—only need <code>GT</code>. They are forced to read all of <code>reference_data</code> solely to answer <strong>one bit</strong> for each absent <code>(locus, s)</code>: is it called hom-ref (<code>0/0</code>) or missing (<code>./.</code>)?
+        </p>
+
+        <h3>Why a simple boolean on <code>variant_data</code> rows doesn&rsquo;t quite work</h3>
+        <p>
+          Because neither <code>0/0</code> nor uncovered <code>./.</code> has a row in <code>variant_data</code> today, flipping to <em>&ldquo;absent = <code>0/0</code>&rdquo;</em> using point rows would require materializing an explicit missing sentinel row for every missing <code>(locus, s)</code>. That hits two fatal problems at biobank scale:
+        </p>
+        <ul>
+          <li><strong>Row blowup (2&ndash;5&times; larger <code>variant_data</code>):</strong> Across ~1&nbsp;billion polymorphic sites in a 500k&ndash;1M cohort, a sample has ~4&ndash;5M non-ref calls, whereas even <strong>1% missingness</strong> produces <strong>~10M missing point rows/sample</strong>—more than doubling <code>variant_data</code>.</li>
+          <li><strong>Breaks zero-rewrite cohort appends:</strong> If Cohort&nbsp;B later discovers 2,000 new singletons inside a 10&nbsp;kb zero-coverage gap of Cohort&nbsp;A, point-row missingness would force <strong>rewriting Cohort&nbsp;A&rsquo;s <code>variant_data</code></strong> to insert missing rows at those new loci.</li>
+        </ul>
+
+        <h3>The clean fix: RLE missingness intervals (<code>gt_missing_intervals</code>)</h3>
+        <p>
+          <code>reference_data</code> is huge <em>not</em> because coverage constantly drops out, but because <strong><code>GQ</code> and <code>MIN_DP</code> fluctuate every ~20&ndash;60&nbsp;bp</strong>, splitting callable regions into 50&ndash;150M tiny blocks per sample. Merging contiguous called ref blocks (bridging across variant sites already in <code>variant_data</code>) leaves only the <strong>RLE uncovered/missing intervals <code>[start_locus, end_locus]</code></strong>:
+        </p>
+        <ul>
+          <li><strong>~500&ndash;5,000&times; smaller than <code>reference_data</code>:</strong> A 30&times; WGS sample has only <strong>~20k&ndash;200k missing intervals across the entire 3&nbsp;Gb genome</strong> (~400&nbsp;KB/sample &approx; <strong>400&nbsp;GB for 1M samples</strong> vs. 500&nbsp;TB&ndash;1&nbsp;PB for <code>reference_data</code>)—delivering a <strong>3&ndash;5&times; I/O reduction</strong> and <strong>5&ndash;10&times; CPU reduction</strong> on <code>GT</code>-only queries.</li>
+          <li><strong>100% append-safe &amp; reuses the O(1) difference-array kernel:</strong> Because intervals live in genomic <code>locus: int64</code> coordinates (independent of <code>allele_table</code>, clipped at strip boundaries), appending new cohorts never rewrites historical blocks, and additive <code>GT</code> aggregations reuse the exact same O(1) difference-array sweep over 1,000&times; fewer intervals.</li>
+        </ul>
+
+        <h3>Two genomics nuances handled cleanly</h3>
+        <ul>
+          <li><strong><code>GQ == 0</code> and <code>GQ &lt; 20</code> quality masking:</strong> GATK/DRAGEN GVCFs often emit <code>GQ = 0, MIN_DP = 0</code> ref blocks rather than gaps, and most QC pipelines mask hom-ref calls with <code>GQ &lt; 20</code> to <code>./.</code>. Adding a 1&ndash;2 bit <code>state</code> column—storing only <code>missing / GQ = 0</code> and <code>low_gq_ref (1 &le; GQ &lt; 20)</code> while omitting <code>GQ &ge; 20</code> as the implicit default—still collapses <strong>90&ndash;95%+</strong> of <code>reference_data</code> and serves both raw <code>GT</code> and <code>GQ &ge; 20</code> queries without opening <code>reference_data</code>. Custom thresholds (e.g., <code>DP &ge; 15 &amp; GQ &ge; 25</code>) simply fall back to full <code>reference_data</code>.</li>
+          <li><strong>Haploid <code>0</code> vs. diploid <code>0/0</code> (chrX/chrY):</strong> Resolved at zero per-row cost from sample karyotype (<code>XX</code>/<code>XY</code> in <code>cols</code>) + reference-genome PAR intervals (with rare aneuploidy tagged via <code>state</code> if needed).</li>
+        </ul>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Placement Option</th>
+                <th>Physical Schema</th>
+                <th>Trade-Offs</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>A. Separate tiny <code>gt_missing_intervals</code> table</strong> <em>(Recommended)</em></td>
+                <td>4th table <code>(s, start, end [, state])</code> in Sample-Major, aligned to the same <code>(strip, B<sub>block</sub>)</code> grid</td>
+                <td><span class="good">Keeps <code>variant_data</code> pure point calls</span> (clean equality joins on <code>locus</code>); cleanly supports <code>GQ &lt; 20</code> tiers; pairs seamlessly with both All Sample-Major and Split Hybrid. Opens 1 extra tiny file/block (~0.1% of <code>ref</code> bytes).</td>
+              </tr>
+              <tr>
+                <td><strong>B. Embedded interval rows inside <code>variant_data</code></strong></td>
+                <td>Add nullable <code>END</code> to <code>variant_data</code> (null on point calls, set on missing-interval rows with <code>LGT = null</code>; +1&ndash;4% rows)</td>
+                <td>Literally <strong>1 sorted stream/sample</strong> in Sample-Major (zero join), but mixes interval semantics into <code>variant_data</code> (complicating pure point joins, <code>filter_rows</code> pruning, and <code>GQ &lt; 20</code> tiers).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+
+    <!-- =================================================================== -->
+    <!-- SECTION 10: ALTERNATIVES (COLLAPSIBLE)                              -->
+    <!-- =================================================================== -->
+    <details class="deep-dive purple" id="sec-vds-alternatives">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title sec">10. Alternative Worth Benchmarking: Bespoke Variant-Major &amp; Split Hybrid</span>
+            <span class="dd-badge">Deep dive</span>
+          </div>
+          <div class="dd-preview">Even with bespoke sweep-line kernels, All Variant-Major inflates <code>reference_data</code> by ~35&ndash;60%. The one serious alternative to All Sample-Major is <strong>Split Hybrid</strong> (<code>var</code> Variant-Major + <code>ref</code> Sample-Major)—especially when paired with Section&nbsp;9&rsquo;s <code>gt_missing_intervals</code>.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>
+          Given that Dense <code>MatrixTable</code>s favor Row-Major, a sharp question is: <em>&ldquo;If we ignore SQL-planner simplicity and write a bespoke optimized kernel to track active reference blocks across B samples, how strong is VDS&rsquo;s preference for Sample-Major?&rdquo;</em>
+        </p>
+        <p>
+          With a bespoke Variant-Major sweep-line kernel—keeping <code>active_ref[0..B]</code> (~64&nbsp;KiB for <em>B</em> = 4,096) in L2 and tracking out-of-order block expirations via a 32&nbsp;KiB min-heap or O(1) radix timing wheel—Variant-Major matches Sample-Major&rsquo;s <strong><em>O(|ref| + |var| + V)</em></strong> complexity for additive <code>variant_qc</code> and linear GWAS (and the two are exact L1/L3 cache duals on 1,000-phenotype GWAS).
+        </p>
+        <p>
+          Yet <strong>four physical asymmetries remain</strong> even with optimal kernels—and <code>reference_data</code> vs. <code>variant_data</code> pull in <em>opposite</em> directions:
+        </p>
+        <ul>
+          <li><strong><code>reference_data</code> (50&ndash;80% of WGS bytes) still strongly prefers Sample-Major:</strong> Unaligned ref-block starts force Variant-Major to store high-entropy <code>s</code> (~12&ndash;13&nbsp;bits/row) and break per-sample <code>start[i] == end[i-1]+1</code> and <code>GQ</code>/<code>DP</code> smoothness—inflating disk &amp; I/O by <strong>~35&ndash;60%</strong> while forcing a <em>B</em>-way GVCF merge-sort on the largest table.</li>
+          <li><strong><code>variant_data</code> (20&ndash;50% of WGS bytes) prefers Variant-Major:</strong> 85&ndash;95% of <code>variant_data</code> <em>rows</em> belong to common variants, where Variant-Major RLE-encodes <code>locus</code>, delta-encodes <code>s</code> (~1&ndash;2&nbsp;bits), groups homogeneous <code>LA</code>/<code>GT</code>/<code>AD</code> runs, and answers single-SNP / gene carrier lookups in ~1&ndash;5% of a strip.</li>
+        </ul>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>VDS Dimension (Assuming Bespoke Kernels)</th>
+                <th>All Sample-Major <code>(strip, s, locus)</code> <em>(Primary)</em></th>
+                <th>All Variant-Major <code>(strip, locus, s)</code></th>
+                <th>Split Hybrid (<code>var</code>: VM, <code>ref</code>: SM) <em>(Alternative)</em></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong><code>reference_data</code> size (50&ndash;80% of VDS)</strong></td>
+                <td><span class="good">Best</span> (<code>s</code> RLE&rsquo;d, smooth <code>GQ</code>/<code>DP</code>)</td>
+                <td><span class="bad">~35&ndash;60% larger</span> (high-entropy <code>s</code>)</td>
+                <td><span class="good">Best</span></td>
+              </tr>
+              <tr>
+                <td><strong><code>variant_data</code> size (20&ndash;50% of VDS)</strong></td>
+                <td>Good</td>
+                <td><span class="good">Best</span> (common-variant RLE/delta)</td>
+                <td><span class="good">Best overall total bytes</span></td>
+              </tr>
+              <tr>
+                <td><strong>Additive <code>variant_qc</code> / linear GWAS</strong></td>
+                <td><span class="good">Best</span> (O(1) diff-array, registers)</td>
+                <td><span class="mid">Close</span> (expiry queue touches all ref bins)</td>
+                <td><span class="good">Best</span> (diff-array on <code>ref</code>/<code>gt_missing</code> + VM scan on <code>var</code>, zero join!)</td>
+              </tr>
+              <tr>
+                <td><strong>Full-cohort <code>sample_qc</code></strong></td>
+                <td><span class="good">Best</span> (registers / SIMD)</td>
+                <td>Good (L2 scatter, ~2&ndash;4&times; CPU)</td>
+                <td>Very good (regs on <code>ref</code>, L2 scatter on <code>var</code>)</td>
+              </tr>
+              <tr>
+                <td><strong>Densify / VCF / Logistic-Firth</strong></td>
+                <td>Tile buffer + ~10&ndash;30&nbsp;ms transpose</td>
+                <td><span class="good">Best</span> (64&ndash;256&nbsp;KB L2, zero transpose)</td>
+                <td>Expand <code>ref</code> into tile + overlay <code>var</code> (same RAM as SM)</td>
+              </tr>
+              <tr>
+                <td><strong>Single-SNP / 5&nbsp;kb gene lookup</strong></td>
+                <td><span class="mid">Decodes 1 full 25&nbsp;kb strip</span></td>
+                <td><span class="good">Best</span> (~1&ndash;5% of strip)</td>
+                <td><span class="good">Best on <code>var</code> / <code>GT</code>-only</span>; 1 strip of <code>ref</code> if <code>DP</code>/<code>GQ</code> needed</td>
+              </tr>
+              <tr>
+                <td><strong>Cohort / trio extraction (<code>filter_cols</code>)</strong></td>
+                <td><span class="good">Best</span> (~0.02&ndash;5% of block)</td>
+                <td><span class="bad">Decodes 100% of block</span></td>
+                <td><span class="mid">Prunes <code>ref</code>; decodes 100% of <code>var</code></span></td>
+              </tr>
+              <tr>
+                <td><strong>GVCF combiner write path</strong></td>
+                <td><span class="good">Best</span> (pure concat on <code>ref</code> + <code>var</code>)</td>
+                <td><span class="bad"><em>B</em>-way merge on huge <code>ref</code> + <code>var</code></span></td>
+                <td>Good (concat huge <code>ref</code>; merge smaller <code>var</code>)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>
+          <strong>Synergy with Section&nbsp;9 &amp; Task-Shape Merge Cost:</strong> If <code>gt_missing_intervals</code> lets <code>GT</code>-only queries skip <code>reference_data</code> altogether, Split Hybrid becomes even more attractive for gene-window <code>GT</code> lookups and <code>GT</code> GWAS. In addition, under All Sample-Major storage every per-variant aggregate must merge partial states across all <em>N / B<sub>block</sub></em> column blocks, whereas variant-major <code>variant_data</code> avoids cross-column-block merges on additive <code>variant_qc</code> and GWAS altogether (whole-row nonlinear operators densify either way). <strong>All Sample-Major</strong> remains our primary default for clean uniform <code>(s, locus)</code> semantics, pure-concat combining, and fast <code>filter_cols</code>, with <strong>Split Hybrid</strong> as the concrete alternative to benchmark empirically.
+        </p>
+      </div>
+    </details>
+
+    <!-- =================================================================== -->
+    <!-- SECTION 11: SHUFFLE-FREE DENSIFICATION                              -->
+    <!-- =================================================================== -->
+    <h2 id="sec-vds-densify">11. Bridging VDS &rarr; Dense <code>MatrixTable</code> (Shuffle-Free Densification)</h2>
+
+    <p>
+      Because VDS uses Tiled Col-Major and Dense <code>MatrixTable</code> uses Tiled Row-Major, aligning VDS <code>B<sub>block</sub></code> as an exact integer multiple of Dense MT&rsquo;s <em>b</em> = 4,096 makes densification <strong>100% column-block local—zero bytes ever cross the network</strong> (and for <code>GT</code>-only densification with Section&nbsp;9, it doesn&rsquo;t even read <code>reference_data</code>!):
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">Figure 7. Shuffle-Free VDS &rarr; Dense <code>MatrixTable</code> Densification Pipeline (100% Column-Block Local)</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 265" width="780" height="265" role="img" aria-label="Four-stage shuffle-free pipeline from VDS column block file through per-sample merge and strip coalescing, in-RAM tile transpose, to Row-Major Dense MT file">
+          <rect x="14" y="24" width="166" height="156" rx="8" fill="rgba(37,99,235,0.08)" stroke="var(--chart-1, #2563eb)" stroke-width="1.6" />
+          <text x="97" y="45" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--chart-1, #2563eb)">1. VDS Column Block</text>
+          <text x="97" y="61" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Col-Major (strip, s, locus)</text>
+          <rect x="28" y="74" width="138" height="24" rx="4" fill="rgba(37,99,235,0.18)" stroke="var(--chart-1, #2563eb)" />
+          <text x="97" y="90" text-anchor="middle" font-size="10" font-weight="600" fill="var(--foreground, #0f172a)">Strip 0 (clipped ref)</text>
+          <rect x="28" y="104" width="138" height="24" rx="4" fill="rgba(37,99,235,0.12)" stroke="var(--chart-1, #2563eb)" stroke-dasharray="3,2" />
+          <text x="97" y="120" text-anchor="middle" font-size="10" fill="var(--foreground, #1e293b)">Strip 1 &hellip; Strip m</text>
+          <text x="97" y="150" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--chart-3, #b45309)">B_block = 4,096 (1:1)</text>
+          <text x="97" y="165" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--chart-3, #b45309)">or 8,192 (1:2 split)</text>
+
+          <line x1="180" y1="102" x2="206" y2="102" stroke="var(--muted-foreground, #64748b)" stroke-width="2" />
+          <polygon points="212,102 204,97 204,107" fill="var(--muted-foreground, #64748b)" />
+
+          <rect x="212" y="24" width="174" height="156" rx="8" fill="rgba(13,148,136,0.08)" stroke="var(--chart-2, #0d9488)" stroke-width="1.6" />
+          <text x="299" y="45" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--chart-2, #0d9488)">2. Merge &amp; Coalesce</text>
+          <text x="299" y="61" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Per-sample merge on locus</text>
+          <rect x="226" y="74" width="146" height="44" rx="4" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" />
+          <text x="299" y="92" text-anchor="middle" font-size="10" font-weight="700" fill="var(--foreground, #0f172a)">allele &bowtie; var &bowtie; ref</text>
+          <text x="299" y="108" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Emits dense col per sample s</text>
+          <text x="299" y="138" text-anchor="middle" font-size="9.5" fill="var(--foreground, #1e293b)">Filtered (e.g. AF &gt; 1%)?</text>
+          <text x="299" y="153" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--chart-2, #0d9488)">Coalesce strips locally</text>
+          <text x="299" y="167" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">until r_i = 4,096 variants</text>
+
+          <line x1="386" y1="102" x2="412" y2="102" stroke="var(--muted-foreground, #64748b)" stroke-width="2" />
+          <polygon points="418,102 410,97 410,107" fill="var(--muted-foreground, #64748b)" />
+
+          <rect x="418" y="24" width="156" height="156" rx="8" fill="rgba(217,119,6,0.08)" stroke="var(--chart-3, #d97706)" stroke-width="1.6" />
+          <text x="496" y="45" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--chart-3, #b45309)">3. In-RAM Transpose</text>
+          <text x="496" y="61" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">1 tile at a time (per field)</text>
+          <rect x="432" y="76" width="128" height="42" rx="4" fill="var(--card, #ffffff)" stroke="var(--chart-3, #d97706)" />
+          <text x="496" y="94" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">(4k &times; 4k) &rarr; (4k &times; 4k)</text>
+          <text x="496" y="110" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Col-Major &rarr; Row-Major</text>
+          <text x="496" y="140" text-anchor="middle" font-size="10" font-weight="700" fill="var(--success, #15803d)">~10&ndash;30 ms / tile</text>
+          <text x="496" y="156" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">GT: 16 MiB &bull; DP: 32 MiB</text>
+          <text x="496" y="169" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Peak &le; 96 MiB / field</text>
+
+          <line x1="574" y1="102" x2="600" y2="102" stroke="var(--muted-foreground, #64748b)" stroke-width="2" />
+          <polygon points="606,102 598,97 598,107" fill="var(--muted-foreground, #64748b)" />
+
+          <rect x="606" y="24" width="160" height="156" rx="8" fill="rgba(124,58,237,0.08)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.6" />
+          <text x="686" y="45" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--chart-4, #7c3aed)">4. Dense MT File</text>
+          <text x="686" y="61" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Row-Major 4,096 &times; 4,096</text>
+          <rect x="620" y="74" width="132" height="24" rx="4" fill="rgba(124,58,237,0.22)" stroke="var(--chart-4, #7c3aed)" />
+          <text x="686" y="90" text-anchor="middle" font-size="10" font-weight="700" fill="var(--foreground, #0f172a)">Tile (0, j)</text>
+          <rect x="620" y="104" width="132" height="24" rx="4" fill="rgba(124,58,237,0.12)" stroke="var(--chart-4, #7c3aed)" stroke-dasharray="3,2" />
+          <text x="686" y="120" text-anchor="middle" font-size="10" fill="var(--foreground, #1e293b)">&hellip; Tile (K_0&minus;1, j)</text>
+          <text x="686" y="150" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--success, #15803d)">Ready for zero-copy</text>
+          <text x="686" y="165" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--success, #15803d)">BlockMatrix linalg!</text>
+
+          <rect x="14" y="196" width="752" height="54" rx="7" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+          <text x="28" y="218" font-size="11.5" font-weight="700" fill="var(--foreground, #0f172a)">Key Invariant: Align VDS B_block as an integer multiple of Dense MT b (4,096 or 8,192 = 2 &times; 4,096)</text>
+          <text x="28" y="237" font-size="11" fill="var(--muted-foreground, #475569)">
+            Every worker independently converts 1 VDS column-block slice into 1 (or 2) Dense MT column-block files &mdash; <tspan font-weight="700" fill="var(--success, #15803d)">0 network shuffle.</tspan>
+          </text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Both VDS and Dense MT pack strips/tiles vertically within aligned column blocks, so densification is embarrassingly parallel per column block—whether keeping rectilinear VDS strip heights directly or coalescing strips locally to 4,096 rows when filtering down to common variants.
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- PART IV: CONTAINER-SPECIFIC OPTIMIZATION                            -->
+    <!-- =================================================================== -->
+    <div class="part-divider">
+      <span class="part-label">Part IV &mdash; Container-Specific Optimization</span>
+      <h2 id="sec-containers">12. Why Parquet and Vortex Lead to Different Physical Layouts</h2>
+    </div>
+
+    <p>
+      Parts&nbsp;I&ndash;III are container-independent, but <strong>Apache Parquet</strong> and <strong>Vortex</strong> have fundamentally opposite physical file trees and decompression models:
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">Figure 8. Physical File Tree: Parquet vs. Vortex Default vs. Vortex Tile/Strip-First</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 280" width="780" height="280" role="img" aria-label="Comparison of physical file tree structures in Parquet, Vortex default, and Vortex tile-first or strip-first layout">
+          <rect x="10" y="12" width="242" height="256" rx="8" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1.2" />
+          <text x="131" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="var(--foreground, #0f172a)">Apache Parquet</text>
+          <text x="131" y="50" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #64748b)">Rigid Row-Group-First Tree</text>
+
+          <rect x="26" y="64" width="210" height="26" rx="5" fill="rgba(37,99,235,0.14)" stroke="var(--chart-1, #2563eb)" />
+          <text x="131" y="81" text-anchor="middle" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">RowGroup[] (Dense Tile / VDS Strip)</text>
+
+          <line x1="131" y1="90" x2="131" y2="106" stroke="var(--muted-foreground, #94a3b8)" stroke-width="1.5" />
+
+          <rect x="26" y="106" width="210" height="26" rx="5" fill="rgba(13,148,136,0.12)" stroke="var(--chart-2, #0d9488)" />
+          <text x="131" y="123" text-anchor="middle" font-size="11" fill="var(--foreground, #0f172a)">ColumnChunk[] (all cols share RG)</text>
+
+          <line x1="131" y1="132" x2="131" y2="148" stroke="var(--muted-foreground, #94a3b8)" stroke-width="1.5" />
+
+          <rect x="26" y="148" width="210" height="26" rx="5" fill="rgba(217,119,6,0.12)" stroke="var(--chart-3, #d97706)" />
+          <text x="131" y="165" text-anchor="middle" font-size="11" fill="var(--foreground, #0f172a)">Pages (~1 MB, Zstd / LZ4 / NONE)</text>
+
+          <text x="26" y="198" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; Contiguous tile/strip I/O: <tspan font-weight="700" fill="var(--success, #15803d)">Yes</tspan></text>
+          <text x="26" y="216" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; Small RGs (&lt;5 MB): <tspan font-weight="700" fill="var(--destructive, #b91c1c)">Hurts footer &amp; ratio</tspan></text>
+          <text x="26" y="234" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; Random access: <tspan font-weight="700" fill="var(--warning, #b45309)">Whole ~1 MB page</tspan></text>
+          <text x="26" y="252" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; BLAS floats: <tspan font-weight="700" fill="var(--muted-foreground, #475569)">~4 ms page strip copy</tspan></text>
+
+          <rect x="269" y="12" width="242" height="256" rx="8" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1.2" />
+          <text x="390" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="var(--foreground, #0f172a)">Vortex (Default Layout)</text>
+          <text x="390" y="50" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #64748b)">Column-First Tree</text>
+
+          <rect x="285" y="64" width="210" height="26" rx="5" fill="rgba(124,58,237,0.14)" stroke="var(--chart-4, #7c3aed)" />
+          <text x="390" y="81" text-anchor="middle" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">StructLayout (1 branch per column)</text>
+
+          <line x1="390" y1="90" x2="390" y2="106" stroke="var(--muted-foreground, #94a3b8)" stroke-width="1.5" />
+
+          <rect x="285" y="106" width="210" height="26" rx="5" fill="rgba(13,148,136,0.12)" stroke="var(--chart-2, #0d9488)" />
+          <text x="390" y="123" text-anchor="middle" font-size="11" fill="var(--foreground, #0f172a)">ZonedLayout (8,192-row min/max)</text>
+
+          <line x1="390" y1="132" x2="390" y2="148" stroke="var(--muted-foreground, #94a3b8)" stroke-width="1.5" />
+
+          <rect x="285" y="148" width="210" height="26" rx="5" fill="rgba(37,99,235,0.12)" stroke="var(--chart-1, #2563eb)" />
+          <text x="390" y="165" text-anchor="middle" font-size="11" fill="var(--foreground, #0f172a)">ChunkedLayout &rarr; FastLanes / RunEnd</text>
+
+          <text x="285" y="198" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; 1-col BM projection: <tspan font-weight="700" fill="var(--success, #15803d)">Ideal</tspan></text>
+          <text x="285" y="216" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; 15-col strip on GCS: <tspan font-weight="700" fill="var(--warning, #b45309)">15 disjoint ranges</tspan></text>
+          <text x="285" y="234" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; Independent col chunking: <tspan font-weight="700" fill="var(--success, #15803d)">Yes</tspan></text>
+          <text x="285" y="252" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; Random access: <tspan font-weight="700" fill="var(--success, #15803d)">1,024-val SIMD slice</tspan></text>
+
+          <rect x="528" y="12" width="242" height="256" rx="8" fill="rgba(124,58,237,0.05)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.8" />
+          <text x="649" y="34" text-anchor="middle" font-size="13" font-weight="700" fill="var(--chart-4, #7c3aed)">Vortex (Tile / Strip-First)</text>
+          <text x="649" y="50" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #64748b)">Composable Best-of-Both Tree</text>
+
+          <rect x="544" y="64" width="210" height="26" rx="5" fill="rgba(37,99,235,0.16)" stroke="var(--chart-1, #2563eb)" />
+          <text x="649" y="81" text-anchor="middle" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">ChunkedLayout (by Tile or Strip)</text>
+
+          <line x1="649" y1="90" x2="649" y2="106" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+
+          <rect x="544" y="106" width="210" height="26" rx="5" fill="rgba(124,58,237,0.14)" stroke="var(--chart-4, #7c3aed)" />
+          <text x="649" y="123" text-anchor="middle" font-size="11" fill="var(--foreground, #0f172a)">StructLayout (cols inside tile/strip)</text>
+
+          <line x1="649" y1="132" x2="649" y2="148" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+
+          <rect x="544" y="148" width="210" height="26" rx="5" fill="rgba(13,148,136,0.14)" stroke="var(--chart-2, #0d9488)" />
+          <text x="649" y="165" text-anchor="middle" font-size="11" fill="var(--foreground, #0f172a)">ZonedLayout &rarr; Per-Col Encoding</text>
+
+          <text x="544" y="198" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; Contiguous tile/strip I/O: <tspan font-weight="700" fill="var(--success, #15803d)">1 coalesced GET</tspan></text>
+          <text x="544" y="216" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; Independent col encoding: <tspan font-weight="700" fill="var(--success, #15803d)">Yes</tspan></text>
+          <text x="544" y="234" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; <tspan class="mono">filter_cols</tspan>: <tspan font-weight="700" fill="var(--success, #15803d)">ZonedLayout + take()</tspan></text>
+          <text x="544" y="252" font-size="10.5" fill="var(--muted-foreground, #475569)">&bull; BLAS / VDS: <tspan font-weight="700" fill="var(--success, #15803d)">Zero-copy / RunEndArray</tspan></text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Parquet forces every column onto identical row-group boundaries and ~1&nbsp;MB page framing. Vortex decouples layout from encoding, letting both Dense MT and VDS place tiles/strips at the root (for contiguous GCS/S3 reads) while preserving per-column encoding and zone maps inside each tile/strip.
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- SECTION 13: PARQUET (COLLAPSIBLE)                                   -->
+    <!-- =================================================================== -->
+    <details class="deep-dive amber" id="sec-parquet">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title sec">13. Optimizing Dense MT &amp; VDS for Apache Parquet</span>
+            <span class="dd-badge">Container details</span>
+          </div>
+          <div class="dd-preview">Dense MT: flat 1D <code>b = 4,096</code> RGs (no 3-level <code>LIST</code> rep-levels) + <code>LZ4</code>/<code>NONE</code> on dense floats. VDS: wide <code>B<sub>block</sub> = 8,192</code>, sample-boundary <code>ref</code> sub-chunking preserving <code>(strip_id, s, locus)</code>, and zero-copy Iceberg/Delta publishing.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>
+          In Parquet, <strong>the row group is your only coarse tiling unit</strong>, and every row group carries fixed costs: dictionary resets, Thrift footer metadata, and compression frame warmup. Sizing both Dense MT and VDS for Parquet means respecting Parquet&rsquo;s ~10&ndash;64&nbsp;MB row-group sweet spot.
+        </p>
+
+        <h3>13.1 Dense <code>MatrixTable</code> &amp; <code>BlockMatrix</code> on Parquet</h3>
+        <ul>
+          <li><strong>Store flat <code>b<sub>r</sub> &middot; b<sub>c</sub></code> primitive columns, NOT 3-level Parquet <code>LIST</code>:</strong> Parquet has no native zero-overhead <code>FixedSizeList</code>—encoding a <code>4096 &times; 4096</code> tile as 4,096 list rows forces decoding 16.78M repetition levels on every read and nests <code>AD</code>/<code>PL</code> two levels deep. Flat 16.78M-row RGs eliminate repetition levels and let Parquet&rsquo;s <code>PageIndex</code> / <code>OffsetIndex</code> seek directly to variant <code>v</code> at entry offset <code>v &middot; b<sub>c</sub></code>.</li>
+          <li><strong>Keep <em>b</em> = 4096 to stay above the RG floor:</strong> Multi-field tiles (~50&nbsp;MiB) and <code>float32</code>/<code>float64</code> tiles (64&ndash;128&nbsp;MiB) sit in Parquet&rsquo;s ideal RG range, and even compressed <code>GT</code>-only RGs stay &ge;1&nbsp;MiB.</li>
+          <li><strong>Set <code>compression = NONE</code> or <code>LZ4</code> on dense continuous floats:</strong> Applying Zstd to incompressible <code>float64</code>/<code>float32</code> <code>BlockMatrix</code> fields burns CPU for negligible savings. Stripping 1&nbsp;MB page headers into a contiguous BLAS buffer takes ~4&nbsp;ms per 128&nbsp;MiB block.</li>
+          <li><strong>Per-tile manifest byte ranges &amp; 256-row-aligned pages:</strong> Storing per-tile <code>(offset, len)</code> in the manifest avoids per-file Thrift footer fetches on row-range reads across many files. For row-window decoding (Section&nbsp;5.2), aligning Parquet pages to 256 rows (1M values &approx; 1&ndash;4&nbsp;MB for <code>DP</code>/<code>GQ</code>, ~256&nbsp;KB for 2-bit <code>GT</code>) avoids decoding whole <code>GT</code> tiles (~1&nbsp;MB single page)—with <code>GT</code>&rsquo;s smaller-page compression tradeoff worth benchmarking.</li>
+        </ul>
+
+        <h3>13.2 Tiled VDS on Parquet</h3>
+        <ul>
+          <li><strong>Keep <code>B<sub>block</sub></code> wide (8,192 samples = <code>2 &times; 4,096</code>):</strong> Inside a 30&nbsp;kb strip at <em>B<sub>block</sub></em> = 8,192, <code>reference_data</code> holds ~6M rows (~25&ndash;50&nbsp;MB compressed) and <code>variant_data</code> holds ~370k rows (~5&ndash;12&nbsp;MB compressed)—keeping <code>variant_data</code> RGs healthy while splitting cleanly 1-to-2 into Dense MT&rsquo;s <em>b</em> = 4,096 blocks on densification.</li>
+          <li><strong>Sub-chunk <code>reference_data</code> on sample boundaries—preserving sort order:</strong> Keep <strong>1 RG per 30&nbsp;kb strip</strong> in <code>variant_data</code>, but cut <code>reference_data</code>&rsquo;s 30&ndash;50&nbsp;MB strip into <strong>4 RGs of 2,048 samples (~10&nbsp;MB each)</strong> aligned on exact sample boundaries. Both tables retain identical logical sort order <strong><code>(strip_id, s, locus)</code></strong>—so DataFusion sees a standard <code>LexOrdering: [s ASC, locus ASC]</code> per strip for streaming <code>SortMergeJoin</code> on <code>(s, locus)</code>, while <code>reference_data</code> gains native RG pruning on <em>both</em> <code>locus</code> and <code>s</code> for <code>filter_cols</code>.</li>
+          <li><strong>Zstd CPU &amp; RAM-resident re-scans:</strong> Parquet + Zstd decodes at ~0.5&ndash;1&nbsp;GB/s/core, so wide multi-phenotype blocking (<em>P</em> = 4,000) should decode 1 strip to flat Arrow once in RAM and reuse those buffers across <em>P<sub>b</sub></em> chunks. Parquet&rsquo;s <code>PageIndex</code> on <code>s</code> still decompresses whole ~1&nbsp;MB Zstd pages when subsetting a few samples in <code>variant_data</code>.</li>
+          <li><strong><code>allele_id</code> vs. numbered <code>LA</code>:</strong> On 50 chr22 gVCFs (#353), 64-bit <code>allele_id</code> <code>LA</code> measured 34.3&nbsp;KB vs. 5.2&nbsp;KB for numbered <code>int32</code> <code>LA</code> (~6.5&times;, traded for zero-rewrite cohort appends).</li>
+        </ul>
+
+        <div class="callout teal">
+          <div class="callout-title">Parquet Sweet Spot</div>
+          <p>
+            <strong>Dense MT / BM:</strong> <em>b</em> = 4,096 flat 1D row-major RGs; <code>LZ4</code>/<code>NONE</code> on dense floats; Zstd on <code>GT</code>/<code>DP</code>/<code>GQ</code> &bull; <strong>VDS:</strong> <em>B<sub>block</sub></em> = 8,192 (<code>2&times;4096</code>), 15&ndash;30&nbsp;kb strips, <code>ref</code> sub-chunked at 2,048 samples/RG &bull; <strong>Best for:</strong> universal ecosystem tooling and zero-copy Iceberg / Delta publishing.
+          </p>
+        </div>
+      </div>
+    </details>
+
+    <!-- =================================================================== -->
+    <!-- SECTION 14: VORTEX (COLLAPSIBLE)                                    -->
+    <!-- =================================================================== -->
+    <details class="deep-dive purple" id="sec-vortex">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title sec">14. Optimizing Dense MT &amp; VDS for Vortex</span>
+            <span class="dd-badge">Container details</span>
+          </div>
+          <div class="dd-preview">Zero-copy BLAS buffers, no RG floor (<code>B<sub>block</sub> = 4,096</code> 1:1 with Dense MT), tile/strip-first layout, <code>RunEndArray</code> + FastLanes compressed-in-RAM scans, and the nested <code>List</code> compression cliff (Vortex&nbsp;0.97.0 <code>ListLayoutStrategy</code>, #378).</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>
+          With <strong>Vortex</strong> as Hail&nbsp;3&rsquo;s native compute container, Parquet&rsquo;s row-group floor and Zstd-page walls disappear—unlocking zero-copy BLAS buffers for Dense MT and compressed-in-memory execution for VDS—provided we explicitly manage Vortex&rsquo;s nested <code>List</code> encoding behavior.
+        </p>
+
+        <h3>14.1 Dense <code>MatrixTable</code> &amp; <code>BlockMatrix</code> on Vortex</h3>
+        <ul>
+          <li><strong>True zero-copy BLAS buffers:</strong> A Vortex chunk of an uncompressed (or ALP/FastLanes) <code>float64</code>/<code>float32</code> flat <code>PrimitiveArray</code> decodes at memory bandwidth—or literally zero-copy—into a contiguous <code>double[b<sub>r</sub> &middot; b<sub>c</sub>]</code> pointer for <code>dgemm</code>/<code>sgemm</code>.</li>
+          <li><strong>No row-group floor:</strong> Even a 1&nbsp;MiB <code>GT</code> tile at <em>b</em> = 4,096 (or 256&nbsp;KiB at <em>b</em> = 2,048) works cleanly as its own chunk inside a <em>K</em>-tile <code>ChunkedLayout</code> file without footer bloat.</li>
+          <li><strong>Memory-bandwidth fused <code>GT</code>/<code>DS</code> &rarr; float:</strong> FastLanes SIMD codecs decompress 2-bit <code>GT</code> or compressed <code>DS</code> directly into <code>float32</code>/<code>float64</code> BLAS panels at ~10&ndash;30+ GB/s/core.</li>
+          <li><strong>Nearly free 256-row window decoding:</strong> Because FastLanes already slices in 1,024-value chunks, decoding 256-row windows (1M values) out of a <code>4096 &times; 4096</code> tile is virtually free—just avoid wrapping the entire tile in a single outer compression frame.</li>
+        </ul>
+
+        <h3>14.2 Tiled VDS on Vortex</h3>
+        <ul>
+          <li><strong>Align <code>B<sub>block</sub></code> directly to 4,096 (1-to-1 with Dense MT):</strong> No minimum RG floor means <code>B<sub>block</sub> = 4,096</code> stays efficient for <code>variant_data</code> while mapping 1-to-1 onto Dense MT&rsquo;s <em>b</em> = 4,096 column blocks.</li>
+          <li><strong>Tile/Strip-first root for GCS/S3:</strong> Place <code>ChunkedLayout(strips)</code> <em>above</em> <code>StructLayout(cols) &rarr; ZonedLayout(s)</code> (Figure&nbsp;8, right) for one coalesced range <code>GET</code> per strip plus independent per-column encoding inside each strip.</li>
+          <li><strong><code>RunEndArray</code> + FastLanes upgrade the inner loop:</strong> In a Col-Major strip, <code>s</code> stays a literal <code>RunEndArray</code> in RAM—giving O(1) <code>[start_row, end_row)</code> slices per sample without materializing millions of sample IDs. Ultra-wide <em>P</em> = 4,000 GWAS holds one strip <strong>still compressed in RAM</strong> across <em>P<sub>b</sub></em> chunks.</li>
+          <li><strong>1,024-value random access (<code>take()</code>):</strong> Subsetting samples uses <code>ZonedLayout(s)</code> + FastLanes vector slicing without decompressing 1&nbsp;MB Zstd pages—no need to sub-chunk <code>reference_data</code> by sample boundaries.</li>
+        </ul>
+
+        <h3>14.3 The nested <code>List</code> compression cliff &amp; Vortex 0.97+ updates</h3>
+        <p>
+          Benchmarking 81,325 merged chr22 <code>LA</code> rows in Vortex&nbsp;0.86.1 (<code>datafusion-sandbox</code> #353) revealed that Vortex&rsquo;s default BtrBlocks compressor stored <code>List</code> child elements nearly raw—blowing up <strong>32&times;</strong> vs. Parquet Zstd—whereas the exact same <code>uint64</code> IDs stored <em>flat</em> compressed tightly via <code>Dict</code> + <code>BitPacking</code>:
+        </p>
+
+        <div class="figure">
+          <div class="figure-title">Figure 9. Measured <code>LA</code> Column Size on 50 chr22 gVCFs (<code>datafusion-sandbox</code> #353, Vortex 0.86.1)</div>
+          <div class="svg-wrap">
+            <svg viewBox="0 0 780 232" width="780" height="232" role="img" aria-label="Horizontal bar chart comparing Parquet zstd, Vortex default, Vortex compact, and Vortex flat sizes for LA column">
+              <line x1="215" y1="18" x2="215" y2="196" stroke="var(--border, #94a3b8)" stroke-width="1.2" />
+
+              <text x="205" y="38" text-anchor="end" font-size="11.5" fill="var(--foreground, #1e293b)">Parquet zstd (int32 LA)</text>
+              <rect x="215" y="25" width="4" height="18" rx="3" fill="var(--chart-2, #0d9488)" />
+              <text x="226" y="38" font-size="11.5" font-weight="700" fill="var(--chart-2, #0d9488)">5.2 KB</text>
+
+              <text x="205" y="68" text-anchor="end" font-size="11.5" fill="var(--foreground, #1e293b)">Parquet zstd (uint64 allele_id)</text>
+              <rect x="215" y="55" width="17" height="18" rx="3" fill="var(--chart-1, #2563eb)" />
+              <text x="239" y="68" font-size="11.5" font-weight="700" fill="var(--chart-1, #2563eb)">34.3 KB</text>
+
+              <text x="205" y="98" text-anchor="end" font-size="11.5" fill="var(--foreground, #1e293b)">Vortex compact (int32 LA)</text>
+              <rect x="215" y="85" width="18" height="18" rx="3" fill="var(--chart-2, #0d9488)" opacity="0.8" />
+              <text x="240" y="98" font-size="11.5" font-weight="700" fill="var(--foreground, #1e293b)">35.1 KB</text>
+
+              <text x="205" y="128" text-anchor="end" font-size="11.5" fill="var(--foreground, #1e293b)">Vortex default (uint64 FLAT)</text>
+              <rect x="215" y="115" width="28" height="18" rx="3" fill="var(--chart-4, #7c3aed)" />
+              <text x="250" y="128" font-size="11.5" font-weight="700" fill="var(--chart-4, #7c3aed)">~57 KB (Dict + BitPack works!)</text>
+
+              <text x="205" y="158" text-anchor="end" font-size="11.5" fill="var(--foreground, #1e293b)">Vortex compact (uint64 List)</text>
+              <rect x="215" y="145" width="33" height="18" rx="3" fill="var(--chart-4, #7c3aed)" opacity="0.7" />
+              <text x="255" y="158" font-size="11.5" font-weight="700" fill="var(--foreground, #1e293b)">66.1 KB (1.9&times; vs int32)</text>
+
+              <text x="205" y="188" text-anchor="end" font-size="11.5" font-weight="700" fill="var(--destructive, #b91c1c)">Vortex default (uint64 List)</text>
+              <rect x="215" y="175" width="535" height="18" rx="3" fill="rgba(220,38,38,0.22)" stroke="var(--destructive, #dc2626)" stroke-width="1.2" />
+              <text x="480" y="188" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--destructive, #b91c1c)">1,091.4 KB (32&times; blowup &mdash; raw List elements!)</text>
+
+              <text x="215" y="218" font-size="11" fill="var(--muted-foreground, #64748b)">Scale: linear in bytes (0 to 1.1 MB). Note: Vortex compact narrows the uint64 vs. int32 gap to &lt;2&times;.</text>
+            </svg>
+          </div>
+          <div class="figure-caption">
+            Vortex supports <strong>per-column encoding</strong>: keep flat hot columns (<code>s</code>, <code>locus</code>, <code>END</code>, <code>LGT</code>, <code>DP</code>, <code>GQ</code>, Dense MT <code>GT</code>/<code>DS</code>) in lightweight SIMD codecs (<code>RunEnd</code>, <code>FastLanes</code>, <code>Dict</code>, <code>ALP</code>), while applying list-child compression or selective Zstd (<code>compact</code>) on nested VDS <code>List</code> columns (<code>LA</code>, <code>LAD</code>, <code>LPL</code>, <code>gvcf_info</code>).
+          </div>
+        </div>
+
+        <p>
+          <strong>Upstream Vortex&nbsp;0.97.0 progress:</strong> Vortex added an experimental <code>ListLayoutStrategy</code> (<code>vortex_layout::layouts::list::writer::ListLayoutStrategy</code>, splitting <code>elements</code>, <code>offsets</code>, and <code>validity</code> onto separate child compression pipelines, plus root cascading in upstream PRs #12255 and #11371). It is not yet in Vortex&rsquo;s default <code>WriteStrategyBuilder</code>; benchmarking Vortex&nbsp;0.97.0 (<code>default</code> vs. <code>ListLayoutStrategy</code> vs. <code>compact</code>) on #353&rsquo;s chr22 <code>LA</code> dataset is tracked in <a href="https://github.com/hail-is/datafusion-sandbox/issues/378">hail-is/datafusion-sandbox#378</a>.
+        </p>
+
+        <div class="callout">
+          <div class="callout-title">Two-Tier Container Strategy (Ecosystem Interoperability)</div>
+          <p>
+            Choosing Vortex as Hail&nbsp;3&rsquo;s primary native container gives up <em>zero-copy</em> metadata publishing to Iceberg and Delta Lake (until those ecosystems adopt Vortex). Because Hail&rsquo;s manifest records <code>container</code> per file, a clean split works naturally: <strong>Vortex</strong> for native Hail&nbsp;3 VDS, Dense <code>MatrixTable</code>s, and <code>BlockMatrix</code> compute; <strong>Parquet</strong> for lakehouse-exportable variant/summary tables and Hail&nbsp;2 interoperability.
+          </p>
+        </div>
+      </div>
+    </details>
+
+    <!-- =================================================================== -->
+    <!-- SECTION 15: UNIFIED TUNING SUMMARY                                  -->
+    <!-- =================================================================== -->
+    <h2 id="sec-summary">15. Unified Tuning Summary &amp; Checklist</h2>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Design Lever</th>
+            <th>Dense <code>MatrixTable</code> &amp; <code>BlockMatrix</code></th>
+            <th>Sparse VDS (Primary: Tiled Col-Major)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Logical 2D grid</strong></td>
+            <td>Rectilinear square-targeted <code>([r_0, &hellip;], [c_0, &hellip;])</code>; default <strong><em>b</em> = 4,096</strong> (<code>2,048</code> for small <em>N</em>)</td>
+            <td>Genomic strips <strong><em>V<sub>strip</sub></em> = 15&ndash;30&nbsp;kb</strong> (~2k&ndash;5k loci, clipped ref blocks) &times; <strong><em>B<sub>block</sub></em></strong></td>
+          </tr>
+          <tr>
+            <td><strong>Within-tile order</strong></td>
+            <td><strong>Row-Major</strong> <code>(v, s)</code> default; optional per-FG <code>order</code> flag (zero-copy <code>bm.T</code>)</td>
+            <td><strong>Col-Major</strong> <code>(s, locus)</code> primary <em>(benchmark Split Hybrid: <code>var</code> VM + <code>ref</code> SM)</em></td>
+          </tr>
+          <tr>
+            <td><strong>Physical file packing</strong></td>
+            <td>Rectangular <strong><em>K<sub>r</sub> &times; K<sub>c</sub></em> tiles/file</strong> per Field Group (<code>GT</code>: <code>8 &times; 8</code> or <code>64 &times; 1</code>; multi-field: <code>2 &times; 1</code>/<code>2 &times; 2</code>; <code>f64</code> BM: <code>1 &times; 1</code>) + per-tile manifest byte ranges</td>
+            <td>Vertical stack of <strong><em>K</em> = 5&ndash;20 strips/file</strong> (~64&ndash;256&nbsp;MB/file)</td>
+          </tr>
+          <tr>
+            <td><strong>Tile encoding</strong></td>
+            <td>Flat 1D <code>b<sub>r</sub> &middot; b<sub>c</sub></code> primitive columns, decodable in <strong>256-row windows</strong> (no Parquet <code>LIST</code> rep-levels; biallelic <code>AD</code>/<code>PL</code> split)</td>
+            <td>Three tables keyed on packed <code>locus: int64</code> (<code>allele_table</code>, <code>variant_data</code>, RLE <code>reference_data</code>)</td>
+          </tr>
+          <tr>
+            <td><strong><code>GT</code>-only fast path <em>(optional)</em></strong></td>
+            <td>Fused lazy <code>GT &rarr; standardized float</code> per tile (1&nbsp;MiB vs. 128&nbsp;MiB I/O)</td>
+            <td>Tiny RLE <code>gt_missing_intervals</code> table (~0.1% of <code>ref</code>, optional <code>GQ &lt; 20</code> state) skips <code>reference_data</code> completely (3&ndash;5&times; I/O win)</td>
+          </tr>
+          <tr>
+            <td><strong>Parquet tuning</strong></td>
+            <td>1 RG = 1 tile (<em>b</em> = 4,096); <code>LZ4</code>/<code>NONE</code> on dense floats; Zstd on <code>GT</code>/<code>DP</code>/<code>GQ</code>; manifest byte ranges + benchmark 256-row-aligned pages</td>
+            <td><strong><em>B<sub>block</sub></em> = 8,192</strong> (<code>2&times;4096</code>); <code>var</code>: 1 RG/strip; <code>ref</code>: sub-chunk at 2,048 samples/RG preserving <code>(strip_id, s, locus)</code></td>
+          </tr>
+          <tr>
+            <td><strong>Vortex tuning</strong></td>
+            <td><code>ChunkedLayout(tiles) &rarr; StructLayout</code>; zero-copy <code>PrimitiveArray</code> BLAS; FastLanes fused <code>GT</code>/<code>DS</code> &rarr; float; 256-row slices (no whole-tile frame)</td>
+            <td><strong><em>B<sub>block</sub></em> = 4,096</strong> (1:1 w/ Dense); <code>ChunkedLayout(strips) &rarr; StructLayout &rarr; ZonedLayout(s)</code>; <code>RunEndArray</code> on <code>s</code>; per-col / <code>ListLayoutStrategy</code> on <code>LA</code>/<code>LAD</code>/<code>LPL</code> (#378)</td>
+          </tr>
+          <tr>
+            <td><strong>Cross-format bridges</strong></td>
+            <td><code>BlockMatrix</code> = single-field Entry FG (zero-copy return); local zero-shuffle row-tile coalescing on heavy filters</td>
+            <td>Shuffle-free densification to Dense MT via aligned <em>B<sub>block</sub></em> (4,096 or 8,192), local strip coalescing &amp; ~10&ndash;30&nbsp;ms in-RAM transpose</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <footer class="refs">
+      <strong>References</strong>
+      <ul>
+        <li>T. M. Smith &amp; R. A. van de Geijn, <em>The MOMMS Family of Matrix Multiplication Algorithms</em>, <a href="https://arxiv.org/pdf/1904.05717">arXiv:1904.05717</a> (2019).</li>
+        <li>Hail Columnar Format Spec Draft (PR #15949), <code>dev-docs/hail-query/columnar-format-spec.md</code>, and Hail&nbsp;3 evolution proposal (Field Groups &amp; zero-copy lakehouse export).</li>
+        <li>Hail VDS DataFusion prototypes &amp; allele/<code>LA</code> compression benchmarks: <code>hail-is/datafusion-sandbox</code> issues #349&ndash;#353 and <a href="https://github.com/hail-is/datafusion-sandbox/issues/378">#378</a> (Vortex&nbsp;0.97.0 <code>ListLayoutStrategy</code>).</li>
+        <li>Vortex file format &amp; layout architecture (<code>ChunkedLayout</code>, <code>StructLayout</code>, <code>ZonedLayout</code>, <code>ListLayoutStrategy</code>, FastLanes SIMD codecs): <a href="https://docs.vortex.dev/">docs.vortex.dev</a>.</li>
+      </ul>
+    </footer>
+  </article>
+
+  <script>
+    (function () {
+      var detailsList = document.querySelectorAll('details.deep-dive');
+      var expandBtn = document.getElementById('btn-expand-all');
+      var collapseBtn = document.getElementById('btn-collapse-all');
+      if (expandBtn) {
+        expandBtn.addEventListener('click', function () {
+          detailsList.forEach(function (d) { d.open = true; });
+        });
+      }
+      if (collapseBtn) {
+        collapseBtn.addEventListener('click', function () {
+          detailsList.forEach(function (d) { d.open = false; });
+        });
+      }
+      function openHashTarget() {
+        var id = window.location.hash && window.location.hash.slice(1);
+        if (!id) return;
+        var el = document.getElementById(id);
+        if (!el) return;
+        if (el.tagName === 'DETAILS') {
+          el.open = true;
+        } else {
+          var parentDetails = el.closest && el.closest('details.deep-dive');
+          if (parentDetails) parentDetails.open = true;
+        }
+      }
+      window.addEventListener('hashchange', openHashTarget);
+      document.querySelectorAll('.toc a[href^="#"]').forEach(function (a) {
+        a.addEventListener('click', function () {
+          var id = a.getAttribute('href').slice(1);
+          var el = document.getElementById(id);
+          if (el && el.tagName === 'DETAILS') el.open = true;
+        });
+      });
+      openHashTarget();
+
+      // Theme toggle: respects OS preference + localStorage in standalone mode,
+      // and inherits host theme when embedded until explicitly toggled.
+      var STORAGE_KEY = 'hail-storage-doc-theme';
+      var rootEl = document.documentElement;
+      var themeBtn = document.getElementById('btn-theme-toggle');
+      var moonIcon = document.getElementById('theme-icon-moon');
+      var sunIcon = document.getElementById('theme-icon-sun');
+      var themeLabel = document.getElementById('theme-toggle-label');
+      var mql = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+
+      function readSavedTheme() {
+        try {
+          var v = window.localStorage.getItem(STORAGE_KEY);
+          return v === 'dark' || v === 'light' ? v : null;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function saveTheme(theme) {
+        try {
+          window.localStorage.setItem(STORAGE_KEY, theme);
+        } catch (e) {}
+      }
+
+      function isCurrentlyDark() {
+        var explicit = rootEl.getAttribute('data-theme');
+        if (explicit === 'dark') return true;
+        if (explicit === 'light') return false;
+        // Embedded host theme: infer polarity from computed text color brightness
+        var fg = getComputedStyle(document.body).color || '';
+        var m = fg.match(/\d+/g);
+        if (m && m.length >= 3) {
+          var lum = 0.299 * Number(m[0]) + 0.587 * Number(m[1]) + 0.114 * Number(m[2]);
+          return lum > 140;
+        }
+        return !!(mql && mql.matches);
+      }
+
+      function syncThemeButton() {
+        if (!themeBtn) return;
+        var dark = isCurrentlyDark();
+        themeBtn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+        if (moonIcon) moonIcon.style.display = dark ? 'none' : 'inline-block';
+        if (sunIcon) sunIcon.style.display = dark ? 'inline-block' : 'none';
+        if (themeLabel) themeLabel.textContent = dark ? 'Light mode' : 'Dark mode';
+      }
+
+      var isStandalone = rootEl.getAttribute('data-standalone-theme') === '1';
+      if (isStandalone && mql && mql.addEventListener) {
+        mql.addEventListener('change', function (ev) {
+          if (!readSavedTheme()) {
+            rootEl.setAttribute('data-theme', ev.matches ? 'dark' : 'light');
+            syncThemeButton();
+          }
+        });
+      }
+      syncThemeButton();
+
+      if (themeBtn) {
+        themeBtn.addEventListener('click', function () {
+          var next = isCurrentlyDark() ? 'light' : 'dark';
+          rootEl.setAttribute('data-theme', next);
+          if (isStandalone) saveTheme(next);
+          syncThemeButton();
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

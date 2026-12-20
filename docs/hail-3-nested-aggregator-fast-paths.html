@@ -1,0 +1,1628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Optimized Nested Aggregators: Index-Free Fast Paths for over, each and by</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    /* Standalone light & dark theme palettes (only activated via data-theme so embedded host themes remain untouched) */
+    html[data-theme="light"] {
+      color-scheme: light;
+      background: #ffffff;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --card: #f8fafc;
+      --border: #e2e8f0;
+      --code-background: #f1f5f9;
+      --primary: #2563eb;
+      --accent-surface: rgba(37, 99, 235, 0.1);
+      --warning-surface: rgba(217, 119, 6, 0.07);
+      --success: #15803d;
+      --warning: #b45309;
+      --destructive: #b91c1c;
+      --chart-1: #2563eb;
+      --chart-2: #0d9488;
+      --chart-3: #d97706;
+      --chart-4: #7c3aed;
+      --chart-5: #e11d48;
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      background: #0b1120;
+      --foreground: #e2e8f0;
+      --muted-foreground: #94a3b8;
+      --card: #111827;
+      --border: #263244;
+      --code-background: #1e293b;
+      --primary: #60a5fa;
+      --accent-surface: rgba(96, 165, 250, 0.16);
+      --warning-surface: rgba(245, 158, 11, 0.12);
+      --success: #4ade80;
+      --warning: #fbbf24;
+      --destructive: #f87171;
+      --chart-1: #60a5fa;
+      --chart-2: #2dd4bf;
+      --chart-3: #fbbf24;
+      --chart-4: #a78bfa;
+      --chart-5: #fb7185;
+    }
+
+    html[data-theme="light"] body {
+      background: #ffffff;
+    }
+
+    html[data-theme="dark"] body {
+      background: #0b1120;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
+      color: var(--foreground, #18181b);
+      line-height: 1.62;
+      font-size: 15px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .doc {
+      max-width: 880px;
+      margin: 0 auto;
+    }
+
+    @media (max-width: 819px) {
+      html[data-theme] .doc {
+        padding: 18px 16px 48px;
+      }
+    }
+
+    @media (min-width: 820px) {
+      .doc {
+        padding: 28px 24px 56px;
+      }
+    }
+
+    header.doc-header {
+      padding: 8px 0 20px;
+      border-bottom: 1px solid var(--border, #e2e8f0);
+      margin-bottom: 24px;
+    }
+
+    .header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+
+    .eyebrow {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--primary, #2563eb);
+      margin: 0;
+    }
+
+    .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border, #cbd5e1);
+      background: var(--card, #f8fafc);
+      color: var(--foreground, #1e293b);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .theme-toggle:hover {
+      border-color: var(--primary, #2563eb);
+      color: var(--primary, #2563eb);
+    }
+
+    .theme-toggle svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+
+    @media print {
+      .theme-toggle, .toc-controls {
+        display: none;
+      }
+    }
+
+    h1 {
+      font-size: 28px;
+      line-height: 1.22;
+      margin: 0 0 10px;
+      letter-spacing: -0.02em;
+      color: var(--foreground, #0f172a);
+    }
+
+    .subtitle {
+      font-size: 15.5px;
+      color: var(--muted-foreground, #475569);
+      margin: 0 0 14px;
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      font-size: 12.5px;
+      color: var(--muted-foreground, #64748b);
+    }
+
+    .toc {
+      background: var(--card, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: var(--radius, 10px);
+      padding: 16px 20px;
+      margin: 0 0 28px;
+    }
+
+    .toc-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      margin-bottom: 12px;
+    }
+
+    .toc-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted-foreground, #475569);
+      margin: 0;
+    }
+
+    .toc-controls {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .toc-btn {
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border, #cbd5e1);
+      background: var(--code-background, #f1f5f9);
+      color: var(--foreground, #1e293b);
+      cursor: pointer;
+    }
+
+    .toc-btn:hover {
+      border-color: var(--primary, #2563eb);
+      color: var(--primary, #2563eb);
+    }
+
+    .toc-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px 22px;
+      font-size: 13.5px;
+    }
+
+    .toc a {
+      color: var(--primary, #2563eb);
+      text-decoration: none;
+    }
+
+    .toc a:hover {
+      text-decoration: underline;
+    }
+
+    .toc-tag {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 0 5px;
+      border-radius: 4px;
+      margin-left: 4px;
+      background: var(--code-background, #e2e8f0);
+      color: var(--muted-foreground, #475569);
+      vertical-align: middle;
+    }
+
+    .toc-note {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border, #e2e8f0);
+      font-size: 12px;
+      color: var(--muted-foreground, #64748b);
+    }
+
+    .part-divider {
+      margin: 42px 0 18px;
+      padding-top: 18px;
+      border-top: 2px solid var(--border, #cbd5e1);
+    }
+
+    .part-label {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--accent-surface, rgba(37, 99, 235, 0.1));
+      color: var(--primary, #2563eb);
+      margin-bottom: 8px;
+    }
+
+    h2 {
+      font-size: 21px;
+      line-height: 1.3;
+      margin: 28px 0 10px;
+      letter-spacing: -0.015em;
+      color: var(--foreground, #0f172a);
+    }
+
+    .part-divider h2 {
+      margin-top: 4px;
+    }
+
+    h3 {
+      font-size: 16.5px;
+      line-height: 1.35;
+      margin: 22px 0 8px;
+      color: var(--foreground, #1e293b);
+    }
+
+    p {
+      margin: 0 0 13px;
+    }
+
+    ul, ol {
+      margin: 0 0 14px;
+      padding-left: 22px;
+    }
+
+    li {
+      margin-bottom: 6px;
+    }
+
+    a {
+      color: var(--primary, #2563eb);
+    }
+
+    code {
+      font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+      font-size: 0.89em;
+      background: var(--code-background, #f1f5f9);
+      padding: 1.5px 5px;
+      border-radius: 4px;
+    }
+
+    pre {
+      font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+      font-size: 12.5px;
+      line-height: 1.55;
+      background: var(--code-background, #f1f5f9);
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: var(--radius, 8px);
+      padding: 14px 16px;
+      overflow-x: auto;
+      margin: 12px 0 16px;
+    }
+
+    pre code {
+      background: transparent;
+      padding: 0;
+      font-size: inherit;
+    }
+
+    .callout {
+      background: var(--card, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+      border-left: 4px solid var(--primary, #2563eb);
+      border-radius: var(--radius, 10px);
+      padding: 16px;
+      margin: 16px 0 20px;
+    }
+
+    .callout.warn {
+      border-left-color: var(--warning, #d97706);
+      background: var(--warning-surface, rgba(217, 119, 6, 0.06));
+    }
+
+    .callout.teal {
+      border-left-color: var(--chart-2, #0d9488);
+    }
+
+    .callout.purple {
+      border-left-color: var(--chart-4, #7c3aed);
+    }
+
+    .callout-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      margin-bottom: 6px;
+      color: var(--foreground, #0f172a);
+    }
+
+    .callout p:last-child, .callout ul:last-child {
+      margin-bottom: 0;
+    }
+
+    /* Forward reference strip linking main text to Section 12 optimizations */
+    .opt-note {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 6px 10px;
+      background: var(--warning-surface, rgba(217, 119, 6, 0.06));
+      border: 1px dashed var(--chart-3, #d97706);
+      border-radius: 8px;
+      padding: 9px 13px;
+      margin: 12px 0 18px;
+      font-size: 13px;
+      color: var(--muted-foreground, #475569);
+    }
+
+    .opt-ref {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(217, 119, 6, 0.16);
+      color: var(--warning, #b45309);
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .opt-ref:hover {
+      background: rgba(217, 119, 6, 0.26);
+      text-decoration: none;
+    }
+
+    /* Collapsible deep-dive sections */
+    details.deep-dive {
+      background: var(--card, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+      border-left: 4px solid var(--primary, #2563eb);
+      border-radius: var(--radius, 10px);
+      margin: 20px 0 24px;
+      overflow: hidden;
+    }
+
+    details.deep-dive.teal {
+      border-left-color: var(--chart-2, #0d9488);
+    }
+
+    details.deep-dive.purple {
+      border-left-color: var(--chart-4, #7c3aed);
+    }
+
+    details.deep-dive.amber {
+      border-left-color: var(--chart-3, #d97706);
+    }
+
+    details.deep-dive > summary {
+      list-style: none;
+      cursor: pointer;
+      padding: 14px 16px;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      user-select: none;
+    }
+
+    details.deep-dive > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.deep-dive > summary::before {
+      content: "\25B8";
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--primary, #2563eb);
+      transition: transform 0.15s ease;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    details.deep-dive.teal > summary::before { color: var(--chart-2, #0d9488); }
+    details.deep-dive.purple > summary::before { color: var(--chart-4, #7c3aed); }
+    details.deep-dive.amber > summary::before { color: var(--chart-3, #d97706); }
+
+    details.deep-dive[open] > summary::before {
+      transform: rotate(90deg);
+    }
+
+    .dd-head {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .dd-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 10px;
+    }
+
+    .dd-title {
+      font-weight: 700;
+      font-size: 15.5px;
+      color: var(--foreground, #0f172a);
+      line-height: 1.35;
+    }
+
+    .dd-title.sec {
+      font-size: 18px;
+      letter-spacing: -0.01em;
+    }
+
+    .dd-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--accent-surface, rgba(37, 99, 235, 0.11));
+      color: var(--primary, #2563eb);
+      white-space: nowrap;
+    }
+
+    details.deep-dive.teal .dd-badge {
+      background: rgba(13, 148, 136, 0.14);
+      color: var(--chart-2, #0d9488);
+    }
+
+    details.deep-dive.purple .dd-badge {
+      background: rgba(124, 58, 237, 0.14);
+      color: var(--chart-4, #7c3aed);
+    }
+
+    details.deep-dive.amber .dd-badge {
+      background: rgba(217, 119, 6, 0.15);
+      color: var(--warning, #b45309);
+    }
+
+    .dd-preview {
+      font-size: 13px;
+      color: var(--muted-foreground, #475569);
+      margin-top: 4px;
+      line-height: 1.48;
+    }
+
+    .dd-body {
+      padding: 16px 18px 18px;
+      border-top: 1px solid var(--border, #e2e8f0);
+    }
+
+    .dd-body > :first-child {
+      margin-top: 0;
+    }
+
+    .dd-body > :last-child {
+      margin-bottom: 0;
+    }
+
+    .figure {
+      background: var(--card, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: var(--radius, 10px);
+      padding: 16px;
+      margin: 18px 0 22px;
+    }
+
+    .figure-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      margin-bottom: 10px;
+      color: var(--foreground, #0f172a);
+    }
+
+    .figure-caption {
+      font-size: 12.5px;
+      color: var(--muted-foreground, #64748b);
+      margin-top: 10px;
+      line-height: 1.5;
+    }
+
+    .svg-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    .svg-wrap svg {
+      display: block;
+      margin: 0 auto;
+      max-width: 100%;
+      height: auto;
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 14px;
+      margin: 14px 0 18px;
+    }
+
+    .two-col pre {
+      font-size: 11.5px;
+      padding: 12px 13px;
+    }
+
+    .card-box {
+      background: var(--card, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: var(--radius, 10px);
+      padding: 16px;
+    }
+
+    .card-box h4 {
+      margin: 0 0 8px;
+      font-size: 14.5px;
+      color: var(--foreground, #0f172a);
+    }
+
+    .card-box p:last-child, .card-box ul:last-child {
+      margin-bottom: 0;
+    }
+
+    /* Optimization card styling */
+    .opt-card {
+      background: var(--card, #f8fafc);
+      border: 1px solid var(--border, #e2e8f0);
+      border-left: 4px solid var(--chart-3, #d97706);
+      border-radius: var(--radius, 10px);
+      padding: 16px 18px;
+      margin: 16px 0 20px;
+    }
+
+    .opt-card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px 12px;
+      margin-bottom: 8px;
+    }
+
+    .opt-card-title {
+      font-weight: 700;
+      font-size: 15.5px;
+      color: var(--foreground, #0f172a);
+      margin: 0;
+    }
+
+    .opt-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      font-size: 12px;
+      color: var(--muted-foreground, #475569);
+      margin-bottom: 10px;
+    }
+
+    .opt-card p:last-child, .opt-card ul:last-child {
+      margin-bottom: 0;
+    }
+
+    .pill {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      vertical-align: middle;
+      margin-right: 4px;
+    }
+
+    .pill-e { background: rgba(37, 99, 235, 0.14); color: var(--chart-1, #2563eb); }
+    .pill-r { background: rgba(13, 148, 136, 0.15); color: var(--chart-2, #0d9488); }
+    .pill-c { background: rgba(217, 119, 6, 0.16); color: var(--chart-3, #d97706); }
+    .pill-v { background: rgba(124, 58, 237, 0.15); color: var(--chart-4, #7c3aed); }
+    .pill-s { background: rgba(225, 29, 72, 0.13); color: var(--chart-5, #e11d48); }
+
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      margin: 14px 0 20px;
+      border: 1px solid var(--border, #e2e8f0);
+      border-radius: var(--radius, 10px);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      background: var(--card, #ffffff);
+    }
+
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border, #e2e8f0);
+      vertical-align: top;
+    }
+
+    th {
+      font-weight: 700;
+      font-size: 12.5px;
+      background: var(--code-background, #f1f5f9);
+      color: var(--foreground, #0f172a);
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    .good { color: var(--success, #15803d); font-weight: 600; }
+    .mid  { color: var(--warning, #b45309); font-weight: 600; }
+    .bad  { color: var(--destructive, #b91c1c); font-weight: 600; }
+
+    .badge-grade {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 5px;
+      white-space: nowrap;
+    }
+    .grade-a  { background: rgba(21, 128, 61, 0.14); color: var(--success, #15803d); }
+    .grade-ab { background: rgba(13, 148, 136, 0.14); color: var(--chart-2, #0d9488); }
+    .grade-b  { background: rgba(217, 119, 6, 0.16); color: var(--warning, #b45309); }
+
+    .refs {
+      font-size: 13px;
+      color: var(--muted-foreground, #475569);
+      border-top: 1px solid var(--border, #e2e8f0);
+      padding-top: 16px;
+      margin-top: 32px;
+    }
+
+    .refs a {
+      color: var(--primary, #2563eb);
+    }
+
+    svg text {
+      font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+    }
+    svg .mono {
+      font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    }
+  </style>
+</head>
+<body>
+  <script>
+    (function () {
+      var r = document.documentElement;
+      if (getComputedStyle(r).getPropertyValue('--foreground').trim()) return;
+      var t = null;
+      try { t = window.localStorage.getItem('hail-ir-doc-theme'); } catch (e) {}
+      if (t !== 'dark' && t !== 'light') {
+        t = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      r.setAttribute('data-theme', t);
+      r.setAttribute('data-standalone-theme', '1');
+    })();
+  </script>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow">Hail 3 Query IR &mdash; Design Note for Opt 3</div>
+        <button type="button" class="theme-toggle" id="btn-theme-toggle" aria-label="Toggle dark mode" aria-pressed="false" title="Switch light / dark theme">
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:none"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+          <span id="theme-toggle-label">Dark mode</span>
+        </button>
+      </div>
+      <h1>Optimized Nested Aggregators: Index-Free Fast Paths for <code>over</code>, <code>each</code> and <code>by</code></h1>
+      <p class="subtitle">
+        How entry aggregations can run as plain vector loops by describing group indices instead of building them, and how that fits with DataFusion&rsquo;s own aggregators.
+      </p>
+      <div class="meta-row">
+        <span><strong>Status:</strong> Design note (2026-12-18). Nothing here is implemented or measured.</span>
+        <span><strong>Expands:</strong> <a href="hail-3-ir-datafusion-proposal.html#opt-3">Opt&nbsp;3, step&nbsp;2</a> of the Hail&nbsp;3 IR proposal</span>
+        <span><strong>Builds on:</strong> <a href="hail-3-ir-datafusion-proposal.html#sec-aggs">&sect;5 One aggregator framework</a></span>
+      </div>
+    </header>
+
+    <nav class="toc" aria-label="Contents">
+      <div class="toc-header">
+        <div class="toc-title">Contents</div>
+        <div class="toc-controls">
+          <button type="button" class="toc-btn" id="btn-expand-all">Expand all deep dives</button>
+          <button type="button" class="toc-btn" id="btn-collapse-all">Collapse deep dives</button>
+        </div>
+      </div>
+      <div class="toc-grid">
+        <div>
+          <strong>The mechanism</strong><br />
+          <a href="#sec-summary">1. Summary</a><br />
+          <a href="#sec-cost">2. What the generic path costs</a><br />
+          <a href="#sec-shapes">3. Describing indices instead of building them</a><br />
+          <a href="#sec-loops">4. The four loops</a><br />
+          <a href="#sec-compose">5. How combinators compose shapes</a>
+        </div>
+        <div>
+          <strong>Scope and fit</strong><br />
+          <a href="#sec-kernels">6. Which aggregators get kernels</a><br />
+          <a href="#sec-datafusion">7. Fit with DataFusion&rsquo;s aggregators</a><br />
+          <a href="#sec-correctness">8. Order and floating point</a><br />
+          <a href="#sec-plan">9. Build order, tests and open questions</a>
+        </div>
+      </div>
+      <div class="toc-note">
+        Claims marked <em>(checked)</em> were read in the DataFusion&nbsp;55.2.0 crate sources. Performance figures are estimates until the experiment in <a href="#sec-plan">Section&nbsp;9</a> is run.
+      </div>
+    </nav>
+
+    <!-- =================================================================== -->
+    <h2 id="sec-summary">1. Summary</h2>
+
+    <div class="callout">
+      <div class="callout-title">The plan in five points</div>
+      <ul>
+        <li>In the proposal, every combinator rewrites a group index and delegates to an inner accumulator. The generic way to do that builds one 8-byte index per entry and runs a scatter loop.</li>
+        <li>The indices that <code>over</code> and <code>each</code> produce are regular. Four small descriptions cover them: <code>Explicit</code>, <code>Runs</code>, <code>Ramp</code> and <code>Pattern</code>.</li>
+        <li>Combinators pass a description inward. An aggregator that recognizes it runs a vector loop; one that does not expands it to explicit indices and stays correct.</li>
+        <li>About ten primitive aggregators need two kernels each. The rest of Hail&rsquo;s aggregators are finalizers over those, or stay on the generic path.</li>
+        <li>Plans, the dataset IR and the interfaces DataFusion sees do not change. All of this is inside the kit.</li>
+      </ul>
+    </div>
+
+    <p>
+      Throughout, a <em>strip</em> is one row of the entry relation <code>E(rid, cb; &hellip;)</code>: the entries of one variant for one column block, stored as list columns of width <em>n</em> (4,096 by default). A batch is a window of about 256 strips.
+    </p>
+
+    <!-- =================================================================== -->
+    <h2 id="sec-cost">2. What the Generic Path Costs</h2>
+
+    <p>
+      DataFusion&rsquo;s grouped aggregate interface takes one group index per value <em>(checked: <code>datafusion-expr-common/src/groups_accumulator.rs:126</code>)</em>:
+    </p>
+
+<pre><code>fn update_batch(
+    &amp;mut self,
+    values: &amp;[ArrayRef],
+    group_indices: &amp;[usize],
+    opt_filter: Option&lt;&amp;BooleanArray&gt;,
+    total_num_groups: usize,
+) -&gt; Result&lt;()&gt;;</code></pre>
+
+    <p>
+      A combinator that follows this interface literally flattens its list arguments and writes a group index for every entry. Two costs follow.
+    </p>
+
+    <div class="two-col">
+      <div class="card-box">
+        <h4>Memory traffic</h4>
+        <p>
+          A window of 256 strips of 4,096 one-byte genotype codes is 1&nbsp;MiB of data. Its index array is 8&nbsp;MiB. Each aggregate in the query builds and reads its own.
+        </p>
+      </div>
+      <div class="card-box">
+        <h4>A loop that cannot vectorize</h4>
+        <p>
+          The inner loop is <code>state[idx[k]] += v[k]</code>. Indices may repeat, so the compiler must load, modify and store one element at a time.
+        </p>
+      </div>
+    </div>
+
+    <p>
+      Neither cost is inherent. For <code>over</code>, every entry of a strip goes to the same group. For <code>each</code>, entry <em>j</em> goes to group <em>base</em> + <em>j</em>. The index array encodes a fact that fits in one integer per strip.
+    </p>
+
+    <!-- =================================================================== -->
+    <h2 id="sec-shapes">3. Describing Indices Instead of Building Them</h2>
+
+    <p>
+      DataFusion calls only the outermost combinator. The interface between a combinator and its inner aggregator is ours on both sides, so it can carry a description of the indices.
+    </p>
+
+<pre><code>pub enum Groups&lt;'a&gt; {
+    /// One group per value. This is what DataFusion itself passes.
+    Explicit(&amp;'a [usize]),
+    /// Strip i is values[offsets[i] .. offsets[i+1]]; all of it goes to group[i].
+    Runs { group: &amp;'a [usize], offsets: &amp;'a [i32] },
+    /// Strip i has n values; value j goes to base[i] + j.
+    Ramp { base: &amp;'a [usize], n: usize },
+    /// Strip i has pat.len() values; value j goes to base[i] + pat[j].
+    Pattern { base: &amp;'a [usize], pat: &amp;'a [usize] },
+}
+
+pub trait HailAgg: Send {
+    fn update(
+        &amp;mut self,
+        values: &amp;[ArrayRef],              // flattened child arrays, native width
+        groups: Groups&lt;'_&gt;,
+        mask: Option&lt;&amp;BooleanBuffer&gt;,      // which values take part at all
+        total_groups: usize,
+    ) -&gt; Result&lt;()&gt;;
+
+    fn merge(&amp;mut self, states: &amp;[ArrayRef], groups: &amp;[usize], total_groups: usize) -&gt; Result&lt;()&gt;;
+    fn state(&amp;mut self, emit: EmitTo) -&gt; Result&lt;Vec&lt;ArrayRef&gt;&gt;;
+    fn evaluate(&amp;mut self, emit: EmitTo) -&gt; Result&lt;ArrayRef&gt;;
+}</code></pre>
+
+    <p>
+      Every aggregator must handle <code>Explicit</code>. A shared helper expands the other three shapes into an explicit index array, so an aggregator that implements nothing else is still correct. The per-strip arrays (<code>group</code>, <code>base</code>) have one element per strip, about 256 per batch. <code>pat</code> has one element per column of the block.
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">Figure 1. The four index shapes on the same batch of 3 strips &times; 4 entries</div>
+      <div class="svg-wrap">
+          <svg viewBox="0 0 780 232" width="780" height="232" role="img" aria-label="Four panels showing which group each entry of a 3 by 4 batch is sent to under the Explicit, Runs, Ramp and Pattern index shapes">
+          <rect x="12" y="10" width="180" height="212" rx="8" fill="rgba(225,29,72,0.06)" stroke="var(--chart-5, #e11d48)" stroke-width="1.5" />
+          <text x="102" y="32" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-5, #e11d48)">Explicit</text>
+          <text x="102" y="47" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">anything</text>
+          <rect x="34" y="58" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="51" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">3</text>
+          <rect x="68" y="58" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="85" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="102" y="58" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="119" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="136" y="58" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="153" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="34" y="84" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="51" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="68" y="84" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="85" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">3</text>
+          <rect x="102" y="84" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="119" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">3</text>
+          <rect x="136" y="84" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="153" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="34" y="110" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="51" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="68" y="110" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="85" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="102" y="110" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="119" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="136" y="110" width="34" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="153" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">3</text>
+          <text x="26.0" y="158" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">idx = [3,0,2,0, 1,3,3,2,</text>
+          <text x="65.9" y="172" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">0,1,2,3]</text>
+          <text x="102" y="202" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-5, #e11d48)">12 integers</text>
+          <rect x="204" y="10" width="180" height="212" rx="8" fill="rgba(13,148,136,0.06)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <text x="294" y="32" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-2, #0d9488)">Runs</text>
+          <text x="294" y="47" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">over</text>
+          <rect x="226" y="58" width="34" height="26" fill="rgba(13,148,136,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="243" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="260" y="58" width="34" height="26" fill="rgba(13,148,136,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="277" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="294" y="58" width="34" height="26" fill="rgba(13,148,136,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="311" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="328" y="58" width="34" height="26" fill="rgba(13,148,136,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="345" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="226" y="84" width="34" height="26" fill="rgba(13,148,136,0.23)" stroke="var(--border, #cbd5e1)" />
+          <text x="243" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="260" y="84" width="34" height="26" fill="rgba(13,148,136,0.23)" stroke="var(--border, #cbd5e1)" />
+          <text x="277" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="294" y="84" width="34" height="26" fill="rgba(13,148,136,0.23)" stroke="var(--border, #cbd5e1)" />
+          <text x="311" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="328" y="84" width="34" height="26" fill="rgba(13,148,136,0.23)" stroke="var(--border, #cbd5e1)" />
+          <text x="345" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="226" y="110" width="34" height="26" fill="rgba(13,148,136,0.36)" stroke="var(--border, #cbd5e1)" />
+          <text x="243" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="260" y="110" width="34" height="26" fill="rgba(13,148,136,0.36)" stroke="var(--border, #cbd5e1)" />
+          <text x="277" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="294" y="110" width="34" height="26" fill="rgba(13,148,136,0.36)" stroke="var(--border, #cbd5e1)" />
+          <text x="311" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="328" y="110" width="34" height="26" fill="rgba(13,148,136,0.36)" stroke="var(--border, #cbd5e1)" />
+          <text x="345" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <text x="218.0" y="158" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">group = [0, 1, 2]</text>
+          <text x="294" y="202" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-2, #0d9488)">3 integers</text>
+          <rect x="396" y="10" width="180" height="212" rx="8" fill="rgba(37,99,235,0.06)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="486" y="32" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-1, #2563eb)">Ramp</text>
+          <text x="486" y="47" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">each</text>
+          <rect x="418" y="58" width="34" height="26" fill="rgba(37,99,235,0.07)" stroke="var(--border, #cbd5e1)" />
+          <text x="435" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="452" y="58" width="34" height="26" fill="rgba(37,99,235,0.17)" stroke="var(--border, #cbd5e1)" />
+          <text x="469" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="486" y="58" width="34" height="26" fill="rgba(37,99,235,0.27)" stroke="var(--border, #cbd5e1)" />
+          <text x="503" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="520" y="58" width="34" height="26" fill="rgba(37,99,235,0.37)" stroke="var(--border, #cbd5e1)" />
+          <text x="537" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">3</text>
+          <rect x="418" y="84" width="34" height="26" fill="rgba(37,99,235,0.07)" stroke="var(--border, #cbd5e1)" />
+          <text x="435" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="452" y="84" width="34" height="26" fill="rgba(37,99,235,0.17)" stroke="var(--border, #cbd5e1)" />
+          <text x="469" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="486" y="84" width="34" height="26" fill="rgba(37,99,235,0.27)" stroke="var(--border, #cbd5e1)" />
+          <text x="503" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="520" y="84" width="34" height="26" fill="rgba(37,99,235,0.37)" stroke="var(--border, #cbd5e1)" />
+          <text x="537" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">3</text>
+          <rect x="418" y="110" width="34" height="26" fill="rgba(37,99,235,0.07)" stroke="var(--border, #cbd5e1)" />
+          <text x="435" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="452" y="110" width="34" height="26" fill="rgba(37,99,235,0.17)" stroke="var(--border, #cbd5e1)" />
+          <text x="469" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="486" y="110" width="34" height="26" fill="rgba(37,99,235,0.27)" stroke="var(--border, #cbd5e1)" />
+          <text x="503" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="520" y="110" width="34" height="26" fill="rgba(37,99,235,0.37)" stroke="var(--border, #cbd5e1)" />
+          <text x="537" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">3</text>
+          <text x="410.0" y="158" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">base = [0, 0, 0]</text>
+          <text x="410.0" y="172" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">n = 4</text>
+          <text x="486" y="202" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-1, #2563eb)">3 integers + n</text>
+          <rect x="588" y="10" width="180" height="212" rx="8" fill="rgba(124,58,237,0.06)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+          <text x="678" y="32" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-4, #7c3aed)">Pattern</text>
+          <text x="678" y="47" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">over(by), keys [A,B,A,A]</text>
+          <rect x="610" y="58" width="34" height="26" fill="rgba(124,58,237,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="627" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="644" y="58" width="34" height="26" fill="rgba(124,58,237,0.32)" stroke="var(--border, #cbd5e1)" />
+          <text x="661" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="678" y="58" width="34" height="26" fill="rgba(124,58,237,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="695" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="712" y="58" width="34" height="26" fill="rgba(124,58,237,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="729" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="610" y="84" width="34" height="26" fill="rgba(124,58,237,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="627" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="644" y="84" width="34" height="26" fill="rgba(124,58,237,0.32)" stroke="var(--border, #cbd5e1)" />
+          <text x="661" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">3</text>
+          <rect x="678" y="84" width="34" height="26" fill="rgba(124,58,237,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="695" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="712" y="84" width="34" height="26" fill="rgba(124,58,237,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="729" y="101" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
+          <rect x="610" y="110" width="34" height="26" fill="rgba(124,58,237,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="627" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">4</text>
+          <rect x="644" y="110" width="34" height="26" fill="rgba(124,58,237,0.32)" stroke="var(--border, #cbd5e1)" />
+          <text x="661" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">5</text>
+          <rect x="678" y="110" width="34" height="26" fill="rgba(124,58,237,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="695" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">4</text>
+          <rect x="712" y="110" width="34" height="26" fill="rgba(124,58,237,0.10)" stroke="var(--border, #cbd5e1)" />
+          <text x="729" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">4</text>
+          <text x="602.0" y="158" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">base = [0, 2, 4]</text>
+          <text x="602.0" y="172" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">pat  = [0, 1, 0, 0]</text>
+          <text x="678" y="202" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-4, #7c3aed)">3 + 4 integers</text>
+          </svg>
+      </div>
+      <div class="figure-caption">
+        Each cell shows the group that entry is sent to. Below each grid is everything the description stores. Only <code>Explicit</code> grows with the number of entries.
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Shape</th>
+            <th>Produced by</th>
+            <th>Inner loop</th>
+            <th>Index memory per batch</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>Runs</code></td>
+            <td><code>over</code></td>
+            <td>Reduce one slice into one accumulator</td>
+            <td>One integer per strip</td>
+          </tr>
+          <tr>
+            <td><code>Ramp</code></td>
+            <td><code>each</code></td>
+            <td>Element-wise update of a slice of the state vector</td>
+            <td>One integer per strip</td>
+          </tr>
+          <tr>
+            <td><code>Pattern</code></td>
+            <td><code>by</code> under <code>over</code>, when the key list is shared by all strips</td>
+            <td>Masked counts, or a small per-strip histogram</td>
+            <td>One integer per strip, plus one per column</td>
+          </tr>
+          <tr>
+            <td><code>Explicit</code></td>
+            <td>Everything else</td>
+            <td>Scatter</td>
+            <td>One integer per entry</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- =================================================================== -->
+    <h2 id="sec-loops">4. The Four Loops</h2>
+
+    <h3>4.1 <code>Runs</code>: one slice, one group</h3>
+    <p>
+      The entries of strip <em>i</em> are a contiguous slice that all go to one group. The loop is a reduction that keeps its accumulator in a register, followed by one combine per strip:
+    </p>
+
+<pre><code>for i in 0..strips {
+    let slice = &amp;values[offsets[i] .. offsets[i + 1]];
+    let partial = reduce(slice, mask);        // vector loop over native-width values
+    state[group[i]].combine(partial);
+}</code></pre>
+
+    <p>
+      When the group is the strip itself, there is no state table. That is the proposal&rsquo;s third entry point, a scalar function from a list to a value. It is <code>Runs</code> with <code>group[i] = i</code>, and the kernel writes its results straight into the output array.
+    </p>
+
+    <h3>4.2 <code>Ramp</code>: a slice zipped against the state vector</h3>
+    <p>
+      Entry <em>j</em> of strip <em>i</em> goes to group <code>base[i] + j</code>. State is stored as one array per accumulator field, so the update is element-wise over two contiguous ranges:
+    </p>
+
+<pre><code>for i in 0..strips {
+    let v = &amp;values[i * n .. (i + 1) * n];
+    let b = base[i];
+    add_masked(&amp;mut sum  [b .. b + n], v, mask);     // vector loop
+    add_bits  (&amp;mut count[b .. b + n],    mask);
+}</code></pre>
+
+    <p>
+      This needs every list in the batch to have length <em>n</em>. <code>each</code> already requires equal lengths within a group, as <code>hl.agg.array_agg</code> does, and one pass over the offsets confirms it.
+    </p>
+
+    <p>
+      Because the lists are regular, the batch is a dense <em>strips</em> &times; <em>n</em> matrix in the list&rsquo;s child array. The kernel may walk it in whichever order keeps the hot state small.
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">Figure 2. Two traversal orders for <code>Ramp</code> over one 256 &times; 4,096 window</div>
+      <div class="svg-wrap">
+          <svg viewBox="0 0 780 250" width="780" height="250" role="img" aria-label="Left: strip-outer traversal where every strip sweeps the whole state vector. Right: column-strip traversal where one group of columns is finished for the whole window before the next">
+          <rect x="12" y="10" width="370" height="230" rx="8" fill="rgba(37,99,235,0.05)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="28" y="32" font-size="12.5" font-weight="700" fill="var(--chart-1, #2563eb)">Small state: strip-outer</text>
+          <text x="28" y="47" font-size="9.5" fill="var(--muted-foreground, #475569)">each strip updates all n states</text>
+          <rect x="74" y="60" width="290" height="96" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="66" y="106" text-anchor="end" font-size="9.5" fill="var(--muted-foreground, #475569)">256</text>
+          <text x="66" y="118" text-anchor="end" font-size="9.5" fill="var(--muted-foreground, #475569)">strips</text>
+          <text x="219" y="170" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">n = 4,096 columns</text>
+          <text x="66" y="209" text-anchor="end" font-size="9.5" fill="var(--muted-foreground, #475569)">state</text>
+          <line x1="82" y1="72" x2="350" y2="72" stroke="var(--chart-1, #2563eb)" stroke-width="1.6" />
+          <polygon points="356,72 349,68 349,76" fill="var(--chart-1, #2563eb)" />
+          <line x1="82" y1="90" x2="350" y2="90" stroke="var(--chart-1, #2563eb)" stroke-width="1.6" />
+          <polygon points="356,90 349,86 349,94" fill="var(--chart-1, #2563eb)" />
+          <line x1="82" y1="108" x2="350" y2="108" stroke="var(--chart-1, #2563eb)" stroke-width="1.6" />
+          <polygon points="356,108 349,104 349,112" fill="var(--chart-1, #2563eb)" />
+          <line x1="82" y1="126" x2="350" y2="126" stroke="var(--chart-1, #2563eb)" stroke-width="1.6" />
+          <polygon points="356,126 349,122 349,130" fill="var(--chart-1, #2563eb)" />
+          <line x1="82" y1="144" x2="350" y2="144" stroke="var(--chart-1, #2563eb)" stroke-width="1.6" />
+          <polygon points="356,144 349,140 349,148" fill="var(--chart-1, #2563eb)" />
+          <rect x="74" y="196" width="290" height="18" fill="rgba(37,99,235,0.30)" stroke="var(--chart-1, #2563eb)" />
+          <text x="219" y="209" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--foreground, #0f172a)">whole vector hot, fits L2</text>
+          <text x="219" y="230" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">one accumulator per column</text>
+          <rect x="398" y="10" width="370" height="230" rx="8" fill="rgba(217,119,6,0.05)" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
+          <text x="414" y="32" font-size="12.5" font-weight="700" fill="var(--chart-3, #d97706)">Large state: column strips</text>
+          <text x="414" y="47" font-size="9.5" fill="var(--muted-foreground, #475569)">64 columns at a time, all strips</text>
+          <rect x="460" y="60" width="290" height="96" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="452" y="106" text-anchor="end" font-size="9.5" fill="var(--muted-foreground, #475569)">256</text>
+          <text x="452" y="118" text-anchor="end" font-size="9.5" fill="var(--muted-foreground, #475569)">strips</text>
+          <text x="605" y="170" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">n = 4,096 columns</text>
+          <text x="452" y="209" text-anchor="end" font-size="9.5" fill="var(--muted-foreground, #475569)">state</text>
+          <line x1="489.0" y1="60" x2="489.0" y2="156" stroke="var(--border, #cbd5e1)" />
+          <line x1="518.0" y1="60" x2="518.0" y2="156" stroke="var(--border, #cbd5e1)" />
+          <line x1="547.0" y1="60" x2="547.0" y2="156" stroke="var(--border, #cbd5e1)" />
+          <line x1="576.0" y1="60" x2="576.0" y2="156" stroke="var(--border, #cbd5e1)" />
+          <line x1="605.0" y1="60" x2="605.0" y2="156" stroke="var(--border, #cbd5e1)" />
+          <line x1="634.0" y1="60" x2="634.0" y2="156" stroke="var(--border, #cbd5e1)" />
+          <line x1="663.0" y1="60" x2="663.0" y2="156" stroke="var(--border, #cbd5e1)" />
+          <line x1="692.0" y1="60" x2="692.0" y2="156" stroke="var(--border, #cbd5e1)" />
+          <line x1="721.0" y1="60" x2="721.0" y2="156" stroke="var(--border, #cbd5e1)" />
+          <rect x="547.0" y="60" width="29.0" height="96" fill="rgba(217,119,6,0.28)" stroke="var(--chart-3, #d97706)" />
+          <line x1="561.5" y1="68" x2="561.5" y2="144" stroke="var(--chart-3, #d97706)" stroke-width="1.6" />
+          <polygon points="561.5,150 557.5,143 565.5,143" fill="var(--chart-3, #d97706)" />
+          <rect x="460" y="196" width="290" height="18" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <rect x="547.0" y="196" width="29.0" height="18" fill="rgba(217,119,6,0.45)" stroke="var(--chart-3, #d97706)" />
+          <text x="584.0" y="209" font-size="9.5" font-weight="700" fill="var(--foreground, #0f172a)">only these states hot</text>
+          <text x="605" y="230" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">one accumulator per column</text>
+          </svg>
+      </div>
+      <div class="figure-caption">
+        Left: with small per-column state, each strip sweeps the whole state vector, which stays in L2. Right: with large per-column state, the kernel finishes one group of columns for the whole window before moving on, so only those states are hot. Both orders visit a given column&rsquo;s entries in strip order.
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Per-column state</th>
+            <th>Example</th>
+            <th>Traversal</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>A few machine words</td>
+            <td><code>count</code> and <code>sum</code>: 64&nbsp;KiB for 4,096 columns. <code>stats</code>: about 160&nbsp;KiB.</td>
+            <td>Strip-outer, as in the code above</td>
+          </tr>
+          <tr>
+            <td>Large or variable</td>
+            <td>Sketches, <code>by</code> under <code>each</code>, histograms with many bins</td>
+            <td>Column strips of about 64 columns across the whole window</td>
+          </tr>
+          <tr>
+            <td>Opaque</td>
+            <td>An aggregator with no kernel</td>
+            <td>Expand to <code>Explicit</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>
+      This is the tiering that the earlier 2D design gave to a dedicated physical operator (<code>TileColReduceExec</code>). Here it is a choice inside one kernel.
+    </p>
+
+    <h3>4.3 <code>Pattern</code>: grouped by a column field</h3>
+    <p>
+      Canary&nbsp;1 computes call statistics per cohort for every variant: <code>over(by(call_stats))(cohort, GT)</code>. The <code>cohort</code> list is a column field, so it is the same for every strip of a column block. If the block has <em>k</em> distinct cohorts, entry <em>j</em> of strip <em>i</em> goes to group <code>i &times; k + code[j]</code>, where <code>code</code> is computed once per block. No hash lookup happens per entry.
+    </p>
+    <p>
+      The kernel then has two options, chosen by <em>k</em>:
+    </p>
+    <ul>
+      <li><strong>Few keys.</strong> Build one bitmask per key once per block. Each count becomes a masked comparison and a population count over the strip.</li>
+      <li><strong>More keys.</strong> Fill a small per-strip histogram indexed by <code>code[j]</code> and the genotype code. The histogram fits in L1, and the index is computed from two bytes, not loaded from an 8-byte array.</li>
+    </ul>
+    <p>
+      Hail&rsquo;s <code>group_by</code> returns only keys that received a record, and a mask can remove different entries in different strips. The dense numbering therefore needs a record count per (strip, key) pair, which <code>call_stats</code> has anyway.
+    </p>
+
+    <div class="callout warn">
+      <div class="callout-title">Dependency on shared column context</div>
+      <p>
+        <code>Pattern</code> applies only when the kernel can see that the key list is shared. That requires column context to arrive dictionary-encoded or as a scalar, which is part of <a href="hail-3-ir-datafusion-proposal.html#opt-4">Opt&nbsp;4</a>. With a plain list column copied into every strip, <code>by</code> falls back to <code>Explicit</code>.
+      </p>
+    </div>
+
+    <h3>4.4 Masks and missing values</h3>
+    <p>
+      Two bitmaps travel with the values and both are bit-per-entry:
+    </p>
+    <ul>
+      <li><strong><code>mask</code></strong> says whether the entry takes part at all. It combines the <code>present</code> list (absent or filtered entries) with any <code>FILTER</code> clause.</li>
+      <li><strong>Validity</strong> on the value array says whether the value is missing. Each aggregator decides what that means: <code>sum</code> skips missing values, <code>count</code> does not look at them, <code>collect</code> keeps them.</li>
+    </ul>
+    <p>
+      Kernels apply both as vector masks. Neither needs an index.
+    </p>
+
+    <!-- =================================================================== -->
+    <h2 id="sec-compose">5. How Combinators Compose Shapes</h2>
+
+    <p>
+      Each combinator receives a shape from outside and passes one inward. The table lists the cases worth keeping regular. Anything else becomes <code>Explicit</code>.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Arrives</th>
+            <th>Combinator</th>
+            <th>Passed inward</th>
+            <th>Typical source</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>One group per strip</td>
+            <td><code>over</code></td>
+            <td><code>Runs</code></td>
+            <td>Row aggregates: <code>variant_qc</code>, <code>agg.explode</code></td>
+          </tr>
+          <tr>
+            <td>One group per strip</td>
+            <td><code>each</code></td>
+            <td><code>Ramp</code> with <code>base = group &times; n</code></td>
+            <td>Column aggregates: <code>sample_qc</code>, <code>agg.array_agg</code></td>
+          </tr>
+          <tr>
+            <td>One group per strip, one key per strip</td>
+            <td><code>by</code></td>
+            <td>One group per strip (one hash lookup per strip)</td>
+            <td><code>by(over(A))</code>: group variants by a row field</td>
+          </tr>
+          <tr>
+            <td><code>Runs</code>, key list shared by all strips</td>
+            <td><code>by</code></td>
+            <td><code>Pattern</code></td>
+            <td><code>over(by(A))</code>: per-variant results by cohort</td>
+          </tr>
+          <tr>
+            <td><code>Runs</code>, keys differ per entry</td>
+            <td><code>by</code></td>
+            <td><code>Explicit</code></td>
+            <td>Grouping by an entry field</td>
+          </tr>
+          <tr>
+            <td><code>Ramp</code>, values are lists</td>
+            <td><code>over</code></td>
+            <td><code>Runs</code> with one group per inner list</td>
+            <td><code>each(over(A))</code>: per-sample reduction of an array entry field such as <code>AD</code></td>
+          </tr>
+          <tr>
+            <td><code>Ramp</code></td>
+            <td><code>by</code></td>
+            <td><code>Explicit</code></td>
+            <td>Per-sample results grouped by an entry or row value</td>
+          </tr>
+          <tr>
+            <td>Any</td>
+            <td><code>FILTER</code>, <code>present</code></td>
+            <td>Same shape, masks combined</td>
+            <td><code>agg.filter</code>, <code>filter_entries</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>
+      The rule that keeps this small: a combinator handles the shapes in its rows of the table and expands everything else. There is no general algebra of shapes to maintain.
+    </p>
+
+    <!-- =================================================================== -->
+    <h2 id="sec-kernels">6. Which Aggregators Get Kernels</h2>
+
+    <p>
+      A kernel is a pair of functions: a masked reduction of a slice (for <code>Runs</code>) and a masked element-wise update (for <code>Ramp</code>). Only primitives need them.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Primitive kernel</th>
+            <th>Hail aggregators built from it by a finalizer</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>count</code></td>
+            <td><code>count</code>, <code>count_where</code>, <code>fraction</code>, call rate</td>
+          </tr>
+          <tr>
+            <td><code>sum</code>, sum of squares</td>
+            <td><code>sum</code>, <code>mean</code>, <code>stats</code></td>
+          </tr>
+          <tr>
+            <td><code>min</code>, <code>max</code></td>
+            <td><code>min</code>, <code>max</code>, <code>stats</code></td>
+          </tr>
+          <tr>
+            <td><code>any</code>, <code>all</code></td>
+            <td><code>any</code>, <code>all</code></td>
+          </tr>
+          <tr>
+            <td>Histogram over genotype codes</td>
+            <td><code>call_stats</code>, <code>hardy_weinberg_test</code>, the genotype counts in <code>variant_qc</code> and <code>sample_qc</code></td>
+          </tr>
+          <tr>
+            <td>Histogram over fixed bins</td>
+            <td><code>hist</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <ul>
+      <li><strong>Sums of derived values.</strong> <code>inbreeding</code> and <code>info_score</code> sum expressions computed from each entry. They use the <code>sum</code> kernel once the expression is evaluated, and benefit further from the map-into-aggregate fusion in Opt&nbsp;3, step&nbsp;3.</li>
+      <li><strong>Generic path only.</strong> <code>collect</code>, <code>take</code>, <code>fold</code>, <code>counter</code>, <code>collect_as_set</code>, <code>linreg</code>, <code>downsample</code>, <code>approx_cdf</code> and its relatives. Their per-value work dominates the index cost, and under <code>each</code> they still gain from the column-strip traversal in Figure&nbsp;2.</li>
+      <li><strong>Variable-size state.</strong> <code>call_stats</code> at a multi-allelic site needs one bin per genotype. Under <code>Runs</code> the bin count is known per strip. Under <code>Ramp</code> it is fixed per group. The biallelic case gets the specialized loop first.</li>
+    </ul>
+
+    <!-- =================================================================== -->
+    <h2 id="sec-datafusion">7. Fit with DataFusion&rsquo;s Aggregators</h2>
+
+    <p>
+      DataFusion&rsquo;s built-in aggregators are used at three levels. Only the innermost duplicates any code.
+    </p>
+
+    <h3>7.1 Row-level aggregates use DataFusion&rsquo;s own functions</h3>
+    <p>
+      An aggregate over scalar fields with no combinator lowers to the built-in function wherever the semantics match after a finalizer. DataFusion&rsquo;s planner knows these functions, so they keep whatever planning it does for them.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Hail</th>
+            <th>DataFusion</th>
+            <th>Finalizer</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><code>sum</code></td><td><code>sum</code></td><td><code>coalesce(&hellip;, 0)</code>: SQL returns null for an empty group, Hail returns 0</td></tr>
+          <tr><td><code>count</code>, <code>count_where</code></td><td><code>count</code>, <code>count(&hellip;) FILTER</code></td><td>None</td></tr>
+          <tr><td><code>mean</code>, <code>min</code>, <code>max</code></td><td><code>avg</code>, <code>min</code>, <code>max</code></td><td>NaN handling in <code>min</code> and <code>max</code> is unchecked</td></tr>
+          <tr><td><code>any</code>, <code>all</code></td><td><code>bool_or</code>, <code>bool_and</code></td><td><code>coalesce</code> to <code>false</code> or <code>true</code></td></tr>
+          <tr><td><code>stats</code></td><td><code>count</code>, <code>sum</code>, <code>avg</code>, <code>var_pop</code>, <code>min</code>, <code>max</code></td><td>Pack into a struct</td></tr>
+          <tr><td><code>collect</code></td><td>Ordered <code>array_agg</code></td><td><code>coalesce</code> to an empty array</td></tr>
+          <tr><td><code>corr</code></td><td><code>corr</code></td><td>None expected</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>
+      Aggregators that exist only in Hail are registered as aggregate functions backed by <code>HailAgg</code>. <code>approx_cdf</code> is one of them even though DataFusion has percentile sketches, because Hail exposes the sketch itself and uses a different algorithm.
+    </p>
+
+    <h3>7.2 Inside a combinator, any DataFusion aggregator still works</h3>
+    <p>
+      An adapter implements <code>HailAgg</code> for any <code>GroupsAccumulator</code>, including DataFusion&rsquo;s built-ins and third-party functions. It passes <code>Explicit</code> indices straight through, which is why that case carries <code>&amp;[usize]</code>.
+    </p>
+    <ul>
+      <li><strong><code>Runs</code> comes for free.</strong> The adapter runs the function&rsquo;s ungrouped <code>Accumulator</code> on each strip&rsquo;s slice and merges the resulting state into the group. DataFusion&rsquo;s <code>sum</code> accumulator calls <code>arrow::compute::sum</code> on the slice, which is already a vector reduction <em>(checked: <code>datafusion-functions-aggregate/src/sum.rs:497</code>)</em>. The cost is one small state value per strip.</li>
+      <li><strong><code>Ramp</code> does not.</strong> The built-in grouped accumulators keep their state in a private vector and expose only the scatter interface <em>(checked: <code>PrimitiveGroupsAccumulator</code>, <code>groups_accumulator/prim_op.rs:41</code>)</em>. An element-wise update of a range of states is not possible from outside.</li>
+    </ul>
+
+    <h3>7.3 The fast kernels own their state</h3>
+    <p>
+      <code>Ramp</code> and <code>Pattern</code> need a state layout we control, so the primitives in Section&nbsp;6 exist a second time inside the kit. That is the only duplication. The stock versions would need wrapping in any case to fix the empty-group and NaN differences above.
+    </p>
+
+    <h3>7.4 How <code>HailAgg</code> faces DataFusion</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>DataFusion interface</th>
+            <th>Used for</th>
+            <th>Adapter</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>GroupsAccumulator</code></td>
+            <td>Grouped <code>Aggregate</code></td>
+            <td>Passes the indices as <code>Explicit</code>. A combinator at the top turns them into <code>Runs</code> or <code>Ramp</code>. Sorted streaming emits finished groups with <code>EmitTo::First</code> <em>(checked)</em>.</td>
+          </tr>
+          <tr>
+            <td><code>Accumulator</code></td>
+            <td>Ungrouped aggregates; window functions <em>(from memory, not re-checked)</em></td>
+            <td>A single group</td>
+          </tr>
+          <tr>
+            <td>Scalar function over a list</td>
+            <td>Row aggregates where the group is the strip</td>
+            <td><code>Runs</code> with no state table</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout teal">
+      <div class="callout-title">The resulting lowering rule</div>
+      <ul>
+        <li>Scalar field, no combinator: the DataFusion function plus a finalizer.</li>
+        <li>Combinator around a primitive from Section&nbsp;6: our kernel.</li>
+        <li>Combinator around anything else: the adapter, correct but generic.</li>
+      </ul>
+    </div>
+
+    <!-- =================================================================== -->
+    <h2 id="sec-correctness">8. Order and Floating Point</h2>
+
+    <p>
+      Hail aggregators are monoids, not commutative monoids. Associativity is the only law all of them obey, and some obey it only up to rounding or an error bound. The fast paths have to respect both facts.
+    </p>
+
+    <h3>8.1 Order-sensitive aggregators</h3>
+    <p>
+      <code>collect</code>, <code>fold</code> and unordered <code>take</code> depend on the order of their inputs. All four shapes preserve it: <code>Runs</code> reduces a strip left to right, and <code>Ramp</code> gives each column its entries in strip order under both traversals in Figure&nbsp;2. The fast paths change nothing about the ordering requirements across partitions, which are handled where partial states are merged.
+    </p>
+
+    <h3>8.2 Floating-point sums</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Path</th>
+            <th>Compared with the generic path</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>Ramp</code></td>
+            <td><span class="good">Bit-identical.</span> Each state receives the same values in the same order.</td>
+          </tr>
+          <tr>
+            <td><code>Runs</code> on integers</td>
+            <td><span class="good">Bit-identical.</span></td>
+          </tr>
+          <tr>
+            <td><code>Runs</code> on floats</td>
+            <td><span class="mid">Differs in low bits.</span> A vector reduction adds in lanes, which reassociates the sum within a strip.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The difference is within what Hail already accepts, but the answer should not depend on which path happened to run. The fix is to define one summation order, for example a fixed number of lanes combined in a fixed order, and use it in the generic path as well.
+    </p>
+    <p>
+      The same point applies across Section&nbsp;7. A float <code>sum</code> on a table field would run DataFusion&rsquo;s function, and the same sum over entries would run ours. Either our order matches what <code>arrow::compute::sum</code> does, or row-level float sums use our kernel too.
+    </p>
+
+    <!-- =================================================================== -->
+    <h2 id="sec-plan">9. Build Order, Tests and Open Questions</h2>
+
+    <h3>9.1 Build order</h3>
+    <p>
+      Each step is useful without the next, and the first is the proposal&rsquo;s baseline.
+    </p>
+    <ol>
+      <li><strong>The trait and the adapter.</strong> <code>HailAgg</code>, the expansion helper, and the adapter for any <code>GroupsAccumulator</code>. Everything runs on <code>Explicit</code>.</li>
+      <li><strong><code>Runs</code>.</strong> Slice reductions for the primitives, the scalar-over-list entry point, and the per-strip <code>Accumulator</code> route for stock functions.</li>
+      <li><strong><code>Ramp</code>, small state.</strong> Field-per-array state and element-wise updates for the primitives.</li>
+      <li><strong><code>Ramp</code>, large state.</strong> Column-strip traversal, which also helps aggregators with no kernel.</li>
+      <li><strong><code>Pattern</code>.</strong> Shared key lists and the genotype histogram kernels. This step depends on Opt&nbsp;4 for shared column context and on narrow genotype types from Opt&nbsp;3, step&nbsp;1.</li>
+    </ol>
+
+    <h3>9.2 Tests</h3>
+    <ul>
+      <li><strong>Differential.</strong> For every aggregator and shape, the fast path must equal the expansion to <code>Explicit</code> on random batches, masks and missing values. Equality is exact except for float <code>Runs</code> until the summation order is fixed, and exact after.</li>
+      <li><strong>Batch boundaries.</strong> Splitting the same input into different windows must not change integer results or the order seen by order-sensitive aggregators.</li>
+      <li><strong>Ragged input.</strong> <code>each</code> over lists of unequal length must raise Hail&rsquo;s error, not read out of bounds.</li>
+    </ul>
+
+    <h3>9.3 The measurement to make first</h3>
+    <p>
+      One micro-benchmark decides how much of this to build: <code>sum</code> and biallelic <code>call_stats</code> over a 256 &times; 4,096 window of one-byte values, in both directions, comparing the <code>Explicit</code> path, the fast path and a hand-written loop. My expectation is a 5&ndash;20&times; gain on the inner loop for the additive family, mostly from removing the index array and vectorizing. That is an estimate. The proposal&rsquo;s figure of 2&ndash;10&times; for Opt&nbsp;3 as a whole is over full entry pipelines, where decoding and expression evaluation share the time.
+    </p>
+
+    <h3>9.4 Open questions</h3>
+    <ol>
+      <li><strong>Window functions.</strong> I believe DataFusion evaluates aggregate window functions through <code>Accumulator</code>, one per partition. I have not re-checked this. If it holds, a row aggregate lowered as a window over a variant&rsquo;s strips creates one accumulator per variant, and the scalar-over-list route is the one that matters.</li>
+      <li><strong>The summation order.</strong> Whether to match <code>arrow::compute::sum</code> or to define our own and use it everywhere.</li>
+      <li><strong><code>min</code> and <code>max</code> on NaN.</strong> Hail&rsquo;s and DataFusion&rsquo;s rules need comparing before the row-level mapping in 7.1 is safe.</li>
+      <li><strong>Dense group numbering under <code>Pattern</code>.</strong> With many keys and few entries per key, <em>strips</em> &times; <em>k</em> states may be mostly empty. A threshold on <em>k</em> should send those cases to <code>Explicit</code>.</li>
+      <li><strong>Emitting <code>Ramp</code> state early.</strong> <code>EmitTo::First(g)</code> must drop <em>g</em> &times; <em>n</em> leading states from every field array. That is a shift of each array, cheap at these sizes but not yet designed.</li>
+    </ol>
+
+    <h3>9.5 Planned extension: sparse fibers</h3>
+    <p>
+      The four shapes describe dense and bitmap lists, where element <em>p</em> of a strip belongs to column <em>p</em>. The proposal also allows sparse fibers (<a href="hail-3-ir-datafusion-proposal.html#sec-encodings">&sect;2.1</a>): an <code>idx</code> list plus value lists that hold only the stored entries.
+    </p>
+    <ul>
+      <li><strong>Reducing along a sparse fiber needs nothing new.</strong> The value list is just a shorter slice, so <code>Runs</code> applies. If the group is total, one weighted update adds its fill for the unstored coordinates (<a href="hail-3-ir-datafusion-proposal.html#sec-aggs">&sect;5.2</a>).</li>
+      <li><strong>Reducing across sparse fibers needs a fifth shape,</strong> <code>Gather { base, idx }</code>, where element <em>p</em> of a strip belongs to group <code>base[strip] + idx[p]</code>. Its loop scatters through <code>idx</code>, so it does not vectorize the way <code>Ramp</code> does, but it still avoids building the <code>usize</code> index array.</li>
+    </ul>
+    <p>
+      <code>Gather</code> is not in the first version. Until it exists, an aggregate across sparse fibers is lowered with <code>Unnest</code> followed by a plain <code>GROUP BY</code> on the column index. That cost is unmeasured.
+    </p>
+
+    <footer class="refs">
+      <strong>References</strong>
+      <ul>
+        <li>Parent proposal: <a href="hail-3-ir-datafusion-proposal.html">Hail 3 IR on DataFusion</a>, in particular <a href="hail-3-ir-datafusion-proposal.html#sec-aggs">&sect;5</a>, <a href="hail-3-ir-datafusion-proposal.html#opt-3">Opt&nbsp;3</a> and <a href="hail-3-ir-datafusion-proposal.html#opt-4">Opt&nbsp;4</a>.</li>
+        <li>Storage design and the cache tiering for column reductions: <code>scratch/mt-vds-memory-hierarchy-storage.html</code> and <code>scratch/hail-3-proposed-ir-design.md</code>.</li>
+        <li>Source read for the <em>(checked)</em> claims: Apache DataFusion 55.2.0 crates <code>datafusion-expr-common</code>, <code>datafusion-functions-aggregate</code> and <code>datafusion-functions-aggregate-common</code>.</li>
+      </ul>
+    </footer>
+  </article>
+
+  <script>
+    (function () {
+      var detailsList = document.querySelectorAll('details.deep-dive');
+      var expandBtn = document.getElementById('btn-expand-all');
+      var collapseBtn = document.getElementById('btn-collapse-all');
+      if (expandBtn) {
+        expandBtn.addEventListener('click', function () {
+          detailsList.forEach(function (d) { d.open = true; });
+        });
+      }
+      if (collapseBtn) {
+        collapseBtn.addEventListener('click', function () {
+          detailsList.forEach(function (d) { d.open = false; });
+        });
+      }
+      function openHashTarget() {
+        var id = window.location.hash && window.location.hash.slice(1);
+        if (!id) return;
+        var el = document.getElementById(id);
+        if (!el) return;
+        if (el.tagName === 'DETAILS') {
+          el.open = true;
+        } else {
+          var parentDetails = el.closest && el.closest('details.deep-dive');
+          if (parentDetails) parentDetails.open = true;
+        }
+      }
+      window.addEventListener('hashchange', openHashTarget);
+      document.querySelectorAll('a[href^="#"]').forEach(function (a) {
+        a.addEventListener('click', function () {
+          var id = a.getAttribute('href').slice(1);
+          var el = document.getElementById(id);
+          if (!el) return;
+          if (el.tagName === 'DETAILS') {
+            el.open = true;
+          } else {
+            var parentDetails = el.closest && el.closest('details.deep-dive');
+            if (parentDetails) parentDetails.open = true;
+          }
+        });
+      });
+      openHashTarget();
+
+      // Theme toggle: respects OS preference + localStorage in standalone mode,
+      // and inherits host theme when embedded until explicitly toggled.
+      var STORAGE_KEY = 'hail-ir-doc-theme';
+      var rootEl = document.documentElement;
+      var themeBtn = document.getElementById('btn-theme-toggle');
+      var moonIcon = document.getElementById('theme-icon-moon');
+      var sunIcon = document.getElementById('theme-icon-sun');
+      var themeLabel = document.getElementById('theme-toggle-label');
+      var mql = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+
+      function readSavedTheme() {
+        try {
+          var v = window.localStorage.getItem(STORAGE_KEY);
+          return v === 'dark' || v === 'light' ? v : null;
+        } catch (e) {
+          return null;
+        }
+      }
+
+      function saveTheme(theme) {
+        try {
+          window.localStorage.setItem(STORAGE_KEY, theme);
+        } catch (e) {}
+      }
+
+      function isCurrentlyDark() {
+        var explicit = rootEl.getAttribute('data-theme');
+        if (explicit === 'dark') return true;
+        if (explicit === 'light') return false;
+        var fg = getComputedStyle(document.body).color || '';
+        var m = fg.match(/\d+/g);
+        if (m && m.length >= 3) {
+          var lum = 0.299 * Number(m[0]) + 0.587 * Number(m[1]) + 0.114 * Number(m[2]);
+          return lum > 140;
+        }
+        return !!(mql && mql.matches);
+      }
+
+      function syncThemeButton() {
+        if (!themeBtn) return;
+        var dark = isCurrentlyDark();
+        themeBtn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+        if (moonIcon) moonIcon.style.display = dark ? 'none' : 'inline-block';
+        if (sunIcon) sunIcon.style.display = dark ? 'inline-block' : 'none';
+        if (themeLabel) themeLabel.textContent = dark ? 'Light mode' : 'Dark mode';
+      }
+
+      var isStandalone = rootEl.getAttribute('data-standalone-theme') === '1';
+      if (isStandalone && mql && mql.addEventListener) {
+        mql.addEventListener('change', function (ev) {
+          if (!readSavedTheme()) {
+            rootEl.setAttribute('data-theme', ev.matches ? 'dark' : 'light');
+            syncThemeButton();
+          }
+        });
+      }
+      syncThemeButton();
+
+      if (themeBtn) {
+        themeBtn.addEventListener('click', function () {
+          var next = isCurrentlyDark() ? 'light' : 'dark';
+          rootEl.setAttribute('data-theme', next);
+          if (isStandalone) saveTheme(next);
+          syncThemeButton();
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
