@@ -1,6 +1,13 @@
 # Explore whether presence should be per group
 
-Status: needs-triage
+Status: closed
+
+## Resolution
+
+Presence is gone from the IR.
+Fields are total and `NA` is the only missing (`docs/modules/frames.html#total-fields`).
+Sparsity is a layout's fill (`docs/modules/combine.html`), and Hail 2's filtered entries are a Boolean `exists` field kept by the Hail 2 layer (`docs/modules/hail2.html#entry-filtering`).
+The text below is the question as it was asked, against the previous design.
 
 ## The question
 
