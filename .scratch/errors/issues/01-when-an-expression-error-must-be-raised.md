@@ -52,6 +52,12 @@ From a reading of the DataFusion 55.2.0 optimizer source (not from running queri
 
 So any guarantee about when an error is raised has to come from us: DataFusion will not preserve one.
 
+Changes in 56.0.0, from a diff of the source:
+
+- There is still no general fallibility metadata on expressions. Individual rules now protect themselves with local allowlists: `EliminateFilter` (`eliminate_filter.rs:223-260`), the lowering of `CASE` to `AND` and `OR`, and the new top-K-through-join rule.
+- Common-subexpression elimination no longer extracts a subexpression found only in the arguments of an aggregate that has a `FILTER`, because the filter may be what prevents an error.
+- From the changelog only, not checked in code: the arguments of a grouped aggregate are now evaluated after its `FILTER` (#24444). If so, a row with weight zero does not evaluate the aggregate's argument.
+
 ## Facts to find
 
 - What Hail 2 guarantees in practice. It prunes unused fields and moves filters, so it is probably not exact; which of the freedoms above does it already take?
