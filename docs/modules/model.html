@@ -18,8 +18,8 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      A naive evaluator for the frame IR: one loop nest per statement, one small function per axis constructor.
-      Nothing here is optimized, and it uses no layout: a field is a map from coordinates to values, and a field on a continuous axis is a list of pieces.
+      A naive evaluator for the frame IR: one loop nest per statement, one small function per dimension constructor.
+      Nothing here is optimized, and it uses no layout: a field is a map from coordinates to values, and a field on a continuous dimension is a list of pieces.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -35,15 +35,15 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub enum ModelAxis {
-    Discrete { coords: Vec&lt;(Value, usize)&gt; },      // (key, position among ties), in order
+    <pre><code>pub enum ModelDimension {
+    Discrete { coords: Vec&lt;(Value, usize)&gt; },      // (key, order among ties), in order
     Continuous { domain: Domain },
 }
 pub enum ModelField {
     Cells(BTreeMap&lt;Vec&lt;Coord&gt;, Value&gt;),            // a value at every combination of coordinates
-    Pieces(Vec&lt;Piece&gt;),                            // (other coordinates, lo, hi, value) on a continuous axis
+    Pieces(Vec&lt;Piece&gt;),                            // (other coordinates, lo, hi, value) on a continuous dimension
 }
-pub struct ModelFrame { pub slots: Vec&lt;AxisId&gt;, pub fields: BTreeMap&lt;Name, ModelField&gt; }
+pub struct ModelFrame { pub roles: BTreeMap&lt;Name, DimensionId&gt;, pub fields: BTreeMap&lt;Name, ModelField&gt; }
 
 pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;ModelFrame&gt;) -&gt; Result&lt;ModelResult, EvalError&gt;;</code></pre>
     <p>
@@ -54,19 +54,19 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;Mod
     <h2 id="contract">Contract</h2>
     <ul>
       <li><code>eval</code> is the meaning of the frame IR.</li>
-      <li>A field on a continuous axis is a function of position, so no result depends on where its pieces are cut.</li>
+      <li>A field on a continuous dimension is a function on its whole domain, so no result depends on where its pieces are cut.</li>
     </ul>
 
     <h2 id="suite">Suite</h2>
     <p>
-      Hand-written cases for every form of the statement and every axis constructor.
+      Hand-written cases for every form of the statement and every dimension constructor.
       Cut invariance as a property.
       Hail&nbsp;2 checks it indirectly: the <a href="hail2.html#contract">Hail 2 layer’s</a> reference model has checked-in fixtures computed by Hail&nbsp;2, and that layer’s contract ties the two models together.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      The semantic statements the model implements are on <a href="frames.html#design-detail"><code>frames</code></a>, <a href="aggregators.html"><code>aggregators</code></a> and <a href="../topics/continuous-axes.html">continuous axes</a>.
+      The semantic statements the model implements are on <a href="frames.html#design-detail"><code>frames</code></a>, <a href="aggregators.html"><code>aggregators</code></a> and <a href="../topics/continuous-dimensions.html">continuous dimensions</a>.
       This page becomes their specification.
     </p>
     <p>
@@ -79,7 +79,7 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;Mod
     <p>
       Every other suite trusts this module.
       It is not a check on scalar function semantics at all; that is the fixture suite of <code>functions</code>.
-      Where the frame IR has no Hail&nbsp;2 counterpart (index fields, tie levels, continuous axes), the hand-written cases are the whole check and need review as specification.
+      Where the frame IR has no Hail&nbsp;2 counterpart (dimension maps, ties, continuous dimensions), the hand-written cases are the whole check and need review as specification.
     </p>
     <p>
       <strong>The model must stay complete.</strong>
@@ -106,12 +106,12 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;Mod
     </div>
 
     <div class="decision open" id="one-model-or-two">
-      <div class="decision-title">Open: does the ordered level get its own evaluator</div>
+      <div class="decision-title">Open: does the scheduled form get its own evaluator</div>
       <p>
-        The cheap option evaluates an ordered action by erasing the order and evaluating the unordered statement.
-        That checks the conversions and splits <code>order</code> inserts, but not that a kernel on fibers or tiles means what its statement says.
+        The cheap option evaluates a scheduled action by erasing the schedule and evaluating the unscheduled statement.
+        That checks the conversions and splits <code>schedule</code> inserts, but not that a kernel on fibers or tiles means what its statement says.
         The other option is a second evaluator that runs the loops as written, which is a second thing every suite trusts.
-        The lean is to start with erasure and give each kernel its own contract against the unordered statement it stands for.
+        The lean is to start with erasure and give each kernel its own contract against the unscheduled statement it stands for.
       </p>
     </div>
 

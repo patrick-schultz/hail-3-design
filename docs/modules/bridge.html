@@ -74,7 +74,7 @@ class Run:
     </p>
     <ul>
       <li>field pruning and restrictions cross a whole pipeline before any plan exists (<a href="restrict.html#design-detail"><code>restrict</code></a>);</li>
-      <li>loop order and task shape are chosen once, with every consumer of a stored dataset known (<a href="order.html#design-detail"><code>order</code></a>);</li>
+      <li>loop order and task shape are chosen once, with every consumer of a stored dataset known (<a href="schedule.html#design-detail"><code>schedule</code></a>);</li>
       <li>nothing has to be disguised: interval joins and ordering assertions are our own logical nodes, and aggregator combinators are Rust values, not encoded function names.</li>
     </ul>
 

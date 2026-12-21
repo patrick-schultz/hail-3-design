@@ -19,9 +19,9 @@
     <div class="callout warn">
       <div class="callout-title">Not yet revised for the frame IR</div>
       <p>
-        The model is now on <a href="continuous-axes.html">continuous axes</a>: reference data is fields on a continuous axis, not a group of a MatrixTable.
+        The model is now on <a href="continuous-dimensions.html">continuous dimensions</a>: reference data is fields on a continuous dimension, not a group of a MatrixTable.
         This page remains the account of how such fields lower: the <code>searchsorted</code> change of coordinates, <code>runs(A)</code>, clipping, and measures as weights.
-        Read <code>Ref</code> as the fields on <code>pos</code>, <code>Called</code> as the <code>covered</code> field, “sampling at rows” as a gather through <code>at_pos</code>, and “presence” as the Boolean fields <code>present</code> and <code>covered</code>.
+        Read <code>Ref</code> as the fields on <code>genome</code>, <code>Called</code> as the <code>covered</code> field, “sampling at rows” as a gather through <code>at_locus</code>, and “presence” as the Boolean fields <code>present</code> and <code>covered</code>.
         The three type rules below are superseded by the four rules there, and “no entry” by <code>NA</code>.
         <code>blocks()</code> and the per-group filter are not operations of the frame IR.
       </p>
@@ -30,7 +30,7 @@
 
     <p>
       The reference data of a VDS defines a value at <strong>every base pair</strong> of the 3-billion-bp genome for every sample, yet stores almost all of it as run-length-encoded intervals <code>[lo, hi)</code>.
-      In layout terms, <code>Ref</code> and <code>Called</code> are <strong>run groups</strong>: entry field groups of the VDS MatrixTable whose row-axis level is a run level over <code>locus</code>, the leading part of the row key.
+      In layout terms, <code>Ref</code> and <code>Called</code> are <strong>run groups</strong>: entry field groups of the VDS MatrixTable whose row-dimension level is a run level over <code>locus</code>, the leading part of the row key.
       A run for one sample covers every row whose locus falls inside it, and it also has a value at the loci between rows.
       Being continuous is a property of a field group.
       The dataset is still an ordinary MatrixTable: its rows are the variants in <code>R</code>, and <code>V</code> stores calls at those rows.
@@ -133,11 +133,11 @@
     </ol>
 
     <div class="figure">
-      <div class="figure-title">Continuous Locus Axis: Clipping, <code>searchsorted</code> Coordinate Change &amp; <em>O</em>(1) Range Updates</div>
+      <div class="figure-title">Continuous Locus Dimension: Clipping, <code>searchsorted</code> Coordinate Change &amp; <em>O</em>(1) Range Updates</div>
       <div class="svg-wrap">
         <svg viewBox="0 0 780 285" width="780" height="285" role="img" aria-label="Genomic timeline showing sample reference blocks clipped to an exon interval and mapped via searchsorted onto discrete site indices for difference-array aggregation">
-          <!-- Genomic axis -->
-          <text x="20" y="28" font-size="11.5" font-weight="700" fill="var(--foreground, #0f172a)">1. Continuous locus axis (1 sample in a 20 kb strip)</text>
+          <!-- Genomic dimension -->
+          <text x="20" y="28" font-size="11.5" font-weight="700" fill="var(--foreground, #0f172a)">1. Continuous locus dimension (1 sample in a 20 kb strip)</text>
           <line x1="30" y1="62" x2="750" y2="62" stroke="var(--muted-foreground, #64748b)" stroke-width="1.5" />
 
           <!-- Reference blocks -->
@@ -306,7 +306,7 @@ dense = mt.select_entries(
 
     <h2 id="decisions">Decisions</h2>
     <p>
-      The open question about what the reader presents is on <a href="continuous-axes.html#what-covered-stores">continuous axes</a>.
+      The open question about what the reader presents is on <a href="continuous-dimensions.html#what-covered-stores">continuous dimensions</a>.
     </p>
 
   </article>

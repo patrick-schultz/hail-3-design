@@ -7,9 +7,9 @@ It has not been checked against the full inventory in `docs/background/hail-quer
 
 Known gaps to start from:
 
-- the axis constructors not yet specified: flatten (`entries()`), concatenate (`union_rows`, `union_cols`), and whether a sort is a Group (`docs/modules/frames.html#axis-constructors`);
+- the dimension constructors not yet specified: flatten (`entries()`), concatenate (`union_rows`, `union_cols`), and whether a sort is a Group (`docs/modules/frames.html#dimension-constructors`);
 - `key_by` and `order_by` in the Hail 2 translation table (`docs/modules/hail2.html`);
-- the `hl.vds` methods that expose where runs start (`docs/topics/continuous-axes.html#risks`);
+- the `hl.vds` methods that expose where runs start (`docs/topics/continuous-dimensions.html#risks`);
 - whether Hail 2 guards every entry expression on a filtered entry (`docs/modules/hail2.html#risks`);
 - the flagship statistical methods, which were never checked against any version of the design.
 

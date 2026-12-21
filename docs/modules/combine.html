@@ -28,7 +28,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="expr.html"><code>expr</code></a>, <a href="layout.html"><code>layout</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="order.html"><code>order</code></a>, <a href="primitives.html"><code>primitives</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="schedule.html"><code>schedule</code></a>, <a href="primitives.html"><code>primitives</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -93,7 +93,7 @@ pub fn decide(body: &amp;TypedExpr, weight: Option&lt;&amp;TypedExpr&gt;, operan
       <li><strong>What does the result read as where nothing is stored?</strong>
       Evaluate the body at plan time on each operand’s fill.
       This is ordinary constant folding, and the answer is the result’s fill: <code>0.0 + 0.0</code> gives <code>0.0</code>, <code>NA / NA</code> gives <code>NA</code>, <code>is_missing(NA)</code> gives <code>True</code>.
-      The operands are converted to a dense layout first in two cases: the answer is not a single constant, because the body is impure (<code>hl.rand_*</code>) or combines a fill with a field that varies along the unstored axis; or it is a constant the layout cannot carry, such as <code>log(0.0)</code> for a <code>BlockMatrix</code>.</li>
+      The operands are converted to a dense layout first in two cases: the answer is not a single constant, because the body is impure (<code>hl.rand_*</code>) or combines a fill with a field that varies along the unstored dimension; or it is a constant the layout cannot carry, such as <code>log(0.0)</code> for a <code>BlockMatrix</code>.</li>
       <li><strong>Can a coordinate be skipped when one operand has nothing stored there?</strong>
       That depends on what the operand reads as:</li>
     </ol>
@@ -152,7 +152,7 @@ pub fn decide(body: &amp;TypedExpr, weight: Option&lt;&amp;TypedExpr&gt;, operan
         <code>mt.DP / mt.mean_dp</code>: nothing is unstored, so both are required; the two inputs join on <code>cb</code>, then <code>zip_map</code> runs over the two lists.<br />
         <strong>Densifying a VDS.</strong>
         <code>hl.if_else(present, V.DP, Ref.DP)</code>, the call if one is stored and otherwise the reference block covering that row, is strict in neither input.
-        Both are optional, and the result is scattered into a tile only if the consumer needs dense rows (<a href="../topics/continuous-axes.html">continuous axes</a>).
+        Both are optional, and the result is scattered into a tile only if the consumer needs dense rows (<a href="../topics/continuous-dimensions.html">continuous dimensions</a>).
       </p>
     </div>
 
@@ -186,8 +186,8 @@ pub fn decide(body: &amp;TypedExpr, weight: Option&lt;&amp;TypedExpr&gt;, operan
     <div class="decision open" id="where-input-kinds-are-chosen">
       <div class="decision-title">Open: which pass writes the input kinds, and whether this stays a module</div>
       <p>
-        <a href="lower.html#reading-a-statement-as-a-plan"><code>lower</code></a> requires each input of an ordered statement to state its kind, so some pass before it calls <code>decide</code>.
-        The lean is <a href="order.html"><code>order</code></a>, because fills are layout facts and it is the only pass that reads layouts.
+        <a href="lower.html#reading-a-statement-as-a-plan"><code>lower</code></a> requires each input of a scheduled statement to state its kind, so some pass before it calls <code>decide</code>.
+        The lean is <a href="schedule.html"><code>schedule</code></a>, because fills are layout facts and it is the only pass that reads layouts.
         If it is the only caller, this module may become part of it.
       </p>
     </div>

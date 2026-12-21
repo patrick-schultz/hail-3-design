@@ -158,7 +158,7 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
           </tr>
           <tr>
             <td>Tree-only stages; repeated subplan runs twice; no <code>persist</code></td>
-            <td>Reused datasets &amp; multi-axis bindings re-execute</td>
+            <td>Reused datasets &amp; multi-dimension bindings re-execute</td>
             <td>Materialized shared DAG node = the exact same temp dataset</td>
           </tr>
           <tr>

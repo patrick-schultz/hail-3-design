@@ -18,7 +18,7 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The translation from ordered frames to a DataFusion logical plan: for each statement and axis constructor, a few primitive calls and joins.
+      The translation from scheduled frames to a DataFusion logical plan: for each statement and dimension constructor, a few primitive calls and joins.
       It makes no choices.
       The choices are made by the passes before it and written in the IR.
     </p>
@@ -41,7 +41,7 @@
 }
 pub struct LoweredAction { pub frames: BTreeMap&lt;FrameId, LogicalPlan&gt;, pub action: ActionPlan }
 
-pub fn lower(action: &amp;OrderedAction, source: &amp;dyn Source) -&gt; Result&lt;LoweredAction&gt;;</code></pre>
+pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result&lt;LoweredAction&gt;;</code></pre>
     <p>
       <strong>Seam.</strong>
       <code>Source</code>, with two adapters: in-memory relations (from <code>testing</code>) and stored datasets (the adapter lives in <code>engine</code> and calls <code>storage</code>).
@@ -49,11 +49,11 @@ pub fn lower(action: &amp;OrderedAction, source: &amp;dyn Source) -&gt; Result&l
 
     <h2 id="contract">Contract</h2>
     <ul>
-      <li>Executing the lowered plan gives what <code>model::eval</code> gives for the ordered action, for every layout of the inputs.</li>
-      <li><strong>The plan is a deterministic function of the ordered IR alone.</strong>
+      <li>Executing the lowered plan gives what <code>model::eval</code> gives for the scheduled action, for every layout of the inputs.</li>
+      <li><strong>The plan is a deterministic function of the scheduled IR alone.</strong>
       <code>lower</code> reads no statistics, no catalog and no property of an input that is not written on its read node.
       Layouts on read nodes are part of the IR.</li>
-      <li>An ordered action that <code>lower</code> has no plan for is an error that names the statement, never a silently slower plan.</li>
+      <li>A scheduled action that <code>lower</code> has no plan for is an error that names the statement, never a silently slower plan.</li>
     </ul>
     <p>
       The second point is not “nothing is left to decide”.
@@ -62,7 +62,7 @@ pub fn lower(action: &amp;OrderedAction, source: &amp;dyn Source) -&gt; Result&l
 
     <h2 id="suite">Suite</h2>
     <p>
-      The equivalence over generated ordered actions and input layouts.
+      The equivalence over generated scheduled actions and input layouts.
       Plan-shape cases, one per row of the tables below: the stated form produces the stated plan, with the stated number of joins.
     </p>
 
@@ -70,7 +70,7 @@ pub fn lower(action: &amp;OrderedAction, source: &amp;dyn Source) -&gt; Result&l
 
     <h3 id="reading-a-statement-as-a-plan">Reading a statement as a plan</h3>
     <p>
-      A frame is one relation, so a person can count the joins in an ordered statement before it is lowered:
+      A frame is one relation, so a person can count the joins in a scheduled statement before it is lowered:
     </p>
     <ol>
       <li><strong><code>n</code> input frames make <code>n − 1</code> joins,</strong> in the order written.
@@ -81,9 +81,9 @@ pub fn lower(action: &amp;OrderedAction, source: &amp;dyn Source) -&gt; Result&l
       Two required inputs make an inner join; an optional one makes the join outer on its side and its fields read as the fill where it has no row.
       The kind is chosen by a pass and written down, never by <code>lower</code>.</li>
       <li><strong>A Lookup in a subscript is a left join on the key.</strong>
-      A stored index field in a subscript is a join on the unique key or row id it holds.</li>
-      <li><strong>A Join constructor is one DataFusion join,</strong> and its two index fields are the two sides’ columns in the output.
-      A reduce-by is an aggregate grouped by the index, joined back to the pointed-to axis on the left when that axis must keep coordinates nothing points to.</li>
+      A stored dimension map in a subscript is a join on the unique key or row id it holds.</li>
+      <li><strong>A Join constructor is one DataFusion join,</strong> and its two dimension maps are the two sides’ columns in the output.
+      A reduce-by is an aggregate grouped by the map, joined back to the pointed-to dimension on the left when that dimension must keep coordinates nothing points to.</li>
       <li><strong>A variable that is not subscripted never joins.</strong>
       It lives inside values, and the statement’s kernel coiterates it.</li>
     </ol>
@@ -103,7 +103,7 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
       <table>
         <thead>
           <tr>
-            <th>Ordered form</th>
+            <th>Scheduled form</th>
             <th>DataFusion plan</th>
           </tr>
         </thead>
@@ -113,7 +113,7 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
             <td><code>π</code>; with unsubscripted variables, <code>π</code> with <code>zip_map</code> over the lists</td>
           </tr>
           <tr>
-            <td>No clause; several inputs on the same axes</td>
+            <td>No clause; several inputs on the same dimensions</td>
             <td>Joins on the shared subscripts, then <code>π</code>.
             Frames read from one source in one statement come from one zipped scan, with no join.</td>
           </tr>
@@ -130,7 +130,7 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
             <td><code>γ[; over(A)(…)]</code>, or <code>γ[r; over(A)(…)]</code> when a row’s blocks arrive separately</td>
           </tr>
           <tr>
-            <td>Reduce-by through a Group’s index field</td>
+            <td>Reduce-by through a Group’s dimension map</td>
             <td><code>γ[k; …]</code> when the grouped variable is subscripted; a grouped list aggregate keyed by each position’s group index when it is not</td>
           </tr>
           <tr>
@@ -139,10 +139,10 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
           </tr>
           <tr>
             <td>Compact</td>
-            <td><code>σ</code>; on an unsubscripted axis, <code>take(f, keep)</code> on the lists</td>
+            <td><code>σ</code>; on an unsubscripted dimension, <code>take(f, keep)</code> on the lists</td>
           </tr>
           <tr>
-            <td>Gather through a Compact’s or a Sort’s index field</td>
+            <td>Gather through a Compact’s or a Sort’s dimension map</td>
             <td>Nothing: the plan already carries both sides in the same rows</td>
           </tr>
           <tr>
@@ -166,11 +166,11 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
             <td><code>γ[parent; collect]</code>; nothing when it undoes an Unnest that the statement between them maps over</td>
           </tr>
           <tr>
-            <td>Gather along an unsubscripted axis, within a block</td>
+            <td>Gather along an unsubscripted dimension, within a block</td>
             <td><code>take</code> on the lists</td>
           </tr>
           <tr>
-            <td>Gather along an unsubscripted axis, across blocks</td>
+            <td>Gather along an unsubscripted dimension, across blocks</td>
             <td><code>γ[r; gather(…)]</code>, then <code>Unnest</code> into the new blocks</td>
           </tr>
           <tr>
@@ -182,25 +182,25 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
     </div>
     <p>
       On another layout the same form calls the same primitive and gets that layout’s plan (<a href="primitives.html">the primitive table</a>).
-      A conversion is never inserted here; <a href="order.html"><code>order</code></a> writes it (<a href="layout.html#converting-between-layouts">converting between layouts</a>).
+      A conversion is never inserted here; <a href="schedule.html"><code>schedule</code></a> writes it (<a href="layout.html#converting-between-layouts">converting between layouts</a>).
     </p>
 
     <h3 id="shapes-and-the-fallback">Recognized shapes, and the fallback</h3>
     <p>
       Several rows above are a cheap plan for a shape that also has a plain one: a gather that is nothing, a Collect that cancels an Unnest, a reduction that runs in place over lists.
-      The rule is that every such shape has a correct fallback built from the general rows (join on the index field; unnest, aggregate, collect), and the suite runs both.
+      The rule is that every such shape has a correct fallback built from the general rows (join on the dimension map; unnest, aggregate, collect), and the suite runs both.
       Missing a shape is slow, never wrong.
     </p>
     <p>
-      Which plan a shape gets must still be readable from the ordered statement.
-      That is why <a href="order.html#placement-is-the-subscripts">placement is the subscripts</a> and the kernel is named in the body: the cheap plans are selected by what is written, not by matching.
+      Which plan a shape gets must still be readable from the scheduled statement.
+      That is why <a href="schedule.html#placement-is-the-subscripts">placement is the subscripts</a> and the kernel is named in the body: the cheap plans are selected by what is written, not by matching.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong>This is the module the frame IR bets on, and nothing here is built.</strong>
       One general statement moves work from a list of node kinds into this module’s dispatch on form.
-      The plan for raising confidence, in order: write the three walkthrough pipelines as ordered frames and lower them by hand from the tables above; write out the forms the tables do not cover (block-sparse products, the interval match under a gather, three inputs with two shared variables); prototype <code>lower</code> for the dense layout against the model before any other layout exists.
+      The plan for raising confidence, in order: write the three walkthrough pipelines as scheduled frames and lower them by hand from the tables above; write out the forms the tables do not cover (block-sparse products, the interval match under a gather, three inputs with two shared variables); prototype <code>lower</code> for the dense layout against the model before any other layout exists.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
       <li><strong>Our logical nodes and DataFusion’s optimizer.</strong>
       <code>OrderedIntervalJoin</code> and any other node of ours blocks filter and projection pushdown unless it implements the hooks for them.</li>
@@ -214,10 +214,10 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
     <h2 id="decisions">Decisions</h2>
 
     <div class="decision" id="function-of-the-ir-alone">
-      <div class="decision-title">Lowering is a function of the ordered IR alone</div>
+      <div class="decision-title">Lowering is a function of the scheduled IR alone</div>
       <p>
         The test for the frame IR is that a person can read a frame and know its plan.
-        Made exact: <code>lower</code> takes the ordered IR and nothing else, so anything that changes the plan is visible in the IR’s printout.
+        Made exact: <code>lower</code> takes the scheduled IR and nothing else, so anything that changes the plan is visible in the IR’s printout.
       </p>
       <p>
         <strong>Alternatives.</strong>
@@ -232,7 +232,7 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
     <div class="decision" id="joins-are-visible">
       <div class="decision-title">A frame is one relation, so joins can be counted from the IR</div>
       <p>
-        Index fields make a join look like a subscript, which could hide where a plan joins.
+        Dimension maps make a join look like a subscript, which could hide where a plan joins.
         The six rules above fix it: the inputs of a statement, their shared variables and their stated kinds determine every join.
       </p>
       <p>

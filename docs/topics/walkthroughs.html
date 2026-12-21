@@ -20,14 +20,14 @@
       <div class="callout-title">Not yet revised for the frame IR</div>
       <p>
         The three pipelines and the DataFusion plans they end in stand as the plans we are aiming for.
-        The steps in between are told in the previous design’s terms, dataset nodes and a demand pass; in the frame IR they are <a href="../modules/restrict.html"><code>restrict</code></a>, <a href="../modules/order.html"><code>order</code></a> and <a href="../modules/lower.html"><code>lower</code></a>.
-        Writing these pipelines as ordered frames is the first step of the <a href="../modules/lower.html#risks">confidence plan for <code>lower</code></a>.
+        The steps in between are told in the previous design’s terms, dataset nodes and a demand pass; in the frame IR they are <a href="../modules/restrict.html"><code>restrict</code></a>, <a href="../modules/schedule.html"><code>schedule</code></a> and <a href="../modules/lower.html"><code>lower</code></a>.
+        Writing these pipelines as scheduled frames is the first step of the <a href="../modules/lower.html#risks">confidence plan for <code>lower</code></a>.
       </p>
     </div>
 
-    <h2 id="canary-1-chained-multi-axis-qc">Canary 1: Chained Multi-Axis QC</h2>
+    <h2 id="canary-1-chained-multi-dimension-qc">Canary 1: Chained Multi-Dimension QC</h2>
     <p>
-      This canary stress-tests multi-axis chaining without self-joins, window sorts, or redundant scans:
+      This canary stress-tests multi-dimension chaining without self-joins, window sorts, or redundant scans:
     </p>
     <div class="two-col">
       <div class="card-box">
@@ -146,7 +146,7 @@ LD    = γ[rb1, rb2; nd_sum(nd_matmul(a.x, b.x))](OrderedIntervalJoin(X a, X b, 
             <tbody>
               <tr>
                 <td>1</td>
-                <td>Continuous VDS locus axis</td>
+                <td>Continuous VDS locus dimension</td>
                 <td><span class="badge-grade grade-a">a</span></td>
                 <td><a href="run-groups.html">Run groups</a>: run groups over the locus part of the row key, in the same MatrixTable as the calls, lowered to the ordered interval join + <code>runs(A)</code>.
                 GT-only skipping is direct via field-liveness demand and the <code>Called</code> presence group.
@@ -154,13 +154,13 @@ LD    = γ[rb1, rb2; nd_sum(nd_matmul(a.x, b.x))](OrderedIntervalJoin(X a, X b, 
               </tr>
               <tr>
                 <td>2</td>
-                <td>Entry filtering &amp; empty axes</td>
+                <td>Entry filtering &amp; empty dimensions</td>
                 <td><span class="badge-grade grade-a">a</span></td>
                 <td>Per-group entry presence in every layout (a <code>present</code> flag in a bitmap level, an unstored coordinate in a sparse or run one), separate from each field’s <code>NA</code>; <code>R</code> and <code>C</code> preserve empty rows &amp; columns independently.</td>
               </tr>
               <tr>
                 <td>3</td>
-                <td>2D axis grouping → smaller matrix</td>
+                <td>2D dimension grouping → smaller matrix</td>
                 <td><span class="badge-grade grade-a">a</span></td>
                 <td><code>γ[k, cb; each(…)]</code> for rows, or per-row grouped list aggregate for cols.</td>
               </tr>

@@ -15,7 +15,7 @@
       </div>
       <h1>Hail 3 design</h1>
       <p class="subtitle">
-        Hail Query rebuilt on DataFusion: a small IR of axes and fields over stock execution, with storage and compute designed together.
+        Hail Query rebuilt on DataFusion: a small IR of dimensions and fields over stock execution, with storage and compute designed together.
       </p>
     </header>
 
@@ -32,7 +32,7 @@
 
     <p>
       Apache DataFusion is an extraordinary relational query engine: it gives us vectorized Arrow execution, filter and projection pushdown, join elimination, sort-order tracking, Parquet and Vortex integration, and a mature SQL/expression optimizer for free.
-      The catch is that DataFusion speaks <strong>1D relations</strong> (flat tables of rows), whereas Hail’s genomics workloads are <strong>2D, and stored many ways</strong>: dense <code>MatrixTable</code> entries, block-sparse <code>BlockMatrix</code> linear algebra, and the sparse calls and run-length-encoded reference blocks of a <code>VariantDataset</code> (VDS), whose locus axis is a continuous 3-billion-base-pair domain.
+      The catch is that DataFusion speaks <strong>1D relations</strong> (flat tables of rows), whereas Hail’s genomics workloads are <strong>2D, and stored many ways</strong>: dense <code>MatrixTable</code> entries, block-sparse <code>BlockMatrix</code> linear algebra, and the sparse calls and run-length-encoded reference blocks of a <code>VariantDataset</code> (VDS), whose locus dimension is a continuous 3-billion-base-pair domain.
     </p>
 
     <p>
@@ -51,25 +51,25 @@
         This proposal sits squarely between the two extremes.
         We put a <strong>small, rewrite-free IR in the Rust backend</strong> that handles only what DataFusion cannot see (datasets that span several relations, and decisions that need the whole pipeline), and lowers directly into <strong>DataFusion logical plans</strong> where 2D and continuous structure live in <strong>schema conventions and registered functions</strong>—not in custom 2D physical operators.
         The IR has no Table, MatrixTable or VDS.
-        A dataset is named <strong>axes</strong> and <strong>fields</strong> that each declare the axes they span; a <strong>frame</strong> is the fields over one set of axes, which is one relation; and one node, the <strong>index statement</strong>, computes.
+        A dataset is named <strong>dimensions</strong> and <strong>fields</strong> that each declare the dimensions they span; a <strong>frame</strong> is the fields over one set of dimensions, which is one relation; and one node, the <strong>index statement</strong>, computes.
         Whether a frame is stored dense, sparse, or run-length-encoded is a <strong>layout</strong> that lowering abstracts over.
       </p>
     </div>
 
     <p>Six concrete pillars make up the entire architecture:</p>
     <ol>
-      <li><strong>Axes and fields, not kinds of dataset.</strong>
+      <li><strong>Dimensions and fields, not kinds of dataset.</strong>
       Python calls Hail&nbsp;2 methods (with Hail expressions) over a thin <code>pyo3</code> bridge, and a Rust layer turns each into <a href="modules/frames.html">frames</a>.
-      Rows, columns, entries and globals are fields over zero, one or two axes; fields are total, and <code>NA</code> is the only missing.
-      Filters, groupings, joins and unnests make new axes and return <em>index fields</em> that move fields between axes.
+      Rows, columns, entries and globals are fields over zero, one or two dimensions; fields are total, and <code>NA</code> is the only missing.
+      Filters, groupings, joins and unnests make new dimensions and return <em>dimension maps</em> that move fields between dimensions.
       Hail&nbsp;2’s conventions, filtered entries among them, stay in the <a href="modules/hail2.html">Hail 2 layer</a>.</li>
       <li><strong>Three passes with one job each, and no rewrite rules in the baseline.</strong>
       <a href="modules/restrict.html"><code>restrict</code></a> prunes fields and carries restrictions to the reads.
-      <a href="modules/order.html"><code>order</code></a> chooses the loop order and the split across tasks, and writes them into the IR.
-      <a href="modules/lower.html"><code>lower</code></a> turns the ordered IR into a DataFusion logical plan and chooses nothing.
+      <a href="modules/schedule.html"><code>schedule</code></a> chooses the loop order and the split across tasks, and writes them into the IR.
+      <a href="modules/lower.html"><code>lower</code></a> turns the scheduled IR into a DataFusion logical plan and chooses nothing.
       That is where we start, not a rule: the <a href="topics/optimizations.html">optional optimizations</a> include a cost-based choice (<a class="opt-ref" href="topics/optimizations.html#opt-8">Opt 8 →</a>) and a rewrite pass (<a class="opt-ref" href="topics/optimizations.html#opt-9">Opt 9 →</a>) we may add where they pay.</li>
       <li><strong>Layouts are encoded in Arrow schemas, not custom operators.</strong>
-      Each stored frame has a <em>layout</em>: per axis, a format (dense, bitmap, sparse, or run) and a placement (key columns of a relation, or positions inside list columns), plus a <em>fill</em>, the value a coordinate with nothing stored reads as.
+      Each stored frame has a <em>layout</em>: per dimension, a level format (dense, bitmap, sparse, or run) and a placement (key columns of a relation, or positions inside list columns), plus a <em>fill</em>, the value a coordinate with nothing stored reads as.
       One dataset can mix layouts, and every lowering is written against ten layout primitives instead of one fixed schema.</li>
       <li><strong>Extend DataFusion with functions, not 2D operators.</strong>
       Entry maps become a higher-order function (<code>zip_map</code>), all nested Hail aggregators share one monoid framework with four combinators and a weight argument, and linear algebra runs as BLAS functions over tile references.</li>
@@ -109,7 +109,7 @@
           <rect x="352" y="68" width="114" height="58" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
           <text x="409" y="85" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">lower →</text>
           <text x="409" y="100" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">A function of the</text>
-          <text x="409" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">ordered IR alone</text>
+          <text x="409" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">scheduled IR alone</text>
 
           <!-- Arrow 2 -> 3 -->
           <line x1="480" y1="78" x2="506" y2="78" stroke="var(--chart-2, #0d9488)" stroke-width="2" />
@@ -174,10 +174,10 @@
     </div>
 
     <h3 id="two-principles">Two principles</h3>
-    <pre><code>Hail 2 layer → unordered frames → restrict → order → ordered frames → lower → DataFusion logical plan</code></pre>
+    <pre><code>Hail 2 layer → unscheduled frames → restrict → schedule → scheduled frames → lower → DataFusion logical plan</code></pre>
     <ul>
       <li><strong>A person can read a frame and know how it will lower.</strong>
-      Made exact: lowering is a deterministic function of the ordered IR alone, with no statistics or catalog behind it (<a href="modules/lower.html#function-of-the-ir-alone"><code>lower</code></a>).
+      Made exact: lowering is a deterministic function of the scheduled IR alone, with no statistics or catalog behind it (<a href="modules/lower.html#function-of-the-ir-alone"><code>lower</code></a>).
       Every pass before it takes frames and returns frames, so each decision can be read in a printout.</li>
       <li><strong>Our compiler makes no decision DataFusion could have made for us.</strong>
       The known exceptions are listed with their reasons and re-read at each DataFusion release (<a href="topics/datafusion-delegation.html">what we leave to DataFusion</a>).</li>
@@ -190,32 +190,32 @@
             <span class="dd-title">Intellectual Lineage: The Work That Shaped This Design</span>
             <span class="dd-badge">Deep dive</span>
           </div>
-          <div class="dd-preview">How xarray (named axes), tensor index notation, SDQL (nested dictionaries &amp; monoids), the TACO compiler papers (level formats, fills &amp; conversions), and Continuous Tensors (piecewise-constant axes &amp; measures) translate into Arrow and DataFusion.</div>
+          <div class="dd-preview">How xarray (named dimensions), tensor index notation, SDQL (nested dictionaries &amp; monoids), the TACO compiler papers (level formats, fills &amp; conversions), and Continuous Tensors (piecewise-constant dimensions &amp; measures) translate into Arrow and DataFusion.</div>
         </div>
       </summary>
       <div class="dd-body">
         <p>You do not need to read any of these papers to understand Hail&nbsp;3’s IR, but each contributes an organizing principle that prevents ad-hoc complexity:</p>
         <ul>
           <li><strong>xarray (<a href="https://docs.xarray.dev/en/stable/user-guide/data-structures.html">data structures</a>):</strong> A dataset is named dimensions plus variables that each declare the dimensions they span.
-          The <a href="modules/frames.html#axes-and-fields">frame IR</a> takes that model, which removes rows, columns, entries and globals as separate concepts.
-          It departs in one place: axes are aligned explicitly, never by label.
-          (xarray’s model is described here from memory.)</li>
+          The <a href="modules/frames.html#dimensions-and-fields">frame IR</a> takes that model, which removes rows, columns, entries and globals as separate concepts.
+          It departs in one place: a dimension has an identity of its own, so fields are aligned by the dimension they refer to and never by a name or a label.
+          Rush’s <em>Tensor Considered Harmful</em> gives the other rule we keep: nothing depends on the position of a dimension.</li>
           <li><strong>Tensor index notation, and Insum (<a href="https://arxiv.org/abs/2510.17505">arXiv:2510.17505</a>):</strong> <code>K[c, c2] = sum over r of X[r, c] * X[r, c2]</code> says what to compute and nothing about how.
           Map, reduce, broadcast and the matrix product are one statement form, and the loop order is a separate decision, as in TACO’s concrete index notation.
           Insum adds index arrays as subscripts: a gather when read, a reduction when written.
-          That is our <a href="modules/frames.html#index-fields">index field</a>, and it is how joins, filters and groupings enter the same notation.</li>
+          That is our <a href="modules/frames.html#dimension-maps">dimension map</a>, and it is how joins, filters and groupings enter the same notation.</li>
           <li><strong>SDQL (Semi-Ring Dictionary Query Language, <a href="https://arxiv.org/abs/2103.06376">arXiv:2103.06376</a>):</strong> A table, matrix, or tensor is just a nested dictionary, and nesting <code>{r → {c → v}}</code> is mathematically identical to a compound key <code>{(r, c) → v}</code>.
           Furthermore, every aggregator is a monoid, so arbitrarily nested reductions (like <code>agg.array_agg(agg.group_by(..., agg.call_stats(...)))</code>) flatten into <em>one single-pass sum under a compound group key</em>.
           (SDQL assumes commutative monoids; Hail’s are only associative, which <a href="modules/aggregators.html#design-detail">the aggregator framework</a> accounts for.
           SDQL’s semi-module laws are the scaling laws of <a href="modules/aggregators.html#design-detail">the aggregator framework</a>.)</li>
-          <li><strong>TACO (the Tensor Algebra Compiler, <a href="http://tensor-compiler.org/publications.html">publication list</a>):</strong> A stored tensor is a tree of <em>levels</em>, one per axis, each in its own format (dense, sparse, run-length), and an operation is written once against what a level can do, not once per format.
+          <li><strong>TACO (the Tensor Algebra Compiler, <a href="http://tensor-compiler.org/publications.html">publication list</a>):</strong> A stored tensor is a tree of <em>levels</em>, one per dimension, each in its own format (dense, sparse, run-length), and an operation is written once against what a level can do, not once per format.
           A coordinate with no stored value means a <em>fill value</em>, and the fill’s algebra decides whether combining two operands needs the intersection or the union of their stored coordinates.
           Converting between formats is one generic recipe: remap coordinates, count, build.
           The <a href="modules/layout.html#design-detail">layout design</a> adopts all three ideas; it does not adopt TACO’s code generator, because DataFusion joins and a fixed set of kernels do the co-iteration.
           Finch (<a href="https://arxiv.org/abs/2404.16730">arXiv:2404.16730</a>) develops the same model further.</li>
-          <li><strong>Continuous Tensors (<a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>):</strong> The VDS locus axis is not a 3-billion-row table; it is a <em>piecewise-constant function over a continuous domain</em>.
-          Reductions along it name a measure (base pairs, centimorgans), sampling at discrete sites is a gather through an index field, and no legal query may observe where storage happened to cut adjacent equal reference blocks.
-          The IR has this as a second kind of axis (<a href="topics/continuous-axes.html">continuous axes</a>).</li>
+          <li><strong>Continuous Tensors (<a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>):</strong> The VDS locus dimension is not a 3-billion-row table; it is a <em>piecewise-constant function over a continuous domain</em>.
+          Reductions along it name a measure (base pairs, centimorgans), sampling at discrete sites is a gather through a dimension map, and no legal query may observe where storage happened to cut adjacent equal reference blocks.
+          The IR has this as a second kind of dimension (<a href="topics/continuous-dimensions.html">continuous dimensions</a>).</li>
         </ul>
       </div>
     </details>
@@ -257,7 +257,7 @@
       The contract of every planning module is then the same sentence: <em>it commutes with the model</em>.
     </p>
     <pre><code>model::eval(restrict(a)) == model::eval(a)               and the same for order
-denote(execute(lower(o))) == model::eval(o)              for every ordered action and every input layout</code></pre>
+denote(execute(lower(o))) == model::eval(o)              for every scheduled action and every input layout</code></pre>
     <p>
       <strong>Registries with law suites.</strong>
       Scalar functions, aggregators, and layout primitives are each registered once, with their declared properties.
@@ -266,7 +266,7 @@ denote(execute(lower(o))) == model::eval(o)              for every ordered actio
     </p>
     <p>
       <strong>Decisions separated from plan building.</strong>
-      The logic most likely to be subtly wrong is small and pure: <code>combine</code> decides which inputs a statement requires, <code>restrict</code> decides what to read, <code>order</code> decides the loop order, <code>frames</code> decides what type-checks.
+      The logic most likely to be subtly wrong is small and pure: <code>combine</code> decides which inputs a statement requires, <code>restrict</code> decides what to read, <code>schedule</code> decides the loop order, <code>frames</code> decides what type-checks.
       Each pass returns frames, so its decision can be printed, inspected, and evaluated on the model.
     </p>
 
@@ -290,7 +290,7 @@ Tier 1   pure planning: no plans, no execution
   <a href="modules/hail2.html">hail2</a>           -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/expr.html">expr</a>
   <a href="modules/combine.html">combine</a>         -&gt; <a href="modules/expr.html">expr</a>, <a href="modules/layout.html">layout</a>
   <a href="modules/restrict.html">restrict</a>        -&gt; <a href="modules/frames.html">frames</a>
-  <a href="modules/order.html">order</a>           -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/layout.html">layout</a>, <a href="modules/combine.html">combine</a>
+  <a href="modules/schedule.html">order</a>           -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/layout.html">layout</a>, <a href="modules/combine.html">combine</a>
   <a href="modules/model.html">model</a>           -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/expr.html">expr</a>, <a href="modules/aggregators.html">aggregators</a>, <a href="modules/fibers.html">fibers</a>
 
 Tier 2   plan building
@@ -301,7 +301,7 @@ Tier 2   plan building
 
 Tier 3   execution and bridge
   <a href="modules/distributed.html">distributed</a>     (DataFusion physical plans only; nothing Hail-specific)
-  <a href="modules/engine.html">engine</a>          -&gt; <a href="modules/restrict.html">restrict</a>, <a href="modules/order.html">order</a>, <a href="modules/lower.html">lower</a>, <a href="modules/storage.html">storage</a>, <a href="modules/df_ext.html">df_ext</a>, <a href="modules/distributed.html">distributed</a>, <a href="modules/model.html">model</a>
+  <a href="modules/engine.html">engine</a>          -&gt; <a href="modules/restrict.html">restrict</a>, <a href="modules/schedule.html">order</a>, <a href="modules/lower.html">lower</a>, <a href="modules/storage.html">storage</a>, <a href="modules/df_ext.html">df_ext</a>, <a href="modules/distributed.html">distributed</a>, <a href="modules/model.html">model</a>
   <a href="modules/bridge.html">bridge</a>          -&gt; <a href="modules/engine.html">engine</a>, <a href="modules/hail2.html">hail2</a>
   <a href="modules/hail-python.html">hail (Python)</a>   -&gt; <a href="modules/bridge.html">bridge</a>
 
@@ -363,19 +363,19 @@ Test support
             <td><a href="modules/expr.html"><code>expr</code></a></td>
             <td>Tier 1</td>
             <td>Our own expression tree, the type checker, the analyses, and the translation to a DataFusion expression.
-            The tree is about a dozen node kinds and holds what has no DataFusion meaning until lowering: Hail types, field references by axis, and aggregation scopes.
+            The tree is about a dozen node kinds and holds what has no DataFusion meaning until lowering: Hail types, field references by dimension, and aggregation scopes.
             Function bodies are not here; an <code>Apply</code> node names an entry of <code>functions</code>.</td>
           </tr>
           <tr>
             <td><a href="modules/frames.html"><code>frames</code></a></td>
             <td>Tier 1</td>
-            <td>The frame IR: axes, frames, the index statement, the axis constructors, and their typing rules.
-            It has two levels, unordered and ordered.</td>
+            <td>The frame IR: dimensions, frames, the index statement, the dimension constructors, and their typing rules.
+            It has two forms, unscheduled and scheduled.</td>
           </tr>
           <tr>
             <td><a href="modules/hail2.html"><code>hail2</code></a></td>
             <td>Tier 1</td>
-            <td>The Hail 2 layer: Table, MatrixTable, BlockMatrix and VDS as Hail&nbsp;2 defines them, each method emitting unordered frames.
+            <td>The Hail 2 layer: Table, MatrixTable, BlockMatrix and VDS as Hail&nbsp;2 defines them, each method emitting unscheduled frames.
             Hail&nbsp;2’s conventions, such as filtered entries, live here and not in the IR.</td>
           </tr>
           <tr>
@@ -386,12 +386,12 @@ Test support
           <tr>
             <td><a href="modules/restrict.html"><code>restrict</code></a></td>
             <td>Tier 1</td>
-            <td>The backward pass: frames in, frames out, with each read naming only the fields that are used and a restriction per axis.</td>
+            <td>The backward pass: frames in, frames out, with each read naming only the fields that are used and a restriction per dimension.</td>
           </tr>
           <tr>
-            <td><a href="modules/order.html"><code>order</code></a></td>
+            <td><a href="modules/schedule.html"><code>schedule</code></a></td>
             <td>Tier 1</td>
-            <td>The pass that turns unordered frames into ordered frames: the loop order and the split across tasks, written into the IR.</td>
+            <td>The pass that turns unscheduled frames into scheduled frames: the loop order and the split across tasks, written into the IR.</td>
           </tr>
           <tr>
             <td><a href="modules/model.html"><code>model</code></a></td>
@@ -407,7 +407,7 @@ Test support
           <tr>
             <td><a href="modules/storage.html"><code>storage</code></a></td>
             <td>Tier 2</td>
-            <td>The stored format: table providers, zipped scans, pruning, scan shapes, the <code>gt_missing_intervals</code> sidecar, and sinks.</td>
+            <td>The dataset format: table providers, zipped scans, pruning, scan shapes, the <code>gt_missing_intervals</code> sidecar, and sinks.</td>
           </tr>
           <tr>
             <td><a href="modules/primitives.html"><code>primitives</code></a></td>
@@ -417,7 +417,7 @@ Test support
           <tr>
             <td><a href="modules/lower.html"><code>lower</code></a></td>
             <td>Tier 2</td>
-            <td>The translation from ordered frames to a DataFusion logical plan: for each statement and axis constructor, a few primitive calls and joins.
+            <td>The translation from scheduled frames to a DataFusion logical plan: for each statement and dimension constructor, a few primitive calls and joins.
             It makes no choices.</td>
           </tr>
           <tr>
@@ -429,7 +429,7 @@ Test support
           <tr>
             <td><a href="modules/engine.html"><code>engine</code></a></td>
             <td>Tier 3</td>
-            <td>The session: it takes an action, runs <code>restrict</code>, <code>order</code>, <code>lower</code>, DataFusion’s optimizer and physical planning, and execution.</td>
+            <td>The session: it takes an action, runs <code>restrict</code>, <code>schedule</code>, <code>lower</code>, DataFusion’s optimizer and physical planning, and execution.</td>
           </tr>
           <tr>
             <td><a href="modules/bridge.html"><code>bridge</code></a></td>
@@ -452,16 +452,17 @@ Test support
       </table>
     </div>
 
-    <h2 id="storage-format">Storage format</h2>
+    <h2 id="dataset-format">Dataset format</h2>
     <p>
       The storage design is in two documents: <a href="background/mt-vds-memory-hierarchy-storage.html">the storage design around the memory hierarchy</a> and <a href="background/columnar-format-evolution-proposal.md">the proposal for evolving the columnar format</a>.
       They predate the layout design and have not been reconciled with it.
+      A stored dataset is a directory of files, so we call its specification the <em>dataset format</em>; the <em>file format</em> of each file is Vortex.
       The code that reads and writes the format is the <a href="modules/storage.html"><code>storage</code></a> module.
     </p>
 
     <h2 id="topics">Topics</h2>
     <ul>
-      <li><a href="topics/continuous-axes.html">Continuous axes</a>: the second kind of axis, and a VDS as fields.</li>
+      <li><a href="topics/continuous-dimensions.html">Continuous dimensions</a>: the second kind of dimension, and a VDS as fields.</li>
       <li><a href="topics/datafusion-delegation.html">What we leave to DataFusion</a>: what it decides, and every decision we make ourselves, with the reason.</li>
       <li><a href="topics/run-groups.html">Run groups</a>: how fields stored as runs are sampled, aggregated and densified.</li>
       <li><a href="topics/walkthroughs.html">Walkthroughs</a>: three canary pipelines lowered end to end, and the stress-test scorecard.</li>
@@ -488,7 +489,7 @@ Test support
       <a href="modules/layout.html"><code>layout</code></a>, <a href="modules/primitives.html"><code>primitives</code></a>, <a href="topics/run-groups.html">run groups</a>, the <a href="topics/walkthroughs.html">walkthroughs</a>, the <a href="topics/build-inventory.html">build inventory</a> and the <a href="topics/optimizations.html">optimizations</a> still describe entry field groups, presence and a demand pass.
       Each says so at its top, with what to read in their place.</li>
       <li><strong>The storage documents are not reconciled with the layout design.</strong>
-      See <a href="#storage-format">storage format</a>.</li>
+      See <a href="#dataset-format">dataset format</a>.</li>
       <li><strong>The module interfaces are not checked against existing code.</strong>
       The <code>datafusion-sandbox</code> code (<code>stored</code>, <code>sink</code>, <code>write</code>, <code>ordering_assertion</code>, <code>ordered_frame</code>) already implements parts of <code>storage</code> and <code>df_ext</code>.</li>
       <li>The risks that span modules, and the first experiments, are on <a href="topics/risks.html">key risks and first experiments</a>.

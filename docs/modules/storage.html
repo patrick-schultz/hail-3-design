@@ -18,7 +18,7 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The stored format: table providers, zipped scans, pruning, scan shapes, the <code>gt_missing_intervals</code> sidecar, and sinks.
+      The dataset format: table providers, zipped scans, pruning, scan shapes, the <code>gt_missing_intervals</code> sidecar, and sinks.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -37,12 +37,12 @@
     <pre><code>pub struct StoredDataset { /* … */ }
 impl StoredDataset {
     pub async fn open(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path) -&gt; Result&lt;StoredDataset&gt;;
-    pub fn frames(&amp;self) -&gt; &amp;[FrameType];             // the frames it presents, with their axes and layouts
+    pub fn frames(&amp;self) -&gt; &amp;[FrameType];             // the frames it presents, with their dimensions and layouts
     pub fn scan(&amp;self, frames: &amp;[FrameName], request: &amp;ScanRequest) -&gt; Result&lt;Arc&lt;dyn TableProvider&gt;&gt;;
 }
 pub struct ScanRequest {
     pub fields: FieldSet,                                    // at every level
-    pub restrictions: BTreeMap&lt;AxisName, AxisRestriction&gt;,   // an interval set or a kept set
+    pub restrictions: BTreeMap&lt;DimensionName, DimensionRestriction&gt;,   // an interval set or a kept set
     pub shape: ScanShape,
 }
 pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;[FrameType],

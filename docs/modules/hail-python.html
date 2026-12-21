@@ -51,7 +51,7 @@
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      How a VDS reads as fields is on <a href="../topics/continuous-axes.html">continuous axes</a>, and the VDS methods as compositions are under <a href="../topics/run-groups.html#vds-methods-are-compositions">run groups</a>.
+      How a VDS reads as fields is on <a href="../topics/continuous-dimensions.html">continuous dimensions</a>, and the VDS methods as compositions are under <a href="../topics/run-groups.html#vds-methods-are-compositions">run groups</a>.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
@@ -70,9 +70,9 @@
     <div class="decision open" id="python-surface">
       <div class="decision-title">Open: the surface of a library not bound to Hail 2</div>
       <p>
-        The frame IR is shaped so that an xarray-style library could target it: named axes, fields that declare the axes they span, and filtered axes that stay aligned with their parent.
+        The frame IR is shaped so that an xarray-style library could target it: named dimensions, fields that declare the dimensions they span, and filtered dimensions that stay aligned with their parent.
         That library is not designed.
-        Its questions include how an aggregate names a measure, what a third axis looks like, whether a mask replaces entry filtering (<a href="hail2.html#entry-filtering">entry filtering</a>), and whether it targets frames or a <a href="frames.html#the-field-graph">field graph</a>.
+        Its questions include how an aggregate names a measure, what a third dimension looks like, whether a mask replaces entry filtering (<a href="hail2.html#entry-filtering">entry filtering</a>), and whether it targets frames or a <a href="frames.html#the-field-graph">field graph</a>.
         The Hail&nbsp;2 surface does not depend on any of them.
       </p>
     </div>

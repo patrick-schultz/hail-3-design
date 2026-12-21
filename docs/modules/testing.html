@@ -48,7 +48,7 @@ pub fn denote(batches: &amp;[RecordBatch], ty: &amp;FrameType) -&gt; ModelFrame;
     <h2 id="contract">Contract</h2>
     <p>
       <code>denote(materialize(f, ty)) == f</code> for every layout.
-      Generators produce only well-typed values, and cover each layout, empty axes, repeated keys, <code>NA</code> fields, and unstored coordinates.
+      Generators produce only well-typed values, and cover each layout, empty dimensions, repeated keys, <code>NA</code> fields, and unstored coordinates.
     </p>
 
     <h2 id="suite">Suite</h2>
@@ -61,7 +61,7 @@ pub fn denote(batches: &amp;[RecordBatch], ty: &amp;FrameType) -&gt; ModelFrame;
     <h2 id="risks">Risks and remaining work</h2>
     <p>
       This is the largest piece of work not visible in the list of production modules, and the generator for plans decides how much the generic suites actually check.
-      A generator that rarely produces continuous axes, tie levels, index fields or mixed layouts would leave the newest logic untested while every suite passes.
+      A generator that rarely produces continuous dimensions, ties, dimension maps or mixed layouts would leave the newest logic untested while every suite passes.
     </p>
 
     <h2 id="decisions">Decisions</h2>

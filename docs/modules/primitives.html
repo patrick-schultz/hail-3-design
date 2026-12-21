@@ -49,9 +49,9 @@ pub fn map_within(r: &amp;Relation, fields: &amp;[(Name, TypedExpr)], ctx: &amp;
 pub fn map_across(inputs: &amp;[Relation], fields: &amp;[(Name, TypedExpr)], decision: &amp;Decision) -&gt; Result&lt;Relation&gt;;
 pub fn reduce_along(r: &amp;Relation, aggs: &amp;[AggCall]) -&gt; Result&lt;LogicalPlan&gt;;    // one row per outer coordinate
 pub fn reduce_across(r: &amp;Relation, aggs: &amp;[AggCall]) -&gt; Result&lt;LogicalPlan&gt;;   // one row per inner coordinate
-pub fn restrict(r: &amp;Relation, axis: Axis, by: &amp;AxisRestriction) -&gt; Result&lt;Relation&gt;;
-pub fn reindex(r: &amp;Relation, axis: Axis, index_map: LogicalPlan) -&gt; Result&lt;Relation&gt;;
-pub fn concatenate(rs: &amp;[Relation], axis: Axis) -&gt; Result&lt;Relation&gt;;
+pub fn restrict(r: &amp;Relation, dimension: Dimension, by: &amp;DimensionRestriction) -&gt; Result&lt;Relation&gt;;
+pub fn reindex(r: &amp;Relation, dimension: Dimension, index_map: LogicalPlan) -&gt; Result&lt;Relation&gt;;
+pub fn concatenate(rs: &amp;[Relation], dimension: Dimension) -&gt; Result&lt;Relation&gt;;
 pub fn declare_total(r: &amp;Relation, fill: Vec&lt;Value&gt;) -&gt; Result&lt;Relation&gt;;
 pub fn convert(r: &amp;Relation, to: &amp;Layout) -&gt; Result&lt;Relation&gt;;</code></pre>
     <p>
@@ -126,21 +126,21 @@ pub fn convert(r: &amp;Relation, to: &amp;Layout) -&gt; Result&lt;Relation&gt;;<
             <td>Fallback (a dedicated index shape comes later)</td>
           </tr>
           <tr>
-            <td><strong>Restrict</strong> an axis</td>
+            <td><strong>Restrict</strong> a dimension</td>
             <td><code>take(f, keep)</code></td>
             <td><code>σ</code> or semi-join</td>
             <td>Interval join, clip mode</td>
             <td><span class="mid">new:</span> filter <code>idx</code> through the keep map</td>
           </tr>
           <tr>
-            <td><strong>Reindex</strong> an axis</td>
+            <td><strong>Reindex</strong> a dimension</td>
             <td><code>take</code>, cross-block gather</td>
             <td>Join on the index map</td>
             <td>Not applicable</td>
             <td>Fallback</td>
           </tr>
           <tr>
-            <td><strong>Concatenate</strong> along an axis</td>
+            <td><strong>Concatenate</strong> along a dimension</td>
             <td>Shift <code>cb</code>, then <code>Union</code></td>
             <td><code>Union</code></td>
             <td><code>Union</code></td>

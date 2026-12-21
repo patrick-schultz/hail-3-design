@@ -122,19 +122,19 @@
           <tr>
             <td>Carrying a restriction to a read DataFusion’s pushdown does not reach</td>
             <td><a href="../modules/restrict.html#what-it-does"><code>restrict</code></a></td>
-            <td>A restriction on an axis held inside values is a <code>take</code> on lists, not a filter.
+            <td>A restriction on a dimension held inside values is a <code>take</code> on lists, not a filter.
             A predicate on a row field does not cross a join to the entries unless it is on the join key.</td>
             <td>The run-time filter from a hash join’s build side may cover the second case; not evaluated.</td>
           </tr>
           <tr>
-            <td>Translating a restriction across an index field we own</td>
+            <td>Translating a restriction across a dimension map we own</td>
             <td><a href="../modules/restrict.html#what-it-does"><code>restrict</code></a></td>
-            <td>That a set of variants implies a set of positions is our knowledge</td>
+            <td>That a set of variants implies a set of loci is our knowledge</td>
             <td>Nothing expected</td>
           </tr>
           <tr>
             <td>Loop order and the variable split across tasks</td>
-            <td><a href="../modules/order.html"><code>order</code></a></td>
+            <td><a href="../modules/schedule.html"><code>schedule</code></a></td>
             <td>DataFusion takes a scan’s partitioning and order as declared.
             It never chooses among the ways a provider could be read.</td>
             <td>A planner that asks a provider for alternatives</td>
@@ -172,7 +172,7 @@
             <td>This may already be removable; see the issue in <code>.scratch/range-partitioning</code></td>
           </tr>
           <tr>
-            <td>A scan over a whole axis, distributed</td>
+            <td>A scan over a whole dimension, distributed</td>
             <td><a href="../modules/lower.html#forms-and-plans"><code>lower</code></a></td>
             <td>A window with no partition key runs in one partition (from memory, unverified), so we split it into a per-partition pass and a prefix merge</td>
             <td>A parallel prefix window</td>

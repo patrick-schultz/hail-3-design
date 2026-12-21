@@ -20,13 +20,13 @@
     <ol>
       <li><strong>The frame IR may not lower as mechanically as it reads.</strong>
       One general statement replaces a list of node kinds, and <a href="../modules/lower.html#risks"><code>lower</code></a> dispatches on its form; nothing is built.
-      If the dispatch grows past what a person can follow, the change is not local: it touches <code>frames</code>, <code>order</code>, <code>lower</code>, <code>model</code> and <code>hail2</code>.
+      If the dispatch grows past what a person can follow, the change is not local: it touches <code>frames</code>, <code>schedule</code>, <code>lower</code>, <code>model</code> and <code>hail2</code>.
       The fallback is fewer, more specific nodes, down to the whole-dataset design kept at the tag <code>whole-dataset-nodes</code> (<a href="../modules/frames.html#frames-first">frames first</a>).</li>
       <li><strong>Statements about DataFusion are behind the latest release or unconfirmed.</strong>
       The citations marked “checked” on these pages were made against release 55.2.0; the latest is 56.0.0.
       The statements on <a href="datafusion-delegation.html">what we leave to DataFusion</a> come from reading the source, with no query run.</li>
       <li><strong>DataFusion ordering soundness</strong> (apache/datafusion <code>#25052</code> &amp; <code>#26745</code>): already tracked in the sandbox; ordered genomics plans depend on upstream fixes and our <code>AssertOrdered</code> safety net.</li>
-      <li><strong>Unplanned growth of the Rust layer:</strong> the baseline has three passes (<code>restrict</code>, <code>order</code> and <code>lower</code>), each with one job, and no rewrite rules.
+      <li><strong>Unplanned growth of the Rust layer:</strong> the baseline has three passes (<code>restrict</code>, <code>schedule</code> and <code>lower</code>), each with one job, and no rewrite rules.
       Rewrites and cost-based choices are legitimate additions (<a href="optimizations.html#opt-8">Opt&nbsp;8</a>, <a href="optimizations.html#opt-9">Opt&nbsp;9</a>).
       The risk is adding them one at a time without a measured gain or a stated scope, until the layer is a second query optimizer nobody designed, making decisions <a href="datafusion-delegation.html#the-principle">DataFusion could have made</a>.</li>
       <li><strong>Large values in row-oriented operators:</strong> joins copy columns via Arrow <code>take</code>.
@@ -34,7 +34,7 @@
       <li><strong>Lambda evaluation overhead:</strong> <code>zip_map</code> is the entry hot path; it must slice inputs to cache size and avoid copying captured columns (mitigated incrementally by <a href="optimizations.html#opt-3">Opt&nbsp;3</a>).</li>
       <li><strong>Error &amp; guard hoisting semantics:</strong> Hail’s <code>or_error</code> and masked entry expressions assume fallible expressions are never hoisted out of guards; DataFusion’s expression simplification rules must be audited for this.
       What Hail&nbsp;3 promises about errors is itself undecided (the issue in <code>.scratch/errors</code>).</li>
-      <li><strong>Continuous-axis rules:</strong> which statement forms accept a continuous variable is not yet written out as typing rules (<a href="continuous-axes.html#risks">continuous axes</a>); the <code>covered</code> field is not yet reconciled with the <code>gt_missing_intervals</code> sidecar; and anything that exposes where runs start must either define a canonical cut (merge adjacent equal runs) or explicitly document storage dependence.</li>
+      <li><strong>Continuous-dimension rules:</strong> which statement forms accept a continuous variable is not yet written out as typing rules (<a href="continuous-dimensions.html#risks">continuous dimensions</a>); the <code>covered</code> field is not yet reconciled with the <code>gt_missing_intervals</code> sidecar; and anything that exposes where runs start must either define a canonical cut (merge adjacent equal runs) or explicitly document storage dependence.</li>
       <li><strong>The layout interface has to be settled before lowerings are written.</strong>
       Every form in <a href="../modules/lower.html#forms-and-plans">the lowering table</a> goes through the ten primitives.
       The set was checked against the previous design’s lowering table and the MatrixTable, VDS, and BlockMatrix requirements.

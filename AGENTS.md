@@ -24,7 +24,7 @@ Everything a reader opens is under `docs/`.
 | --- | --- |
 | `docs/index.html` | The overview. Conceptual; it links to the pages below for detail. |
 | `docs/modules/<name>.html` | One page per module, even when the page is short. |
-| `docs/format/<name>.html` | The storage format: what is on disk and why. |
+| `docs/format/<name>.html` | The dataset format: what is on disk and why. |
 | `docs/topics/<name>.html` | Content that spans modules: walkthroughs, optimizations, cross-cutting risks. |
 | `docs/glossary.html` | The glossary. |
 | `docs/background/` | Inputs not yet converted into pages. Do not edit them. |
@@ -69,7 +69,7 @@ A risk whose handling is not local goes on `docs/topics/risks.html`, with the mo
 - **Code structure.** Use the `codebase-design` skill's terms: module, interface, implementation, depth, seam, adapter, leverage, locality. Avoid component, service, API, boundary.
 - **Established words first.** Before naming a concept, look for it on `docs/topics/prior-art.html`. Use the established word unless there is a reason not to, and state the reason in the glossary entry.
 - **The design's own terms.** `docs/glossary.html` is the only glossary. Never create a `GLOSSARY.md`.
-  It holds the design's terms (axis, field, frame, index field, statement, layout, level, fill, measure, scalars, weight) and our two testing terms, contract and suite.
+  It holds the design's terms (dataset, dimension, role, field, frame, dimension map, statement, schedule, keep mask, layout, level, fill, measure, scalars, weight) and our two testing terms, contract and suite.
   An entry is one or two sentences saying what the term is, plus the synonyms to avoid. It has no implementation detail.
 
 ## HTML source

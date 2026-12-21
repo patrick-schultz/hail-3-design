@@ -11,8 +11,8 @@ The goal is a contract that does not surprise users and does not constrain the i
 
 ## Why it is open now
 
-The design is moving towards filters as weights: a restricted axis is its parent axis plus a 0-or-1 membership weight, and Hail 2's entry filtering becomes a weight on entries.
-That raises the question directly: is an expression on a restricted axis evaluated at the coordinates the restriction removed?
+The design is moving towards filters as weights: a restricted dimension is its parent dimension plus a keep mask used as a 0-or-1 weight, and Hail 2's entry filtering becomes a weight on entries.
+That raises the question directly: is an expression on a restricted dimension evaluated at the coordinates the restriction removed?
 A survey of real pipelines found code that depends on the answer being no.
 Hail 2 documents that a filtered entry is not annotated, and pipelines index arrays (`LAD[LGT[0]]`, `AD[1]`) after a filter that removes the entries where the index is out of bounds.
 
@@ -24,7 +24,7 @@ The pages say little today.
 
 Each of these is something the implementation would like to be free to do.
 
-- **Evaluate where the result does not count.** At coordinates with membership or weight zero, behind a false guard (`if_else`, `or_missing`, `coalesce`, short-circuit `&` and `|`), or at entries Hail 2 would call filtered.
+- **Evaluate where the result does not count.** At coordinates where a keep mask is false or a weight is zero, behind a false guard (`if_else`, `or_missing`, `coalesce`, short-circuit `&` and `|`), or at entries Hail 2 would call filtered.
 - **Evaluate both branches of a conditional over a whole batch**, then select.
 - **Move a filter.** Pushing a predicate below a join evaluates it on rows the join would have removed. Reordering two predicates changes which one sees which rows.
 - **Hoist a shared subexpression** out of a guard.
@@ -34,7 +34,7 @@ Each of these is something the implementation would like to be free to do.
 
 ## Candidate contracts
 
-1. **Exact.** An error is raised if and only if the model's evaluation raises. The model evaluates every expression at every coordinate of its axis, guards excepted. This forbids skipping unread fields and most filter movement.
+1. **Exact.** An error is raised if and only if the model's evaluation raises. The model evaluates every expression at every coordinate of its dimension, guards excepted. This forbids skipping unread fields and most filter movement.
 2. **No spurious errors.** The engine raises only if the model does. It may fail to raise when the erroring value is never used. This allows skipping and dead-field removal, and forbids evaluating behind a guard or outside a restriction unless the engine can suppress the error.
 3. **Errors as values.** A failing expression produces a poisoned value that propagates like `NA`. The error is raised if and only if a poisoned value reaches the result of an action: written, collected, or aggregated with non-zero weight. This defines the behaviour exactly and still allows speculation, hoisting and filter movement. It costs a representation for the poison and a check at each action.
 4. **Fewer errors in the language.** Make most failing functions return `NA`, and keep `or_error` as the one deliberate assertion. This shrinks the problem; it does not remove it.

@@ -19,7 +19,7 @@
     <h2 id="holds">What it holds</h2>
     <p>
       Our own expression tree, the type checker, the analyses, and the translation to a DataFusion expression.
-      The tree is about a dozen node kinds and holds what has no DataFusion meaning until lowering: Hail types, field references by axis, and aggregation scopes.
+      The tree is about a dozen node kinds and holds what has no DataFusion meaning until lowering: Hail types, field references by dimension, and aggregation scopes.
       Function bodies are not here; an <code>Apply</code> node names an entry of <code>functions</code>.
     </p>
 
@@ -38,14 +38,14 @@
     </p>
     <pre><code>pub enum Expr { /* literals, references, Apply, If, Let, lambdas, struct and array forms, aggregations */ }
 
-pub struct Env { /* each bound name: its type, and the axes it varies along */ }
-pub struct TypedExpr { /* opaque: an Expr with a type and axes on every node */ }
+pub struct Env { /* each bound name: its type, and the dimensions it varies along */ }
+pub struct TypedExpr { /* opaque: an Expr with a type and dimensions on every node */ }
 
 pub fn check(expr: &amp;Expr, env: &amp;Env) -&gt; Result&lt;TypedExpr, TypeError&gt;;
 
 impl TypedExpr {
     pub fn ty(&amp;self) -&gt; &amp;HailType;
-    pub fn axes(&amp;self) -&gt; &amp;BTreeSet&lt;Axis&gt;;           // which of row, column, … the value varies along
+    pub fn dimensions(&amp;self) -&gt; &amp;BTreeSet&lt;Dimension&gt;;           // which of row, column, … the value varies along
     pub fn fields_read(&amp;self) -&gt; FieldSet;           // by frame, at every level
     pub fn strict_in(&amp;self, name: &amp;Name) -&gt; bool;    // from the functions' declarations
 }
@@ -105,7 +105,7 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
     <div class="decision" id="own-expression-tree">
       <div class="decision-title">Keep our own expression tree</div>
       <p>
-        The tree holds what has no DataFusion meaning until lowering: Hail types, field references by axis, and aggregation scopes.
+        The tree holds what has no DataFusion meaning until lowering: Hail types, field references by dimension, and aggregation scopes.
         We keep it, and let DataFusion define and evaluate the functions.
         There are three reasons: the analyses are total matches over a dozen kinds, not DataFusion’s 37; only one module is exposed to changes in DataFusion’s enum; and scope-dependent constructs are nodes the compiler checks, not marker functions.
       </p>

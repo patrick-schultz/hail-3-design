@@ -18,9 +18,9 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The frame IR: axes, frames, the index statement, the axis constructors, and their typing rules.
-      It has two levels.
-      A front end writes <em>unordered</em> frames; <a href="order.html"><code>order</code></a> turns them into <em>ordered</em> frames, which <a href="lower.html"><code>lower</code></a> takes.
+      The frame IR: dimensions, frames, the index statement, the dimension constructors, and their typing rules.
+      It has two forms.
+      A front end writes <em>unscheduled</em> frames; <a href="schedule.html"><code>schedule</code></a> turns them into <em>scheduled</em> frames, which <a href="lower.html"><code>lower</code></a> takes.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -29,45 +29,50 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="expr.html"><code>expr</code></a>, <a href="layout.html"><code>layout</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="hail2.html"><code>hail2</code></a>, <a href="restrict.html"><code>restrict</code></a>, <a href="order.html"><code>order</code></a>, <a href="model.html"><code>model</code></a>, <a href="lower.html"><code>lower</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="hail2.html"><code>hail2</code></a>, <a href="restrict.html"><code>restrict</code></a>, <a href="schedule.html"><code>schedule</code></a>, <a href="model.html"><code>model</code></a>, <a href="lower.html"><code>lower</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub struct Axis(Arc&lt;AxisNode&gt;);       // identity is the node, never a name
-pub enum AxisKind {
-    Discrete { key: Vec&lt;Name&gt;, ties: bool },   // a unique key level, and a tie level if `ties`
-    Continuous { domain: Domain },             // e.g. the positions of a reference genome
+    <pre><code>pub struct Dimension(Arc&lt;DimensionNode&gt;);   // identity is the node; its label is only for printing
+pub enum DimensionKind {
+    Discrete { key: Key, ties: bool },         // `ties` if coordinates may share a key
+    Continuous { domain: Domain },             // e.g. the loci of a reference genome
+}
+pub enum Key {
+    None,                 // coordinates are told apart only by their order
+    Fields(Vec&lt;Name&gt;),    // sorted by these fields
+    Range,                // a dense integer range, as in a plain matrix
 }
 
 pub struct Frame(Arc&lt;FrameNode&gt;);     // one logical relation
 impl Frame {
-    pub fn slots(&amp;self) -&gt; &amp;[(Name, Axis)];        // named slots, each bound to an axis
-    pub fn fields(&amp;self) -&gt; &amp;[(Name, FieldType)];  // every field spans exactly these slots
+    pub fn roles(&amp;self) -&gt; &amp;BTreeMap&lt;Name, Dimension&gt;;  // a set: nothing depends on an order of roles
+    pub fn fields(&amp;self) -&gt; &amp;[(Name, FieldType)];       // every field spans exactly these roles
 }
 
 pub struct Statement {
-    pub vars: Vec&lt;(Var, Axis)&gt;,      // index variables, and the axis each ranges over
-    pub inputs: Vec&lt;Input&gt;,          // a frame, with one subscript per slot
+    pub vars: Vec&lt;(Var, Dimension)&gt;, // index variables, local to the statement, and the dimension each ranges over
+    pub inputs: Vec&lt;Input&gt;,          // a frame, with a subscript for each role it fixes
     pub clauses: Vec&lt;(Var, Clause)&gt;, // in order; a variable with no clause stays in the output
     pub outputs: Vec&lt;Output&gt;,        // name, body, aggregator, weight, output subscripts
 }
 pub enum Clause { Reduce, Scan }
-pub enum Subscript { Var(Var), Through(IndexField), Lookup(Lookup) }
+pub enum Subscript { Var(Var), Through(DimensionMap), Lookup(Lookup) }
 
-// Axis constructors. Each returns the new axis and index fields relating it to its parents.
-pub fn compact(axis: &amp;Axis, keep: FieldRef) -&gt; (Axis, IndexField);
-pub fn group(axis: &amp;Axis, by: &amp;[FieldRef]) -&gt; (Axis, IndexField);
-pub fn join(left: &amp;Axis, right: &amp;Axis, on: Match, kind: JoinKind) -&gt; (Axis, IndexField, IndexField);
-pub fn unnest(array: FieldRef) -&gt; (Axis, IndexField, FieldRef);   // parent index, position field
-pub fn lookup(into: &amp;Axis, at: &amp;[TypedExpr], on: Match) -&gt; IndexField;  // into a key level only
+// Dimension constructors. Each returns the new dimension and dimension maps relating it to its parents.
+pub fn compact(dimension: &amp;Dimension, keep: FieldRef) -&gt; (Dimension, DimensionMap);
+pub fn group(dimension: &amp;Dimension, by: &amp;[FieldRef]) -&gt; (Dimension, DimensionMap);
+pub fn join(left: &amp;Dimension, right: &amp;Dimension, on: Match, kind: JoinKind) -&gt; (Dimension, DimensionMap, DimensionMap);
+pub fn unnest(array: FieldRef) -&gt; (Dimension, DimensionMap, FieldRef);   // parent index, position field
+pub fn lookup(into: &amp;Dimension, at: &amp;[TypedExpr], on: Match) -&gt; DimensionMap;  // matches a key, never one of its ties
 
 pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: WriteTarget }, /* … */ }</code></pre>
     <p>
       Every constructor type-checks what it builds.
-      The statement and the constructors are public and matchable, because <code>restrict</code>, <code>order</code>, <code>lower</code> and <code>model</code> each handle every form.
+      The statement and the constructors are public and matchable, because <code>restrict</code>, <code>schedule</code>, <code>lower</code> and <code>model</code> each handle every form.
     </p>
 
     <h2 id="contract">Contract</h2>
@@ -75,10 +80,10 @@ pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: Writ
       <li>A frame is well-typed by the rules on this page.</li>
       <li>The meaning of a frame is what <a href="model.html"><code>model</code></a> evaluates it to.</li>
       <li><strong>The frame IR holds no concept a field graph would lack.</strong>
-      Every node can be restated as statements about single fields over the same axes, index fields and weights (<a href="#the-field-graph">the field graph</a>).</li>
+      Every node can be restated as statements about single fields over the same dimensions, dimension maps and weights (<a href="#the-field-graph">the field graph</a>).</li>
       <li><strong>A person can look at a frame and know how it will lower.</strong>
       This is a rule for whoever changes the IR, not a property a test can check.
-      Its exact form is on <a href="lower.html#contract"><code>lower</code></a>: lowering is a function of the ordered IR alone.</li>
+      Its exact form is on <a href="lower.html#contract"><code>lower</code></a>: lowering is a function of the scheduled IR alone.</li>
     </ul>
 
     <h2 id="suite">Suite</h2>
@@ -88,39 +93,47 @@ pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: Writ
 
     <h2 id="design-detail">Design detail</h2>
 
-    <h3 id="axes-and-fields">Axes and fields</h3>
+    <h3 id="dimensions-and-fields">Dimensions and fields</h3>
     <p>
-      A dataset is a set of named <strong>axes</strong> and a set of <strong>fields</strong>, each of which declares the axes it spans.
-      Rows, columns, entries and globals are not separate concepts: a field’s scope is the set of axes it spans.
+      A <strong>dataset</strong> is a set of named <strong>fields</strong>, each of which declares the <strong>dimensions</strong> it spans.
+      Rows, columns, entries and globals are not separate concepts: a field’s scope is the set of dimensions it spans.
     </p>
-    <pre><code>axes:    row (key: locus, alleles)      col (key: s)
+    <pre><code>dimensions:    row (key: locus, alleles)      col (key: s)
 
 fields:  rsid, qual         span {row}
          pop, is_case       span {col}
          GT, DP, LAD        span {row, col}
          reference_genome   spans {}</code></pre>
     <p>
-      A Table is the one-axis case.
-      A BlockMatrix is one field over two integer axes.
+      A Table is the one-dimension case.
+      A BlockMatrix is one field over two integer dimensions.
       A phenotype matrix spans <code>{col, phenotype}</code>.
-      Nothing in the IR fixes the number of axes at two; the first implementation may.
+      Nothing in the IR fixes the number of dimensions at two; the first implementation may.
     </p>
     <p>
-      A <strong>frame</strong> is the unit the IR works in: a set of axes and the fields that span exactly those axes.
+      A dataset names its dimensions; it does not own them.
+      A dimension is made by reading a stored dataset or by a <a href="#lookup-and-join">dimension constructor</a>, and every dataset derived from it refers to the same one.
+      Comparing coordinates is therefore for dimensions with different origins, which in practice means data from different stored datasets.
+      “Dataset” is a term of the front ends and of storage: the IR has no dataset node.
+    </p>
+    <p>
+      A <strong>frame</strong> is the unit the IR works in: a set of dimensions and the fields that span exactly those dimensions.
       It is one logical relation.
-      A MatrixTable is four frames that share axes: <code>{}</code>, <code>{row}</code>, <code>{col}</code> and <code>{row, col}</code>.
+      A MatrixTable is four frames that share dimensions: <code>{}</code>, <code>{row}</code>, <code>{col}</code> and <code>{row, col}</code>.
       The front end bundles them; the IR has no MatrixTable.
     </p>
     <p>
-      A frame’s axes are named <strong>slots</strong>, each bound to an axis, and two slots may bind the same axis.
-      That is how <code>XᵀX</code>, kinship and LD span the column axis twice.
+      A frame refers to each of its dimensions by a <strong>role</strong>.
+      The role is the dimension’s label, unless the frame uses one dimension twice; then each use has a role name of its own.
+      That is how <code>XᵀX</code>, kinship and LD span the column dimension twice.
+      A frame’s roles are a set: nothing in the IR depends on an order of dimensions.
     </p>
 
     <h3 id="fields-are-total">Fields are total</h3>
     <p>
-      A field has a value at every combination of coordinates on the axes it spans.
+      A field has a value at every combination of coordinates on the dimensions it spans.
       The value may be <code>NA</code>, which is the only kind of missing.
-      There is no “no entry”: an axis can lose a coordinate, but a product of axes cannot lose one cell and remain a product.
+      There is no “no entry”: a dimension can lose a coordinate, but a product of dimensions cannot lose one cell and remain a product.
     </p>
     <p>
       Sparsity is therefore a matter of storage and cost.
@@ -128,47 +141,87 @@ fields:  rsid, qual         span {row}
       Hail&nbsp;2’s filtered entries are a convention of the <a href="hail2.html#entry-filtering">Hail 2 layer</a>, not of the IR.
     </p>
 
-    <h3 id="what-an-axis-is">What an axis is</h3>
+    <h3 id="what-a-dimension-is">What a dimension is</h3>
     <p>
-      An axis is a value with its own identity.
-      Fields refer to it, so two frames derived from one source share its axes and combine with no comparison of keys.
-      Frames on different axes combine only through an explicit <a href="#lookup-and-join">Lookup or Join</a>.
+      A dimension is a value with its own identity.
+      It carries a label for printing, and the label is not the identity: a filtered variant dimension is still labelled <code>variant</code>.
+      Fields refer to it, so two frames derived from one source share its dimensions and combine with no comparison of keys.
+      Frames on different dimensions combine only through an explicit <a href="#lookup-and-join">Lookup or Join</a>.
     </p>
     <p>
-      A <strong>discrete</strong> axis has up to two levels:
+      A <strong>discrete</strong> dimension is an ordered list of coordinates.
+      A <strong>coordinate</strong> is opaque: the IR promises nothing about its value or its type.
+      A statement only subscripts with it and a dimension map only holds it, which is what leaves the stored form of a map <a href="#dimension-map-physical-form">open</a>.
+      A discrete dimension may have a key:
     </p>
     <ul>
-      <li>The <strong>key level</strong> holds the distinct keys, unique and sorted.</li>
-      <li>Under it, the <strong>tie level</strong> is an anonymous ragged axis holding the coordinates that share a key, identified by position.</li>
+      <li>A <strong>key</strong> is fields whose values name coordinates.
+      The distinct keys are unique and sorted, and they are what Lookup and Join match on.</li>
+      <li><strong>Ties</strong> are the coordinates that share one key.
+      They are told apart only by their order, and they form an anonymous ragged dimension under the key.</li>
     </ul>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Dimension</th>
+            <th>A coordinate is named by</th>
+            <th>Example</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Keyed, unique</td>
+            <td>Its key</td>
+            <td>Variants, by locus and alleles</td>
+          </tr>
+          <tr>
+            <td>Keyed, with ties</td>
+            <td>Its key, then its order among the ties</td>
+            <td>A Hail&nbsp;2 table whose key repeats</td>
+          </tr>
+          <tr>
+            <td>No key</td>
+            <td>Nothing a user sees; it is reached through a dimension map</td>
+            <td>The elements an Unnest makes; a MatrixTable’s columns, whose key fields are ordinary fields; the result of <code>order_by</code></td>
+          </tr>
+          <tr>
+            <td>Keyed by a range</td>
+            <td>An integer, which is also its position</td>
+            <td>The rows and columns of a plain matrix</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     <p>
-      A coordinate is a key and a position among its ties.
-      An axis with a unique key has no tie level, so “is the key unique” is a fact about the axis’s shape.
-      An axis with no key has only positions, which is where the order produced by <code>order_by</code> lives.
-      A MatrixTable’s columns are such an axis: they are in positional order, and their key fields are ordinary fields.
+      A coordinate’s <strong>position</strong> is its integer place in the dimension’s order, counting from 0.
+      A dimension does not carry positions.
+      A statement that wants them computes them with a scan, as Hail&nbsp;2’s <code>add_row_index</code> does, at the cost of a pass; only a range key makes them free.
     </p>
     <p>
-      The key level always holds exactly the keys that have at least one coordinate.
-      A filter acts on coordinates, and a key whose coordinates are all removed is gone.
-      Physically this costs nothing: a relation sorted by key already is a key level with contiguous runs of ties.
+      A dimension with a unique key has no ties, so “is the key unique” is a fact about the dimension’s shape.
+      The keys are always exactly those that have at least one coordinate: a filter acts on coordinates, and a key whose coordinates are all removed is gone.
+      Physically this costs nothing, because a relation sorted by key already is its distinct keys with contiguous runs of ties.
     </p>
     <p>
-      A <strong>continuous</strong> axis has no coordinates to enumerate.
+      A <strong>continuous</strong> dimension has no coordinates to enumerate.
       Fields on it are piecewise constant, and a reduction over it names a measure.
-      See <a href="../topics/continuous-axes.html">continuous axes</a>.
+      See <a href="../topics/continuous-dimensions.html">continuous dimensions</a>.
     </p>
 
-    <h3 id="index-fields">Index fields</h3>
+    <h3 id="dimension-maps">Dimension maps</h3>
     <p>
-      An <strong>index field</strong> is a field whose values are coordinates of another axis.
-      It is the one way a field moves between axes, and it works in both directions:
+      An <strong>dimension map</strong> is a field whose values are coordinates of another dimension.
+      It is the one way a field moves between dimensions, and it works in both directions:
     </p>
     <ul>
-      <li><strong>Gather</strong> reads through it: a field on the pointed-to axis becomes a field on the pointing axis, <code>NA</code> where the index is <code>NA</code>.</li>
-      <li><strong>Reduce-by</strong> writes through it: a field on the pointing axis becomes a field on the pointed-to axis, combined by an aggregator because several coordinates may point to one.</li>
+      <li><strong>Gather</strong> reads through it: a field on the pointed-to dimension becomes a field on the pointing dimension, <code>NA</code> where the index is <code>NA</code>.</li>
+      <li><strong>Reduce-by</strong> writes through it: a field on the pointing dimension becomes a field on the pointed-to dimension, combined by an aggregator because several coordinates may point to one.
+      It lowers to an aggregate grouped by the map.
+      A <strong>scatter</strong> is the special case of a one-to-one map, such as a Compact’s, where nothing is combined.</li>
     </ul>
     <p>
-      An index field is logical.
+      A dimension map is logical.
       Physically it is a unique key, a row id, or nothing at all when the plan already carries the two sides together (<a href="lower.html#reading-a-statement-as-a-plan">reading a statement as a plan</a>).
     </p>
 
@@ -179,43 +232,47 @@ fields:  rsid, qual         span {row}
       Several named outputs may share one statement, so several aggregates share one pass.
     </p>
     <pre><code>x[r, c]     = AD[r, c] / w[c]                      # no clause: a map, with w broadcast
-af[r]       = mean over c of n_alt(GT[r, c])       # reduce: the axis is removed
+af[r]       = mean over c of n_alt(GT[r, c])       # reduce: the dimension is removed
 K[c, c2]    = sum over r of X[r, c] * X[r, c2]     # two inputs: a matrix product
 running[r]  = sum scanned over r of x[r]           # scan: each r gets the sum of x before it
-w[r]        = weight[k[r]]                         # gather: read through an index field
-n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an index field</code></pre>
+w[r]        = weight[k[r]]                         # gather: read through a dimension map
+n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through a dimension map</code></pre>
     <ul>
+      <li><strong>Index variables are local to a statement, and nothing is positional.</strong>
+      A subscript is matched to a role by the dimension its variable ranges over, so <code>GT[r, c]</code> and <code>GT[c, r]</code> mean the same.
+      Where a frame uses a dimension twice, a subscript names the roles: <code>K[c: i, c2: j]</code>.
+      An output that keeps two variables over one dimension takes their names as its roles.</li>
       <li><strong>A statement is one coiteration over its index variables,</strong> however many inputs it has.
       The matrix product is the triple loop over <code>r</code>, <code>c</code>, <code>c2</code>; a recognized kernel replaces that loop where one exists.
       To compute a product of three inputs pairwise, write two statements with a frame between them.</li>
       <li><strong>An aggregator takes an optional weight.</strong>
-      A filter is a weight of 0 or 1 (<a href="aggregators.html#design-detail">the aggregator framework</a>).
-      Axes carry no weights of their own.</li>
-      <li><strong>A scan keeps its axis.</strong>
-      It is exclusive, uses the axis’s order, and is allowed over one discrete axis at a time.</li>
+      A filter is a <a href="../glossary.html#keep-mask">keep mask</a> used as a weight of 0 or 1 (<a href="aggregators.html#design-detail">the aggregator framework</a>).
+      Dimensions carry no weights of their own.</li>
+      <li><strong>A scan keeps its dimension.</strong>
+      It is exclusive, uses the dimension’s order, and is allowed over one discrete dimension at a time.</li>
       <li><strong>The reduced variables are an ordered list.</strong>
       An aggregator that is only associative pins the loop order to the one written.
-      Whether that promise survives for two axes is <a href="aggregators.html#order-across-two-axes">open</a>.</li>
+      Whether that promise survives for two dimensions is <a href="aggregators.html#order-across-two-dimensions">open</a>.</li>
     </ul>
 
-    <h3 id="arrays-are-values">Arrays are values, with two bridges to axes</h3>
+    <h3 id="arrays-are-values">Arrays are values, with two bridges to dimensions</h3>
     <p>
       An array is an ordinary value: it can be a row key, sit in a set, be <code>NA</code> or be empty.
       Array functions such as <code>len</code> and indexing are scalar functions.
-      Two bridges connect arrays to axes:
+      Two bridges connect arrays to dimensions:
     </p>
     <ul>
-      <li><strong>Unnest</strong> is an axis constructor: one coordinate per element, with an index field to the parent and a field giving each element’s position.</li>
+      <li><strong>Unnest</strong> is a dimension constructor: one coordinate per element, with a dimension map to the parent and a field giving each element’s position.</li>
       <li><strong>Collect</strong> is the way back: a reduce-by along the parent index with the aggregator that builds an array.</li>
     </ul>
     <p>
       The same idea reads the other way.
-      Subscripting only some of a frame’s slots yields the value over the rest: a <a href="../glossary.html#fiber">fiber</a> when one axis remains, a <a href="../glossary.html#tile">tile</a> when two do.
+      Subscripting only some of a frame’s roles yields the value over the rest: a <a href="../glossary.html#fiber">fiber</a> when one dimension remains, a <a href="../glossary.html#tile">tile</a> when two do.
       <code>E[r, cb]</code> is one row’s entries across a column block.
-      Which variables an ordered statement subscripts is therefore its placement (<a href="order.html#design-detail"><code>order</code></a>).
+      Which variables a scheduled statement subscripts is therefore its placement (<a href="schedule.html#design-detail"><code>schedule</code></a>).
     </p>
 
-    <h3 id="lookup-and-join">Lookup, Join and the other axis constructors</h3>
+    <h3 id="lookup-and-join">Lookup, Join and the other dimension constructors</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -228,25 +285,25 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
         <tbody>
           <tr>
             <td>Compact</td>
-            <td>The coordinates where a Boolean field holds, and an index field into the parent</td>
+            <td>The coordinates where a Boolean field holds, and a dimension map into the parent</td>
             <td>A filter.
             Order is preserved.</td>
           </tr>
           <tr>
             <td>Group</td>
-            <td>One coordinate per distinct value of some fields, and an index field from the parent</td>
-            <td>Grouping by an axis’s own key needs no constructor: it is a reduction over the tie level.</td>
+            <td>One coordinate per distinct value of some fields, and a dimension map from the parent</td>
+            <td>Grouping by a dimension’s own key needs no constructor: it is a reduction over the ties.</td>
           </tr>
           <tr>
             <td>Lookup</td>
-            <td>An index field on the asking axis, pointing into the key level of the other</td>
+            <td>A dimension map on the asking dimension, pointing at a key of the other</td>
             <td>At most one match.
             <code>NA</code> where there is none, or where the key is <code>NA</code>.
-            The asking axis is unchanged.</td>
+            The asking dimension is unchanged.</td>
           </tr>
           <tr>
             <td>Join</td>
-            <td>A new axis with one coordinate per matching pair, and an index field into each side</td>
+            <td>A new dimension with one coordinate per matching pair, and a dimension map into each side</td>
             <td>Inner, left, right or outer.
             Ordered by key; the order among equal keys is unspecified.</td>
           </tr>
@@ -260,8 +317,8 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
     </div>
     <p>
       Lookup and Join take a match rule: equality on a prefix of the key, or “this interval contains that point”.
-      Because Lookup targets a key level, repeated keys need no rule about which match wins.
-      A field gathered from an axis with ties still spans the tie level, so its value per asking coordinate is the fiber of matches:
+      Because Lookup matches a key and never one of its ties, repeated keys need no rule about which match wins.
+      A field gathered from a dimension with ties still spans the ties, so its value per asking coordinate is the fiber of matches:
     </p>
     <div class="table-wrap">
       <table>
@@ -274,7 +331,7 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
         <tbody>
           <tr>
             <td><code>ht[key].x</code></td>
-            <td>Lookup, gather; reduced over the tie level with <code>first</code> if the key repeats</td>
+            <td>Lookup, gather; reduced over the ties with <code>first</code> if the key repeats</td>
           </tr>
           <tr>
             <td><code>all_matches=True</code></td>
@@ -282,11 +339,11 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
           </tr>
           <tr>
             <td><code>group_by(key).aggregate(…)</code>, <code>distinct()</code></td>
-            <td>A reduction over the tie level</td>
+            <td>A reduction over the ties</td>
           </tr>
           <tr>
             <td><code>ht.join(other)</code></td>
-            <td>Join; the flat table is the product of the two tie levels</td>
+            <td>Join; the flat table is the product of the two sides’ ties</td>
           </tr>
           <tr>
             <td><code>semi_join</code>, <code>anti_join</code></td>
@@ -296,12 +353,12 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       </table>
     </div>
 
-    <h3 id="two-levels-and-the-passes">Two levels, and the passes between them</h3>
-    <pre><code>front end → unordered frames → restrict → order → ordered frames → lower → DataFusion logical plan</code></pre>
+    <h3 id="two-forms-and-the-passes">Two forms, and the passes between them</h3>
+    <pre><code>front end → unscheduled frames → restrict → schedule → scheduled frames → lower → DataFusion logical plan</code></pre>
     <ul>
       <li><a href="restrict.html"><code>restrict</code></a> prunes fields and carries restrictions back toward the reads.</li>
-      <li><a href="order.html"><code>order</code></a> chooses the loop order and the variable split across tasks, and writes them down.</li>
-      <li><a href="lower.html"><code>lower</code></a> is a function of the ordered IR alone.</li>
+      <li><a href="schedule.html"><code>schedule</code></a> chooses the loop order and the variable split across tasks, and writes them down.</li>
+      <li><a href="lower.html"><code>lower</code></a> is a function of the scheduled IR alone.</li>
     </ul>
     <p>
       Every pass before <code>lower</code> takes frames and returns frames, and its contract is the same sentence: its output evaluates to the same result as its input under the model.
@@ -312,7 +369,7 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
     <h3 id="the-field-graph">The field graph</h3>
     <p>
       A later layer, not built first.
-      In a field graph the nodes are single fields and axes, and a dataset is only a named bundle of them.
+      In a field graph the nodes are single fields and dimensions, and a dataset is only a named bundle of them.
       A field nobody refers to is simply not in the graph.
       An xarray-style library would target it.
     </p>
@@ -332,32 +389,36 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       One general statement means <code>lower</code> dispatches on a statement’s shape.
       The fallback if that grows too complicated is local to this module and <code>lower</code>: split the statement back into a few node kinds.</li>
       <li><strong>The constructor set is not closed.</strong>
-      <code>mt.entries()</code> needs a constructor that flattens a product of axes into one axis.
+      <code>mt.entries()</code> needs a constructor that flattens a product of dimensions into one dimension.
       <code>union_rows</code> and <code>union_cols</code> need one that concatenates.
       Whether a sort is a Group is not settled.
-      See the <a href="#axis-constructors">open decision</a>.</li>
+      See the <a href="#dimension-constructors">open decision</a>.</li>
+      <li><strong>Filtering a range-keyed dimension keeps its integers.</strong>
+      A key survives a filter, so the rows of a filtered matrix keep their original numbers.
+      NumPy renumbers from 0; doing so here is a scan the front end adds.
+      Which of the two BlockMatrix’s methods need has not been checked.</li>
       <li><strong>Not checked against every requirement.</strong>
       The statement has been walked through entry maps, row and column aggregates, lookups, joins, scans and the matrix product.
-      It has not been walked through the block-sparse matrix operations, the interval match, or a gather along an axis stored in lists when the two sides are blocked differently.</li>
+      It has not been walked through the block-sparse matrix operations, the interval match, or a gather along a dimension stored in lists when the two sides are blocked differently.</li>
       <li><strong>The field graph and its regrouping pass are not designed.</strong></li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
 
-    <div class="decision" id="axes-and-fields-decision">
-      <div class="decision-title">A dataset is axes and fields</div>
+    <div class="decision" id="dimensions-and-fields-decision">
+      <div class="decision-title">A dataset is dimensions and fields</div>
       <p>
-        The IR defines a dataset as named axes plus fields that each declare the axes they span, as xarray does.
-        Scopes stop being special cases, a third axis needs no new nodes, and missingness gets one precise meaning.
+        The IR defines a dataset as named dimensions plus fields that each declare the dimensions they span, as xarray does.
+        Scopes stop being special cases, a third dimension needs no new nodes, and missingness gets one precise meaning.
       </p>
       <p>
         <strong>Alternatives.</strong>
         Fixed kinds, Table and MatrixTable, with operations named by scope.
-        Relations only, with no axis concept, which cannot say that a row with no entries is still a row.
+        Relations only, with no dimension concept, which cannot say that a row with no entries is still a row.
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        A required Hail operation that has no reading as fields over axes.
+        A required Hail operation that has no reading as fields over dimensions.
       </p>
     </div>
 
@@ -365,7 +426,7 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       <div class="decision-title">Fields are total, and <code>NA</code> is the only missing</div>
       <p>
         Hail&nbsp;2 has a second kind of nothing, the filtered entry.
-        The IR does not: every field has a value at every combination of its axes’ coordinates.
+        The IR does not: every field has a value at every combination of its dimensions’ coordinates.
         Hail&nbsp;2’s own representation is a nullable entry struct, which is a total field, so everything it does with filtered entries can be written with an explicit Boolean field.
       </p>
       <p>
@@ -380,11 +441,47 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       </p>
     </div>
 
-    <div class="decision" id="key-and-tie-levels">
-      <div class="decision-title">A keyed axis is a unique key level and a tie level</div>
+    <div class="decision" id="roles-not-positions">
+      <div class="decision-title">A frame refers to its dimensions by role, never by position</div>
+      <p>
+        Code that depends on the order of dimensions breaks silently when one is added or two are swapped.
+        A frame’s dimensions are a set of roles, a subscript is matched by the dimension its variable ranges over, and a role needs a name of its own only where a frame uses one dimension twice.
+        Index variables are local to a statement, so no name is fixed across datasets.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        An ordered list of dimensions, as in NumPy and TACO.
+        Dimension names fixed for a whole dataset and matched by spelling, as in xarray and the named-tensor proposals; a name then cannot say that two uses are the same dimension, or that two dimensions with one label differ.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+
+    <div class="decision" id="coordinates-are-opaque">
+      <div class="decision-title">Coordinates are opaque, and a position is computed on request</div>
+      <p>
+        We construct most dimensions ourselves and want to stay free in how their coordinates are held.
+        So the IR promises nothing about a coordinate’s value or type, and an integer position is a field a statement asks for.
+        A plain matrix gets its integers from a range key, not from a promise about every dimension.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Every dimension numbered from 0, as xarray’s positional indexing assumes.
+        In a distributed plan that costs a count of the rows ahead of each partition after every filter.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A common operation that needs positions on a keyed dimension and cannot afford the pass.
+      </p>
+    </div>
+
+    <div class="decision" id="keys-and-ties">
+      <div class="decision-title">A keyed dimension is unique keys, with ties under them</div>
       <p>
         Hail keys may repeat, a table may have no key, and order beyond the key is observable.
-        Repeated keys are an innermost anonymous ragged level under a unique key level.
+        Repeated keys are ties: an innermost anonymous ragged dimension under a unique key.
         Keys are then always unique where anything matches on them, which removes the “first match” rule, the uniqueness flag and the separate handling of <code>all_matches</code>.
       </p>
       <p>
@@ -394,20 +491,20 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        Operations on rows becoming awkward to state because every one must mention two levels.
+        Operations on rows becoming awkward to state because every one must mention both keys and ties.
       </p>
     </div>
 
-    <div class="decision" id="shared-axes">
-      <div class="decision-title">Axes are shared, and alignment is explicit</div>
+    <div class="decision" id="shared-dimensions">
+      <div class="decision-title">Dimensions are shared, and alignment is explicit</div>
       <p>
-        An axis has an identity that fields refer to.
-        Fields on the same axis combine directly; fields on different axes combine only through a Lookup or a Join.
+        A dimension has an identity that fields refer to.
+        Fields on the same dimension combine directly; fields on different dimensions combine only through a Lookup or a Join.
         A self-join on a key never has to be proved to be the identity, and a join over billions of coordinates is always visible in the program.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        Each dataset owns its axes, as in Hail&nbsp;2.
+        Each dataset owns its dimensions, as in Hail&nbsp;2.
         Implicit alignment by label, as in xarray, which hides joins and has no good answer for repeated keys.
       </p>
       <p>
@@ -416,10 +513,10 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       </p>
     </div>
 
-    <div class="decision" id="index-fields-decision">
-      <div class="decision-title">Index fields are the one way a field moves between axes</div>
+    <div class="decision" id="dimension-maps-decision">
+      <div class="decision-title">Dimension maps are the one way a field moves between dimensions</div>
       <p>
-        Every axis constructor returns index fields; reading through one is a gather and writing through one is a reduce-by, and either may appear as a subscript.
+        Every dimension constructor returns dimension maps; reading through one is a gather and writing through one is a reduce-by, and either may appear as a subscript.
         A join is computed once and fields are pulled through it on request.
         The notation is the indirect Einsum of the Insum paper.
       </p>
@@ -453,13 +550,13 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
     <div class="decision" id="arrays-are-values-decision">
       <div class="decision-title">Arrays are values; Unnest and Collect are the bridges</div>
       <p>
-        Arrays stay a value type, with two bridges to axes built from what the IR already has.
-        The aggregator combinators <code>over</code>, <code>each</code>, <code>by</code> and <code>runs</code> are then reductions over an axis and leave what a front end writes.
+        Arrays stay a value type, with two bridges to dimensions built from what the IR already has.
+        The aggregator combinators <code>over</code>, <code>each</code>, <code>by</code> and <code>runs</code> are then reductions over a dimension and leave what a front end writes.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        No array type: every array-valued field is a field on a child axis.
-        That re-expresses keys, sets and comparisons as axes and buys nothing.
+        No array type: every array-valued field is a field on a child dimension.
+        That re-expresses keys, sets and comparisons as dimensions and buys nothing.
       </p>
       <p>
         <strong>Would reverse it.</strong>
@@ -501,28 +598,37 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       </p>
     </div>
 
-    <div class="decision open" id="axis-constructors">
-      <div class="decision-title">Open: the full set of axis constructors</div>
+    <div class="decision open" id="dimension-constructors">
+      <div class="decision-title">Open: the full set of dimension constructors</div>
       <p>
         Compact, Group, Lookup, Join and Unnest are specified above.
-        Not specified: a constructor that flattens a product of axes into one (for <code>entries()</code>), one that concatenates (for <code>union_rows</code> and <code>union_cols</code>), and whether Sort is a Group.
+        Not specified: a constructor that flattens a product of dimensions into one (for <code>entries()</code>), one that concatenates (for <code>union_rows</code> and <code>union_cols</code>), and whether Sort is a Group.
       </p>
     </div>
 
-    <div class="decision open" id="index-field-physical-form">
-      <div class="decision-title">Open: the physical form of a stored index field</div>
+    <div class="decision open" id="dimension-map-physical-form">
+      <div class="decision-title">Open: the physical form of a stored dimension map</div>
       <p>
-        An index field used in the statement that creates it never exists physically.
-        One stored in a frame and used later is a unique key or a row id of the pointed-to axis.
-        What it is for an axis with ties and no row id is not decided; the <a href="hail2.html">Hail 2 layer</a> never produces one.
+        A dimension map used in the statement that creates it never exists physically.
+        One stored in a frame and used later is a unique key or a row id of the pointed-to dimension.
+        What it is for a dimension with ties and no row id is not decided; the <a href="hail2.html">Hail 2 layer</a> never produces one.
       </p>
     </div>
 
     <div class="decision open" id="symmetry">
       <div class="decision-title">Open: declaring a field symmetric</div>
       <p>
-        A field on two slots bound to one axis can be symmetric, and storage could keep one triangle.
-        The proposal is a declared property of the field, not a repeated slot name, because a repeated index variable already means the diagonal.
+        A field that uses one dimension in two roles can be symmetric, and storage could keep one triangle.
+        The proposal is a declared property of the field, not a repeated role name, because a repeated index variable already means the diagonal.
+      </p>
+    </div>
+
+    <div class="decision open" id="reads-share-dimensions">
+      <div class="decision-title">Open: whether two reads of one stored dataset yield the same dimensions</div>
+      <p>
+        If they do, a Hail&nbsp;2 self-join becomes an alignment with no comparison of keys.
+        The lean is yes, with a dimension’s identity taken from the stored dataset and its version.
+        What storage would have to expose for that is not worked out.
       </p>
     </div>
 

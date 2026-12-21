@@ -22,116 +22,175 @@
 
     <h2 id="the-ir">The IR</h2>
     <dl class="glossary">
-      <dt id="axis">Axis</dt>
+      <dt id="dataset">Dataset</dt>
       <dd>
-        Something fields vary along, with its own identity: rows, columns, the positions of a genome.
-        Two fields are aligned when they refer to the same axis, never because their keys compare equal.
-        See <a href="modules/frames.html#what-an-axis-is"><code>frames</code></a>.
-        <div class="avoid"><em>Avoid:</em> dimension, scope.</div>
+        Named fields and the dimensions they span.
+        A dataset names its dimensions and does not own them: a dimension is shared by every dataset derived from the one it was read into.
+        It is a term of the front ends and of storage; the IR has frames.
+        <div class="avoid"><em>Avoid:</em> table, which is Hail&nbsp;2’s dataset with one dimension.</div>
       </dd>
-      <dt id="key-level">Key level</dt>
+      <dt id="dimension">Dimension</dt>
       <dd>
-        The distinct keys of a discrete axis, unique and sorted.
+        Something fields vary along, with its own identity: variants, samples, the loci of a genome.
+        Two fields are aligned when they refer to the same dimension, never because their keys or labels compare equal.
+        See <a href="modules/frames.html#what-a-dimension-is"><code>frames</code></a>.
+        <div class="avoid"><em>Avoid:</em> axis, which elsewhere is an integer position; scope.</div>
       </dd>
-      <dt id="tie-level">Tie level</dt>
+      <dt id="coordinate">Coordinate</dt>
       <dd>
-        The coordinates that share one key, identified by position under that key.
-        An axis whose key is unique has none.
+        A point of a discrete dimension.
+        It is opaque: the IR promises nothing about its value or type.
+      </dd>
+      <dt id="key">Key</dt>
+      <dd>
+        Fields whose values name the coordinates of a discrete dimension.
+        The distinct keys are unique and sorted.
+        A dimension may have no key, and a plain matrix is keyed by a dense integer range.
+      </dd>
+      <dt id="ties">Ties</dt>
+      <dd>
+        Coordinates that share one key, told apart only by their order.
+        A dimension whose key is unique has none.
         <div class="avoid"><em>Avoid:</em> duplicates.</div>
       </dd>
-      <dt id="continuous-axis">Continuous axis</dt>
+      <dt id="position">Position</dt>
       <dd>
-        An axis that is an ordered domain with no coordinates to enumerate.
+        A coordinate’s integer place in its dimension’s order, counting from 0.
+        A dimension does not carry positions; a statement computes them when asked, at the cost of a pass.
+        <div class="avoid"><em>Avoid:</em> position for a place on a chromosome, which is a locus; index.</div>
+      </dd>
+      <dt id="continuous-dimension">Continuous dimension</dt>
+      <dd>
+        A dimension that is an ordered domain with no coordinates to enumerate.
         Fields on it are piecewise constant.
-        See <a href="topics/continuous-axes.html">continuous axes</a>.
+        See <a href="topics/continuous-dimensions.html">continuous dimensions</a>.
       </dd>
       <dt id="field">Field</dt>
       <dd>
-        A named value at every combination of coordinates of the axes it spans.
-        A field spanning no axes is a global.
-        <div class="avoid"><em>Avoid:</em> variable, column (a column is what a field is stored or lowered as).</div>
+        A named value at every combination of coordinates of the dimensions it spans: a field over variants and samples.
+        A field spanning no dimensions is a global.
+        The word is used as in physics, for a value over a domain, and not only for a member of a record.
+        <div class="avoid"><em>Avoid:</em> variable, which we keep for index variables; column, which is what a field is stored or lowered as.</div>
       </dd>
       <dt id="na"><code>NA</code></dt>
       <dd>
         The one kind of missing value.
         A field is <code>NA</code> at a coordinate; a coordinate is never absent from a field.
-        <div class="avoid"><em>Avoid:</em> filtered or absent entry, which is a convention of the <a href="modules/hail2.html#entry-filtering">Hail 2 layer</a>.</div>
+        <code>NA</code> is the value the model and a user see.
+        It is stored as a null, but a null in a lowered plan may also be an unstored coordinate that reads as the fill.
+        <div class="avoid"><em>Avoid:</em> null, for the logical value; filtered or absent entry, which is a convention of the <a href="modules/hail2.html#entry-filtering">Hail 2 layer</a>.</div>
       </dd>
       <dt id="frame">Frame</dt>
       <dd>
-        A set of axes and the fields that span exactly those axes.
+        A set of fields that span exactly the same dimensions, in the same roles.
         It is one logical relation.
-        See <a href="modules/frames.html#axes-and-fields"><code>frames</code></a>.
-        <div class="avoid"><em>Avoid:</em> table, dataset.</div>
+        See <a href="modules/frames.html#dimensions-and-fields"><code>frames</code></a>.
+        <div class="avoid"><em>Avoid:</em> table, dataset.
+        SQL’s frame is always written “window frame”.</div>
       </dd>
-      <dt id="slot">Slot</dt>
+      <dt id="role">Role</dt>
       <dd>
-        A named position among a frame’s axes, bound to an axis.
-        Two slots of one frame may bind the same axis.
+        A frame’s name for one use of a dimension.
+        It is the dimension’s label, unless the frame uses one dimension twice.
+        A frame’s roles are a set: nothing refers to a dimension by its place in a list.
+        <div class="avoid"><em>Avoid:</em> slot, mode.</div>
       </dd>
-      <dt id="index-field">Index field</dt>
+      <dt id="dimension-map">Dimension map</dt>
       <dd>
-        A field whose values are coordinates of another axis.
-        Reading through it is a <em>gather</em>; writing through it is a <em>reduce-by</em>.
-        See <a href="modules/frames.html#index-fields"><code>frames</code></a>.
-        <div class="avoid"><em>Avoid:</em> map (the pointwise operation), pointer, foreign key.</div>
+        A field whose values are coordinates of another dimension, so that it maps the dimension it is on into that one.
+        Usually just “map”.
+        See <a href="modules/frames.html#dimension-maps"><code>frames</code></a>.
+        <div class="avoid"><em>Avoid:</em> index field; index variable, CF’s name for it, which here means a statement’s local variable; foreign key, which suggests comparing values; pointer.</div>
       </dd>
-      <dt id="axis-constructor">Axis constructor</dt>
+      <dt id="gather">Gather</dt>
       <dd>
-        An operation that makes a new axis from existing ones and returns index fields relating them: Compact, Group, Join, Unnest.
-        Lookup makes an index field and no axis.
+        Reading a field through a dimension map.
+      </dd>
+      <dt id="reduce-by">Reduce-by</dt>
+      <dd>
+        Writing a field through a dimension map, with an aggregator combining the values that land on one coordinate.
+        It lowers to an aggregate grouped by the map, which is why it is not called a scatter.
+      </dd>
+      <dt id="scatter">Scatter</dt>
+      <dd>
+        A reduce-by through a one-to-one map, where nothing is combined.
+      </dd>
+      <dt id="dimension-constructor">Dimension constructor</dt>
+      <dd>
+        An operation that makes a new dimension from existing ones and returns dimension maps relating them: Compact, Group, Join, Unnest.
+        Lookup makes a dimension map and no dimension.
       </dd>
       <dt id="index-statement">Index statement</dt>
       <dd>
-        The one computing node: index variables over axes, input frames with subscripts, a body, and for each variable whether it is kept, reduced or scanned.
+        The one computing node: index variables over dimensions, input frames with subscripts, a body, and for each variable whether it is kept, reduced or scanned.
+        Its index variables are local to it.
         Usually just “statement”.
         See <a href="modules/frames.html#the-index-statement"><code>frames</code></a>.
       </dd>
-      <dt id="ordered">Ordered frames</dt>
+      <dt id="schedule">Schedule</dt>
       <dd>
-        Frames whose statements also state their loop order, the variable split across tasks, which variables are subscripted, and a kernel.
-        Front ends write unordered frames.
-        See <a href="modules/order.html"><code>order</code></a>.
+        What a statement states beyond what to compute: its loop order, the variable split across tasks, which variables are subscripted, and a kernel.
+        The pass that writes it is <a href="modules/schedule.html"><code>schedule</code></a>.
+        The cluster’s scheduler is a different thing.
+        <div class="avoid"><em>Avoid:</em> ordered, which elsewhere means sorted.</div>
+      </dd>
+      <dt id="scheduled">Scheduled frames</dt>
+      <dd>
+        Frames whose statements carry a schedule.
+        Front ends write unscheduled frames.
       </dd>
       <dt id="kernel">Kernel</dt>
       <dd>
-        The body of an ordered statement: a function over fibers or tiles that handles the variables held inside values.
+        The body of a scheduled statement: a function over fibers or tiles that handles the variables held inside values.
       </dd>
-      <dt id="membership">Membership</dt>
+      <dt id="keep-mask">Keep mask</dt>
       <dd>
-        A Boolean field on an axis saying which coordinates a filter keeps, used as a 0-or-1 weight.
-        A front end may carry one in place of making a new axis; the IR’s axes carry none.
+        A Boolean field saying which coordinates a filter keeps: true means kept.
+        It is used as a 0-or-1 weight.
+        A front end may carry one in place of making a new dimension; the IR’s dimensions carry none.
+        Usually just “mask”, and to mask a field is to make it <code>NA</code> where the keep mask is false.
+        <div class="avoid"><em>Avoid:</em> membership.</div>
       </dd>
       <dt id="restriction">Restriction</dt>
       <dd>
-        The part of an axis a read is limited to: an interval set, a kept set, or a predicate.
+        The part of a dimension a read is limited to: an interval set, a kept set, or a predicate.
         See <a href="modules/restrict.html"><code>restrict</code></a>.
       </dd>
       <dt id="measure">Measure</dt>
       <dd>
-        What a reduction over a continuous axis weighs each stretch by, such as base pairs or centimorgans.
+        What a reduction over a continuous dimension weighs each stretch by, such as base pairs or centimorgans.
       </dd>
     </dl>
 
     <h2 id="stored-data">Stored data</h2>
     <dl class="glossary">
+      <dt id="dataset-format">Dataset format</dt>
+      <dd>
+        The specification of a stored dataset, which is a directory of files with a manifest.
+        The <em>file format</em> is the format of one of those files, which is Vortex.
+        <div class="avoid"><em>Avoid:</em> file format or storage format for the whole; table format, which is what Iceberg and Lance call theirs.</div>
+      </dd>
       <dt id="layout">Layout</dt>
       <dd>
-        How one frame is stored: a level for each axis, the order of the levels, a tile grid, and a fill.
+        How one frame is stored: a level for each dimension, the order of the levels, a tile grid, and a fill.
         See <a href="modules/layout.html"><code>layout</code></a>.
+        <div class="avoid"><em>Avoid:</em> format, for this.
+        Vortex’s layout, the arrangement of one file, is always written “Vortex layout”.</div>
       </dd>
       <dt id="level">Level</dt>
       <dd>
-        A layout’s description of one axis: its format and its placement.
+        A layout’s description of one dimension: its level format and its placement.
+        A word for storage only; a dimension’s keys and ties are not levels.
       </dd>
-      <dt id="format">Format</dt>
+      <dt id="level-format">Level format</dt>
       <dd>
-        What a level stores along its axis: dense, bitmap, sparse, or run.
+        What a level stores along its dimension: dense, bitmap, sparse, or run.
+        <div class="avoid"><em>Avoid:</em> format on its own.</div>
       </dd>
       <dt id="placement">Placement</dt>
       <dd>
         Where a level lives in the plan: top-level, as rows of a relation, or nested, inside list columns.
-        In an ordered statement it is whether the axis’s variable is subscripted.
+        In a scheduled statement it is whether the dimension’s variable is subscripted.
       </dd>
       <dt id="fill">Fill</dt>
       <dd>
@@ -140,12 +199,12 @@
       </dd>
       <dt id="fiber">Fiber</dt>
       <dd>
-        The value of a field over one remaining axis when the others are fixed: the entries of one row across a column block, or of one sample across a strip.
+        The value of a field over one remaining dimension when the others are fixed: the entries of one row across a column block, or of one sample across a strip.
         See <a href="modules/fibers.html"><code>fibers</code></a>.
       </dd>
       <dt id="tile">Tile</dt>
       <dd>
-        The value of a field over two remaining axes: one cell of the 4096 × 4096 grid a frame is stored on.
+        The value of a field over two remaining dimensions: one cell of the 4096 × 4096 grid a frame is stored on.
         See <a href="modules/tiles.html"><code>tiles</code></a>.
       </dd>
       <dt id="entry-field-group">Entry field group</dt>
@@ -155,7 +214,7 @@
       </dd>
       <dt id="run-group">Run group</dt>
       <dd>
-        Fields stored as runs along a continuous axis that share one run structure.
+        Fields stored as runs along a continuous dimension that share one run structure.
         A term of storage and the readers only.
         See <a href="topics/run-groups.html">run groups</a>.
       </dd>
@@ -176,7 +235,7 @@
       </dd>
       <dt id="weight">Weight</dt>
       <dd>
-        An optional number per update that scales it: 0 or 1 for a membership, a natural number for a run length or a fill, a signed integer for a difference array, a real for a measure.
+        An optional number per update that scales it: 0 or 1 for a keep mask, a natural number for a run length or a fill, a signed integer for a difference array, a real for a measure.
       </dd>
       <dt id="scalars">Scalars</dt>
       <dd>
@@ -194,8 +253,8 @@
       </dd>
       <dt id="task-shape">Task shape</dt>
       <dd>
-        The choice of which axis is split across tasks.
-        It is one of the loop orders <a href="modules/order.html#what-is-chosen"><code>order</code></a> chooses among.
+        The choice of which dimension is split across tasks.
+        It is one of the loop orders <a href="modules/schedule.html#what-is-chosen"><code>schedule</code></a> chooses among.
       </dd>
     </dl>
 

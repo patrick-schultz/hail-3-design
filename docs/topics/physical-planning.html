@@ -40,7 +40,7 @@
           <tr>
             <td><strong>Uniqueness &amp; functional deps</strong></td>
             <td><code>Constraints</code> on providers &amp; <code>FunctionalDependencies</code> on logical schemas (<code>EliminateJoin</code> uses them) <em>(checked)</em></td>
-            <td>Unused by physical planning; in the frame IR uniqueness is a fact about an axis (a unique key has no tie level), and scans declare it</td>
+            <td>Unused by physical planning; in the frame IR uniqueness is a fact about a dimension (a unique key has no ties), and scans declare it</td>
           </tr>
           <tr>
             <td><strong>Key co-location (range)</strong></td>
@@ -51,7 +51,7 @@
           <tr>
             <td><strong>2D grid partitioning</strong></td>
             <td>None</td>
-            <td>Task-shape selection in <a href="../modules/order.html"><code>order</code></a> (<a href="#task-shape-is-the-scan-s-partitioning">task shapes</a>)</td>
+            <td>Task-shape selection in <a href="../modules/schedule.html"><code>schedule</code></a> (<a href="#task-shape-is-the-scan-s-partitioning">task shapes</a>)</td>
           </tr>
         </tbody>
       </table>
@@ -60,19 +60,19 @@
     <h2 id="task-shape-is-the-scan-s-partitioning">Task shape is the scan’s partitioning</h2>
     <p>
       A stored <code>MatrixTable</code> sits on disk as a 2D grid of <code>4096 × 4096</code> tiles.
-      Depending on what a query computes, the exact same stored tiles can be scanned in <strong>three different task shapes</strong>—and because <a href="../modules/order.html"><code>order</code></a> sees every consumer of a stored frame, it chooses the shape <em>before</em> lowering, writes it as each statement’s loop order, and declares the scan’s sort order and range partitioning so DataFusion’s <code>EnsureRequirements</code> inserts zero unnecessary shuffles.
+      Depending on what a query computes, the exact same stored tiles can be scanned in <strong>three different task shapes</strong>—and because <a href="../modules/schedule.html"><code>schedule</code></a> sees every consumer of a stored frame, it chooses the shape <em>before</em> lowering, writes it as each statement’s loop order, and declares the scan’s sort order and range partitioning so DataFusion’s <code>EnsureRequirements</code> inserts zero unnecessary shuffles.
     </p>
     <p>
-      Stated generally, a task shape is the choice of <strong>which axis is split across tasks</strong>, and an aggregate needs an exchange exactly when it reduces over a split axis.
-      Column-Block splits the column axis: each task holds every row of its block, so a per-column aggregate finishes inside the task, while a per-row aggregate must merge one partial state per column block.
-      The Row-Range shapes split the row axis, with the opposite result.
+      Stated generally, a task shape is the choice of <strong>which dimension is split across tasks</strong>, and an aggregate needs an exchange exactly when it reduces over a split dimension.
+      Column-Block splits the column dimension: each task holds every row of its block, so a per-column aggregate finishes inside the task, while a per-row aggregate must merge one partial state per column block.
+      The Row-Range shapes split the row dimension, with the opposite result.
       The same rule covers the column-major groups: <code>V</code> and <code>Ref</code> are stored one <code>(strip, cb)</code> file at a time, and a scan can hand each task either whole columns of files (best for per-sample aggregates) or whole strips (best for per-locus aggregates and for building tiles).
       The baseline heuristic does not always pick the better of the two (<a class="opt-ref" href="optimizations.html#opt-7">Opt 7 →</a>).
       <strong>Risk:</strong> this rule has been worked through for the dense layout only; for the column-major and sparse-fiber layouts it is unvalidated until Canary&nbsp;2 runs distributed.
     </p>
 
     <div class="figure">
-      <div class="figure-title">One Stored 2D Tile Grid, Three Scan Shapes (Chosen by <code>order</code>)</div>
+      <div class="figure-title">One Stored 2D Tile Grid, Three Scan Shapes (Chosen by <code>schedule</code>)</div>
       <div class="svg-wrap">
         <svg viewBox="0 0 780 265" width="780" height="265" role="img" aria-label="Comparison of three scan shapes over a 2D tile grid: Column-Block, Row-Range Blocked, and Row-Range Full-Width">
           <!-- Shape 1: Column-Block -->
@@ -138,7 +138,7 @@
         </svg>
       </div>
       <div class="figure-caption">
-        If nothing above the scan keys on <code>rid</code>, <code>order</code> defaults to <strong>Column-Block</strong>.
+        If nothing above the scan keys on <code>rid</code>, <code>schedule</code> defaults to <strong>Column-Block</strong>.
         A row aggregate or cross-block gather selects a <strong>Row-Range</strong> shape—avoiding shuffling one partial state per row per column block.
         In all shapes, cache tiling stays inside kernels (<code>zip_map</code> slices child buffers; <code>each(A)</code> walks full-width batches one 4,096-sample block at a time) and batch sizing follows <em>element count</em>, never fixed row count.
       </div>
@@ -168,7 +168,7 @@
       <div class="decision-title">Three scan shapes, not full-width rows only</div>
       <p>
         The same stored tiles can be scanned as column blocks, as blocked row ranges, or as full-width row ranges.
-        Which one is chosen per query, by the axis its aggregates reduce.
+        Which one is chosen per query, by the dimension its aggregates reduce.
         Full width is one of the three, not the data model.
       </p>
       <p>

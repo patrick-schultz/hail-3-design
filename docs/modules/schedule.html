@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>order · Hail 3 design</title>
+  <title>schedule · Hail 3 design</title>
   <link rel="stylesheet" href="../assets/style.css" />
   <script src="../assets/doc.js"></script>
 </head>
@@ -13,12 +13,12 @@
       <div class="header-top">
         <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 1</div>
       </div>
-      <h1><code>order</code></h1>
+      <h1><code>schedule</code></h1>
     </header>
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The pass that turns unordered frames into ordered frames.
+      The pass that turns unscheduled frames into scheduled frames.
       For each statement it chooses the loop order and the variable split across tasks, and writes both into the IR.
       It is the only pass that reads layouts and sizes.
     </p>
@@ -36,7 +36,7 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub struct Order {
+    <pre><code>pub struct Schedule {
     pub split: Vec&lt;Split&gt;,        // an index variable cut into a block variable and a within-block variable
     pub loops: Vec&lt;Var&gt;,          // every variable, outer to inner
     pub task: Option&lt;Var&gt;,        // the block variable split across tasks
@@ -44,19 +44,19 @@
     pub body: Body,               // a kernel on fibers or tiles, or a nested statement
     pub inputs: Vec&lt;InputKind&gt;,   // per input: Required, or Optional with a fill
 }
-pub enum Body { Kernel(KernelName), Nested(Box&lt;OrderedStatement&gt;) }
+pub enum Body { Kernel(KernelName), Nested(Box&lt;ScheduledStatement&gt;) }
 
-pub fn order(action: &amp;Action, sizes: &amp;dyn Sizes) -&gt; OrderedAction;</code></pre>
+pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes) -&gt; ScheduledAction;</code></pre>
     <p>
       <strong>Seam.</strong>
-      <code>Sizes</code>: coordinates per axis and density per stored field.
+      <code>Sizes</code>: coordinates per dimension and density per stored field.
       Its adapters are stored metadata and fixed values in tests.
     </p>
 
     <h2 id="contract">Contract</h2>
     <ul>
-      <li>The ordered action evaluates to the same result as the unordered one under the model.
-      The exception is an order-sensitive aggregator over two axes, if that order is left unspecified (<a href="aggregators.html#order-across-two-axes">open</a>).</li>
+      <li>The scheduled action evaluates to the same result as the unscheduled one under the model.
+      The exception is an order-sensitive aggregator over two dimensions, if that order is left unspecified (<a href="aggregators.html#order-across-two-dimensions">open</a>).</li>
       <li>Every stored input can be read in the order written, or an explicit layout conversion stands in front of it.</li>
       <li>The output needs nothing more to be lowered.
       <a href="lower.html"><code>lower</code></a> reads no sizes and no catalog.</li>
@@ -72,11 +72,11 @@ pub fn order(action: &amp;Action, sizes: &amp;dyn Sizes) -&gt; OrderedAction;</c
 
     <h3 id="what-is-chosen">What is chosen</h3>
     <p>
-      Every stored axis is cut into blocks by the <a href="tiles.html">tile grid</a>, so each index variable is really a pair: a block, and a place within the block.
-      The ordered level makes that split visible and states five things about a statement:
+      Every stored dimension is cut into blocks by the <a href="tiles.html">tile grid</a>, so each index variable is really a pair: a block, and a place within the block.
+      The scheduled form makes that split visible and states five things about a statement, which together are its <strong>schedule</strong>:
     </p>
     <ol>
-      <li>the split of each axis variable into a block variable and a within-block variable;</li>
+      <li>the split of each dimension variable into a block variable and a within-block variable;</li>
       <li>the full loop order;</li>
       <li>which block variable is split across tasks;</li>
       <li>which variables are subscripted;</li>
@@ -120,13 +120,13 @@ pub fn order(action: &amp;Action, sizes: &amp;dyn Sizes) -&gt; OrderedAction;</c
 
     <h3 id="placement-is-the-subscripts">Placement is the subscripts</h3>
     <p>
-      Subscripting only some of a frame’s slots yields the value over the rest (<a href="frames.html#arrays-are-values">arrays are values</a>).
-      So an ordered statement has two parts: an outer statement over the subscripted variables, which become DataFusion rows, and a body that works on fibers and tiles.
+      Subscripting only some of a frame’s roles yields the value over the rest (<a href="frames.html#arrays-are-values">arrays are values</a>).
+      So a scheduled statement has two parts: an outer statement over the subscripted variables, which become DataFusion rows, and a body that works on fibers and tiles.
     </p>
     <pre><code>K[cb, cb2] += matmul(transpose(X[strip, cb]), X[strip, cb2])     # the body is a kernel on tiles
 af[r]       = merge over cb of over(mean)(n_alt(GT[r, cb]))        # the body is a kernel on fibers</code></pre>
     <p>
-      The value is an ndarray when the remaining axes are stored densely, and otherwise whatever the layout holds there, such as a sparse fiber.
+      The value is an ndarray when the remaining dimensions are stored densely, and otherwise whatever the layout holds there, such as a sparse fiber.
     </p>
     <p>
       The order within a block is stated like the rest.
@@ -136,14 +136,14 @@ af[r]       = merge over cb of over(mean)(n_alt(GT[r, cb]))        # the body is
 
     <h3 id="what-the-choice-needs">What the choice needs</h3>
     <ol>
-      <li>Which axes are blocked, and into how many blocks.</li>
-      <li>For each stored input and axis, whether it can be read one block at a time.</li>
-      <li>Sizes: coordinates per axis, and density for sparse inputs.</li>
+      <li>Which dimensions are blocked, and into how many blocks.</li>
+      <li>For each stored input and dimension, whether it can be read one block at a time.</li>
+      <li>Sizes: coordinates per dimension, and density for sparse inputs.</li>
       <li>For each aggregator, the size of its state and whether it is commutative.</li>
     </ol>
     <p>
       The first two are on the read nodes’ types.
-      Formats, fills and the tile size do not affect the choice across blocks; they govern how a level is coiterated inside one.
+      Level formats, fills and the tile size do not affect the choice across blocks; they govern how a level is coiterated inside one.
     </p>
     <p>
       The baseline is the heuristic on <a href="../topics/physical-planning.html#task-shape-is-the-scan-s-partitioning">physical planning</a>: Column-Block unless a row aggregate or a gather across blocks asks for a Row-Range order.
@@ -152,36 +152,36 @@ af[r]       = merge over cb of over(mean)(n_alt(GT[r, cb]))        # the body is
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
-      <li><strong>The ordered notation is not worked through.</strong>
+      <li><strong>The scheduled notation is not worked through.</strong>
       The claim that it needs nothing beyond the index statement (a block is a group by an arithmetic index, a tile is a Collect over the within-block variables) is a lead, not a result.</li>
       <li><strong>The task-shape rule is validated for the dense layout only.</strong>
       For column-major and sparse layouts it is unvalidated until the second canary pipeline runs distributed.</li>
-      <li><strong>More than two axes.</strong>
-      Loop orders multiply with the number of axes, and the heuristic above is written for two.</li>
+      <li><strong>More than two dimensions.</strong>
+      Loop orders multiply with the number of dimensions, and the heuristic above is written for two.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
 
-    <div class="decision" id="two-levels">
-      <div class="decision-title">Two levels of the frame IR, with a pass whose only job is ordering</div>
+    <div class="decision" id="two-forms">
+      <div class="decision-title">Two forms of the frame IR, with a pass whose only job is scheduling</div>
       <p>
         A decision that can be written in the IR should be.
         Loop order and the task variable need layouts and sizes, which a front end should not have to know.
-        So a front end writes unordered frames and this pass writes ordered ones.
+        So a front end writes unscheduled frames and this pass writes scheduled ones.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        Leave the order unstated and let <code>lower</code> derive it from layouts.
+        Leave the schedule unstated and let <code>lower</code> derive it from layouts.
         Make every front end state it.
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        The ordered level needing its own notation and its own model.
+        The scheduled form needing its own notation and its own model.
       </p>
     </div>
 
     <div class="decision" id="order-stated-in-full">
-      <div class="decision-title">The ordered level states the whole loop order, within blocks too</div>
+      <div class="decision-title">The scheduled form states the whole loop order, within blocks too</div>
       <p>
         If <code>lower</code> is a function of the IR alone it cannot look an order up from a layout.
         Layouts also do not always fix one.
@@ -194,7 +194,7 @@ af[r]       = merge over cb of over(mean)(n_alt(GT[r, cb]))        # the body is
     </div>
 
     <div class="decision open" id="kernel-vocabulary">
-      <div class="decision-title">Open: the kernels an ordered statement may name</div>
+      <div class="decision-title">Open: the kernels a scheduled statement may name</div>
       <p>
         The bodies on these pages use <code>matmul</code>, <code>over(mean)</code> and <code>zip_map</code>.
         Which kernels exist on fibers and on tiles, and how they relate to the <a href="primitives.html">ten layout primitives</a> and to the aggregator combinators, is not written down.

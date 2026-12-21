@@ -18,7 +18,7 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The Hail 2 layer: Table, MatrixTable, BlockMatrix and VDS as Hail&nbsp;2 defines them, each method emitting unordered frames.
+      The Hail 2 layer: Table, MatrixTable, BlockMatrix and VDS as Hail&nbsp;2 defines them, each method emitting unscheduled frames.
       Everything that is Hail&nbsp;2’s convention and not the IR’s lives here: scopes, filtered entries, which match wins on a repeated key.
     </p>
 
@@ -73,7 +73,7 @@ impl MatrixTable {
 
     <h3 id="a-matrixtable-is-four-frames">A MatrixTable is four frames</h3>
     <p>
-      The four frames share two axes.
+      The four frames share two dimensions.
       A method reads and replaces some of them and leaves the others untouched, so <code>annotate_cols</code> never mentions the entries.
     </p>
     <div class="table-wrap">
@@ -87,7 +87,7 @@ impl MatrixTable {
         <tbody>
           <tr>
             <td><code>annotate_rows</code>, <code>annotate_cols</code>, <code>annotate_entries</code></td>
-            <td>A statement with no clause, over the axes of the frame it replaces</td>
+            <td>A statement with no clause, over the dimensions of the frame it replaces</td>
           </tr>
           <tr>
             <td><code>annotate_rows(x = hl.agg.…)</code></td>
@@ -107,7 +107,7 @@ impl MatrixTable {
           </tr>
           <tr>
             <td><code>group_rows_by(k).aggregate</code>, <code>group_cols_by</code>, <code>Table.group_by</code></td>
-            <td>Group, then a reduce-by through its index field</td>
+            <td>Group, then a reduce-by through its dimension map</td>
           </tr>
           <tr>
             <td><code>ht[key]</code>, <code>index_rows</code>, <code>index_cols</code>, <code>index_entries</code></td>
@@ -127,19 +127,19 @@ impl MatrixTable {
           </tr>
           <tr>
             <td><code>localize_entries</code>, <code>collect_cols_by_key</code></td>
-            <td>Collect over the column axis</td>
+            <td>Collect over the column dimension</td>
           </tr>
           <tr>
             <td>BlockMatrix arithmetic and products</td>
-            <td>Statements over two integer axes</td>
+            <td>Statements over two integer dimensions</td>
           </tr>
           <tr>
             <td>VDS methods</td>
-            <td>Statements over fields on a discrete and a <a href="../topics/continuous-axes.html">continuous axis</a></td>
+            <td>Statements over fields on a discrete and a <a href="../topics/continuous-dimensions.html">continuous dimension</a></td>
           </tr>
           <tr>
             <td><code>entries()</code>, <code>union_rows</code>, <code>union_cols</code>, <code>key_by</code>, <code>order_by</code></td>
-            <td>Not yet specified (<a href="frames.html#axis-constructors">open</a>)</td>
+            <td>Not yet specified (<a href="frames.html#dimension-constructors">open</a>)</td>
           </tr>
         </tbody>
       </table>
@@ -180,8 +180,8 @@ impl MatrixTable {
 
     <h3 id="filtering">Filtering rows and columns</h3>
     <p>
-      There are two ways to write <code>filter_rows(p)</code> in frames: a Compact, which makes a new axis, or a 0-or-1 membership weight that every later reduction over rows carries.
-      The second is what an xarray-style library would emit, since there a filtered axis is still the same axis and fields cut from one root stay aligned.
+      There are two ways to write <code>filter_rows(p)</code> in frames: a Compact, which makes a new dimension, or a keep mask, used as a 0-or-1 weight that every later reduction over rows carries.
+      The second is what an xarray-style library would emit, since there a filtered dimension is still the same dimension and fields cut from one root stay aligned.
     </p>
     <ol>
       <li><strong>First, emit a Compact for every filter.</strong>
@@ -198,7 +198,7 @@ impl MatrixTable {
       Hail&nbsp;2’s lowering evaluates the new entry expression on the nullable struct, so a method that builds a fresh struct may bring a filtered entry back.
       The reference model has to copy whatever Hail&nbsp;2 does, and that has not been read.</li>
       <li><strong>The translation table is incomplete.</strong>
-      The last row waits on the open axis constructors.
+      The last row waits on the open dimension constructors.
       The flagship methods have not been written out as frames.</li>
       <li><strong>Hail&nbsp;2 semantics are defined by an implementation.</strong>
       The reference model is our reading of it.
@@ -239,7 +239,7 @@ impl MatrixTable {
       <div class="decision-title">Emit Compacts first, then move to weights</div>
       <p>
         Compacts hand filter placement to DataFusion and need nothing new from <code>restrict</code>.
-        Weights are what a library with shared axes needs, and trying them early under Hail&nbsp;2’s tests is the cheapest way to learn whether that path works.
+        Weights are what a library with shared dimensions needs, and trying them early under Hail&nbsp;2’s tests is the cheapest way to learn whether that path works.
       </p>
       <p>
         <strong>Would reverse it.</strong>
