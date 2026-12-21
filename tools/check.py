@@ -13,6 +13,7 @@ For the repo: no GLOSSARY.md exists (the glossary is docs/glossary.html).
 Usage:
   check.py DOCS_DIR              run the checks; exit 1 on any error
   check.py --decisions DOCS_DIR  list every decision block: page, id, open or decided, title
+  check.py --open DOCS_DIR       list only the open decision blocks
 """
 import os
 import re
@@ -105,7 +106,8 @@ def ids_of(path, cache):
 
 
 def main(argv):
-    list_decisions = argv[:1] == ["--decisions"]
+    only_open = argv[:1] == ["--open"]
+    list_decisions = only_open or argv[:1] == ["--decisions"]
     if list_decisions:
         argv = argv[1:]
     if len(argv) != 1 or not os.path.isdir(argv[0]):
@@ -126,6 +128,8 @@ def main(argv):
         rel = os.path.relpath(path, repo)
         if list_decisions:
             for ident, is_open, title in page.decisions:
+                if only_open and not is_open:
+                    continue
                 print(f"{rel}#{ident}\t{'open' if is_open else 'decided'}\t{' '.join((title or '').split())}")
             continue
         for ref in page.refs:
