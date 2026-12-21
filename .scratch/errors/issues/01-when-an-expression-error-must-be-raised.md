@@ -41,6 +41,17 @@ Each of these is something the implementation would like to be free to do.
 
 The candidates combine: 4 with 2 or 3 is plausible.
 
+## Facts found
+
+From a reading of the DataFusion 55.2.0 optimizer source (not from running queries):
+
+- DataFusion has no notion of an expression that can fail. Volatility blocks some rewrites; fallibility blocks none.
+- `PushDownFilter` moves predicates below projections and joins, and reorders the conjuncts of a filter cheapest first (`push_down_filter.rs:802-821`). A predicate that can raise may therefore run on rows an earlier conjunct or a join would have removed.
+- Pushing a filter through a projection substitutes the projected expression into the filter, so a function can run twice.
+- Common-subexpression elimination treats the right side of `AND` and `OR`, `CASE` branches, and the conditional arguments of short-circuiting functions specially, and skips any expression containing a lambda (`common_subexpr_eliminate.rs:650-743`).
+
+So any guarantee about when an error is raised has to come from us: DataFusion will not preserve one.
+
 ## Facts to find
 
 - What Hail 2 guarantees in practice. It prunes unused fields and moves filters, so it is probably not exact; which of the freedoms above does it already take?
