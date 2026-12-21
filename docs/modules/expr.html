@@ -29,7 +29,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>, <a href="functions.html"><code>functions</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="ir.html"><code>ir</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="model.html"><code>model</code></a>, <a href="primitives.html"><code>primitives</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="frames.html"><code>frames</code></a>, <a href="hail2.html"><code>hail2</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="model.html"><code>model</code></a>, <a href="primitives.html"><code>primitives</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -46,7 +46,7 @@ pub fn check(expr: &amp;Expr, env: &amp;Env) -&gt; Result&lt;TypedExpr, TypeErro
 impl TypedExpr {
     pub fn ty(&amp;self) -&gt; &amp;HailType;
     pub fn axes(&amp;self) -&gt; &amp;BTreeSet&lt;Axis&gt;;           // which of row, column, … the value varies along
-    pub fn fields_read(&amp;self) -&gt; FieldSet;           // per group, row, column, globals
+    pub fn fields_read(&amp;self) -&gt; FieldSet;           // by frame, at every level
     pub fn strict_in(&amp;self, name: &amp;Name) -&gt; bool;    // from the functions' declarations
 }
 
@@ -81,7 +81,7 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      Why Rust type-checks expressions is on <a href="ir.html#design-detail"><code>ir</code></a>.
+      Why Rust type-checks expressions is on <a href="bridge.html#design-detail"><code>bridge</code></a>.
       Plan-time evaluation is used by the combining rule on <a href="combine.html#design-detail"><code>combine</code></a>.
       The functions an expression applies are on <a href="functions.html"><code>functions</code></a>.
     </p>
@@ -96,7 +96,9 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
 
     <h2 id="risks">Risks and remaining work</h2>
     <p>
-      None recorded for this module yet.
+      <strong>Where aggregations sit is not settled.</strong>
+      A Hail&nbsp;2 expression may contain aggregations, and the <a href="hail2.html#interface">Hail 2 layer</a> splits it into statements whose bodies contain none.
+      Whether the aggregation forms stay in this tree or move to <code>hail2</code> depends on whether any other front end wants them.
     </p>
 
     <h2 id="decisions">Decisions</h2>

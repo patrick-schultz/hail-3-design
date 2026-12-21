@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>restrict · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 1</div>
+      </div>
+      <h1><code>restrict</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The backward pass.
+      It takes unordered frames and returns unordered frames in which each read names only the fields that are used and carries a restriction per axis.
+      It does only what DataFusion’s own pushdown cannot.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 1</strong> (pure planning: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub fn restrict(action: &amp;Action) -&gt; Action;     // frames in, frames out
+
+// What the pass adds to a read node:
+pub struct ReadRequest {
+    pub fields: FieldSet,                          // at every level, inside columns too
+    pub restrictions: BTreeMap&lt;Axis, Restriction&gt;, // an interval set, a kept set, or a predicate
+}</code></pre>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      <strong>Soundness.</strong>
+      The returned action evaluates to the same result as the given one under the model.
+      Tightness is not part of the contract; it is checked by named cases.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      One soundness property over generated frames, using <code>model::eval</code> on both sides.
+      Tightness cases: densifying a VDS for <code>GT</code> alone reads no reference field but coverage; a filter on a row field restricts the entries read joined to it; a column filter restricts the lists a statement reads.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+
+    <h3 id="what-it-does">What the pass does</h3>
+    <ul>
+      <li><strong>Prunes fields at every level.</strong>
+      A field nobody reads is removed from the statements that compute it and from the reads.
+      DataFusion would prune top-level columns for us, but a scan receives column indices only, so a field inside a list-of-struct column would be read whole (<a href="#prune-every-field">decision</a>).</li>
+      <li><strong>Carries a restriction to the reads DataFusion’s pushdown does not reach.</strong>
+      A restriction on a variable a statement keeps applies to every input that spans that variable.
+      DataFusion finds most of these, but not two: a restriction on an axis held inside values (columns, in the dense layout) is a <code>take</code> on lists and not a filter; and a predicate on a row field does not cross a join to the entries unless it is on the join key.
+      The pass writes the restriction on every read that spans the axis.
+      This is what lets <code>filter_rows</code> after a densification prune the reference scan instead of densifying and discarding.</li>
+      <li><strong>Translates a restriction across an index field we own.</strong>
+      A set of surviving variants becomes a set of positions for the fields on a <a href="../topics/continuous-axes.html">continuous axis</a>.</li>
+    </ul>
+    <p>
+      Everything else is left alone.
+      A Compact above a chain of maps lowers to a filter above projections, and DataFusion moves it.
+      Turning a predicate into a row-key range or a set of blocks is done by the table provider in <a href="storage.html"><code>storage</code></a>, from the filters DataFusion hands it.
+      The full division is on <a href="../topics/datafusion-delegation.html">what we leave to DataFusion</a>.
+    </p>
+
+    <h3 id="weights-as-restrictions">Weights as a source of restrictions</h3>
+    <p>
+      The <a href="hail2.html#filtering">Hail 2 layer</a> starts by emitting a Compact for every row and column filter, so a restriction always begins at a Compact.
+      The planned next step is for it to emit memberships as weights instead, which is what an xarray-style library would write.
+      The pass then needs three more rules:
+    </p>
+    <ol>
+      <li><strong>A weight or a mask is a source of restrictions.</strong>
+      A reduction whose aggregates all carry the same 0-or-1 weight on the reduced axis needs its inputs only where the weight is 1.</li>
+      <li><strong>Hoist a shared weight.</strong>
+      That reduction equals a reduction over the Compact of the axis.
+      DataFusion never hoists an aggregate’s <code>FILTER</code>, so this is ours.</li>
+      <li><strong>Drop a mask</strong> that sits above a Compact by the same membership.</li>
+    </ol>
+    <p>
+      For this to be reliable a membership is kept as a list of conjuncts that are field references, so that “this membership implies that one” is set inclusion.
+      A missed case is correct but slow, so the suite asserts that after the pass no statement of a Hail&nbsp;2 plan still carries an axis membership as a weight.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>The weight rules are worked through on paper only,</strong> for a filter followed by maps, by a reduction over the same axis or another, and for a predicate that is itself an aggregate.
+      A filtered looked-up side and <code>union_cols</code> have not been tried.
+      The fallback is local to the <a href="hail2.html#filtering">Hail 2 layer</a>: emit a Compact in the methods that hit a bad case.</li>
+      <li><strong>Pruning inside a column may have an opt-in route in DataFusion</strong> (a scalar function’s <code>placement()</code> and a data source’s <code>try_swapping_with_projection</code>).
+      It has not been investigated.</li>
+      <li><strong>Our own logical nodes block DataFusion’s pushdown by default.</strong>
+      Each must implement <code>necessary_children_exprs</code> and <code>prevent_predicate_push_down_columns</code>, or this pass has to do that work too.</li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+
+    <div class="decision" id="prune-every-field">
+      <div class="decision-title">We prune fields at every level ourselves</div>
+      <p>
+        DataFusion prunes top-level columns, and by our own <a href="../topics/datafusion-delegation.html#the-principle">principle</a> we would leave that to it.
+        We need the analysis anyway for fields inside a column, extending it to all fields is trivial, and a pruned IR is one a person can read.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        DataFusion pruning nested fields for custom table providers, checked at each release.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

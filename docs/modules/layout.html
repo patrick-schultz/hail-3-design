@@ -16,6 +16,17 @@
       <h1><code>layout</code></h1>
     </header>
 
+    <div class="callout warn">
+      <div class="callout-title">Not yet revised for the frame IR</div>
+      <p>
+        This page was written when a dataset was a Table or a MatrixTable with entry field groups.
+        The layout descriptor, levels, formats, placements, conversions and schema conventions stand; read “entry field group” as a stored <a href="frames.html#axes-and-fields">frame</a>.
+        Superseded: presence, the presence group, and total groups.
+        <a href="frames.html#fields-are-total">Fields are total</a>, so a layout either stores every coordinate or has a <a href="combine.html#design-detail">fill</a>.
+        How a layout and its fill appear on a frame’s type is <a href="#layouts-on-frame-types">open</a>.
+      </p>
+    </div>
+
     <h2 id="holds">What it holds</h2>
     <p>
       The vocabulary every other module shares for "what is stored where": the layout descriptor, dataset types, and the schema conventions that turn a field group with a layout into an Arrow schema.
@@ -27,7 +38,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="fibers.html"><code>fibers</code></a>, <a href="ir.html"><code>ir</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="storage.html"><code>storage</code></a>, <a href="primitives.html"><code>primitives</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="fibers.html"><code>fibers</code></a>, <a href="frames.html"><code>frames</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="order.html"><code>order</code></a>, <a href="storage.html"><code>storage</code></a>, <a href="primitives.html"><code>primitives</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -287,7 +298,7 @@ VDS = { G, C,
       (It is shown keyed by <code>locus</code>; a dataset with several rows per locus, as after <code>split_multi</code>, needs the full row key or <code>rid</code>.)
       <code>Ref</code> and <code>Called</code> are <strong>run groups</strong>: each run covers a locus interval for one sample, and so covers every row whose locus falls inside it.
       Being continuous along the genome is a property of those two groups, not of the dataset.
-      <code>Called</code> has its own, much coarser, run structure and serves as the presence group of <a href="combine.html#design-detail">presence, fills and combining</a>.
+      <code>Called</code> has its own, much coarser, run structure and serves as the presence group of <a href="combine.html#design-detail">fills and combining</a>.
       <code>hl.vds.*</code> methods are compositions of MatrixTable operations on this one dataset (<a href="../topics/run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a> lists them).
     </p>
 
@@ -446,7 +457,7 @@ VDS = { G, C,
       <li><strong>No entry is not <code>NA</code>.</strong>
       An entry exists where some group stores it: <code>present = true</code> in a bitmap level, a stored coordinate in a sparse or run level.
       Each field’s own Arrow null bitmap carries <code>NA</code>.
-      So an entry has one presence bit per group, a field has one kind of missingness, and the two never mix (<a href="combine.html#design-detail">presence, fills and combining</a>).</li>
+      So an entry has one presence bit per group, a field has one kind of missingness, and the two never mix (<a href="combine.html#design-detail">fills and combining</a>).</li>
       <li><strong>Entry-independent row fields live on <code>R</code>; entry-derived row fields ride on the entry relation.</strong>
       Calling <code>mt.rows()</code> on an entry-independent pipeline never touches entries, and <code>annotate_rows(f(locus))</code> is computed once per row instead of <em>N</em> times.
       Conversely, <code>annotate_rows(qc = agg...)</code> rides on <code>E</code> (functionally dependent on <code>rid</code>) so downstream entry expressions read it without a self-join.</li>
@@ -480,7 +491,7 @@ VDS = { G, C,
       The planner describes a bundle as <strong>a set of named axes, each with a dimension table, plus field groups that each span a subset of those axes</strong>.
       A MatrixTable is the two-axis case: <code>G</code> spans no axis, <code>R</code> spans <code>{row}</code>, <code>C</code> spans <code>{col}</code>, and entry groups span <code>{row, col}</code>.
       A VDS is still that case: its run groups differ from <code>V</code> only in the level format along the row axis.
-      So that neither is tied to two axes, <code>Layout</code> holds a list of levels and <code>Demand</code> holds a restriction per axis (<a href="demand.html#design-detail">the demand pass</a>).
+      So that neither is tied to two axes, <code>Layout</code> holds a list of levels and <code>Demand</code> holds a restriction per axis (<a href="restrict.html#design-detail">the demand pass</a>).
     </p>
     <p>
       That is as far as the first version goes.
@@ -531,10 +542,10 @@ VDS = { G, C,
       Every entry-touching lowering goes through it (<a href="lower.html#design-detail">the lowering table</a>), so a mistake here is expensive to fix later.
       Step one of the build is the descriptor and conversion insertion alone, with every node supporting only the dense layout it would have used anyway.</li>
       <li><strong>Presence and fill tracking is new logic.</strong>
-      It needs a plan-time evaluator for expressions on constant operands and the small declaration table of <a href="combine.html#design-detail">presence, fills and combining</a>.
+      It needs a plan-time evaluator for expressions on constant operands and the small declaration table of <a href="combine.html#design-detail">fills and combining</a>.
       A wrong declaration silently drops entries, so the table needs property tests against the dense layout.</li>
       <li><strong>Entry presence across groups can cost a read.</strong>
-      In a dataset whose groups have different coordinates, every operation that can tell <code>NA</code> from no entry needs the union of all groups’ coordinates (<a href="combine.html#design-detail">presence, fills and combining</a>).
+      In a dataset whose groups have different coordinates, every operation that can tell <code>NA</code> from no entry needs the union of all groups’ coordinates (<a href="combine.html#design-detail">fills and combining</a>).
       A presence group makes that cheap, and for a VDS it is <code>Called</code>, whose exact definition is still open (<a href="../topics/run-groups.html">run groups</a>).
       Without one, <code>hl.agg.count()</code> on a VDS reads every reference block.
       The “needs entry presence” demand fact is new and unmeasured.</li>
@@ -610,6 +621,14 @@ VDS = { G, C,
         Top-level is the baseline because DataFusion joins it for free and its row count is our sparsity estimate.
         Nested fibers, one row per sample per strip, may be faster.
         The placement comparison among <a href="../topics/risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> settles it.
+      </p>
+    </div>
+
+    <div class="decision open" id="layouts-on-frame-types">
+      <div class="decision-title">Open: how a layout and its fill appear on a frame’s type</div>
+      <p>
+        <a href="order.html#what-the-choice-needs"><code>order</code></a> reads layouts from read nodes, and <a href="combine.html"><code>combine</code></a> reads fills.
+        Not decided: whether a computed frame’s type carries a layout before <code>order</code> runs, whether the fill is per frame or per field, and what replaces the dataset types on this page.
       </p>
     </div>
 

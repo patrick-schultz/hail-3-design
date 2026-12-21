@@ -37,19 +37,20 @@
     <pre><code>pub struct StoredDataset { /* … */ }
 impl StoredDataset {
     pub async fn open(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path) -&gt; Result&lt;StoredDataset&gt;;
-    pub fn ty(&amp;self) -&gt; &amp;DatasetType;
-    pub fn scan(&amp;self, relation: &amp;RelationName, request: &amp;ScanRequest) -&gt; Result&lt;Arc&lt;dyn TableProvider&gt;&gt;;
+    pub fn frames(&amp;self) -&gt; &amp;[FrameType];             // the frames it presents, with their axes and layouts
+    pub fn scan(&amp;self, frames: &amp;[FrameName], request: &amp;ScanRequest) -&gt; Result&lt;Arc&lt;dyn TableProvider&gt;&gt;;
 }
 pub struct ScanRequest {
-    pub fields: Vec&lt;Name&gt;,
-    pub row: Option&lt;AxisRestriction&gt;,        // an interval set or a kept set
-    pub col: Option&lt;AxisRestriction&gt;,
-    pub row_filter: Option&lt;datafusion::logical_expr::Expr&gt;,   // on R's columns
+    pub fields: FieldSet,                                    // at every level
+    pub restrictions: BTreeMap&lt;AxisName, AxisRestriction&gt;,   // an interval set or a kept set
     pub shape: ScanShape,
 }
-pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;DatasetType,
-                   relations: BTreeMap&lt;RelationName, SendableRecordBatchStream&gt;,
+pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;[FrameType],
+                   frames: BTreeMap&lt;FrameName, SendableRecordBatchStream&gt;,
                    options: WriteOptions) -&gt; Result&lt;()&gt;;</code></pre>
+    <p>
+      The provider also receives the filters DataFusion pushes to it, and turns a predicate on key fields into key ranges and blocks (<a href="../topics/datafusion-delegation.html#what-datafusion-decides">what DataFusion decides</a>).
+    </p>
     <p>
       <strong>Seam.</strong>
       The object store, with the in-memory adapter in every suite.
@@ -69,7 +70,15 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      <code>ZippedScan</code> is described under <a href="demand.html#five-concrete-payoffs-over-eager-lowering">five payoffs</a> on <code>demand</code>, and task shapes under <a href="../topics/physical-planning.html#task-shape-is-the-scan-s-partitioning">physical planning</a>.
+      Task shapes are under <a href="../topics/physical-planning.html#task-shape-is-the-scan-s-partitioning">physical planning</a>.
+    </p>
+    <h3 id="zipped-scan">Frames of one dataset are read together</h3>
+    <p>
+      The files of a stored dataset’s frames are aligned within each partition: the rows frame and an entries frame have the same rows in the same order.
+      So a statement that reads several frames of one dataset gets one scan, written <code>ZippedScan(R, E; …)</code> in the walkthroughs, and no join.
+      The scan evaluates row filters on the rows frame first, passes the surviving row selection to the entries reader so dropped rows never decode entry pages, and zips the aligned columns (or merges by row id when the entries are stored sparsely by strip).
+    </p>
+    <p>
       The format on disk is described in <a href="../background/mt-vds-memory-hierarchy-storage.html">the storage design</a> and <a href="../background/columnar-format-evolution-proposal.md">the format evolution proposal</a>, which are not yet reconciled with this design.
     </p>
 

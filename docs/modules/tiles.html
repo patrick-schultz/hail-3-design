@@ -85,7 +85,7 @@ impl TileCache {
       The fused lazy <code>GT → standardized float64</code> path is the exact same plan with <code>nd_standardize(nd_load(ref), mean, sd)</code>.</li>
       <li><strong>Block sparsity is just row absence (zero extra metadata).</strong>
       The block level is top-level and sparse, and the group is total with fill <code>0.0</code>, so a tile with no row in <code>T(rb, cb; x)</code> is all zeros.
-      Every sparsity rule is then the combining rule of <a href="combine.html#design-detail">presence, fills and combining</a> applied at the block level:</li>
+      Every sparsity rule is then the combining rule of <a href="combine.html#design-detail">fills and combining</a> applied at the block level:</li>
     </ul>
 
     <div class="table-wrap">

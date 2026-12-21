@@ -19,6 +19,7 @@
     <h2 id="holds">What it holds</h2>
     <p>
       The ~30 leaf aggregators, their declared properties, scaling with the doubling default, and the four combinators.
+      The combinators are kernels: no front end writes one, and <a href="order.html"><code>order</code></a> names one when a reduction runs over a variable held inside values.
       The interface mirrors DataFusion’s <code>GroupsAccumulator</code> so that the adapter in <code>df_ext</code> is thin, with one addition: a weight.
     </p>
 
@@ -156,12 +157,12 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
     The baseline relies on the first three:</p>
     <ul>
       <li><code>0·m = identity</code>.
-      An entry that does not exist contributes nothing (<a href="combine.html#design-detail">presence, fills and combining</a>).</li>
+      A coordinate whose weight is zero contributes nothing (<a href="combine.html#design-detail">fills and combining</a>).</li>
       <li><code>(a + b)·m = a·m ⊕ b·m</code>.
       A run split in two contributes what the whole run does.
       This is why aggregates cannot observe where storage cut the runs (<a href="../topics/run-groups.html">run groups</a>).</li>
       <li><code>(a × b)·m = a·(b·m)</code>.
-      Presence, run length, and measure multiply into one weight.</li>
+      Membership, run length, and measure multiply into one weight.</li>
       <li><code>a·(m ⊕ n) = a·m ⊕ a·n</code>.
       A weight shared by a whole group can be applied once, after aggregating.
       This is the basis for factoring rewrites (<a class="opt-ref" href="../topics/optimizations.html#opt-9">Opt 9 →</a>), and the only law that needs commutativity.</li>
@@ -176,6 +177,48 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
     </p>
 
     <h3 id="four-combinators-and-a-weight-one-trick">Four combinators and a weight, one trick: group-index rewriting</h3>
+    <p>
+      In the <a href="frames.html#the-index-statement">frame IR</a> a reduction is a clause of a statement, and Hail&nbsp;2’s aggregator combinators are forms of it.
+      A combinator appears only at the ordered level, as the kernel of a statement whose reduced or kept variable is not subscripted:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Hail 2</th>
+            <th>Unordered statement</th>
+            <th>Kernel when the variable is inside values</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>agg.filter(p, A)</code></td>
+            <td>The weight <code>p</code> on <code>A</code></td>
+            <td>None needed</td>
+          </tr>
+          <tr>
+            <td><code>agg.explode(f, a)</code>, a row’s aggregate over its entries</td>
+            <td>Reduce over the variable (after an Unnest, for an array)</td>
+            <td><code>over(A)</code></td>
+          </tr>
+          <tr>
+            <td><code>agg.array_agg(f, a)</code>, a column’s aggregate over rows</td>
+            <td>Reduce over the other variable, keeping this one</td>
+            <td><code>each(A)</code></td>
+          </tr>
+          <tr>
+            <td><code>agg.group_by(k, A)</code></td>
+            <td>Group, then reduce-by through its index field</td>
+            <td><code>by(A)</code></td>
+          </tr>
+          <tr>
+            <td>A per-position aggregate over reference blocks</td>
+            <td>Reduce over another variable, keeping a <a href="../topics/continuous-axes.html">continuous</a> one</td>
+            <td><code>runs(A)</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     <p>
       A combinator wraps an aggregator value in Rust and returns a new aggregator value.
       Every combinator works by the exact same mechanism: <strong>rewrite the group index and delegate directly to the inner <code>GroupsAccumulator</code></strong>.
@@ -368,10 +411,11 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
       Reducing along a fiber needs one state per fiber.
       Reducing across fibers needs an array of states one block wide (4,096 states for a column block).
       This is why nested levels are bounded by the tile grid.</li>
-      <li><strong>Entries a group does not store cost nothing.</strong>
-      Aggregators see only entries that exist, so an aggregate that reads one group and skips <code>NA</code> touches only what that group stores: <code>hl.agg.sum(mt.LAD[0])</code> scans <code>V</code> alone.
-      An aggregator that counts entries, such as <code>hl.agg.count()</code>, needs entry presence (<a href="combine.html#design-detail">presence, fills and combining</a>): on a VDS it reads <code>Called</code>.</li>
-      <li><strong>A total group’s fill is one weighted update.</strong>
+      <li><strong>Coordinates a field does not store cost nothing when its fill is <code>NA</code>.</strong>
+      An aggregate that skips <code>NA</code> touches only what is stored: <code>hl.agg.sum(mt.LAD[0])</code> scans the variant-level fields alone.
+      An aggregator that counts coordinates, such as <code>hl.agg.count()</code>, is a sum of its weight.
+      With a sparsely stored weight it touches only the stored coordinates; with no weight it is the size of the axis (<a href="combine.html#design-detail">fills and combining</a>).</li>
+      <li><strong>A constant fill is one weighted update.</strong>
       The unstored coordinates contribute <code>update(fill, weight = domain size − stored count)</code>.
       Example: over a sparse fiber of 4,096 genotypes with 12 stored and fill <code>0/0</code>, <code>call_stats</code> updates on the 12 stored calls and then adds 4,084 copies of <code>0/0</code> in one step.
       Summing a block-sparse BlockMatrix needs no fill term at all, because 0.0 is the identity of <code>sum</code>.</li>
@@ -392,6 +436,11 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
       The scalars classification in <a href="#design-detail">the design detail above</a> is unchecked.
       This suite is where it gets checked.
     </p>
+    <p>
+      This page predates the <a href="frames.html">frame IR</a> and is only partly revised.
+      The combinator mechanics and the per-layout table in the design detail still speak of entry field groups and of <code>V</code>, <code>Ref</code> and <code>Called</code>; read those as frames stored in the named layouts.
+      The mapping from statements to combinators is new and has not been checked case by case (<a href="order.html#kernel-vocabulary">open: the kernel vocabulary</a>).
+    </p>
 
     <h2 id="decisions">Decisions</h2>
     <div class="decision" id="associative-only">
@@ -410,6 +459,16 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
         <strong>Would reverse it.</strong>
         Deciding that the order-sensitive aggregators, such as <code>collect</code>, are documented as returning their results in no particular order.
         The engine would then be free to treat every aggregator as commutative.
+      </p>
+    </div>
+
+    <div class="decision open" id="order-across-two-axes">
+      <div class="decision-title">Open: the order an order-sensitive aggregator sees across two axes</div>
+      <p>
+        Over one axis, <code>collect</code> sees that axis’s order, and the statement’s loop order is pinned to it.
+        Over two axes, as in <code>aggregate_entries(hl.agg.collect(…))</code>, a promised row-major order cannot be kept cheaply when tasks are split by column block: every block’s partial result would have to be interleaved row by row.
+        The lean is to document such a result as unordered across two axes.
+        Not checked: what Hail&nbsp;2 documents here, and whether any pipeline relies on it.
       </p>
     </div>
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Run groups and the continuous locus axis · Hail 3 design</title>
+  <title>Run groups · Hail 3 design</title>
   <link rel="stylesheet" href="../assets/style.css" />
   <script src="../assets/doc.js"></script>
 </head>
@@ -13,8 +13,19 @@
       <div class="header-top">
         <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
       </div>
-      <h1>Run groups and the continuous locus axis</h1>
+      <h1>Run groups: lowering fields stored as runs</h1>
     </header>
+
+    <div class="callout warn">
+      <div class="callout-title">Not yet revised for the frame IR</div>
+      <p>
+        The model is now on <a href="continuous-axes.html">continuous axes</a>: reference data is fields on a continuous axis, not a group of a MatrixTable.
+        This page remains the account of how such fields lower: the <code>searchsorted</code> change of coordinates, <code>runs(A)</code>, clipping, and measures as weights.
+        Read <code>Ref</code> as the fields on <code>pos</code>, <code>Called</code> as the <code>covered</code> field, “sampling at rows” as a gather through <code>at_pos</code>, and “presence” as the Boolean fields <code>present</code> and <code>covered</code>.
+        The three type rules below are superseded by the four rules there, and “no entry” by <code>NA</code>.
+        <code>blocks()</code> and the per-group filter are not operations of the frame IR.
+      </p>
+    </div>
 
 
     <p>
@@ -116,9 +127,9 @@
       Converting to a dense tile is the same aggregate with “write value” as its monoid.</li>
       <li><strong>Unobservable cuts give the VDS a cheap presence group.</strong>
       Short of <code>blocks()</code>, no query can observe where equal runs are cut, so the VDS can carry a second, much coarser run group: <code>Called(strip, cb, j, lo, hi)</code>, the loci where the sample has an entry at all, meaning <code>V</code> or <code>Ref</code> stores one.
-      It is the presence group of <a href="../modules/combine.html#design-detail">presence, fills and combining</a>.
+      It is the presence group of <a href="../modules/combine.html#design-detail">fills and combining</a>.
       When the <code>gt_missing_intervals</code> sidecar (~0.1% of <code>Ref</code>) exists on disk, <code>Called</code> scans its complement within each strip (optionally carrying a <code>GQ &lt; 20</code> state column); otherwise it is derived from <code>Ref</code> and <code>V</code>.
-      A query that only reads <code>GT</code> has zero live fields in the <code>Ref</code> group and gets entry presence from <code>Called</code>, so the <a href="../modules/demand.html#design-detail">demand pass</a> <strong>never emits the <code>Ref</code> scan</strong>.</li>
+      A query that only reads <code>GT</code> has zero live fields in the <code>Ref</code> group and gets entry presence from <code>Called</code>, so the <a href="../modules/restrict.html#design-detail">demand pass</a> <strong>never emits the <code>Ref</code> scan</strong>.</li>
     </ol>
 
     <div class="figure">
@@ -201,7 +212,7 @@ dense = mt.select_entries(
     <p>
       This is the per-entry choice Hail&nbsp;2’s <code>to_dense_mt</code> makes (<code>hl.if_else(hl.is_defined(var), var, ref)</code>), without the join that precedes it there.
       Where neither group stores the entry, there is no entry.
-      The expression is strict in neither group, so by the rule in <a href="../modules/combine.html#design-detail">presence, fills and combining</a> the result needs the <em>union</em> of their coordinates.
+      The expression is strict in neither group, so by the rule in <a href="../modules/combine.html#design-detail">fills and combining</a> the result needs the <em>union</em> of their coordinates.
       Lowering samples the <code>Ref</code> runs at the rows (a <code>Projection</code> with <code>searchsorted</code>) and takes a plain <code>Union</code> with the call rows.
       Only if a consumer needs dense row-major entries does it add the conversion: one scatter into the tile, reference runs first and calls on top.
       A consumer that only aggregates can skip the tile entirely (<a class="opt-ref" href="optimizations.html#opt-1">Opt 1 →</a>).
@@ -294,14 +305,9 @@ dense = mt.select_entries(
     </div>
 
     <h2 id="decisions">Decisions</h2>
-    <div class="decision open" id="what-called-stores">
-      <div class="decision-title">Open: what <code>Called</code> stores</div>
-      <p>
-        As the presence group it must mean “some group stores the entry”.
-        The <code>gt_missing_intervals</code> sidecar was designed as “<code>GT</code> is missing”, which differs wherever a stored call has <code>LGT = NA</code>.
-        The two have to be reconciled before the sidecar is used for presence.
-      </p>
-    </div>
+    <p>
+      The open question about what the reader presents is on <a href="continuous-axes.html#what-covered-stores">continuous axes</a>.
+    </p>
 
   </article>
 </body>

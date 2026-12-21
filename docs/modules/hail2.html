@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>hail2 · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 1</div>
+      </div>
+      <h1><code>hail2</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The Hail 2 layer: Table, MatrixTable, BlockMatrix and VDS as Hail&nbsp;2 defines them, each method emitting unordered frames.
+      Everything that is Hail&nbsp;2’s convention and not the IR’s lives here: scopes, filtered entries, which match wins on a repeated key.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 1</strong> (pure planning: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>, <a href="expr.html"><code>expr</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="bridge.html"><code>bridge</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub struct Table { globals: Frame, rows: Frame }
+pub struct MatrixTable {
+    globals: Frame,              // spans {}
+    rows: Frame,                 // spans {row}
+    cols: Frame,                 // spans {col}
+    entries: Frame,              // spans {row, col}
+    exists: Option&lt;FieldRef&gt;,    // None: every entry exists
+}
+
+impl MatrixTable {
+    pub fn annotate_rows(&amp;self, fields: &amp;[(Name, Expr)]) -&gt; Result&lt;MatrixTable&gt;;
+    pub fn filter_rows(&amp;self, pred: Expr, keep: bool) -&gt; Result&lt;MatrixTable&gt;;
+    pub fn filter_entries(&amp;self, pred: Expr, keep: bool) -&gt; Result&lt;MatrixTable&gt;;
+    pub fn localize_entries(&amp;self, entries: Name, cols: Name) -&gt; Result&lt;Table&gt;;
+    // … one method per Hail 2 method
+    pub fn write(&amp;self, target: WriteTarget) -&gt; Action;
+}</code></pre>
+    <p>
+      An <code>Expr</code> here is a Hail&nbsp;2 expression and may contain aggregations.
+      The layer splits it into statements: one reduction per aggregation scope, and a map over the results.
+    </p>
+
+    <h2 id="contract">Contract</h2>
+    <p>
+      For every method, the frames it emits evaluate under <a href="model.html"><code>model</code></a> to what Hail&nbsp;2 defines for that method.
+      “What Hail&nbsp;2 defines” is a small reference model of Hail&nbsp;2’s own semantics, kept in this module’s test support: a MatrixTable as rows, columns and a grid of entries that may be filtered.
+    </p>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      The contract as a property over generated method chains, with the reference model on one side and <code>model::eval</code> of the emitted frames on the other.
+      Named cases for each place where filtered entries cross into values (<a href="#entry-filtering">below</a>).
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+
+    <h3 id="a-matrixtable-is-four-frames">A MatrixTable is four frames</h3>
+    <p>
+      The four frames share two axes.
+      A method reads and replaces some of them and leaves the others untouched, so <code>annotate_cols</code> never mentions the entries.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Hail 2</th>
+            <th>Frame IR</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>annotate_rows</code>, <code>annotate_cols</code>, <code>annotate_entries</code></td>
+            <td>A statement with no clause, over the axes of the frame it replaces</td>
+          </tr>
+          <tr>
+            <td><code>annotate_rows(x = hl.agg.…)</code></td>
+            <td>A statement over <code>r, c</code> that reduces <code>c</code>, each aggregator weighted by <code>exists</code></td>
+          </tr>
+          <tr>
+            <td><code>annotate_cols(x = hl.agg.…)</code>, <code>aggregate_entries</code></td>
+            <td>The same, reducing <code>r</code>, or both</td>
+          </tr>
+          <tr>
+            <td><code>filter_rows</code>, <code>filter_cols</code>, <code>Table.filter</code></td>
+            <td>Compact (<a href="#filtering">filtering</a>)</td>
+          </tr>
+          <tr>
+            <td><code>filter_entries</code>, <code>unfilter_entries</code></td>
+            <td>A new <code>exists</code> field (<a href="#entry-filtering">entry filtering</a>)</td>
+          </tr>
+          <tr>
+            <td><code>group_rows_by(k).aggregate</code>, <code>group_cols_by</code>, <code>Table.group_by</code></td>
+            <td>Group, then a reduce-by through its index field</td>
+          </tr>
+          <tr>
+            <td><code>ht[key]</code>, <code>index_rows</code>, <code>index_cols</code>, <code>index_entries</code></td>
+            <td>Lookup, then a gather</td>
+          </tr>
+          <tr>
+            <td><code>ht.join</code></td>
+            <td>Join</td>
+          </tr>
+          <tr>
+            <td><code>explode</code>, <code>explode_rows</code></td>
+            <td>Unnest</td>
+          </tr>
+          <tr>
+            <td><code>hl.scan.…</code>, <code>add_index</code></td>
+            <td>A scan clause</td>
+          </tr>
+          <tr>
+            <td><code>localize_entries</code>, <code>collect_cols_by_key</code></td>
+            <td>Collect over the column axis</td>
+          </tr>
+          <tr>
+            <td>BlockMatrix arithmetic and products</td>
+            <td>Statements over two integer axes</td>
+          </tr>
+          <tr>
+            <td>VDS methods</td>
+            <td>Statements over fields on a discrete and a <a href="../topics/continuous-axes.html">continuous axis</a></td>
+          </tr>
+          <tr>
+            <td><code>entries()</code>, <code>union_rows</code>, <code>union_cols</code>, <code>key_by</code>, <code>order_by</code></td>
+            <td>Not yet specified (<a href="frames.html#axis-constructors">open</a>)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="entry-filtering">Entry filtering</h3>
+    <p>
+      In Hail&nbsp;2 an entry can be filtered, which is different from an entry whose fields are <code>NA</code>.
+      The frame IR has <a href="frames.html#fields-are-total">total fields</a> and no such state, so the layer carries it as an ordinary Boolean field <code>exists</code> spanning <code>{row, col}</code>.
+      A MatrixTable that has never been filtered has none, and pays nothing.
+    </p>
+    <ul>
+      <li><code>filter_entries(p)</code> sets <code>exists = exists &amp; coalesce(p, False)</code> (with <code>~p</code> when <code>keep=False</code>).</li>
+      <li><code>unfilter_entries()</code> sets every entry field to <code>NA</code> where <code>exists</code> is false, then drops <code>exists</code>.</li>
+      <li>An aggregation over entries gives every aggregator the weight <code>exists</code>.</li>
+      <li>An entry expression is guarded: where <code>exists</code> is false its value is never observed.</li>
+    </ul>
+    <p>
+      <code>exists</code> has to be turned into a value, or built from one, wherever entries leave or enter the grid:
+      <code>localize_entries</code> (the entry struct is <code>NA</code>), <code>_unlocalize_entries</code> and <code>to_matrix_table</code> (<code>exists</code> is whether a struct was there), entry joins, <code>trio_matrix</code>, and <code>group_rows_by</code> and <code>group_cols_by</code>.
+      A few methods report the difference directly: <code>concordance</code>, <code>densify</code> and <code>to_dense_mt</code>, and the <code>n_filtered</code> of <code>variant_qc</code> and <code>sample_qc</code>.
+    </p>
+    <p>
+      This matches what Hail&nbsp;2 itself does: <code>filter_entries</code> lowers to <code>If(pred, entry, NA)</code> on a nullable entry struct (checked: <code>LowerMatrixIR.scala:769</code>), and <code>unfilter_entries</code> replaces an undefined entry with a struct of <code>NA</code>s (checked: <code>matrixtable.py:1987</code>).
+    </p>
+    <div class="callout teal">
+      <div class="callout-title">What entry filtering is used for</div>
+      <p>
+        A survey of about seventy call sites in gnomad_methods, gnomad_qc, ukbb_qc and four other public code bases found four uses: masking low-quality calls before a statistic, the three states of sparse data, choosing cells before <code>entries()</code>, and skipping work.
+        Each is either a mask, for which <code>NA</code> is enough, or data, for which a named field is clearer.
+        No call site depended on a caller in another package having filtered entries.
+        The survey was done by a research agent; two of its citations were spot-checked.
+      </p>
+      <p>
+        A library that is not bound to Hail&nbsp;2 could therefore drop entry filtering and offer “mask every entry field” in its place.
+      </p>
+    </div>
+
+    <h3 id="filtering">Filtering rows and columns</h3>
+    <p>
+      There are two ways to write <code>filter_rows(p)</code> in frames: a Compact, which makes a new axis, or a 0-or-1 membership weight that every later reduction over rows carries.
+      The second is what an xarray-style library would emit, since there a filtered axis is still the same axis and fields cut from one root stay aligned.
+    </p>
+    <ol>
+      <li><strong>First, emit a Compact for every filter.</strong>
+      It lowers to a DataFusion filter, and DataFusion places it.
+      This is the shortest path to a working system.</li>
+      <li><strong>Early on, switch to emitting weights,</strong> with <a href="restrict.html#weights-as-restrictions"><code>restrict</code></a> recovering the Compacts.
+      This exercises the path the later library needs while Hail&nbsp;2’s test suite is there to catch mistakes.</li>
+      <li><strong>If that proves difficult,</strong> stay with Compacts, or emit them only in the methods that hit a bad case.</li>
+    </ol>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>The guard on entry expressions is not checked against Hail&nbsp;2 method by method.</strong>
+      Hail&nbsp;2’s lowering evaluates the new entry expression on the nullable struct, so a method that builds a fresh struct may bring a filtered entry back.
+      The reference model has to copy whatever Hail&nbsp;2 does, and that has not been read.</li>
+      <li><strong>The translation table is incomplete.</strong>
+      The last row waits on the open axis constructors.
+      The flagship methods have not been written out as frames.</li>
+      <li><strong>Hail&nbsp;2 semantics are defined by an implementation.</strong>
+      The reference model is our reading of it.
+      The check on that reading is the existing Python test suite, run through the <a href="hail-python.html">Python library</a>.</li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+
+    <div class="decision" id="hail2-layer-in-rust">
+      <div class="decision-title">The Hail 2 layer is a Rust module in front of the frame IR</div>
+      <p>
+        Translating Hail&nbsp;2 into frames is real logic: splitting aggregations, carrying <code>exists</code>, choosing constructors.
+        In Rust it has a contract against two models and a property suite, and the Python library stays a thin caller.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Do the translation in Python and expose the frame IR through the bridge.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A second front end written in Python needing the frame IR exposed anyway, with this layer small enough to move.
+      </p>
+    </div>
+
+    <div class="decision" id="entry-filtering-is-a-convention">
+      <div class="decision-title">Entry filtering is a convention of this layer</div>
+      <p>
+        The IR has total fields.
+        This layer keeps a Boolean <code>exists</code> field and applies it as a weight and a guard, which reproduces Hail&nbsp;2 and keeps the second kind of missing out of every module behind it.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A Hail&nbsp;2 behaviour that <code>exists</code> cannot reproduce, or plans that are much slower than Hail&nbsp;2’s because of it.
+      </p>
+    </div>
+
+    <div class="decision" id="compacts-first-then-weights">
+      <div class="decision-title">Emit Compacts first, then move to weights</div>
+      <p>
+        Compacts hand filter placement to DataFusion and need nothing new from <code>restrict</code>.
+        Weights are what a library with shared axes needs, and trying them early under Hail&nbsp;2’s tests is the cheapest way to learn whether that path works.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The weight rules in <code>restrict</code> missing cases often enough that plans regress.
+        Then Compacts stay, everywhere or where needed.
+      </p>
+    </div>
+
+    <div class="decision open" id="exists-encoding">
+      <div class="decision-title">Open: how <code>exists</code> is stored and kept cheap</div>
+      <p>
+        Logically <code>exists</code> is one more Boolean entry field.
+        Not decided: whether a sparse layout’s stored coordinates can serve as <code>exists</code> with no extra column, and how a dataset written by Hail&nbsp;3 records it so a later read gets it back.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

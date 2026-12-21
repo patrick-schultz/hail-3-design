@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Continuous axes · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Continuous axes</h1>
+      <p class="subtitle">
+        The reference data of a VDS has a value at every base pair of the genome for every sample.
+        The frame IR says so directly: it is a field on an axis that has no coordinates to enumerate.
+      </p>
+    </header>
+
+    <h2 id="two-kinds-of-axis">Two kinds of axis</h2>
+    <p>
+      A <a href="../modules/frames.html#what-an-axis-is">discrete axis</a> is a list of coordinates.
+      A <strong>continuous axis</strong> is an ordered domain, such as the positions of a reference genome, and nothing more.
+      Four rules follow from having no coordinates:
+    </p>
+    <ol>
+      <li><strong>A field on a continuous axis is piecewise constant.</strong>
+      It is stored as runs <code>[lo, hi)</code>, each with one value.
+      A statement that reads only such fields, plus fields that do not span the axis, produces another one.</li>
+      <li><strong>A reduction over a continuous variable names a <a href="../glossary.html#measure">measure</a>.</strong>
+      There is nothing to count, so the statement says what a stretch of the axis weighs: base pairs, or centimorgans from a genetic map.
+      The measure is the aggregator’s weight, and the aggregator must accept its type (<a href="../modules/aggregators.html#design-detail">scalars</a>): <code>count</code> takes base pairs but not centimorgans.</li>
+      <li><strong>Reading it at the coordinates of a discrete axis is a gather.</strong>
+      The discrete axis has an <a href="../modules/frames.html#index-fields">index field</a> whose values are positions, and a subscript goes through it.</li>
+      <li><strong>No result depends on where the pieces are cut.</strong>
+      Two equal runs that touch are the same field as their union.
+      For an aggregate this is the scaling law <code>(a + b)·m = a·m ⊕ b·m</code>; for floating-point state it holds up to rounding.</li>
+    </ol>
+
+    <h2 id="a-vds-as-fields">A VDS as fields</h2>
+    <pre><code>axes:    variant (key: locus, alleles)     sample (key: s)     pos (continuous: positions of GRCh38)
+
+fields:  at_pos                 spans {variant}           an index field into pos
+         LGT, LA, LAD, DP, GQ   span {variant, sample}    stored sparsely, fill NA
+         present                spans {variant, sample}   Boolean: a call is stored here
+         ref.DP, ref.GQ, …      span {pos, sample}        stored as runs, fill NA
+         covered                spans {pos, sample}       Boolean: a reference block covers this position</code></pre>
+    <p>
+      There is no VDS in the IR, and no entry field group either.
+      How the reader’s files are organized is the reader’s business; what it presents is fields.
+      The three states of a sample at a variant are spelled with the two Boolean fields: a call is stored (<code>present</code>), only a reference block covers it (<code>covered[at_pos[v], s]</code> and not <code>present</code>), or neither.
+    </p>
+    <pre><code># hl.vds.to_dense_mt: the call if one is stored, otherwise the covering block
+DP[v, s]   = if present[v, s] then DP[v, s] else ref.DP[at_pos[v], s]
+
+# bases per sample at GQ ≥ 20: a reduction over pos, so it names a measure
+n[s]       = sum over p of (ref.GQ[p, s] ≥ 20), measured in base pairs
+
+# hl.vds.interval_coverage: positions grouped by the interval that contains them
+k[p]       = lookup(intervals, p, contains)
+dp[k[p], s] += mean of ref.DP[p, s], measured in base pairs</code></pre>
+    <p>
+      In the last statement <code>k</code> is itself a piecewise-constant field on <code>pos</code>, so the reduce-by needs no new rule.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Operation</th>
+            <th>On the variant axis</th>
+            <th>On <code>pos</code></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>filter_rows(p)</code>, <code>filter_variants</code></td>
+            <td>Compact</td>
+            <td>Nothing: the reference data still covers those positions</td>
+          </tr>
+          <tr>
+            <td><code>filter_intervals</code></td>
+            <td>Compact</td>
+            <td>A restriction of the domain; runs are clipped</td>
+          </tr>
+          <tr>
+            <td>A map over reference fields, column fields and globals</td>
+            <td>Not involved</td>
+            <td>Applies once per run</td>
+          </tr>
+          <tr>
+            <td>A map that also reads a variant field</td>
+            <td>The result spans <code>{variant, sample}</code></td>
+            <td>Read through <code>at_pos</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      How these lower (the <code>searchsorted</code> change of coordinates, the difference array behind <code>runs(A)</code>, clipping) is on <a href="run-groups.html">run groups</a>.
+    </p>
+
+    <h2 id="what-a-library-shows">What a library shows</h2>
+    <p>
+      A user does not need to see two row axes.
+      A library can present one row axis whose fields are each discrete or continuous:
+    </p>
+    <ul>
+      <li>a stored field is one or the other by how the reader presents it;</li>
+      <li>a computed field is continuous if it reads only continuous fields, column fields and globals, and discrete otherwise, with the continuous inputs read through <code>at_pos</code>;</li>
+      <li>an aggregate over rows of a continuous field requires a measure.</li>
+    </ul>
+    <p>
+      That is a presentation of the same model: “continuous” on a field means it spans <code>pos</code> and not <code>variant</code>.
+      The Hail&nbsp;2 layer presents <code>hl.vds.VariantDataset</code> with its existing methods.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>Not checked against every <code>hl.vds</code> method.</strong>
+      <code>to_dense_mt</code>, <code>interval_coverage</code>, <code>sample_qc</code> and the filters are sketched above.
+      <code>to_merged_sparse_mt</code>, <code>segment_reference_blocks</code>, <code>vds.reference_data</code> and anything else that exposes where runs start are not: they need the runs as coordinates, which rule&nbsp;4 forbids without a canonical cut.</li>
+      <li><strong>The typing rules are not written out.</strong>
+      Which statement forms accept a continuous variable, and that pieces for one sample never overlap, are stated here in prose only.</li>
+      <li><strong>Combining two fields on <code>pos</code> with different run structures is not built.</strong>
+      It needs the interval join in a splitting mode.
+      No Hail&nbsp;2 operation needs it, because the reference fields share one run structure.</li>
+      <li><strong>Distributed alignment of <code>pos</code> with the variant axis.</strong>
+      Both are partitioned by genomic range, on keys of different shapes.
+      DataFusion 56 has range partitioning and a hook for functions that preserve key order, limited to single keys as read from its source; see the issue in <code>.scratch/range-partitioning</code>.</li>
+    </ul>
+    <div class="callout purple">
+      <div class="callout-title">Later directions</div>
+      <p>
+        <strong>Piecewise-linear fields.</strong>
+        A field that varies linearly within each piece (a genetic map, an interpolated annotation) fits the same axis.
+        Nothing in the first version needs it; it would change rules 1 and 2, since a map would no longer apply once per run.<br />
+        <strong>Interval-keyed tables.</strong>
+        A table keyed by non-overlapping intervals is a field on a continuous axis, which may give interval annotation a simpler reading than the interval match.
+        Not explored.
+      </p>
+    </div>
+
+    <h2 id="decisions">Decisions</h2>
+
+    <div class="decision" id="continuous-axes">
+      <div class="decision-title">The IR has two kinds of axis, discrete and continuous</div>
+      <p>
+        Reference blocks have values between variants, and coverage statistics integrate over them.
+        Making positions their own axis, with constant pieces and a required measure, states this with the IR’s existing parts: sampling is a gather, and a filter on variants leaves the reference data alone because it is on another axis.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One row axis, with continuity as a property of each field or of an entry field group.
+        That is how a library should present it, but in the IR every operation on rows would need a rule for what it does to continuous fields.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A required <code>hl.vds</code> operation that needs the runs themselves as coordinates and has no canonical cut.
+      </p>
+    </div>
+
+    <div class="decision open" id="what-covered-stores">
+      <div class="decision-title">Open: which fields the VDS reader presents, and what <code>covered</code> means</div>
+      <p>
+        <code>covered</code> has to mean “a reference block covers this position”.
+        The <code>gt_missing_intervals</code> sidecar in the storage design records “GT is missing”, which differs wherever a stored call has <code>LGT = NA</code>.
+        The two have to be reconciled before the sidecar can serve <code>covered</code> without reading the reference data.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

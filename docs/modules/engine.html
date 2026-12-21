@@ -18,7 +18,7 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The session: it takes an action, runs demand, lowering, DataFusion’s optimizer and physical planning, and execution.
+      The session: it takes an action, runs <code>restrict</code>, <code>order</code>, <code>lower</code>, DataFusion’s optimizer and physical planning, and execution.
       It registers the functions, plan nodes and physical rules of <a href="df_ext.html"><code>df_ext</code></a> with the session.
     </p>
 
@@ -27,7 +27,7 @@
       <strong>Tier 3</strong> (execution and bridge).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="lower.html"><code>lower</code></a>, <a href="storage.html"><code>storage</code></a>, <a href="df_ext.html"><code>df_ext</code></a>, <a href="distributed.html"><code>distributed</code></a>, <a href="model.html"><code>model</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="restrict.html"><code>restrict</code></a>, <a href="order.html"><code>order</code></a>, <a href="lower.html"><code>lower</code></a>, <a href="storage.html"><code>storage</code></a>, <a href="df_ext.html"><code>df_ext</code></a>, <a href="distributed.html"><code>distributed</code></a>, <a href="model.html"><code>model</code></a>.</li>
       <li><strong>Used by:</strong> <a href="bridge.html"><code>bridge</code></a>.</li>
     </ul>
 
@@ -64,7 +64,8 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      The two passes end to end are on <a href="ir.html#design-detail"><code>ir</code></a> and <a href="demand.html#design-detail"><code>demand</code></a>.
+      The passes end to end are on <a href="frames.html#two-levels-and-the-passes"><code>frames</code></a>.
+      The sizes <code>order</code> needs come from stored metadata, through the adapter this module supplies.
       What happens after lowering is on <a href="../topics/physical-planning.html">physical planning</a>.
     </p>
 

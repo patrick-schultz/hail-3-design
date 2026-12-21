@@ -15,7 +15,7 @@
       </div>
       <h1>Hail 3 design</h1>
       <p class="subtitle">
-        Hail Query rebuilt on DataFusion: a thin, demand-driven dataset layer over stock execution, with storage and compute designed together.
+        Hail Query rebuilt on DataFusion: a small IR of axes and fields over stock execution, with storage and compute designed together.
       </p>
     </header>
 
@@ -46,25 +46,31 @@
     </ul>
 
     <div class="callout teal">
-      <div class="callout-title">The Sweet Spot: A Thin Demand-Driven Dataset Layer + Layouts Encoded in Schemas</div>
+      <div class="callout-title">The Sweet Spot: A Small Frame IR + Layouts Encoded in Schemas</div>
       <p>
         This proposal sits squarely between the two extremes.
-        We put a <strong>small, rewrite-free dataset IR (~20 nodes) in the Rust backend</strong> that handles only what DataFusion cannot see (multi-relation 2D datasets and whole-program demand), and lowers directly into <strong>DataFusion logical plans</strong> where 2D and continuous structure live in <strong>schema conventions and registered functions</strong>—not in custom 2D physical operators.
-        The planner knows two dataset types, <code>Table</code> and <code>MatrixTable</code>; whether a MatrixTable’s entries are stored dense, sparse, or run-length-encoded is a per-field-group <strong>layout</strong> that lowering abstracts over.
+        We put a <strong>small, rewrite-free IR in the Rust backend</strong> that handles only what DataFusion cannot see (datasets that span several relations, and decisions that need the whole pipeline), and lowers directly into <strong>DataFusion logical plans</strong> where 2D and continuous structure live in <strong>schema conventions and registered functions</strong>—not in custom 2D physical operators.
+        The IR has no Table, MatrixTable or VDS.
+        A dataset is named <strong>axes</strong> and <strong>fields</strong> that each declare the axes they span; a <strong>frame</strong> is the fields over one set of axes, which is one relation; and one node, the <strong>index statement</strong>, computes.
+        Whether a frame is stored dense, sparse, or run-length-encoded is a <strong>layout</strong> that lowering abstracts over.
       </p>
     </div>
 
     <p>Six concrete pillars make up the entire architecture:</p>
     <ol>
-      <li><strong>A small Rust dataset DAG, lowered once at action time.</strong>
-      Python sends a DAG of dataset nodes (plus Hail expressions) over a thin <code>pyo3</code> bridge. 1D <code>Table</code> operations are already DataFusion plans; dataset nodes exist only where an object spans multiple relations (~20 nodes total).</li>
-      <li><strong>One backward demand pass, and no rewrite rules in the baseline.</strong>
-      Before lowering, a single backward pass propagates four facts from the action to the leaves: <em>live fields</em>, <em>row restrictions</em>, <em>column restrictions</em>, and <em>scan shape</em>.
-      In the baseline that single pass is the layer’s entire optimizer.
+      <li><strong>Axes and fields, not kinds of dataset.</strong>
+      Python calls Hail&nbsp;2 methods (with Hail expressions) over a thin <code>pyo3</code> bridge, and a Rust layer turns each into <a href="modules/frames.html">frames</a>.
+      Rows, columns, entries and globals are fields over zero, one or two axes; fields are total, and <code>NA</code> is the only missing.
+      Filters, groupings, joins and unnests make new axes and return <em>index fields</em> that move fields between axes.
+      Hail&nbsp;2’s conventions, filtered entries among them, stay in the <a href="modules/hail2.html">Hail 2 layer</a>.</li>
+      <li><strong>Three passes with one job each, and no rewrite rules in the baseline.</strong>
+      <a href="modules/restrict.html"><code>restrict</code></a> prunes fields and carries restrictions to the reads.
+      <a href="modules/order.html"><code>order</code></a> chooses the loop order and the split across tasks, and writes them into the IR.
+      <a href="modules/lower.html"><code>lower</code></a> turns the ordered IR into a DataFusion logical plan and chooses nothing.
       That is where we start, not a rule: the <a href="topics/optimizations.html">optional optimizations</a> include a cost-based choice (<a class="opt-ref" href="topics/optimizations.html#opt-8">Opt 8 →</a>) and a rewrite pass (<a class="opt-ref" href="topics/optimizations.html#opt-9">Opt 9 →</a>) we may add where they pay.</li>
       <li><strong>Layouts are encoded in Arrow schemas, not custom operators.</strong>
-      Each group of entry fields has a <em>layout</em>: per axis, a format (dense, bitmap, sparse, or run) and a placement (key columns of a relation, or positions inside list columns), plus what a coordinate with no stored value means: no entry in that group, or a <em>fill</em> value.
-      One MatrixTable can mix layouts, and every lowering is written against ten layout primitives instead of one fixed schema.</li>
+      Each stored frame has a <em>layout</em>: per axis, a format (dense, bitmap, sparse, or run) and a placement (key columns of a relation, or positions inside list columns), plus a <em>fill</em>, the value a coordinate with nothing stored reads as.
+      One dataset can mix layouts, and every lowering is written against ten layout primitives instead of one fixed schema.</li>
       <li><strong>Extend DataFusion with functions, not 2D operators.</strong>
       Entry maps become a higher-order function (<code>zip_map</code>), all nested Hail aggregators share one monoid framework with four combinators and a weight argument, and linear algebra runs as BLAS functions over tile references.</li>
       <li><strong>Keep custom logical/physical nodes minimal and purposeful.</strong>
@@ -76,7 +82,7 @@
     <div class="figure">
       <div class="figure-title">End-to-End Compilation &amp; Execution Pipeline</div>
       <div class="svg-wrap">
-        <svg viewBox="0 0 780 340" width="780" height="340" role="img" aria-label="End-to-end Hail 3 compilation pipeline from Python frontend through Rust dataset DAG, demand pass, DataFusion optimizer, physical plan, and distributed stages">
+        <svg viewBox="0 0 780 340" width="780" height="340" role="img" aria-label="End-to-end Hail 3 compilation pipeline from Python frontend through the Rust frame IR and its passes, DataFusion optimizer, physical plan, and distributed stages">
           <!-- Stage 1: Python Frontend -->
           <rect x="14" y="18" width="166" height="120" rx="8" fill="rgba(37,99,235,0.08)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
           <text x="97" y="40" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-1, #2563eb)">1. Python Frontend</text>
@@ -92,18 +98,18 @@
 
           <!-- Stage 2: Rust Dataset IR -->
           <rect x="212" y="18" width="268" height="120" rx="8" fill="rgba(13,148,136,0.09)" stroke="var(--chart-2, #0d9488)" stroke-width="1.6" />
-          <text x="346" y="40" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-2, #0d9488)">2. Rust Dataset Layer (~20 Nodes)</text>
-          <text x="346" y="57" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Type-checks exprs; shared Arc DAG (no rewrites)</text>
+          <text x="346" y="40" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-2, #0d9488)">2. Rust: Hail 2 Layer + Frame IR</text>
+          <text x="346" y="57" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Type-checks; each pass turns frames into frames</text>
 
           <rect x="226" y="68" width="114" height="58" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
-          <text x="283" y="85" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">← Demand Pass</text>
-          <text x="283" y="100" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Live fields, row/col</text>
-          <text x="283" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">pruning, task shape</text>
+          <text x="283" y="85" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">restrict, order</text>
+          <text x="283" y="100" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Prune fields, push</text>
+          <text x="283" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">restrictions; loop order</text>
 
           <rect x="352" y="68" width="114" height="58" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
-          <text x="409" y="85" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">Lower Forward →</text>
-          <text x="409" y="100" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Emits DF bundles</text>
-          <text x="409" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">(R, C, entry groups)</text>
+          <text x="409" y="85" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">lower →</text>
+          <text x="409" y="100" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">A function of the</text>
+          <text x="409" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">ordered IR alone</text>
 
           <!-- Arrow 2 -> 3 -->
           <line x1="480" y1="78" x2="506" y2="78" stroke="var(--chart-2, #0d9488)" stroke-width="2" />
@@ -137,7 +143,7 @@
           <text x="598" y="244" font-size="10" fill="var(--muted-foreground, #475569)">• OrderedIntervalJoinExec</text>
           <text x="598" y="260" font-size="10" fill="var(--muted-foreground, #475569)">• Range co-partition align</text>
           <text x="598" y="276" font-size="10" fill="var(--muted-foreground, #475569)">• Ordered join rules (#318)</text>
-          <text x="598" y="292" font-size="10" fill="var(--muted-foreground, #475569)">• Zipped FG scans &amp; sinks</text>
+          <text x="598" y="292" font-size="10" fill="var(--muted-foreground, #475569)">• Zipped scans &amp; sinks</text>
 
           <!-- Arrow 4 -> 5 (left) -->
           <line x1="398" y1="248" x2="372" y2="248" stroke="var(--chart-3, #d97706)" stroke-width="2" />
@@ -167,6 +173,16 @@
       </div>
     </div>
 
+    <h3 id="two-principles">Two principles</h3>
+    <pre><code>Hail 2 layer → unordered frames → restrict → order → ordered frames → lower → DataFusion logical plan</code></pre>
+    <ul>
+      <li><strong>A person can read a frame and know how it will lower.</strong>
+      Made exact: lowering is a deterministic function of the ordered IR alone, with no statistics or catalog behind it (<a href="modules/lower.html#function-of-the-ir-alone"><code>lower</code></a>).
+      Every pass before it takes frames and returns frames, so each decision can be read in a printout.</li>
+      <li><strong>Our compiler makes no decision DataFusion could have made for us.</strong>
+      The known exceptions are listed with their reasons and re-read at each DataFusion release (<a href="topics/datafusion-delegation.html">what we leave to DataFusion</a>).</li>
+    </ul>
+
     <details class="deep-dive">
       <summary>
         <div class="dd-head">
@@ -174,12 +190,20 @@
             <span class="dd-title">Intellectual Lineage: The Work That Shaped This Design</span>
             <span class="dd-badge">Deep dive</span>
           </div>
-          <div class="dd-preview">How SDQL (nested dictionaries &amp; monoids), the TACO compiler papers (level formats, fills &amp; conversions), and Continuous Tensors (piecewise-constant axes &amp; measures) translate into Arrow and DataFusion.</div>
+          <div class="dd-preview">How xarray (named axes), tensor index notation, SDQL (nested dictionaries &amp; monoids), the TACO compiler papers (level formats, fills &amp; conversions), and Continuous Tensors (piecewise-constant axes &amp; measures) translate into Arrow and DataFusion.</div>
         </div>
       </summary>
       <div class="dd-body">
         <p>You do not need to read any of these papers to understand Hail&nbsp;3’s IR, but each contributes an organizing principle that prevents ad-hoc complexity:</p>
         <ul>
+          <li><strong>xarray (<a href="https://docs.xarray.dev/en/stable/user-guide/data-structures.html">data structures</a>):</strong> A dataset is named dimensions plus variables that each declare the dimensions they span.
+          The <a href="modules/frames.html#axes-and-fields">frame IR</a> takes that model, which removes rows, columns, entries and globals as separate concepts.
+          It departs in one place: axes are aligned explicitly, never by label.
+          (xarray’s model is described here from memory.)</li>
+          <li><strong>Tensor index notation, and Insum (<a href="https://arxiv.org/abs/2510.17505">arXiv:2510.17505</a>):</strong> <code>K[c, c2] = sum over r of X[r, c] * X[r, c2]</code> says what to compute and nothing about how.
+          Map, reduce, broadcast and the matrix product are one statement form, and the loop order is a separate decision, as in TACO’s concrete index notation.
+          Insum adds index arrays as subscripts: a gather when read, a reduction when written.
+          That is our <a href="modules/frames.html#index-fields">index field</a>, and it is how joins, filters and groupings enter the same notation.</li>
           <li><strong>SDQL (Semi-Ring Dictionary Query Language, <a href="https://arxiv.org/abs/2103.06376">arXiv:2103.06376</a>):</strong> A table, matrix, or tensor is just a nested dictionary, and nesting <code>{r → {c → v}}</code> is mathematically identical to a compound key <code>{(r, c) → v}</code>.
           Furthermore, every aggregator is a monoid, so arbitrarily nested reductions (like <code>agg.array_agg(agg.group_by(..., agg.call_stats(...)))</code>) flatten into <em>one single-pass sum under a compound group key</em>.
           (SDQL assumes commutative monoids; Hail’s are only associative, which <a href="modules/aggregators.html#design-detail">the aggregator framework</a> accounts for.
@@ -190,7 +214,8 @@
           The <a href="modules/layout.html#design-detail">layout design</a> adopts all three ideas; it does not adopt TACO’s code generator, because DataFusion joins and a fixed set of kernels do the co-iteration.
           Finch (<a href="https://arxiv.org/abs/2404.16730">arXiv:2404.16730</a>) develops the same model further.</li>
           <li><strong>Continuous Tensors (<a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>):</strong> The VDS locus axis is not a 3-billion-row table; it is a <em>piecewise-constant function over a continuous domain</em>.
-          Reductions along it name a measure (base pairs, centimorgans), sampling at discrete sites is a change of coordinates, and no legal query may observe where storage happened to cut adjacent equal reference blocks—which is what makes substituting a lightweight missingness sidecar sound.</li>
+          Reductions along it name a measure (base pairs, centimorgans), sampling at discrete sites is a gather through an index field, and no legal query may observe where storage happened to cut adjacent equal reference blocks.
+          The IR has this as a second kind of axis (<a href="topics/continuous-axes.html">continuous axes</a>).</li>
         </ul>
       </div>
     </details>
@@ -217,7 +242,7 @@
       <li><strong>Keep each contract short.</strong>
       Where possible a contract is an algebraic law or "agrees with a naive reference", so one property test covers it.</li>
       <li><strong>Keep plans and execution out of anything that decides.</strong>
-      Type checking, the presence rule, and demand are pure functions.
+      Type checking, the fill rule, restriction and ordering are pure functions.
       Modules that build DataFusion plans only assemble what those functions decided.</li>
       <li><strong>Do not reimplement DataFusion.</strong>
       Where a Hail function is a DataFusion function, DataFusion defines and evaluates it.
@@ -227,12 +252,12 @@
     <h3 id="three-ideas">Three ideas that shape the structure</h3>
     <p>
       <strong>One executable specification.</strong>
-      The <code>model</code> module evaluates every dataset node by definition on a naive in-memory dataset.
-      <code>fibers::denote</code> maps any stored layout to the dense form the model uses.
+      The <code>model</code> module evaluates every frame by definition, with naive loops over in-memory fields.
+      <code>fibers::denote</code> maps any stored layout to the form the model uses.
       The contract of every planning module is then the same sentence: <em>it commutes with the model</em>.
-      For lowering:
     </p>
-    <pre><code>denote(execute(lower(plan))) == model::eval(plan)        for every plan and every input layout</code></pre>
+    <pre><code>model::eval(restrict(a)) == model::eval(a)               and the same for order
+denote(execute(lower(o))) == model::eval(o)              for every ordered action and every input layout</code></pre>
     <p>
       <strong>Registries with law suites.</strong>
       Scalar functions, aggregators, and layout primitives are each registered once, with their declared properties.
@@ -241,8 +266,8 @@
     </p>
     <p>
       <strong>Decisions separated from plan building.</strong>
-      The logic most likely to be subtly wrong is small and pure: <code>combine</code> decides inner join versus outer join, <code>demand</code> decides what to read, <code>ir</code> decides what type-checks.
-      Each returns a small value that a test can inspect or act out on the model.
+      The logic most likely to be subtly wrong is small and pure: <code>combine</code> decides which inputs a statement requires, <code>restrict</code> decides what to read, <code>order</code> decides the loop order, <code>frames</code> decides what type-checks.
+      Each pass returns frames, so its decision can be printed, inspected, and evaluated on the model.
     </p>
 
     <h2 id="modules">Modules</h2>
@@ -261,25 +286,27 @@
 
 Tier 1   pure planning: no plans, no execution
   <a href="modules/expr.html">expr</a>            -&gt; <a href="modules/types.html">types</a>, <a href="modules/functions.html">functions</a>
-  <a href="modules/ir.html">ir</a>              -&gt; <a href="modules/expr.html">expr</a>, <a href="modules/layout.html">layout</a>
+  <a href="modules/frames.html">frames</a>          -&gt; <a href="modules/expr.html">expr</a>, <a href="modules/layout.html">layout</a>
+  <a href="modules/hail2.html">hail2</a>           -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/expr.html">expr</a>
   <a href="modules/combine.html">combine</a>         -&gt; <a href="modules/expr.html">expr</a>, <a href="modules/layout.html">layout</a>
-  <a href="modules/demand.html">demand</a>          -&gt; <a href="modules/ir.html">ir</a>
-  <a href="modules/model.html">model</a>           -&gt; <a href="modules/ir.html">ir</a>, <a href="modules/expr.html">expr</a>, <a href="modules/aggregators.html">aggregators</a>, <a href="modules/fibers.html">fibers</a>
+  <a href="modules/restrict.html">restrict</a>        -&gt; <a href="modules/frames.html">frames</a>
+  <a href="modules/order.html">order</a>           -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/layout.html">layout</a>, <a href="modules/combine.html">combine</a>
+  <a href="modules/model.html">model</a>           -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/expr.html">expr</a>, <a href="modules/aggregators.html">aggregators</a>, <a href="modules/fibers.html">fibers</a>
 
 Tier 2   plan building
   <a href="modules/df_ext.html">df_ext</a>          -&gt; <a href="modules/functions.html">functions</a>, <a href="modules/aggregators.html">aggregators</a>, <a href="modules/fibers.html">fibers</a>, <a href="modules/tiles.html">tiles</a>, <a href="modules/interval_merge.html">interval_merge</a>
   <a href="modules/storage.html">storage</a>         -&gt; <a href="modules/layout.html">layout</a>, <a href="modules/types.html">types</a>
   <a href="modules/primitives.html">primitives</a>      -&gt; <a href="modules/layout.html">layout</a>, <a href="modules/combine.html">combine</a>, <a href="modules/df_ext.html">df_ext</a>, <a href="modules/expr.html">expr</a>
-  <a href="modules/lower.html">lower</a>           -&gt; <a href="modules/ir.html">ir</a>, <a href="modules/demand.html">demand</a>, <a href="modules/combine.html">combine</a>, <a href="modules/primitives.html">primitives</a>
+  <a href="modules/lower.html">lower</a>           -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/primitives.html">primitives</a>, <a href="modules/df_ext.html">df_ext</a>
 
 Tier 3   execution and bridge
   <a href="modules/distributed.html">distributed</a>     (DataFusion physical plans only; nothing Hail-specific)
-  <a href="modules/engine.html">engine</a>          -&gt; <a href="modules/lower.html">lower</a>, <a href="modules/storage.html">storage</a>, <a href="modules/df_ext.html">df_ext</a>, <a href="modules/distributed.html">distributed</a>, <a href="modules/model.html">model</a>
-  <a href="modules/bridge.html">bridge</a>          -&gt; <a href="modules/engine.html">engine</a>
+  <a href="modules/engine.html">engine</a>          -&gt; <a href="modules/restrict.html">restrict</a>, <a href="modules/order.html">order</a>, <a href="modules/lower.html">lower</a>, <a href="modules/storage.html">storage</a>, <a href="modules/df_ext.html">df_ext</a>, <a href="modules/distributed.html">distributed</a>, <a href="modules/model.html">model</a>
+  <a href="modules/bridge.html">bridge</a>          -&gt; <a href="modules/engine.html">engine</a>, <a href="modules/hail2.html">hail2</a>
   <a href="modules/hail-python.html">hail (Python)</a>   -&gt; <a href="modules/bridge.html">bridge</a>
 
 Test support
-  <a href="modules/testing.html">testing</a>         -&gt; <a href="modules/model.html">model</a>, <a href="modules/fibers.html">fibers</a>, <a href="modules/layout.html">layout</a>, <a href="modules/expr.html">expr</a>, <a href="modules/ir.html">ir</a></pre>
+  <a href="modules/testing.html">testing</a>         -&gt; <a href="modules/model.html">model</a>, <a href="modules/fibers.html">fibers</a>, <a href="modules/layout.html">layout</a>, <a href="modules/expr.html">expr</a>, <a href="modules/frames.html">frames</a></pre>
 
     <div class="table-wrap">
       <table>
@@ -340,26 +367,37 @@ Test support
             Function bodies are not here; an <code>Apply</code> node names an entry of <code>functions</code>.</td>
           </tr>
           <tr>
-            <td><a href="modules/ir.html"><code>ir</code></a></td>
+            <td><a href="modules/frames.html"><code>frames</code></a></td>
             <td>Tier 1</td>
-            <td>The ~20 dataset nodes as a DAG, and their typing rules.
-            A node can only be built through a constructor that type-checks it.</td>
+            <td>The frame IR: axes, frames, the index statement, the axis constructors, and their typing rules.
+            It has two levels, unordered and ordered.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/hail2.html"><code>hail2</code></a></td>
+            <td>Tier 1</td>
+            <td>The Hail 2 layer: Table, MatrixTable, BlockMatrix and VDS as Hail&nbsp;2 defines them, each method emitting unordered frames.
+            Hail&nbsp;2’s conventions, such as filtered entries, live here and not in the IR.</td>
           </tr>
           <tr>
             <td><a href="modules/combine.html"><code>combine</code></a></td>
             <td>Tier 1</td>
-            <td>The presence and fill rule, as one function.</td>
+            <td>The fill rule, as one function: which inputs of a statement are required, and what its result reads as where nothing is stored.</td>
           </tr>
           <tr>
-            <td><a href="modules/demand.html"><code>demand</code></a></td>
+            <td><a href="modules/restrict.html"><code>restrict</code></a></td>
             <td>Tier 1</td>
-            <td>The backward pass.</td>
+            <td>The backward pass: frames in, frames out, with each read naming only the fields that are used and a restriction per axis.</td>
+          </tr>
+          <tr>
+            <td><a href="modules/order.html"><code>order</code></a></td>
+            <td>Tier 1</td>
+            <td>The pass that turns unordered frames into ordered frames: the loop order and the split across tasks, written into the IR.</td>
           </tr>
           <tr>
             <td><a href="modules/model.html"><code>model</code></a></td>
             <td>Tier 1</td>
-            <td>A naive dataset and a naive evaluator for every node.
-            Nothing here is optimized, and it uses no layout: a group is a map from coordinates to structs, and a run group is a list of intervals.</td>
+            <td>A naive evaluator for the frame IR.
+            Nothing here is optimized, and it uses no layout.</td>
           </tr>
           <tr>
             <td><a href="modules/df_ext.html"><code>df_ext</code></a></td>
@@ -379,9 +417,8 @@ Test support
           <tr>
             <td><a href="modules/lower.html"><code>lower</code></a></td>
             <td>Tier 2</td>
-            <td>For each node, a few primitive calls.
-            Conversion insertion.
-            The choice of scan shape.</td>
+            <td>The translation from ordered frames to a DataFusion logical plan: for each statement and axis constructor, a few primitive calls and joins.
+            It makes no choices.</td>
           </tr>
           <tr>
             <td><a href="modules/distributed.html"><code>distributed</code></a></td>
@@ -392,13 +429,13 @@ Test support
           <tr>
             <td><a href="modules/engine.html"><code>engine</code></a></td>
             <td>Tier 3</td>
-            <td>The session: it takes an action, runs demand, lowering, DataFusion’s optimizer and physical planning, and execution.</td>
+            <td>The session: it takes an action, runs <code>restrict</code>, <code>order</code>, <code>lower</code>, DataFusion’s optimizer and physical planning, and execution.</td>
           </tr>
           <tr>
             <td><a href="modules/bridge.html"><code>bridge</code></a></td>
             <td>Tier 3</td>
             <td>The <code>pyo3</code> crate.
-            Python builds a plan by calling the <code>ir</code> constructors through it, so a type error surfaces on the line that caused it.
+            Python builds a plan by calling the methods of <code>hail2</code> through it, so a type error surfaces on the line that caused it.
             Results come back as an Arrow C stream.</td>
           </tr>
           <tr>
@@ -424,7 +461,9 @@ Test support
 
     <h2 id="topics">Topics</h2>
     <ul>
-      <li><a href="topics/run-groups.html">Run groups and the continuous locus axis</a>: a VDS as one MatrixTable, and the rules for groups stored as runs.</li>
+      <li><a href="topics/continuous-axes.html">Continuous axes</a>: the second kind of axis, and a VDS as fields.</li>
+      <li><a href="topics/datafusion-delegation.html">What we leave to DataFusion</a>: what it decides, and every decision we make ourselves, with the reason.</li>
+      <li><a href="topics/run-groups.html">Run groups</a>: how fields stored as runs are sampled, aggregated and densified.</li>
       <li><a href="topics/walkthroughs.html">Walkthroughs</a>: three canary pipelines lowered end to end, and the stress-test scorecard.</li>
       <li><a href="topics/physical-planning.html">Physical planning</a>: what DataFusion tracks, task shapes, and the physical pieces we add.</li>
       <li><a href="topics/optimizations.html">Optional optimizations</a>: Opt 1 to Opt 9, each an increment on the baseline.</li>
@@ -441,6 +480,12 @@ Test support
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
+      <li><strong>The frame IR bets on <code>lower</code> staying mechanical.</strong>
+      One general statement replaces a list of node kinds, and the work moves into lowering’s dispatch on form.
+      The plan for raising confidence is on <a href="modules/lower.html#risks"><code>lower</code></a>, and the design it replaced is kept as the fallback (<a href="modules/frames.html#frames-first">frames first</a>).</li>
+      <li><strong>Several pages are not yet revised for the frame IR.</strong>
+      <a href="modules/layout.html"><code>layout</code></a>, <a href="modules/primitives.html"><code>primitives</code></a>, <a href="topics/run-groups.html">run groups</a>, the <a href="topics/walkthroughs.html">walkthroughs</a>, the <a href="topics/build-inventory.html">build inventory</a> and the <a href="topics/optimizations.html">optimizations</a> still describe entry field groups, presence and a demand pass.
+      Each says so at its top, with what to read in their place.</li>
       <li><strong>The storage documents are not reconciled with the layout design.</strong>
       See <a href="#storage-format">storage format</a>.</li>
       <li><strong>The module interfaces are not checked against existing code.</strong>
@@ -484,7 +529,8 @@ Test support
         Jaques, W. Ahrens et al., <em>Continuous Tensors</em>, <a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>.</li>
         <li>J.
         Won, W. Ahrens, J. Emer, S. Amarasinghe, <em>Insum: Sparse GPU Kernels Simplified and Optimized with Indirect Einsums</em>, <a href="https://arxiv.org/abs/2510.17505">arXiv:2510.17505</a>, for index arrays in subscripts: a gather when read, a scatter with a reduction when written.</li>
-        <li>Local source verification: Apache DataFusion&nbsp;55.2.0 (crates.io sources), Apache DataFusion Ballista (local checkout), Vortex (<code>vortex-datafusion</code>, <code>vortex-arrow</code>, <code>vortex-layout</code>), and <code>hail-is/datafusion-sandbox</code> ADR&nbsp;0022, issues #318, #323, #325.</li>
+        <li>S. Hoyer, J. Hamman, <em>xarray: N-D labeled Arrays and Datasets in Python</em>, Journal of Open Research Software, 2017, and its <a href="https://docs.xarray.dev/en/stable/user-guide/data-structures.html">data structures guide</a>, for datasets as named dimensions and variables.</li>
+        <li>Local source verification: Apache DataFusion&nbsp;55.2.0 and&nbsp;56.0.0 (crates.io sources), Apache DataFusion Ballista (local checkout), Vortex (<code>vortex-datafusion</code>, <code>vortex-arrow</code>, <code>vortex-layout</code>), and <code>hail-is/datafusion-sandbox</code> ADR&nbsp;0022, issues #318, #323, #325.</li>
       </ul>
     </footer>
 

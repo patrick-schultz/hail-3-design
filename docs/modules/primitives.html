@@ -16,6 +16,15 @@
       <h1><code>primitives</code></h1>
     </header>
 
+    <div class="callout warn">
+      <div class="callout-title">Not yet revised for the frame IR</div>
+      <p>
+        The ten primitives stand, and <a href="lower.html#forms-and-plans"><code>lower</code></a> still reaches stored fields only through them.
+        The tables speak of entry field groups and presence markers; read a group as a stored frame and presence as a <a href="combine.html#design-detail">fill</a>.
+        Which statement form calls which primitive has not been re-checked primitive by primitive.
+      </p>
+    </div>
+
     <h2 id="holds">What it holds</h2>
     <p>
       The ten layout primitives, each implemented once per kind of level.
@@ -165,7 +174,7 @@ pub fn convert(r: &amp;Relation, to: &amp;Layout) -&gt; Result&lt;Relation&gt;;<
 
     <p>
       Unmarked cells are stock DataFusion or functions already in <a href="../topics/build-inventory.html#complete-inventory-everything-that-is-not-stock">the build inventory</a>.
-      “Fallback” means unnest, join, and pack back (<a href="combine.html#design-detail">presence, fills and combining</a>).
+      “Fallback” means unnest, join, and pack back (<a href="combine.html#design-detail">fills and combining</a>).
       The four cells marked <span class="mid">new</span> are the only kernels that exist purely because of mixed layouts, and each is small.
       The larger cost is structural: the fifteen entry-touching rows below all go through this interface, so it has to be settled first.
     </p>

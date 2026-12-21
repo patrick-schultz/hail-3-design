@@ -16,6 +16,15 @@
       <h1>Walkthroughs: three canaries and the stress-test scorecard</h1>
     </header>
 
+    <div class="callout warn">
+      <div class="callout-title">Not yet revised for the frame IR</div>
+      <p>
+        The three pipelines and the DataFusion plans they end in stand as the plans we are aiming for.
+        The steps in between are told in the previous design’s terms, dataset nodes and a demand pass; in the frame IR they are <a href="../modules/restrict.html"><code>restrict</code></a>, <a href="../modules/order.html"><code>order</code></a> and <a href="../modules/lower.html"><code>lower</code></a>.
+        Writing these pipelines as ordered frames is the first step of the <a href="../modules/lower.html#risks">confidence plan for <code>lower</code></a>.
+      </p>
+    </div>
+
     <h2 id="canary-1-chained-multi-axis-qc">Canary 1: Chained Multi-Axis QC</h2>
     <p>
       This canary stress-tests multi-axis chaining without self-joins, window sorts, or redundant scans:

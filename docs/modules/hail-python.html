@@ -19,6 +19,7 @@
     <h2 id="holds">What it holds</h2>
     <p>
       Expression builders, dataset classes, and the library methods (<code>hl.vds.*</code>, <code>variant_qc</code>, <code>sample_qc</code>) written as compositions of the bridge’s operations.
+      It is a thin caller: what each Hail&nbsp;2 method means is decided in <a href="hail2.html"><code>hail2</code></a>.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -50,8 +51,7 @@
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      VDS methods written as compositions are under <a href="../topics/run-groups.html#vds-methods-are-compositions">run groups</a>.
-      The open questions about the Python surface are on <a href="combine.html#design-detail"><code>combine</code></a> and <a href="../topics/run-groups.html">run groups</a>.
+      How a VDS reads as fields is on <a href="../topics/continuous-axes.html">continuous axes</a>, and the VDS methods as compositions are under <a href="../topics/run-groups.html#vds-methods-are-compositions">run groups</a>.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
@@ -68,9 +68,12 @@
       </p>
     </div>
     <div class="decision open" id="python-surface">
-      <div class="decision-title">Open: the Python surface for groups, measures and a third axis</div>
+      <div class="decision-title">Open: the surface of a library not bound to Hail 2</div>
       <p>
-        The planner sees only MatrixTable nodes, so these are library questions: how fields of different groups are named (<code>mt.V.DP</code> and <code>mt.Ref.DP</code> are notation), how an aggregate names a measure, how a per-group filter is spelled, whether a <code>VariantDataset</code> class remains as a wrapper, and what a third axis looks like.
+        The frame IR is shaped so that an xarray-style library could target it: named axes, fields that declare the axes they span, and filtered axes that stay aligned with their parent.
+        That library is not designed.
+        Its questions include how an aggregate names a measure, what a third axis looks like, whether a mask replaces entry filtering (<a href="hail2.html#entry-filtering">entry filtering</a>), and whether it targets frames or a <a href="frames.html#the-field-graph">field graph</a>.
+        The Hail&nbsp;2 surface does not depend on any of them.
       </p>
     </div>
 

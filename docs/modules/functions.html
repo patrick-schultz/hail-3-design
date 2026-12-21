@@ -102,7 +102,7 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       Captured outer columns are <strong>row fields</strong> (from <code>R</code> or <code>E</code>); extra list arguments carry <strong>column fields</strong> (from <code>K</code>).
       An optional boolean <code>present</code> mask ensures the body is never evaluated on filtered-out entries (protecting fallible expressions), and the function evaluates in cache-sized slices of the child buffer.
       The list arguments must share coordinates.
-      Lists from one entry group always do; lists from different groups are aligned first by the rule in <a href="combine.html#design-detail">presence, fills and combining</a> (for a sparse fiber against a dense list, one gather by <code>idx</code>).</li>
+      Lists from one entry group always do; lists from different groups are aligned first by the rule in <a href="combine.html#design-detail">fills and combining</a> (for a sparse fiber against a dense list, one gather by <code>idx</code>).</li>
       <li><code>take(list, idx)</code>: gathers elements within a list.
       A <code>NULL</code> index yields a <code>NULL</code> element—giving <code>trio_matrix</code> missing-parent semantics for free.</li>
       <li><code>fold</code>, <code>let</code>, and <code>iterate(init, state -&gt; struct(done, next), max_iter)</code>: higher-order control flow as plain functions.

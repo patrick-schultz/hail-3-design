@@ -18,8 +18,8 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      A naive dataset and a naive evaluator for every node.
-      Nothing here is optimized, and it uses no layout: a group is a map from coordinates to structs, and a run group is a list of intervals.
+      A naive evaluator for the frame IR: one loop nest per statement, one small function per axis constructor.
+      Nothing here is optimized, and it uses no layout: a field is a map from coordinates to values, and a field on a continuous axis is a list of pieces.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -27,7 +27,7 @@
       <strong>Tier 1</strong> (pure planning: no plans, no execution).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="ir.html"><code>ir</code></a>, <a href="expr.html"><code>expr</code></a>, <a href="aggregators.html"><code>aggregators</code></a>, <a href="fibers.html"><code>fibers</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>, <a href="expr.html"><code>expr</code></a>, <a href="aggregators.html"><code>aggregators</code></a>, <a href="fibers.html"><code>fibers</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
     </ul>
 
@@ -35,50 +35,56 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub struct ModelTable  { pub globals: Value, pub rows: Vec&lt;Value&gt; }
-pub struct ModelMatrix { pub globals: Value, pub rows: Vec&lt;Value&gt;, pub cols: Vec&lt;Value&gt;,
-                         pub groups: BTreeMap&lt;Name, ModelGroup&gt; }
-pub enum ModelGroup {
-    AtRows { entries: BTreeMap&lt;(usize, usize), Value&gt;, fill: Option&lt;Value&gt; },
-    Runs   { runs: Vec&lt;Run&gt; },                       // (column, lo, hi, value) over the row key's leading part
+    <pre><code>pub enum ModelAxis {
+    Discrete { coords: Vec&lt;(Value, usize)&gt; },      // (key, position among ties), in order
+    Continuous { domain: Domain },
 }
-pub enum ModelDataset { Table(ModelTable), Matrix(ModelMatrix) }
+pub enum ModelField {
+    Cells(BTreeMap&lt;Vec&lt;Coord&gt;, Value&gt;),            // a value at every combination of coordinates
+    Pieces(Vec&lt;Piece&gt;),                            // (other coordinates, lo, hi, value) on a continuous axis
+}
+pub struct ModelFrame { pub slots: Vec&lt;AxisId&gt;, pub fields: BTreeMap&lt;Name, ModelField&gt; }
 
-pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; ModelDataset) -&gt; Result&lt;ModelResult, EvalError&gt;;</code></pre>
+pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;ModelFrame&gt;) -&gt; Result&lt;ModelResult, EvalError&gt;;</code></pre>
     <p>
-      It evaluates expressions with <code>expr::eval</code>, one entry at a time, and uses each leaf aggregator from <code>aggregators</code> one row at a time, with none of the combinators or scaling.
-      So it shares scalar functions and leaf aggregators with production, and nothing else: scopes, layouts, joins, presence, and combinators are all independent.
+      It evaluates expressions with <code>expr::eval</code>, one combination of coordinates at a time, and updates each aggregator from <code>aggregators</code> one value at a time.
+      So it shares scalar functions and aggregators with production, and nothing else: layouts, fills, joins, kernels and loop orders are all independent.
     </p>
 
     <h2 id="contract">Contract</h2>
-    <p>
-      <code>eval</code> is the meaning of the IR.
-      Equal runs that touch are the same dataset as their union, so no result depends on where runs are cut.
-    </p>
+    <ul>
+      <li><code>eval</code> is the meaning of the frame IR.</li>
+      <li>A field on a continuous axis is a function of position, so no result depends on where its pieces are cut.</li>
+    </ul>
 
     <h2 id="suite">Suite</h2>
     <p>
-      Hand-written cases for every node.
-      Checked-in fixtures computed by Hail 2 for the operations Hail 2 has.
+      Hand-written cases for every form of the statement and every axis constructor.
       Cut invariance as a property.
+      Hail&nbsp;2 checks it indirectly: the <a href="hail2.html#contract">Hail 2 layer’s</a> reference model has checked-in fixtures computed by Hail&nbsp;2, and that layer’s contract ties the two models together.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      The semantic statements the model implements are on <a href="layout.html"><code>layout</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="aggregators.html"><code>aggregators</code></a> and <a href="../topics/run-groups.html">run groups</a>.
+      The semantic statements the model implements are on <a href="frames.html#design-detail"><code>frames</code></a>, <a href="aggregators.html"><code>aggregators</code></a> and <a href="../topics/continuous-axes.html">continuous axes</a>.
       This page becomes their specification.
+    </p>
+    <p>
+      A statement is evaluated as written: loop over every combination of its index variables, evaluate the body, and keep, reduce or scan.
+      Fills do not appear, because a model field has a value everywhere.
+      A statement over a continuous variable is evaluated on the common refinement of its inputs’ pieces, with the measure applied per piece.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
     <p>
-      Every other suite trusts this module, and its only independent check is Hail 2.
+      Every other suite trusts this module.
       It is not a check on scalar function semantics at all; that is the fixture suite of <code>functions</code>.
-      Where Hail 3 semantics differ from Hail 2 on purpose (group presence, run groups), the hand-written cases are the whole check and need review as specification.
+      Where the frame IR has no Hail&nbsp;2 counterpart (index fields, tie levels, continuous axes), the hand-written cases are the whole check and need review as specification.
     </p>
     <p>
       <strong>The model must stay complete.</strong>
-      As a production backend it has to handle every node, on every change to <code>ir</code>.
-      The matchable <code>Node</code> enum makes a missing case a compile error.
+      As a production backend it has to handle every form, on every change to <code>frames</code>.
+      The matchable statement and constructors make a missing case a compile error.
     </p>
 
     <h2 id="decisions">Decisions</h2>
@@ -86,7 +92,7 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; ModelDatas
       <div class="decision-title">The model is a production backend</div>
       <p>
         The naive evaluator is the second adapter of <code>engine</code>’s <code>Backend</code> seam, not test-only code.
-        Python can run any pipeline on it, the two backends can be compared on any action, and a model that falls behind <code>ir</code> fails to compile.
+        Python can run any pipeline on it, the two backends can be compared on any action, and a model that falls behind <code>frames</code> fails to compile.
         Which Python tests run on it is a <a href="hail-python.html#python-tests-backend">separate decision</a>.
       </p>
       <p>
@@ -95,7 +101,17 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; ModelDatas
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        Keeping it complete on every change to <code>ir</code> costing more than a second backend is worth.
+        Keeping it complete on every change to <code>frames</code> costing more than a second backend is worth.
+      </p>
+    </div>
+
+    <div class="decision open" id="one-model-or-two">
+      <div class="decision-title">Open: does the ordered level get its own evaluator</div>
+      <p>
+        The cheap option evaluates an ordered action by erasing the order and evaluating the unordered statement.
+        That checks the conversions and splits <code>order</code> inserts, but not that a kernel on fibers or tiles means what its statement says.
+        The other option is a second evaluator that runs the loops as written, which is a second thing every suite trusts.
+        The lean is to start with erasure and give each kernel its own contract against the unordered statement it stands for.
       </p>
     </div>
 

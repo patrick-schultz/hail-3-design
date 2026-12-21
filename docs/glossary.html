@@ -20,17 +20,104 @@
       </p>
     </header>
 
+    <h2 id="the-ir">The IR</h2>
+    <dl class="glossary">
+      <dt id="axis">Axis</dt>
+      <dd>
+        Something fields vary along, with its own identity: rows, columns, the positions of a genome.
+        Two fields are aligned when they refer to the same axis, never because their keys compare equal.
+        See <a href="modules/frames.html#what-an-axis-is"><code>frames</code></a>.
+        <div class="avoid"><em>Avoid:</em> dimension, scope.</div>
+      </dd>
+      <dt id="key-level">Key level</dt>
+      <dd>
+        The distinct keys of a discrete axis, unique and sorted.
+      </dd>
+      <dt id="tie-level">Tie level</dt>
+      <dd>
+        The coordinates that share one key, identified by position under that key.
+        An axis whose key is unique has none.
+        <div class="avoid"><em>Avoid:</em> duplicates.</div>
+      </dd>
+      <dt id="continuous-axis">Continuous axis</dt>
+      <dd>
+        An axis that is an ordered domain with no coordinates to enumerate.
+        Fields on it are piecewise constant.
+        See <a href="topics/continuous-axes.html">continuous axes</a>.
+      </dd>
+      <dt id="field">Field</dt>
+      <dd>
+        A named value at every combination of coordinates of the axes it spans.
+        A field spanning no axes is a global.
+        <div class="avoid"><em>Avoid:</em> variable, column (a column is what a field is stored or lowered as).</div>
+      </dd>
+      <dt id="na"><code>NA</code></dt>
+      <dd>
+        The one kind of missing value.
+        A field is <code>NA</code> at a coordinate; a coordinate is never absent from a field.
+        <div class="avoid"><em>Avoid:</em> filtered or absent entry, which is a convention of the <a href="modules/hail2.html#entry-filtering">Hail 2 layer</a>.</div>
+      </dd>
+      <dt id="frame">Frame</dt>
+      <dd>
+        A set of axes and the fields that span exactly those axes.
+        It is one logical relation.
+        See <a href="modules/frames.html#axes-and-fields"><code>frames</code></a>.
+        <div class="avoid"><em>Avoid:</em> table, dataset.</div>
+      </dd>
+      <dt id="slot">Slot</dt>
+      <dd>
+        A named position among a frame’s axes, bound to an axis.
+        Two slots of one frame may bind the same axis.
+      </dd>
+      <dt id="index-field">Index field</dt>
+      <dd>
+        A field whose values are coordinates of another axis.
+        Reading through it is a <em>gather</em>; writing through it is a <em>reduce-by</em>.
+        See <a href="modules/frames.html#index-fields"><code>frames</code></a>.
+        <div class="avoid"><em>Avoid:</em> map (the pointwise operation), pointer, foreign key.</div>
+      </dd>
+      <dt id="axis-constructor">Axis constructor</dt>
+      <dd>
+        An operation that makes a new axis from existing ones and returns index fields relating them: Compact, Group, Join, Unnest.
+        Lookup makes an index field and no axis.
+      </dd>
+      <dt id="index-statement">Index statement</dt>
+      <dd>
+        The one computing node: index variables over axes, input frames with subscripts, a body, and for each variable whether it is kept, reduced or scanned.
+        Usually just “statement”.
+        See <a href="modules/frames.html#the-index-statement"><code>frames</code></a>.
+      </dd>
+      <dt id="ordered">Ordered frames</dt>
+      <dd>
+        Frames whose statements also state their loop order, the variable split across tasks, which variables are subscripted, and a kernel.
+        Front ends write unordered frames.
+        See <a href="modules/order.html"><code>order</code></a>.
+      </dd>
+      <dt id="kernel">Kernel</dt>
+      <dd>
+        The body of an ordered statement: a function over fibers or tiles that handles the variables held inside values.
+      </dd>
+      <dt id="membership">Membership</dt>
+      <dd>
+        A Boolean field on an axis saying which coordinates a filter keeps, used as a 0-or-1 weight.
+        A front end may carry one in place of making a new axis; the IR’s axes carry none.
+      </dd>
+      <dt id="restriction">Restriction</dt>
+      <dd>
+        The part of an axis a read is limited to: an interval set, a kept set, or a predicate.
+        See <a href="modules/restrict.html"><code>restrict</code></a>.
+      </dd>
+      <dt id="measure">Measure</dt>
+      <dd>
+        What a reduction over a continuous axis weighs each stretch by, such as base pairs or centimorgans.
+      </dd>
+    </dl>
+
     <h2 id="stored-data">Stored data</h2>
     <dl class="glossary">
-      <dt id="entry-field-group">Entry field group</dt>
-      <dd>
-        A set of entry fields that are stored together and share coordinates.
-        Usually just “group”.
-        See <a href="modules/layout.html"><code>layout</code></a>.
-      </dd>
       <dt id="layout">Layout</dt>
       <dd>
-        How one entry field group is stored: a level for each axis, the order of the levels, a tile grid, and an optional fill.
+        How one frame is stored: a level for each axis, the order of the levels, a tile grid, and a fill.
         See <a href="modules/layout.html"><code>layout</code></a>.
       </dd>
       <dt id="level">Level</dt>
@@ -44,58 +131,38 @@
       <dt id="placement">Placement</dt>
       <dd>
         Where a level lives in the plan: top-level, as rows of a relation, or nested, inside list columns.
+        In an ordered statement it is whether the axis’s variable is subscripted.
+      </dd>
+      <dt id="fill">Fill</dt>
+      <dd>
+        The value a stored field reads as at coordinates the layout does not store: <code>NA</code> or a constant.
+        See <a href="modules/combine.html"><code>combine</code></a>.
       </dd>
       <dt id="fiber">Fiber</dt>
       <dd>
-        One list of a nested level: the entries of one row across a column block, or of one sample across a strip.
+        The value of a field over one remaining axis when the others are fixed: the entries of one row across a column block, or of one sample across a strip.
         See <a href="modules/fibers.html"><code>fibers</code></a>.
       </dd>
       <dt id="tile">Tile</dt>
       <dd>
-        One cell of the 4096 × 4096 grid a group is stored on.
+        The value of a field over two remaining axes: one cell of the 4096 × 4096 grid a frame is stored on.
         See <a href="modules/tiles.html"><code>tiles</code></a>.
       </dd>
-      <dt id="bundle">Bundle</dt>
+      <dt id="entry-field-group">Entry field group</dt>
       <dd>
-        The named relations one dataset lowers to.
-        See <a href="modules/layout.html#dataset-bundles">dataset bundles</a>.
-      </dd>
-      <dt id="presence">Presence</dt>
-      <dd>
-        For every entry, whether a group stores it.
-        It is one bit per entry per group, never per field.
-        See <a href="modules/combine.html"><code>combine</code></a>.
-        <div class="avoid"><em>Avoid:</em> missing, which means <code>NA</code>.</div>
-      </dd>
-      <dt id="na"><code>NA</code></dt>
-      <dd>
-        A field value that is missing where its group stores the entry.
-        An entry that no group stores is not <code>NA</code>; it is no entry.
-      </dd>
-      <dt id="total">Total group</dt>
-      <dd>
-        A group that has a value at every coordinate.
-        At coordinates that are not physically stored, each field reads as its fill.
-      </dd>
-      <dt id="fill">Fill</dt>
-      <dd>
-        The value a field of a total group has at coordinates that are not physically stored: <code>NA</code> or a constant.
-      </dd>
-      <dt id="presence-group">Presence group</dt>
-      <dd>
-        A group, usually with no fields, whose stored coordinates are the union of every group’s stored coordinates.
-        For a VDS it is <code>Called</code>.
+        A set of fields that are stored together and share stored coordinates.
+        A term of storage and the readers only; the IR sees frames.
       </dd>
       <dt id="run-group">Run group</dt>
       <dd>
-        An entry field group whose row-axis level is a run level over the leading part of the row key.
-        Each run covers an interval for one column, and so every row inside it.
+        Fields stored as runs along a continuous axis that share one run structure.
+        A term of storage and the readers only.
         See <a href="topics/run-groups.html">run groups</a>.
       </dd>
-      <dt id="measure">Measure</dt>
+      <dt id="bundle">Bundle</dt>
       <dd>
-        What an aggregate over a run group integrates against, such as base pairs or centimorgans.
-        It covers every locus a run covers, whether or not a row is there.
+        The named relations the frames of one stored dataset are read from.
+        See <a href="modules/layout.html#dataset-bundles">dataset bundles</a>.
       </dd>
     </dl>
 
@@ -104,11 +171,12 @@
       <dt id="combinator">Combinator</dt>
       <dd>
         Something that wraps an aggregator and returns a new aggregator: <code>over</code>, <code>by</code>, <code>each</code>, <code>runs</code>.
+        Combinators are kernels; a front end writes a reduction, not a combinator.
         See <a href="modules/aggregators.html"><code>aggregators</code></a>.
       </dd>
       <dt id="weight">Weight</dt>
       <dd>
-        An optional number per input row that scales an update: 0 or 1 for a filter, a natural number for a run length or a fill, a signed integer for a difference array, a real for a measure.
+        An optional number per update that scales it: 0 or 1 for a membership, a natural number for a run length or a fill, a signed integer for a difference array, a real for a measure.
       </dd>
       <dt id="scalars">Scalars</dt>
       <dd>
@@ -119,20 +187,15 @@
 
     <h2 id="planning">Planning</h2>
     <dl class="glossary">
-      <dt id="demand">Demand</dt>
-      <dd>
-        What the consumers of a node’s output need from it: the live fields, whether entry presence is needed, a restriction per axis, and a scan shape.
-        See <a href="modules/demand.html"><code>demand</code></a>.
-      </dd>
       <dt id="primitive">Primitive</dt>
       <dd>
-        One of the ten operations through which every lowering touches entries, each implemented once per kind of level.
+        One of the ten operations through which every lowering touches stored fields, each implemented once per kind of level.
         See <a href="modules/primitives.html"><code>primitives</code></a>.
       </dd>
       <dt id="task-shape">Task shape</dt>
       <dd>
         The choice of which axis is split across tasks.
-        See <a href="topics/physical-planning.html">physical planning</a>.
+        It is one of the loop orders <a href="modules/order.html#what-is-chosen"><code>order</code></a> chooses among.
       </dd>
     </dl>
 
@@ -149,8 +212,8 @@
       </dd>
       <dt id="model">Model</dt>
       <dd>
-        A naive evaluator of every dataset node on a naive in-memory dataset.
-        Its result is the meaning of a plan.
+        A naive evaluator of the frame IR.
+        Its result is the meaning of a frame.
         See <a href="modules/model.html"><code>model</code></a>.
       </dd>
     </dl>

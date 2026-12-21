@@ -13,6 +13,8 @@ Plain git. Do not use jj here: no `jj git init`, no `jj-adopt-worktree`.
 - **Written like a senior engineer explaining a plan to their team.** Concise, clear, easy to follow, with concrete examples.
 - **Risk and remaining work are pointed out where they apply.** Say when a claim is unverified. When a claim was checked, say where: `(checked: groups_accumulator.rs:130)`.
 - **A property that holds today is not a constraint.** "The baseline has no rewrite rules" describes the design; it does not forbid adding one.
+- **Statements about DataFusion are checked against its latest release,** and say which release.
+- **The design holds itself to two principles,** stated at `docs/index.html#two-principles`. A decision DataFusion could have made but we make ourselves is an exception: list it, with its reason, on `docs/topics/datafusion-delegation.html`.
 
 ## Pages
 
@@ -66,14 +68,14 @@ A risk whose handling is not local goes on `docs/topics/risks.html`, with the mo
 
 - **Code structure.** Use the `codebase-design` skill's terms: module, interface, implementation, depth, seam, adapter, leverage, locality. Avoid component, service, API, boundary.
 - **The design's own terms.** `docs/glossary.html` is the only glossary. Never create a `GLOSSARY.md`.
-  It holds the design's terms (layout, group, level, presence, fill, run group, measure, scalars, weight) and our two testing terms, contract and suite.
+  It holds the design's terms (axis, field, frame, index field, statement, layout, level, fill, measure, scalars, weight) and our two testing terms, contract and suite.
   An entry is one or two sentences saying what the term is, plus the synonyms to avoid. It has no implementation detail.
 
 ## HTML source
 
 `tools/fmt.py --write docs` applies the first three rules; `tools/check.py docs` checks the rest, and every link and anchor.
 The pre-commit hook runs both and blocks the commit on a failure. Enable it once per clone: `git config core.hooksPath tools/hooks`.
-`tools/check.py --decisions docs` lists every decision block.
+`tools/check.py --decisions docs` lists every decision block; `tools/check.py --open docs` lists only the open ones, which is the list of design work to pick from.
 
 - One sentence per line in prose.
 - Literal Unicode characters, not entities. The exceptions are `&nbsp;`, `&lt;`, `&gt;` and `&amp;`.

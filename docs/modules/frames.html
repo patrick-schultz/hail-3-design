@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>frames · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 1</div>
+      </div>
+      <h1><code>frames</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The frame IR: axes, frames, the index statement, the axis constructors, and their typing rules.
+      It has two levels.
+      A front end writes <em>unordered</em> frames; <a href="order.html"><code>order</code></a> turns them into <em>ordered</em> frames, which <a href="lower.html"><code>lower</code></a> takes.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 1</strong> (pure planning: no plans, no execution).
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="expr.html"><code>expr</code></a>, <a href="layout.html"><code>layout</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="hail2.html"><code>hail2</code></a>, <a href="restrict.html"><code>restrict</code></a>, <a href="order.html"><code>order</code></a>, <a href="model.html"><code>model</code></a>, <a href="lower.html"><code>lower</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub struct Axis(Arc&lt;AxisNode&gt;);       // identity is the node, never a name
+pub enum AxisKind {
+    Discrete { key: Vec&lt;Name&gt;, ties: bool },   // a unique key level, and a tie level if `ties`
+    Continuous { domain: Domain },             // e.g. the positions of a reference genome
+}
+
+pub struct Frame(Arc&lt;FrameNode&gt;);     // one logical relation
+impl Frame {
+    pub fn slots(&amp;self) -&gt; &amp;[(Name, Axis)];        // named slots, each bound to an axis
+    pub fn fields(&amp;self) -&gt; &amp;[(Name, FieldType)];  // every field spans exactly these slots
+}
+
+pub struct Statement {
+    pub vars: Vec&lt;(Var, Axis)&gt;,      // index variables, and the axis each ranges over
+    pub inputs: Vec&lt;Input&gt;,          // a frame, with one subscript per slot
+    pub clauses: Vec&lt;(Var, Clause)&gt;, // in order; a variable with no clause stays in the output
+    pub outputs: Vec&lt;Output&gt;,        // name, body, aggregator, weight, output subscripts
+}
+pub enum Clause { Reduce, Scan }
+pub enum Subscript { Var(Var), Through(IndexField), Lookup(Lookup) }
+
+// Axis constructors. Each returns the new axis and index fields relating it to its parents.
+pub fn compact(axis: &amp;Axis, keep: FieldRef) -&gt; (Axis, IndexField);
+pub fn group(axis: &amp;Axis, by: &amp;[FieldRef]) -&gt; (Axis, IndexField);
+pub fn join(left: &amp;Axis, right: &amp;Axis, on: Match, kind: JoinKind) -&gt; (Axis, IndexField, IndexField);
+pub fn unnest(array: FieldRef) -&gt; (Axis, IndexField, FieldRef);   // parent index, position field
+pub fn lookup(into: &amp;Axis, at: &amp;[TypedExpr], on: Match) -&gt; IndexField;  // into a key level only
+
+pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: WriteTarget }, /* … */ }</code></pre>
+    <p>
+      Every constructor type-checks what it builds.
+      The statement and the constructors are public and matchable, because <code>restrict</code>, <code>order</code>, <code>lower</code> and <code>model</code> each handle every form.
+    </p>
+
+    <h2 id="contract">Contract</h2>
+    <ul>
+      <li>A frame is well-typed by the rules on this page.</li>
+      <li>The meaning of a frame is what <a href="model.html"><code>model</code></a> evaluates it to.</li>
+      <li><strong>The frame IR holds no concept a field graph would lack.</strong>
+      Every node can be restated as statements about single fields over the same axes, index fields and weights (<a href="#the-field-graph">the field graph</a>).</li>
+      <li><strong>A person can look at a frame and know how it will lower.</strong>
+      This is a rule for whoever changes the IR, not a property a test can check.
+      Its exact form is on <a href="lower.html#contract"><code>lower</code></a>: lowering is a function of the ordered IR alone.</li>
+    </ul>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      For each typing rule, one accepted and one rejected construction, with the error naming the rule.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+
+    <h3 id="axes-and-fields">Axes and fields</h3>
+    <p>
+      A dataset is a set of named <strong>axes</strong> and a set of <strong>fields</strong>, each of which declares the axes it spans.
+      Rows, columns, entries and globals are not separate concepts: a field’s scope is the set of axes it spans.
+    </p>
+    <pre><code>axes:    row (key: locus, alleles)      col (key: s)
+
+fields:  rsid, qual         span {row}
+         pop, is_case       span {col}
+         GT, DP, LAD        span {row, col}
+         reference_genome   spans {}</code></pre>
+    <p>
+      A Table is the one-axis case.
+      A BlockMatrix is one field over two integer axes.
+      A phenotype matrix spans <code>{col, phenotype}</code>.
+      Nothing in the IR fixes the number of axes at two; the first implementation may.
+    </p>
+    <p>
+      A <strong>frame</strong> is the unit the IR works in: a set of axes and the fields that span exactly those axes.
+      It is one logical relation.
+      A MatrixTable is four frames that share axes: <code>{}</code>, <code>{row}</code>, <code>{col}</code> and <code>{row, col}</code>.
+      The front end bundles them; the IR has no MatrixTable.
+    </p>
+    <p>
+      A frame’s axes are named <strong>slots</strong>, each bound to an axis, and two slots may bind the same axis.
+      That is how <code>XᵀX</code>, kinship and LD span the column axis twice.
+    </p>
+
+    <h3 id="fields-are-total">Fields are total</h3>
+    <p>
+      A field has a value at every combination of coordinates on the axes it spans.
+      The value may be <code>NA</code>, which is the only kind of missing.
+      There is no “no entry”: an axis can lose a coordinate, but a product of axes cannot lose one cell and remain a product.
+    </p>
+    <p>
+      Sparsity is therefore a matter of storage and cost.
+      A sparse or run layout says that coordinates it does not store read as a <a href="../glossary.html#fill">fill</a>, and <a href="combine.html"><code>combine</code></a> works out from the fills which coordinates a statement has to visit.
+      Hail&nbsp;2’s filtered entries are a convention of the <a href="hail2.html#entry-filtering">Hail 2 layer</a>, not of the IR.
+    </p>
+
+    <h3 id="what-an-axis-is">What an axis is</h3>
+    <p>
+      An axis is a value with its own identity.
+      Fields refer to it, so two frames derived from one source share its axes and combine with no comparison of keys.
+      Frames on different axes combine only through an explicit <a href="#lookup-and-join">Lookup or Join</a>.
+    </p>
+    <p>
+      A <strong>discrete</strong> axis has up to two levels:
+    </p>
+    <ul>
+      <li>The <strong>key level</strong> holds the distinct keys, unique and sorted.</li>
+      <li>Under it, the <strong>tie level</strong> is an anonymous ragged axis holding the coordinates that share a key, identified by position.</li>
+    </ul>
+    <p>
+      A coordinate is a key and a position among its ties.
+      An axis with a unique key has no tie level, so “is the key unique” is a fact about the axis’s shape.
+      An axis with no key has only positions, which is where the order produced by <code>order_by</code> lives.
+      A MatrixTable’s columns are such an axis: they are in positional order, and their key fields are ordinary fields.
+    </p>
+    <p>
+      The key level always holds exactly the keys that have at least one coordinate.
+      A filter acts on coordinates, and a key whose coordinates are all removed is gone.
+      Physically this costs nothing: a relation sorted by key already is a key level with contiguous runs of ties.
+    </p>
+    <p>
+      A <strong>continuous</strong> axis has no coordinates to enumerate.
+      Fields on it are piecewise constant, and a reduction over it names a measure.
+      See <a href="../topics/continuous-axes.html">continuous axes</a>.
+    </p>
+
+    <h3 id="index-fields">Index fields</h3>
+    <p>
+      An <strong>index field</strong> is a field whose values are coordinates of another axis.
+      It is the one way a field moves between axes, and it works in both directions:
+    </p>
+    <ul>
+      <li><strong>Gather</strong> reads through it: a field on the pointed-to axis becomes a field on the pointing axis, <code>NA</code> where the index is <code>NA</code>.</li>
+      <li><strong>Reduce-by</strong> writes through it: a field on the pointing axis becomes a field on the pointed-to axis, combined by an aggregator because several coordinates may point to one.</li>
+    </ul>
+    <p>
+      An index field is logical.
+      Physically it is a unique key, a row id, or nothing at all when the plan already carries the two sides together (<a href="lower.html#reading-a-statement-as-a-plan">reading a statement as a plan</a>).
+    </p>
+
+    <h3 id="the-index-statement">The index statement</h3>
+    <p>
+      One node does the computing.
+      An index statement names its index variables, reads any number of input frames, evaluates a body at each combination of the variables, and for each variable either keeps it, reduces over it, or scans over it.
+      Several named outputs may share one statement, so several aggregates share one pass.
+    </p>
+    <pre><code>x[r, c]     = AD[r, c] / w[c]                      # no clause: a map, with w broadcast
+af[r]       = mean over c of n_alt(GT[r, c])       # reduce: the axis is removed
+K[c, c2]    = sum over r of X[r, c] * X[r, c2]     # two inputs: a matrix product
+running[r]  = sum scanned over r of x[r]           # scan: each r gets the sum of x before it
+w[r]        = weight[k[r]]                         # gather: read through an index field
+n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an index field</code></pre>
+    <ul>
+      <li><strong>A statement is one coiteration over its index variables,</strong> however many inputs it has.
+      The matrix product is the triple loop over <code>r</code>, <code>c</code>, <code>c2</code>; a recognized kernel replaces that loop where one exists.
+      To compute a product of three inputs pairwise, write two statements with a frame between them.</li>
+      <li><strong>An aggregator takes an optional weight.</strong>
+      A filter is a weight of 0 or 1 (<a href="aggregators.html#design-detail">the aggregator framework</a>).
+      Axes carry no weights of their own.</li>
+      <li><strong>A scan keeps its axis.</strong>
+      It is exclusive, uses the axis’s order, and is allowed over one discrete axis at a time.</li>
+      <li><strong>The reduced variables are an ordered list.</strong>
+      An aggregator that is only associative pins the loop order to the one written.
+      Whether that promise survives for two axes is <a href="aggregators.html#order-across-two-axes">open</a>.</li>
+    </ul>
+
+    <h3 id="arrays-are-values">Arrays are values, with two bridges to axes</h3>
+    <p>
+      An array is an ordinary value: it can be a row key, sit in a set, be <code>NA</code> or be empty.
+      Array functions such as <code>len</code> and indexing are scalar functions.
+      Two bridges connect arrays to axes:
+    </p>
+    <ul>
+      <li><strong>Unnest</strong> is an axis constructor: one coordinate per element, with an index field to the parent and a field giving each element’s position.</li>
+      <li><strong>Collect</strong> is the way back: a reduce-by along the parent index with the aggregator that builds an array.</li>
+    </ul>
+    <p>
+      The same idea reads the other way.
+      Subscripting only some of a frame’s slots yields the value over the rest: a <a href="../glossary.html#fiber">fiber</a> when one axis remains, a <a href="../glossary.html#tile">tile</a> when two do.
+      <code>E[r, cb]</code> is one row’s entries across a column block.
+      Which variables an ordered statement subscripts is therefore its placement (<a href="order.html#design-detail"><code>order</code></a>).
+    </p>
+
+    <h3 id="lookup-and-join">Lookup, Join and the other axis constructors</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Constructor</th>
+            <th>Returns</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Compact</td>
+            <td>The coordinates where a Boolean field holds, and an index field into the parent</td>
+            <td>A filter.
+            Order is preserved.</td>
+          </tr>
+          <tr>
+            <td>Group</td>
+            <td>One coordinate per distinct value of some fields, and an index field from the parent</td>
+            <td>Grouping by an axis’s own key needs no constructor: it is a reduction over the tie level.</td>
+          </tr>
+          <tr>
+            <td>Lookup</td>
+            <td>An index field on the asking axis, pointing into the key level of the other</td>
+            <td>At most one match.
+            <code>NA</code> where there is none, or where the key is <code>NA</code>.
+            The asking axis is unchanged.</td>
+          </tr>
+          <tr>
+            <td>Join</td>
+            <td>A new axis with one coordinate per matching pair, and an index field into each side</td>
+            <td>Inner, left, right or outer.
+            Ordered by key; the order among equal keys is unspecified.</td>
+          </tr>
+          <tr>
+            <td>Unnest</td>
+            <td>One coordinate per array element, the parent index, and the position field</td>
+            <td>See above.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Lookup and Join take a match rule: equality on a prefix of the key, or “this interval contains that point”.
+      Because Lookup targets a key level, repeated keys need no rule about which match wins.
+      A field gathered from an axis with ties still spans the tie level, so its value per asking coordinate is the fiber of matches:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Hail 2</th>
+            <th>Frame IR</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>ht[key].x</code></td>
+            <td>Lookup, gather; reduced over the tie level with <code>first</code> if the key repeats</td>
+          </tr>
+          <tr>
+            <td><code>all_matches=True</code></td>
+            <td>Lookup, gather; the fiber of matches is the array</td>
+          </tr>
+          <tr>
+            <td><code>group_by(key).aggregate(…)</code>, <code>distinct()</code></td>
+            <td>A reduction over the tie level</td>
+          </tr>
+          <tr>
+            <td><code>ht.join(other)</code></td>
+            <td>Join; the flat table is the product of the two tie levels</td>
+          </tr>
+          <tr>
+            <td><code>semi_join</code>, <code>anti_join</code></td>
+            <td>Lookup, then Compact on whether it is <code>NA</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="two-levels-and-the-passes">Two levels, and the passes between them</h3>
+    <pre><code>front end → unordered frames → restrict → order → ordered frames → lower → DataFusion logical plan</code></pre>
+    <ul>
+      <li><a href="restrict.html"><code>restrict</code></a> prunes fields and carries restrictions back toward the reads.</li>
+      <li><a href="order.html"><code>order</code></a> chooses the loop order and the variable split across tasks, and writes them down.</li>
+      <li><a href="lower.html"><code>lower</code></a> is a function of the ordered IR alone.</li>
+    </ul>
+    <p>
+      Every pass before <code>lower</code> takes frames and returns frames, and its contract is the same sentence: its output evaluates to the same result as its input under the model.
+      Each pass has one job and a fixed place.
+      None applies a set of rules to a fixed point.
+    </p>
+
+    <h3 id="the-field-graph">The field graph</h3>
+    <p>
+      A later layer, not built first.
+      In a field graph the nodes are single fields and axes, and a dataset is only a named bundle of them.
+      A field nobody refers to is simply not in the graph.
+      An xarray-style library would target it.
+    </p>
+    <p>
+      A frame node is several field-graph statements that share an iteration space, with the grouping made explicit.
+      Going from the field graph to frames is a <em>regrouping</em> pass that fuses statements over the same index variables.
+      That pass is the unproven part, which is why frames come first: Hail&nbsp;2’s surface is already frame-shaped, so the <a href="hail2.html">Hail 2 layer</a> needs no regrouping.
+    </p>
+    <p>
+      The same split appears in the TACO papers, where index notation says what to compute and concrete index notation adds loop order and temporaries.
+      That comparison is from memory and has not been re-read.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>Lowering from frames may not stay mechanical.</strong>
+      One general statement means <code>lower</code> dispatches on a statement’s shape.
+      The fallback if that grows too complicated is local to this module and <code>lower</code>: split the statement back into a few node kinds.</li>
+      <li><strong>The constructor set is not closed.</strong>
+      <code>mt.entries()</code> needs a constructor that flattens a product of axes into one axis.
+      <code>union_rows</code> and <code>union_cols</code> need one that concatenates.
+      Whether a sort is a Group is not settled.
+      See the <a href="#axis-constructors">open decision</a>.</li>
+      <li><strong>Not checked against every requirement.</strong>
+      The statement has been walked through entry maps, row and column aggregates, lookups, joins, scans and the matrix product.
+      It has not been walked through the block-sparse matrix operations, the interval match, or a gather along an axis stored in lists when the two sides are blocked differently.</li>
+      <li><strong>The field graph and its regrouping pass are not designed.</strong></li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+
+    <div class="decision" id="axes-and-fields-decision">
+      <div class="decision-title">A dataset is axes and fields</div>
+      <p>
+        The IR defines a dataset as named axes plus fields that each declare the axes they span, as xarray does.
+        Scopes stop being special cases, a third axis needs no new nodes, and missingness gets one precise meaning.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Fixed kinds, Table and MatrixTable, with operations named by scope.
+        Relations only, with no axis concept, which cannot say that a row with no entries is still a row.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A required Hail operation that has no reading as fields over axes.
+      </p>
+    </div>
+
+    <div class="decision" id="total-fields">
+      <div class="decision-title">Fields are total, and <code>NA</code> is the only missing</div>
+      <p>
+        Hail&nbsp;2 has a second kind of nothing, the filtered entry.
+        The IR does not: every field has a value at every combination of its axes’ coordinates.
+        Hail&nbsp;2’s own representation is a nullable entry struct, which is a total field, so everything it does with filtered entries can be written with an explicit Boolean field.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Partial fields with one domain per dataset (Hail&nbsp;2), per entry field group, or per field.
+        The per-group form needed three rules about which entries exist, and the union of every group’s stored coordinates.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A use of entry filtering that an explicit field or weight cannot express, or that it makes much more expensive.
+        A survey of about seventy call sites found none (<a href="hail2.html#entry-filtering">entry filtering</a>).
+      </p>
+    </div>
+
+    <div class="decision" id="key-and-tie-levels">
+      <div class="decision-title">A keyed axis is a unique key level and a tie level</div>
+      <p>
+        Hail keys may repeat, a table may have no key, and order beyond the key is observable.
+        Repeated keys are an innermost anonymous ragged level under a unique key level.
+        Keys are then always unique where anything matches on them, which removes the “first match” rule, the uniqueness flag and the separate handling of <code>all_matches</code>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One flat sequence with a key that may repeat and a uniqueness flag.
+        The key as the coordinate’s identity, with a hidden tie-breaking field.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Operations on rows becoming awkward to state because every one must mention two levels.
+      </p>
+    </div>
+
+    <div class="decision" id="shared-axes">
+      <div class="decision-title">Axes are shared, and alignment is explicit</div>
+      <p>
+        An axis has an identity that fields refer to.
+        Fields on the same axis combine directly; fields on different axes combine only through a Lookup or a Join.
+        A self-join on a key never has to be proved to be the identity, and a join over billions of coordinates is always visible in the program.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Each dataset owns its axes, as in Hail&nbsp;2.
+        Implicit alignment by label, as in xarray, which hides joins and has no good answer for repeated keys.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+
+    <div class="decision" id="index-fields-decision">
+      <div class="decision-title">Index fields are the one way a field moves between axes</div>
+      <p>
+        Every axis constructor returns index fields; reading through one is a gather and writing through one is a reduce-by, and either may appear as a subscript.
+        A join is computed once and fields are pulled through it on request.
+        The notation is the indirect Einsum of the Insum paper.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A node per relationship that carries the fields it moves: a join node, a filter node, a grouped-aggregate node.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        <code>lower</code> being unable to tell cheaply when a gather is physically nothing.
+      </p>
+    </div>
+
+    <div class="decision" id="one-node">
+      <div class="decision-title">One node computes: the index statement</div>
+      <p>
+        Map, zip, broadcast, reduce, scan, gather, reduce-by and the matrix product are forms of one statement in tensor index notation.
+        A statement is one coiteration over its index variables.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A node per form.
+        A separate set of linear-algebra nodes, as Hail&nbsp;2’s BlockMatrix is.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The table of shapes <code>lower</code> recognizes becoming harder to read than a list of node kinds.
+      </p>
+    </div>
+
+    <div class="decision" id="arrays-are-values-decision">
+      <div class="decision-title">Arrays are values; Unnest and Collect are the bridges</div>
+      <p>
+        Arrays stay a value type, with two bridges to axes built from what the IR already has.
+        The aggregator combinators <code>over</code>, <code>each</code>, <code>by</code> and <code>runs</code> are then reductions over an axis and leave what a front end writes.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        No array type: every array-valued field is a field on a child axis.
+        That re-expresses keys, sets and comparisons as axes and buys nothing.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        <code>lower</code> failing to turn “unnest, then reduce by parent” into the in-place nested path.
+      </p>
+    </div>
+
+    <div class="decision" id="frames-first">
+      <div class="decision-title">Build the frame IR first; the field graph is a later layer</div>
+      <p>
+        The field graph is the cleaner model, but lowering it needs a regrouping pass nobody has built.
+        Frames make that pass’s decisions explicit, Hail&nbsp;2’s surface is already frame-shaped, and regrouping can be added in front later without changing anything behind it.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        The field graph as the only IR.
+        About twenty whole-dataset nodes named by scope, with a side table of what each node’s consumers need, which is worked out in full at the tag <code>whole-dataset-nodes</code> of this repository.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Toward the field graph alone: regrouping proving simple and reliable.
+        Toward whole-dataset nodes: the index statement proving too general to lower predictably.
+      </p>
+    </div>
+
+    <div class="decision" id="passes-write-ir">
+      <div class="decision-title">Every pass before <code>lower</code> takes frames and returns frames</div>
+      <p>
+        A restriction or a loop order kept beside the IR is metadata that <code>lower</code> would have to consult.
+        Written into the IR, each decision can be read, and each pass has a contract that can be tested alone against the model.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        An analysis that produces a side table handed to <code>lower</code> with the IR.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The passes growing into rule sets applied to a fixed point.
+      </p>
+    </div>
+
+    <div class="decision open" id="axis-constructors">
+      <div class="decision-title">Open: the full set of axis constructors</div>
+      <p>
+        Compact, Group, Lookup, Join and Unnest are specified above.
+        Not specified: a constructor that flattens a product of axes into one (for <code>entries()</code>), one that concatenates (for <code>union_rows</code> and <code>union_cols</code>), and whether Sort is a Group.
+      </p>
+    </div>
+
+    <div class="decision open" id="index-field-physical-form">
+      <div class="decision-title">Open: the physical form of a stored index field</div>
+      <p>
+        An index field used in the statement that creates it never exists physically.
+        One stored in a frame and used later is a unique key or a row id of the pointed-to axis.
+        What it is for an axis with ties and no row id is not decided; the <a href="hail2.html">Hail 2 layer</a> never produces one.
+      </p>
+    </div>
+
+    <div class="decision open" id="symmetry">
+      <div class="decision-title">Open: declaring a field symmetric</div>
+      <p>
+        A field on two slots bound to one axis can be symmetric, and storage could keep one triangle.
+        The proposal is a declared property of the field, not a repeated slot name, because a repeated index variable already means the diagonal.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

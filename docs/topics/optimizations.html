@@ -16,9 +16,19 @@
       <h1>Optional performance optimizations</h1>
     </header>
 
+    <div class="callout warn">
+      <div class="callout-title">Not yet revised for the frame IR</div>
+      <p>
+        Each optimization is described against the previous design’s dataset nodes and demand pass.
+        The ideas stand: where one says “the demand pass” read <a href="../modules/restrict.html"><code>restrict</code></a> or <a href="../modules/order.html"><code>order</code></a>, and where one rewrites dataset nodes read a pass over frames.
+        Opt&nbsp;7’s cost-based task shape belongs to <code>order</code>.
+        They have not been re-checked one by one.
+      </p>
+    </div>
+
     <p>
       The optimizations are not modules.
-      Each one lands inside an existing module without changing its contract: Opt 3 in <a href="../modules/aggregators.html"><code>aggregators</code></a> and <a href="../modules/df_ext.html"><code>df_ext</code></a>, Opt 6 in <code>df_ext</code>, Opt 7 in <a href="../modules/distributed.html"><code>distributed</code></a> and <a href="../modules/lower.html"><code>lower</code></a>, and Opt 8 and Opt 9 as a new pass between <a href="../modules/demand.html"><code>demand</code></a> and <code>lower</code> whose contract is “the rewritten plan has the same <code>model::eval</code>”.
+      Each one lands inside an existing module without changing its contract: Opt 3 in <a href="../modules/aggregators.html"><code>aggregators</code></a> and <a href="../modules/df_ext.html"><code>df_ext</code></a>, Opt 6 in <code>df_ext</code>, Opt 7 in <a href="../modules/distributed.html"><code>distributed</code></a> and <a href="../modules/lower.html"><code>lower</code></a>, and Opt 8 and Opt 9 as a new pass between <a href="../modules/restrict.html"><code>restrict</code></a> and <code>lower</code> whose contract is “the rewritten plan has the same <code>model::eval</code>”.
     </p>
 
 
@@ -50,7 +60,7 @@
         <span class="pill pill-s">Asymptotic Win: O(V×N) → O(#ref + #var + V)</span>
       </div>
       <div class="opt-meta">
-        <span><strong>Applies to:</strong> <a href="../modules/ir.html#design-detail">Demand Pass</a> &amp; <a href="run-groups.html">Continuous Locus Axis</a></span>
+        <span><strong>Applies to:</strong> <a href="../modules/frames.html#design-detail">Demand Pass</a> &amp; <a href="run-groups.html">Continuous Locus Axis</a></span>
         <span><strong>Cost:</strong> 1 more natively supported layout on the row-aggregate nodes + 1 overlap check</span>
       </div>
       <p>
@@ -86,7 +96,7 @@
         <span class="pill pill-e">I/O Win: Up to 10–100× on Selective QC</span>
       </div>
       <div class="opt-meta">
-        <span><strong>Applies to:</strong> <a href="../modules/ir.html#design-detail">Demand Pass</a> &amp; <a href="../modules/lower.html#design-detail">Canary 1</a></span>
+        <span><strong>Applies to:</strong> <a href="../modules/frames.html#design-detail">Demand Pass</a> &amp; <a href="../modules/lower.html#design-detail">Canary 1</a></span>
         <span><strong>Cost:</strong> 2-pass scan mode inside zipped scan</span>
       </div>
       <p>
@@ -163,7 +173,7 @@
       </ol>
       <p>
         <strong>To explore later (recorded, not investigated): delegating <code>zip_map</code> alignment to Vortex compute.</strong>
-        With sparse fibers (index list plus values), and any later run-length fibers (run ends plus values), our <code>zip_map</code> kernels align operands stored in different formats before evaluating (<a href="../modules/combine.html#design-detail">presence, fills and combining</a>).
+        With sparse fibers (index list plus values), and any later run-length fibers (run ends plus values), our <code>zip_map</code> kernels align operands stored in different formats before evaluating (<a href="../modules/combine.html#design-detail">fills and combining</a>).
         Vortex already has <code>sparse</code>, <code>runend</code>, <code>constant</code> and <code>dict</code> array encodings with their own compute functions.
         The question is whether our Arrow buffers for those encodings can be wrapped as Vortex arrays without copying, so that the alignment and element-wise work can be handed to Vortex instead of written by us.
         This does not affect the logical design.
@@ -317,7 +327,7 @@
         Keep the expansion only if the estimated cost drops; with all-dense operands the unexpanded form is cheaper.</li>
       </ul>
       <p>
-        The pass needs two inputs: declarations of which operators distribute and associate (an extension of the declaration table in <a href="../modules/combine.html#design-detail">presence, fills and combining</a>), and block-level sizes, which are exact for stored inputs (the row count of <code>T</code>) and estimated for intermediates.
+        The pass needs two inputs: declarations of which operators distribute and associate (an extension of the declaration table in <a href="../modules/combine.html#design-detail">fills and combining</a>), and block-level sizes, which are exact for stored inputs (the row count of <code>T</code>) and estimated for intermediates.
       </p>
       <p>
         <strong>Open questions:</strong> Reordering floating-point products changes the last bits of the result.

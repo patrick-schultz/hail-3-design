@@ -19,7 +19,7 @@
     <h2 id="holds">What it holds</h2>
     <p>
       The <code>pyo3</code> crate.
-      Python builds a plan by calling the <code>ir</code> constructors through it, so a type error surfaces on the line that caused it.
+      Python builds a plan by calling the methods of <a href="hail2.html"><code>hail2</code></a> through it, so a type error surfaces on the line that caused it.
       Results come back as an Arrow C stream.
     </p>
 
@@ -28,7 +28,7 @@
       <strong>Tier 3</strong> (execution and bridge).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="engine.html"><code>engine</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="engine.html"><code>engine</code></a>, <a href="hail2.html"><code>hail2</code></a>.</li>
       <li><strong>Used by:</strong> <a href="hail-python.html"><code>hail (Python)</code></a>.</li>
     </ul>
 
@@ -36,8 +36,8 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>class Dataset:                      # wraps ir::Dataset; one method per constructor
-    def filter_rows(self, pred: Expr) -&gt; "Dataset": ...
+    <pre><code>class MatrixTable:                  # wraps hail2::MatrixTable; one method per Hail 2 method
+    def filter_rows(self, pred: Expr) -&gt; "MatrixTable": ...
 class Backend:
     def start(self, action: Action) -&gt; "Run": ...
 class Run:
@@ -61,17 +61,22 @@ class Run:
       Building plans in Rust, and not in Python with the stock <code>datafusion-python</code> wheel, has three costs:
     </p>
     <ul>
-      <li><strong>A thin <code>pyo3</code> bridge crate:</strong> carries the dataset DAG and an Action into Rust, and streams results back via the Arrow C Stream interface with error mapping and cancellation.
+      <li><strong>A thin <code>pyo3</code> bridge crate:</strong> carries method calls, expressions and an Action into Rust, and streams results back via the Arrow C Stream interface with error mapping and cancellation.
       The backend still owns the session, the optimizers and the sinks, with a start/wait/cancel lifecycle, in-process first and remote later.</li>
       <li><strong>Our own expression surface &amp; Rust type checker:</strong> we no longer get <code>datafusion-python</code>’s <code>Expr</code>/<code>DataFrame</code> APIs for free (a user’s <code>DataFrame</code> needs a lightweight conversion).
       In return, Hail’s type system lives in one place in Rust, and we drop lockstep coupling to <code>datafusion-python</code> wheel releases (which may not even expose lambdas or parameterized UDAFs yet).</li>
-      <li><strong>Keeping the layer small:</strong> every 2D Hail operation has both a node and a lowering.
+      <li><strong>Keeping the layer small:</strong> the Hail&nbsp;2 layer, one IR and three passes, each with one job.
       The baseline has no rewrite rules.
       Rules we add later (<a href="../topics/optimizations.html">the optional optimizations</a>) should each come with a measured gain and a stated scope, so the layer does not turn into a second optimizer by accumulation.</li>
     </ul>
     <p>
-      What the Rust layer buys is on <a href="demand.html#five-concrete-payoffs-over-eager-lowering"><code>demand</code></a>: five payoffs over lowering each call eagerly.
+      What the Rust layer buys over lowering each call eagerly:
     </p>
+    <ul>
+      <li>field pruning and restrictions cross a whole pipeline before any plan exists (<a href="restrict.html#design-detail"><code>restrict</code></a>);</li>
+      <li>loop order and task shape are chosen once, with every consumer of a stored dataset known (<a href="order.html#design-detail"><code>order</code></a>);</li>
+      <li>nothing has to be disguised: interval joins and ordering assertions are our own logical nodes, and aggregator combinators are Rust values, not encoded function names.</li>
+    </ul>
 
     <h2 id="risks">Risks and remaining work</h2>
     <p>
@@ -82,8 +87,8 @@ class Run:
     <div class="decision" id="plans-built-in-rust">
       <div class="decision-title">Build plans in Rust, behind our own bridge</div>
       <p>
-        Python builds Hail expressions and dataset nodes.
-        A thin <code>pyo3</code> bridge carries them into Rust, where type checking, demand and lowering live.
+        Python builds Hail expressions and calls dataset methods.
+        A thin <code>pyo3</code> bridge carries them into Rust, where type checking, the Hail&nbsp;2 layer and the passes live.
         That keeps Hail’s type system in one place, lets restrictions and field liveness cross operations before any plan exists, and removes the coupling to <code>datafusion-python</code> releases.
       </p>
       <p>
@@ -93,7 +98,7 @@ class Run:
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        <code>datafusion-python</code> exposing lambdas and parameterized aggregate functions, together with the payoffs of demand-driven lowering proving small on real pipelines.
+        <code>datafusion-python</code> exposing lambdas and parameterized aggregate functions, together with the payoffs of planning a whole pipeline before lowering proving small on real pipelines.
       </p>
     </div>
 

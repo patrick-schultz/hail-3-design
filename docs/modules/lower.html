@@ -18,9 +18,9 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      For each node, a few primitive calls.
-      Conversion insertion.
-      The choice of scan shape.
+      The translation from ordered frames to a DataFusion logical plan: for each statement and axis constructor, a few primitive calls and joins.
+      It makes no choices.
+      The choices are made by the passes before it and written in the IR.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -28,7 +28,7 @@
       <strong>Tier 2</strong> (plan building).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="ir.html"><code>ir</code></a>, <a href="demand.html"><code>demand</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="primitives.html"><code>primitives</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>, <a href="primitives.html"><code>primitives</code></a>, <a href="df_ext.html"><code>df_ext</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
@@ -36,180 +36,222 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub struct Bundle { pub ty: DatasetType, pub relations: BTreeMap&lt;RelationName, LogicalPlan&gt; }
-
-pub trait Source {
-    fn scan(&amp;self, source: SourceId, relation: &amp;RelationName, request: &amp;SourceRequest) -&gt; Result&lt;LogicalPlan&gt;;
+    <pre><code>pub trait Source {
+    fn scan(&amp;self, read: &amp;ReadNode) -&gt; Result&lt;LogicalPlan&gt;;   // fields, restrictions and partitioning are on the node
 }
-pub fn lower(action: &amp;Action, demand: &amp;DemandMap, source: &amp;dyn Source) -&gt; Result&lt;LoweredAction&gt;;</code></pre>
+pub struct LoweredAction { pub frames: BTreeMap&lt;FrameId, LogicalPlan&gt;, pub action: ActionPlan }
+
+pub fn lower(action: &amp;OrderedAction, source: &amp;dyn Source) -&gt; Result&lt;LoweredAction&gt;;</code></pre>
     <p>
       <strong>Seam.</strong>
-      <code>Source</code>, with two adapters: in-memory relations (from <code>testing</code>) and stored datasets (the adapter lives in <code>engine</code>, which maps <code>SourceRequest</code> onto <code>storage::ScanRequest</code>).
+      <code>Source</code>, with two adapters: in-memory relations (from <code>testing</code>) and stored datasets (the adapter lives in <code>engine</code> and calls <code>storage</code>).
     </p>
 
     <h2 id="contract">Contract</h2>
+    <ul>
+      <li>Executing the lowered plan gives what <code>model::eval</code> gives for the ordered action, for every layout of the inputs.</li>
+      <li><strong>The plan is a deterministic function of the ordered IR alone.</strong>
+      <code>lower</code> reads no statistics, no catalog and no property of an input that is not written on its read node.
+      Layouts on read nodes are part of the IR.</li>
+      <li>An ordered action that <code>lower</code> has no plan for is an error that names the statement, never a silently slower plan.</li>
+    </ul>
     <p>
-      Executing the lowered plan and denoting the result equals <code>model::eval</code>, for every layout of the inputs.
-      The plan reads no relation and no field the demand does not name.
+      The second point is not “nothing is left to decide”.
+      DataFusion’s own planner still chooses join algorithms, exchanges and the rest from the logical plan (<a href="../topics/datafusion-delegation.html">what we leave to DataFusion</a>).
     </p>
 
     <h2 id="suite">Suite</h2>
     <p>
-      The equivalence over generated plans and input layouts.
-      Plan-shape cases: no <code>Ref</code> scan for <code>GT</code>-only densification; no exchange where the task shape already splits the right axis.
+      The equivalence over generated ordered actions and input layouts.
+      Plan-shape cases, one per row of the tables below: the stated form produces the stated plan, with the stated number of joins.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
-    <p>
-      When conversions are inserted is under <a href="layout.html#converting-between-layouts">converting between layouts</a>.
-      The two passes are on <a href="ir.html#design-detail"><code>ir</code></a> and <a href="demand.html#design-detail"><code>demand</code></a>.
-      Worked examples are in the <a href="../topics/walkthroughs.html">walkthroughs</a>.
-      The notation in the table below is defined on <a href="primitives.html#design-detail"><code>primitives</code></a>.
-    </p>
-    <h3 id="lowering-table">Lowering table</h3>
 
+    <h3 id="reading-a-statement-as-a-plan">Reading a statement as a plan</h3>
+    <p>
+      A frame is one relation, so a person can count the joins in an ordered statement before it is lowered:
+    </p>
+    <ol>
+      <li><strong><code>n</code> input frames make <code>n − 1</code> joins,</strong> in the order written.
+      DataFusion does not reorder joins; it may swap the two sides of one.</li>
+      <li><strong>The join keys are the subscript variables two inputs share.</strong>
+      Inputs that share none are cross joined.</li>
+      <li><strong>Each input states its kind:</strong> required, or optional with a fill.
+      Two required inputs make an inner join; an optional one makes the join outer on its side and its fields read as the fill where it has no row.
+      The kind is chosen by a pass and written down, never by <code>lower</code>.</li>
+      <li><strong>A Lookup in a subscript is a left join on the key.</strong>
+      A stored index field in a subscript is a join on the unique key or row id it holds.</li>
+      <li><strong>A Join constructor is one DataFusion join,</strong> and its two index fields are the two sides’ columns in the output.
+      A reduce-by is an aggregate grouped by the index, joined back to the pointed-to axis on the left when that axis must keep coordinates nothing points to.</li>
+      <li><strong>A variable that is not subscripted never joins.</strong>
+      It lives inside values, and the statement’s kernel coiterates it.</li>
+    </ol>
+    <pre><code>af[r] = merge over cb of over(mean)(n_alt(GT[r, cb]), weight = keep[cb])
+
+inputs:  GT   required, subscripts (r, cb)
+         keep required, subscripts (cb)
+
+plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on cb</code></pre>
+
+    <h3 id="forms-and-plans">Forms and their plans</h3>
+    <p>
+      The notation is defined on <a href="primitives.html#design-detail"><code>primitives</code></a>.
+      <code>E</code> is an entries frame stored in the dense layout, one row per (row, column block), with a list per field.
+    </p>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Hail Operation</th>
-            <th>Primitives</th>
-            <th>Lowered DataFusion Plan on the Dense Layout</th>
+            <th>Ordered form</th>
+            <th>DataFusion plan</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><code>annotate_rows</code>, <code>filter_rows</code> (entry-independent)</td>
-            <td>Restrict</td>
-            <td><code>π</code>, <code>σ</code> on <code>R</code> (pushed into zipped scan of <code>R</code> &amp; <code>E</code>)</td>
+            <td>No clause; one input</td>
+            <td><code>π</code>; with unsubscripted variables, <code>π</code> with <code>zip_map</code> over the lists</td>
           </tr>
           <tr>
-            <td><code>annotate_cols</code>, <code>filter_cols</code></td>
-            <td>Restrict</td>
-            <td><code>π</code>, <code>σ</code> on <code>C</code>; entry lists compacted with <code>take(f, keep)</code> (top-level column levels are pruned at the scan)</td>
+            <td>No clause; several inputs on the same axes</td>
+            <td>Joins on the shared subscripts, then <code>π</code>.
+            Frames read from one source in one statement come from one zipped scan, with no join.</td>
           </tr>
           <tr>
-            <td><code>annotate_entries</code></td>
-            <td>Map</td>
-            <td><code>π</code> on <code>E</code> with <code>zip_map</code> over entry lists + <code>K</code> lists</td>
+            <td>Reduce over an unsubscripted variable</td>
+            <td><code>π</code> with the scalar kernel <code>over(A)(…)</code>: one value per row, no aggregate</td>
           </tr>
           <tr>
-            <td><code>filter_entries</code>, <code>unfilter_entries</code></td>
-            <td>Map; declare total</td>
-            <td>Remove failing entries from every group (clear <code>present</code>; a sparse level drops the coordinate; a run group is sampled at rows first, <a href="../topics/run-groups.html">run groups</a>).
-            <code>unfilter_entries</code> declares every group total with fill <code>NA</code></td>
+            <td>Reduce over a subscripted variable, keeping an unsubscripted one</td>
+            <td><code>γ[cb; each(A)(…)]</code>: one accumulator per column in the block</td>
           </tr>
           <tr>
-            <td><code>annotate_rows(x = agg…)</code>, <code>filter_rows(agg…)</code></td>
-            <td>Reduce</td>
-            <td>Full-width shape: scalar <code>over(A)(…)</code> in <code>π</code> on <code>E</code>.
-            Blocked shape: <code>γ[rid; over(A)]</code> or streaming window.
-            Then <code>σ</code> if filtering.</td>
+            <td>Reduce over both</td>
+            <td><code>γ[; over(A)(…)]</code>, or <code>γ[r; over(A)(…)]</code> when a row’s blocks arrive separately</td>
           </tr>
           <tr>
-            <td><code>annotate_cols(x = agg…)</code></td>
-            <td>Reduce</td>
-            <td>Shared DAG node <code>γ[cb; each(A)(…)](E)</code>, unnested and joined to <code>C</code></td>
+            <td>Reduce-by through a Group’s index field</td>
+            <td><code>γ[k; …]</code> when the grouped variable is subscripted; a grouped list aggregate keyed by each position’s group index when it is not</td>
           </tr>
           <tr>
-            <td><code>aggregate_entries</code></td>
-            <td>Reduce</td>
-            <td><code>γ[; over(A)(…)](E)</code></td>
+            <td>Scan</td>
+            <td><code>Window</code> with frame <code>UNBOUNDED PRECEDING</code> to <code>1 PRECEDING</code>; distributed, a two-phase prefix merge</td>
           </tr>
           <tr>
-            <td><code>group_rows_by(k).aggregate</code></td>
-            <td>Reduce</td>
-            <td><code>γ[k, cb; each(A)(…), row_aggs](E ⋈ R)</code></td>
+            <td>Compact</td>
+            <td><code>σ</code>; on an unsubscripted axis, <code>take(f, keep)</code> on the lists</td>
           </tr>
           <tr>
-            <td><code>group_cols_by(k).aggregate</code></td>
-            <td>Reduce</td>
-            <td>Per row, a grouped list aggregate keyed by each column’s group index</td>
+            <td>Gather through a Compact’s or a Sort’s index field</td>
+            <td>Nothing: the plan already carries both sides in the same rows</td>
           </tr>
           <tr>
-            <td><code>choose_cols</code>, <code>trio_matrix</code>, <code>collect_cols_by_key</code></td>
-            <td>Reindex</td>
-            <td><code>take</code> within a block; across blocks, <code>γ[rid; gather(…)]</code> then <code>Unnest</code></td>
+            <td>Lookup and gather</td>
+            <td>Left join on the key; with ties on the looked-up side, <code>γ[key; first]</code> or <code>γ[key; collect]</code> under the join</td>
           </tr>
           <tr>
-            <td><code>explode_rows</code>, <code>split_multi</code></td>
-            <td>Reindex; map</td>
-            <td><code>Unnest</code> on <code>R</code>; <code>E</code> joins exploded <code>R</code> on old <code>rid</code>; new <code>rid = (rid, idx)</code></td>
+            <td>Join</td>
+            <td>One join of the stated kind</td>
           </tr>
           <tr>
-            <td><code>union_rows</code> / <code>union_cols</code></td>
-            <td>Concatenate</td>
-            <td><code>Union</code> + order-preserving merge / join <code>R</code> on key, shift right <code>cb</code>, <code>Union</code> strips</td>
+            <td>Lookup or Join by “interval contains point”</td>
+            <td>Our <code>OrderedIntervalJoin</code> logical node (<a href="interval_merge.html"><code>interval_merge</code></a>)</td>
           </tr>
           <tr>
-            <td><code>full_outer_join_mt</code>, <code>index_entries</code></td>
-            <td>Reindex; map across groups</td>
-            <td>1D joins on <code>R</code> and <code>C</code>, cross-block gather of each side, then join on <code>rid</code></td>
+            <td>Unnest</td>
+            <td><code>Unnest</code>, with the element position as a column</td>
           </tr>
           <tr>
-            <td><code>mt.entries()</code></td>
-            <td>Convert</td>
-            <td><code>Unnest</code> field lists zipped with <code>K</code>’s lists, then <code>σ[present]</code></td>
+            <td>Collect</td>
+            <td><code>γ[parent; collect]</code>; nothing when it undoes an Unnest that the statement between them maps over</td>
           </tr>
           <tr>
-            <td><code>to_block_matrix</code>, <code>hl.vds.to_dense_mt</code></td>
-            <td>Map across groups; convert</td>
-            <td>Pack strips into tiles; for a VDS, sample the run groups at rows, union with the calls, and scatter (<a href="../topics/run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a>)</td>
+            <td>Gather along an unsubscripted axis, within a block</td>
+            <td><code>take</code> on the lists</td>
           </tr>
           <tr>
-            <td><code>interval_coverage</code>, <code>vds.sample_qc</code>, ploidy</td>
-            <td>Restrict; reduce</td>
-            <td>On the run groups: <code>filter_intervals</code>, then a weighted aggregate (<a href="../topics/run-groups.html">run groups</a>)</td>
+            <td>Gather along an unsubscripted axis, across blocks</td>
+            <td><code>γ[r; gather(…)]</code>, then <code>Unnest</code> into the new blocks</td>
           </tr>
           <tr>
-            <td><code>hl.scan.*</code>, <code>add_index</code></td>
-            <td>None (1D)</td>
-            <td><code>Window</code> with frame <code>UNBOUNDED PRECEDING</code> to <code>1 PRECEDING</code> (+ 2-phase distributed prefix merge)</td>
-          </tr>
-          <tr>
-            <td>Table joins, <code>index</code>, interval joins</td>
-            <td>None (1D)</td>
-            <td><code>Join</code>; interval joins emit our explicit <code>OrderedIntervalJoin</code> logical node</td>
-          </tr>
-          <tr>
-            <td><code>multi_way_zip_join</code></td>
-            <td>None (1D)</td>
-            <td>Tagged <code>Union</code>, order-preserving merge, streaming <code>γ[key]</code> scattering by tag</td>
-          </tr>
-          <tr>
-            <td><code>hl.rand_*</code></td>
-            <td>None</td>
-            <td>Pure functions of call-site key + logical <code>(row_uid, col_uid)</code> (partition-invariant)</td>
+            <td>Statement with a tile kernel as its body</td>
+            <td>Pack strips into tiles, join the two inputs on the shared block variable, apply the kernel, <code>γ</code> over the reduced block variable</td>
           </tr>
         </tbody>
       </table>
     </div>
-
     <p>
-      The third column shows the plan for the dense layout, because that is what most MatrixTables use.
-      On another layout the same row calls the same primitive and gets that layout’s cell from the first table.
-      A node that does not handle a layout natively gets a conversion inserted in front of it (<a href="layout.html#converting-between-layouts">converting between layouts</a>).
+      On another layout the same form calls the same primitive and gets that layout’s plan (<a href="primitives.html">the primitive table</a>).
+      A conversion is never inserted here; <a href="order.html"><code>order</code></a> writes it (<a href="layout.html#converting-between-layouts">converting between layouts</a>).
     </p>
 
+    <h3 id="shapes-and-the-fallback">Recognized shapes, and the fallback</h3>
+    <p>
+      Several rows above are a cheap plan for a shape that also has a plain one: a gather that is nothing, a Collect that cancels an Unnest, a reduction that runs in place over lists.
+      The rule is that every such shape has a correct fallback built from the general rows (join on the index field; unnest, aggregate, collect), and the suite runs both.
+      Missing a shape is slow, never wrong.
+    </p>
+    <p>
+      Which plan a shape gets must still be readable from the ordered statement.
+      That is why <a href="order.html#placement-is-the-subscripts">placement is the subscripts</a> and the kernel is named in the body: the cheap plans are selected by what is written, not by matching.
+    </p>
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
-      <li><strong>The primitive set may not be closed.</strong>
-      It was checked against this table and against the MatrixTable, VDS and BlockMatrix sections of <code>hail-query-ir-requirements.md</code>.
-      The flagship methods section has not been checked.</li>
-      <li><strong>Cross-layout combinations.</strong>
-      Existing functionality needs exactly one family: <code>to_dense_mt</code> and <code>to_merged_sparse_mt</code>.
-      Any other pairing found later needs either a conversion or a kernel.</li>
-      <li><strong>Nothing here is built.</strong>
-      “In the inventory” means designed.
-      The first build step is the layout descriptor plus conversion insertion, with every node supporting only the dense layout; that step changes no plans and fixes the interface.</li>
+      <li><strong>This is the module the frame IR bets on, and nothing here is built.</strong>
+      One general statement moves work from a list of node kinds into this module’s dispatch on form.
+      The plan for raising confidence, in order: write the three walkthrough pipelines as ordered frames and lower them by hand from the tables above; write out the forms the tables do not cover (block-sparse products, the interval match under a gather, three inputs with two shared variables); prototype <code>lower</code> for the dense layout against the model before any other layout exists.
+      The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
+      <li><strong>Our logical nodes and DataFusion’s optimizer.</strong>
+      <code>OrderedIntervalJoin</code> and any other node of ours blocks filter and projection pushdown unless it implements the hooks for them.</li>
+      <li><strong>A filter pushed through a projection can evaluate a function twice.</strong>
+      This is DataFusion’s behaviour as read from its source.
+      It matters for expensive or fallible functions; see the errors issue in <code>.scratch/errors</code>.</li>
+      <li><strong>The two-phase distributed scan is ours.</strong>
+      That an unpartitioned DataFusion window runs in one partition is from memory and unverified.</li>
     </ul>
 
-
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+
+    <div class="decision" id="function-of-the-ir-alone">
+      <div class="decision-title">Lowering is a function of the ordered IR alone</div>
+      <p>
+        The test for the frame IR is that a person can read a frame and know its plan.
+        Made exact: <code>lower</code> takes the ordered IR and nothing else, so anything that changes the plan is visible in the IR’s printout.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Let <code>lower</code> read layouts, sizes and a side table of restrictions, and choose a plan.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A decision that needs information available only while building the plan, such as a property DataFusion reports about a subplan.
+      </p>
+    </div>
+
+    <div class="decision" id="joins-are-visible">
+      <div class="decision-title">A frame is one relation, so joins can be counted from the IR</div>
+      <p>
+        Index fields make a join look like a subscript, which could hide where a plan joins.
+        The six rules above fix it: the inputs of a statement, their shared variables and their stated kinds determine every join.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Plans that need a join order or kind which cannot be written as inputs of a statement.
+      </p>
+    </div>
+
+    <div class="decision" id="shapes-with-a-fallback">
+      <div class="decision-title">Every cheap plan has a plain fallback</div>
+      <p>
+        Cheap plans for particular shapes are where a general IR goes wrong silently.
+        Each one is paired with a plan built from the general rows, and both are tested against the model.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
 
   </article>
 </body>
