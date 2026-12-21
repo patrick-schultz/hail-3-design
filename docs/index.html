@@ -469,6 +469,7 @@ Test support
       <li><a href="topics/optimizations.html">Optional optimizations</a>: Opt 1 to Opt 9, each an increment on the baseline.</li>
       <li><a href="topics/nested-aggregator-fast-paths.html">Nested aggregator fast paths</a>: a deep dive on Opt 3.</li>
       <li><a href="topics/build-inventory.html">Build inventory</a>: everything that is not stock DataFusion, and the alternatives considered.</li>
+      <li><a href="topics/prior-art.html">Prior art</a>: the systems and papers to compare against, and what each calls our concepts.</li>
       <li><a href="topics/risks.html">Key risks and first experiments</a>.</li>
     </ul>
 
@@ -526,10 +527,13 @@ Test support
         Yuan et al., <em>Tensor Relational Algebra for Distributed Machine Learning System Design</em> (VLDB 2021), <a href="https://arxiv.org/abs/2009.00524">arXiv:2009.00524</a>, and D. Bourgeois et al., <em>EinDecomp</em>, <a href="https://arxiv.org/abs/2410.02682">arXiv:2410.02682</a>, for relations of tiles keyed by block index and the cost-based task shapes in Opt&nbsp;7.
         Both are dense-only.</li>
         <li>J.
-        Jaques, W. Ahrens et al., <em>Continuous Tensors</em>, <a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>.</li>
+        Won, W. Ahrens, T. Collin, J. Emer, S. Amarasinghe, <em>The Continuous Tensor Abstraction: Where Indices Are Real</em>, <a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>.</li>
         <li>J.
         Won, W. Ahrens, J. Emer, S. Amarasinghe, <em>Insum: Sparse GPU Kernels Simplified and Optimized with Indirect Einsums</em>, <a href="https://arxiv.org/abs/2510.17505">arXiv:2510.17505</a>, for index arrays in subscripts: a gather when read, a scatter with a reduction when written.</li>
         <li>S. Hoyer, J. Hamman, <em>xarray: N-D labeled Arrays and Datasets in Python</em>, Journal of Open Research Software, 2017, and its <a href="https://docs.xarray.dev/en/stable/user-guide/data-structures.html">data structures guide</a>, for datasets as named dimensions and variables.</li>
+        <li>A.
+        Rush, <em>Tensor Considered Harmful</em>, <a href="https://nlp.seas.harvard.edu/NamedTensor">part 1</a> and <a href="https://nlp.seas.harvard.edu/NamedTensor2">part 2</a>, and D. Chiang, A. Rush, B. Barak, <a href="https://namedtensor.github.io/"><em>Named Tensor Notation</em></a>, for dimensions referred to by name and never by position.</li>
+        <li>The full list of systems to compare against, with their vocabulary, is on <a href="topics/prior-art.html">prior art</a>.</li>
         <li>Local source verification: Apache DataFusion&nbsp;55.2.0 and&nbsp;56.0.0 (crates.io sources), Apache DataFusion Ballista (local checkout), Vortex (<code>vortex-datafusion</code>, <code>vortex-arrow</code>, <code>vortex-layout</code>), and <code>hail-is/datafusion-sandbox</code> ADR&nbsp;0022, issues #318, #323, #325.</li>
       </ul>
     </footer>

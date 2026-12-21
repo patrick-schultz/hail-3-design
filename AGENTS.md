@@ -67,6 +67,7 @@ A risk whose handling is not local goes on `docs/topics/risks.html`, with the mo
 ## Vocabulary
 
 - **Code structure.** Use the `codebase-design` skill's terms: module, interface, implementation, depth, seam, adapter, leverage, locality. Avoid component, service, API, boundary.
+- **Established words first.** Before naming a concept, look for it on `docs/topics/prior-art.html`. Use the established word unless there is a reason not to, and state the reason in the glossary entry.
 - **The design's own terms.** `docs/glossary.html` is the only glossary. Never create a `GLOSSARY.md`.
   It holds the design's terms (axis, field, frame, index field, statement, layout, level, fill, measure, scalars, weight) and our two testing terms, contract and suite.
   An entry is one or two sentences saying what the term is, plus the synonyms to avoid. It has no implementation detail.

@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Prior art · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Prior art</h1>
+      <p class="subtitle">
+        The systems and papers this design should be compared against: what each one is, what it calls our concepts, and what is worth a second look.
+      </p>
+    </header>
+
+    <h2 id="the-rule">The rule</h2>
+    <p>
+      We use the established word for a concept unless we have a reason not to, and the <a href="../glossary.html">glossary</a> entry states the reason.
+      Before naming a concept or designing a feature, look for it on this page.
+      The sources are also worth re-reading from time to time, because each solves part of our problem and they keep moving.
+    </p>
+    <div class="callout warn">
+      <div class="callout-title">How this page was checked</div>
+      <p>
+        A row marked <em>read</em> was read on 2026-12-21, through page fetches that returned the first part of a long page verbatim and the rest as a summary.
+        Every quotation is from text read verbatim.
+        A row marked <em>from memory</em> was not opened; confirm it before relying on it.
+      </p>
+    </div>
+
+    <h2 id="labeled-arrays">Labeled arrays</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Source</th>
+            <th>What it is</th>
+            <th>Compare it for</th>
+            <th>Checked</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>xarray: <a href="https://docs.xarray.dev/en/stable/user-guide/terminology.html">terminology</a> and <a href="https://docs.xarray.dev/en/stable/user-guide/data-structures.html">data structures</a></td>
+            <td>Labeled N-dimensional arrays in Python.
+            A Dataset is “a dict-like collection of DataArray objects with aligned dimensions”.</td>
+            <td>The dataset model, and the surface of a Python library not bound to Hail&nbsp;2.
+            Its dimension is a name; “dimensions provide names that xarray uses instead of the axis argument found in many numpy functions”.
+            Its Index is “a data structure optimized for efficient data selection and alignment within a discrete or continuous space”.</td>
+            <td>Read</td>
+          </tr>
+          <tr>
+            <td><a href="https://cfconventions.org/Data/cf-conventions/cf-conventions-1.11/cf-conventions.html">CF conventions 1.11</a></td>
+            <td>The metadata standard for netCDF climate data, which xarray’s model follows.</td>
+            <td>Values on intervals: a <em>cell</em> with <em>bounds</em>, <code>cell_methods</code> (point, sum, mean), <code>cell_measures</code> for weighting, and intensive against extensive quantities.
+            Ragged arrays, stored with a count variable or with an index variable.</td>
+            <td>Read, in part</td>
+          </tr>
+          <tr>
+            <td>A. Rush, <em>Tensor Considered Harmful</em>, <a href="https://nlp.seas.harvard.edu/NamedTensor">part 1</a> and <a href="https://nlp.seas.harvard.edu/NamedTensor2">part 2</a></td>
+            <td>The argument against positional dimensions, with a PyTorch prototype.</td>
+            <td>The rules we share: “dimensions should have human-readable names”, “broadcast should be by name matching”, “no function should have a dim argument”, “ban dimension based indexing”.
+            It matches by name alone, and does not treat one tensor using the same dimension twice.</td>
+            <td>Read</td>
+          </tr>
+          <tr>
+            <td>D. Chiang, A. Rush, B. Barak, <a href="https://namedtensor.github.io/"><em>Named Tensor Notation</em></a></td>
+            <td>A mathematical notation for tensors whose axes are named and unordered.</td>
+            <td>How to write reduction and contraction with no positions.
+            A second use of the same thing gets a new name by renaming: <code>seq</code> and <code>seq′</code>.
+            A name carries no identity; one name is reused for axes of different sizes.</td>
+            <td>Read, in part</td>
+          </tr>
+          <tr>
+            <td>NumPy and pandas</td>
+            <td>The array and table libraries most users know.</td>
+            <td><code>axis</code> as an integer position.
+            <code>factorize</code>, which returns codes and uniques: a grouping returning its index field.</td>
+            <td>From memory</td>
+          </tr>
+          <tr>
+            <td>PyTorch and JAX</td>
+            <td>Array libraries for machine learning.</td>
+            <td>Gather, scatter with a reduction, and segment sums.</td>
+            <td>From memory</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="tensor-compilers">Tensor compilers</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Source</th>
+            <th>What it is</th>
+            <th>Compare it for</th>
+            <th>Checked</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>TACO (<a href="http://tensor-compiler.org/publications.html">publications</a>)</td>
+            <td>The sparse tensor algebra compiler.</td>
+            <td>Index notation, concrete index notation and the scheduling language.
+            Formats as one level per dimension, with level properties.</td>
+            <td>From memory; its documentation site did not load</td>
+          </tr>
+          <tr>
+            <td><a href="https://finch-tensor.org/Finch.jl/stable/">Finch</a></td>
+            <td>A sparse and structured array compiler with control flow.</td>
+            <td>Level formats (Dense, SparseList, SparseRunList, SparseBlockList, RunList and others).
+            The fill value, also called the background value.
+            Finch “makes no semantic distinction between values which are stored explicitly or not”, which is our rule that fields are total.</td>
+            <td>Read</td>
+          </tr>
+          <tr>
+            <td><a href="https://mlir.llvm.org/docs/Dialects/SparseTensorOps/">MLIR <code>sparse_tensor</code> dialect</a></td>
+            <td>The sparse tensor types and operations of LLVM’s MLIR.</td>
+            <td>The cleanest split of logical from stored: “we use dimension to refer to the axes of the semantic tensor, and level to refer to the axes of the actual storage format”.
+            Level types (dense, compressed, singleton) with properties (unique, ordered).
+            Stored arrays named positions, coordinates and values.</td>
+            <td>Read, in part</td>
+          </tr>
+          <tr>
+            <td>J. Won, W. Ahrens, J. Emer, S. Amarasinghe, <em>Insum</em>, <a href="https://arxiv.org/abs/2510.17505">arXiv:2510.17505</a></td>
+            <td>Einsum extended with indirect indexing.</td>
+            <td>Index arrays as subscripts: “indirect indexing on the right-hand side using a gather” and “on the left-hand side using a scatter”, where “multiple writes to the same location during the scatter are resolved by summation”.
+            Example: <code>C[AI[p]] = AV[p] * B[AI[p]]</code>.</td>
+            <td>Read, in part</td>
+          </tr>
+          <tr>
+            <td>J. Won, W. Ahrens, T. Collin, J. Emer, S. Amarasinghe, <em>The Continuous Tensor Abstraction: Where Indices Are Real</em>, <a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a></td>
+            <td>Tensors whose indices are real numbers, stored piecewise constant.</td>
+            <td>A measure for each reduced index: the Lebesgue measure for intervals, where the reduction is an integral, and the counting measure for points, where it is a sum.</td>
+            <td>Read, in part</td>
+          </tr>
+          <tr>
+            <td>Halide</td>
+            <td>An image-processing language.</td>
+            <td>The split between the algorithm and its schedule.</td>
+            <td>From memory</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      SDQL, Galley and the papers on relations of tiles are cited in the <a href="../index.html">overview</a>’s references, with what the design takes from each.
+    </p>
+
+    <h2 id="engines-and-storage">Engines, storage and modeling</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Source</th>
+            <th>What it is</th>
+            <th>Compare it for</th>
+            <th>Checked</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Arrow, DataFusion and SQL</td>
+            <td>The engine we build on.</td>
+            <td>The words our plans are printed in: null, filter, unnest, ties.
+            Two existing senses of “frame”: the <code>DataFrame</code> plan builder and the window frame.</td>
+            <td>From memory, for terms.
+            For behaviour see <a href="datafusion-delegation.html">what we leave to DataFusion</a>.</td>
+          </tr>
+          <tr>
+            <td><a href="https://docs.vortex.dev/">Vortex</a></td>
+            <td>The columnar format we store in.</td>
+            <td>An <em>encoding</em> is how an array is held in memory.
+            A <em>layout</em> is “the out-of-memory equivalent of Vortex arrays”.
+            The Sparse encoding is “fill-value plus patches”.
+            A kernel is encoding-specific code that “can operate directly over the compressed data”.</td>
+            <td>Read</td>
+          </tr>
+          <tr>
+            <td>Kimball dimensional modeling: <a href="https://www.kimballgroup.com/data-warehouse-business-intelligence-resources/kimball-techniques/dimensional-modeling-techniques/conformed-dimension/">conformed dimensions</a> and <a href="https://www.kimballgroup.com/data-warehouse-business-intelligence-resources/kimball-techniques/dimensional-modeling-techniques/role-playing-dimension/">role-playing dimensions</a></td>
+            <td>The standard vocabulary of data warehouses.</td>
+            <td>Dimensions with identity shared across tables: “defined once… reused across fact tables”.
+            One dimension used twice by one table: “a single physical dimension can be referenced multiple times in a fact table, with each reference linking to a logically distinct role”.</td>
+            <td>Read.
+            Fact, grain and measure are from memory.</td>
+          </tr>
+          <tr>
+            <td>SciDB and TileDB</td>
+            <td>Array databases.</td>
+            <td>An array as dimensions plus several attributes per cell, which is our frame.
+            Tiles and chunks.</td>
+            <td>From memory</td>
+          </tr>
+          <tr>
+            <td>Zarr and Dask</td>
+            <td>Chunked array storage and execution in Python.</td>
+            <td>Chunks, and a fill value for chunks that were never written.</td>
+            <td>From memory</td>
+          </tr>
+          <tr>
+            <td>Hail&nbsp;2</td>
+            <td>The system this design replaces.</td>
+            <td>The words our users already know: field, key, entry, missing.</td>
+            <td>From memory</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="their-words">Their words for our concepts</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Ours</th>
+            <th>Elsewhere</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Dataset</td>
+            <td>Dataset (xarray)</td>
+          </tr>
+          <tr>
+            <td>Dimension</td>
+            <td>Dimension (xarray, CF, MLIR, Kimball, Rush); axis (Named Tensor Notation).
+            NumPy’s <code>axis</code> is an integer position.</td>
+          </tr>
+          <tr>
+            <td>Role</td>
+            <td>Role (Kimball); a renamed axis such as <code>seq′</code> (Named Tensor Notation); mode, by position (TACO, from memory)</td>
+          </tr>
+          <tr>
+            <td>Coordinate, position</td>
+            <td>Coordinates and positions (MLIR).
+            In xarray a coordinate is a whole array of labels.</td>
+          </tr>
+          <tr>
+            <td>Key level</td>
+            <td>Dimension coordinate with an index (xarray); coordinate variable (CF)</td>
+          </tr>
+          <tr>
+            <td>Tie level</td>
+            <td>A level with the property <code>nonunique</code> (MLIR); ties (SQL, from memory)</td>
+          </tr>
+          <tr>
+            <td>Continuous dimension, measure</td>
+            <td>Continuous tensor, measure (Continuous Tensor Abstraction); cell, bounds and cell measures (CF)</td>
+          </tr>
+          <tr>
+            <td>Field</td>
+            <td>Data variable (xarray, CF); tensor (the compilers); attribute (SciDB, TileDB); field (Hail&nbsp;2)</td>
+          </tr>
+          <tr>
+            <td><code>NA</code></td>
+            <td>Null (Arrow, DataFusion, Vortex); missing (CF, Hail&nbsp;2); NaN (xarray)</td>
+          </tr>
+          <tr>
+            <td>Fill</td>
+            <td>Fill value, background (Finch); fill value (Vortex Sparse, Zarr); implicit value (MLIR)</td>
+          </tr>
+          <tr>
+            <td>Frame</td>
+            <td>No established word.
+            Nearest: an array with several attributes (SciDB, TileDB); a fact table at one grain (Kimball).</td>
+          </tr>
+          <tr>
+            <td>Index field</td>
+            <td>Index variable (CF ragged arrays); indirect indexing (Insum); codes (pandas)</td>
+          </tr>
+          <tr>
+            <td>Gather, reduce-by</td>
+            <td>Gather, scatter (Insum, PyTorch); segment sum (JAX)</td>
+          </tr>
+          <tr>
+            <td>Index statement, index variable</td>
+            <td>Index notation, index variable (TACO); statement, loop, access (Finch); indirect Einsum (Insum)</td>
+          </tr>
+          <tr>
+            <td>Ordered frames</td>
+            <td>Concrete index notation, schedule (TACO); schedule (Halide).
+            “Ordered” means sorted in MLIR, DataFusion and SQL.</td>
+          </tr>
+          <tr>
+            <td>Kernel</td>
+            <td>Kernel (Vortex, Arrow)</td>
+          </tr>
+          <tr>
+            <td>Membership</td>
+            <td>Mask (NumPy, xarray); selection vector (Arrow)</td>
+          </tr>
+          <tr>
+            <td>Layout, level, format</td>
+            <td>Format, level, level format (TACO, Finch); level, level type (MLIR).
+            Vortex’s layout is a different thing.</td>
+          </tr>
+          <tr>
+            <td>Fiber</td>
+            <td>Fiber (tensor literature); subfiber, “a node in the tree” (Finch)</td>
+          </tr>
+          <tr>
+            <td>Tile</td>
+            <td>Chunk (Zarr, Dask); block (Hail&nbsp;2’s BlockMatrix); tile (TileDB)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="false-friends">False friends</h2>
+    <ul>
+      <li><strong>CF’s <code>_FillValue</code></strong> is “a special value that indicates undefined or missing data”.
+      Our fill is the opposite: a defined value read where nothing is stored.</li>
+      <li><strong>Kimball’s measure</strong> is a numeric fact column.
+      Ours weighs a stretch of a continuous dimension.</li>
+      <li><strong>NumPy’s axis</strong> is an integer position, which this design does not have.</li>
+      <li><strong>Vortex’s layout</strong> is its on-disk tree, not our description of how a frame is stored.</li>
+      <li><strong>Finch’s mode</strong> is whether a tensor is being read or updated; TACO’s mode is one dimension of a tensor.</li>
+      <li><strong>CF and xarray names are identity.</strong>
+      CF requires that a variable’s “dimensions must all have different names”, and both align by name.
+      Ours align by the dimension itself, so two roles may share a dimension and two dimensions may share a label.</li>
+    </ul>
+
+    <h2 id="worth-a-second-look">Worth a second look</h2>
+    <ul>
+      <li><strong>Intensive and extensive fields (CF).</strong>
+      CF distinguishes a value that holds at each point from a total over the cell, and reduces them differently.
+      Our fields on a <a href="continuous-axes.html">continuous dimension</a> are all the first kind, and the design does not yet say so.</li>
+      <li><strong>One reduction form with a measure (Continuous Tensor Abstraction).</strong>
+      A sum over a discrete dimension is a reduction with the counting measure.
+      That could make our discrete and continuous reductions one form.</li>
+      <li><strong>The two stored forms of a ragged array (CF).</strong>
+      A count variable gives each parent its number of children; an index variable gives each child its parent.
+      These are the two candidates in <a href="../modules/frames.html#index-field-physical-form">the physical form of an index field</a>.</li>
+      <li><strong>The dimension-to-level map (MLIR).</strong>
+      Levels are affine expressions over dimensions, which covers blocked and linearized storage in one description.
+      It is a model for describing layouts declaratively.</li>
+      <li><strong>Finch’s level formats.</strong>
+      A menu of formats beyond our four: blocks of contiguous coordinates, a single band, a single interval.</li>
+      <li><strong>Vortex’s Sparse encoding.</strong>
+      A fill value plus patches is the in-memory form closest to a sparse fiber, which bears on running kernels over Vortex arrays without copying.</li>
+      <li><strong>Private dimensions (Rush).</strong>
+      A function is prevented from touching a dimension it should not see.
+      Nothing in our design does this.</li>
+      <li><strong>Role-playing dimensions (Kimball).</strong>
+      Each role is presented as its own view of the dimension, with its own column names.
+      That is one answer to how a library shows a field that uses a dimension twice.</li>
+    </ul>
+  </article>
+</body>
+</html>
