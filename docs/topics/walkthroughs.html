@@ -18,11 +18,9 @@
 
     <h2 id="canary-1-chained-multi-dimension-qc">Canary 1: Chained Multi-Dimension QC</h2>
     <p>
-      This canary stress-tests multi-dimension chaining without self-joins, window sorts, or redundant scans:
+      This canary chains filters, maps and aggregates over both dimensions.
+      The aim is one pass over the entries, with no self-join and no sort.
     </p>
-    <div class="two-col">
-      <div class="card-box">
-        <h4>Hail Python Pipeline</h4>
 <pre><code>mt = mt.filter_cols(mt.pop == 'EUR')
 mt = mt.filter_rows(mt.AF &gt; 0.01)
 mt = mt.filter_entries(mt.DP &gt;= 10)
@@ -31,38 +29,98 @@ mt = mt.annotate_rows(
     qc = hl.agg.group_by(
         mt.cohort, hl.agg.call_stats(mt.GT, mt.alleles)))
 mt = mt.filter_rows(mt.qc['A'].AN &gt; 100)
-mt = mt.annotate_cols(sqc = hl.agg.stats(mt.DP))</code></pre>
-      </div>
-      <div class="card-box">
-        <h4>Demand Pass Decisions</h4>
-        <ul>
-          <li><strong>Live fields:</strong> <code>R.{AF, alleles}</code>, <code>C.{pop, cohort, mean_dp}</code>, <code>E.{GT, DP}</code>.
-          All other Field Groups pruned.</li>
-          <li><strong>Row restriction:</strong> <code>AF &gt; 0.01</code> pushed directly into the zipped <code>(R, E)</code> scan—skipped rows never decode entry pages.</li>
-          <li><strong>Task shape:</strong> <code>annotate_rows(qc = …)</code> feeds into <code>filter_rows</code> → chooses <strong>Row-Range Full-Width</strong> shape so <code>qc</code> lowers to a direct per-row scalar call!</li>
-        </ul>
-      </div>
-    </div>
+mt = mt.annotate_cols(sqc = hl.agg.stats(mt.DP))
+mt.cols().write(path)</code></pre>
+    <p>
+      The stored dataset is dense, and has the frames <code>R</code> over <code>row</code>, <code>C</code> over <code>col</code> and <code>E</code> over both.
+      Everything below was lowered by hand from the tables on <a href="../modules/lower.html#forms-and-plans"><code>lower</code></a>; no plan was built or run.
+      The tables do not cover all of it.
+      What they miss is listed in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
+    </p>
 
-<pre><code>-- Lowered DataFusion Plan (single linear pass over E, 0 self-joins, 0 sorts)
-C1 = σ[pop = 'EUR'](C)
-K  = γ[cb; keep = array_agg(j), cohort = array_agg(cohort), mean_dp = array_agg(mean_dp)](C1)
+    <h3 id="canary-1-unscheduled">What the Hail 2 layer emits</h3>
+<pre><code>is_eur[c]        = C.pop[c] == 'EUR'                             # filter_cols
+col1, up_c       = compact(col, is_eur)
+C1[c1]           = C[up_c[c1]]
+E1[r, c1]        = E[r, up_c[c1]]
 
-RE = ZippedScan(R, E; row_filter = [AF &gt; 0.01], shape = RowRangeFullWidth)          -- skips filtered rows!
-E1 = π[GT = take(GT, keep), DP = take(DP, keep), alleles, …](RE ⋈cb K)           -- filter_cols
-E2 = π[…, present = zip_map(DP, d -&gt; coalesce(d &gt;= 10, false))](E1)                -- filter_entries
-E3 = π[…, z = zip_map(DP, mean_dp, present, (d, m) -&gt; d / m)](E2)                  -- annotate_entries
-E4 = π[…, qc = scalar_over(by(call_stats), mask = present)(cohort, GT, alleles)](E3) -- direct scalar call!
-E5 = σ[qc['A'].AN &gt; 100](E4)                                                        -- filter_rows
-B  = γ[cb; sqc = each(stats)(DP, present)](E5)                                      -- shared DAG node
-C2 = C1 ⋈ unnest(B)</code></pre>
+common[r]        = R.AF[r] &gt; 0.01                                # filter_rows
+row1, up_r       = compact(row, common)
+R1[r1]           = R[up_r[r1]]
+E2[r1, c1]       = E1[up_r[r1], c1]
+
+exists[r1, c1]   = coalesce(E2.DP[r1, c1] &gt;= 10, False)          # filter_entries
+z[r1, c1]        = if exists[r1, c1] then E2.DP[r1, c1] / C1.mean_dp[c1] else NA
+
+cohort, to_k     = group(col1, C1.cohort)                        # annotate_rows
+cs[r1, to_k[c1]]   += call_stats(E2.GT[r1, c1], R1.alleles[r1])   weight exists[r1, c1]
+seen[r1, to_k[c1]] += count()                                     weight exists[r1, c1]
+qc[r1]           = dict over k of (cohort.key[k], cs[r1, k])      weight seen[r1, k] &gt; 0
+
+enough[r1]       = qc[r1]['A'].AN &gt; 100                          # filter_rows
+row2, up_r2      = compact(row1, enough)
+E3[r2, c1]       = (E2.DP, exists)[up_r2[r2], c1]
+
+sqc[c1]          = stats over r2 of E3.DP[r2, c1]                 weight E3.exists[r2, c1]    # annotate_cols
+out[c1]          = (C1[c1], sqc[c1])                             # cols()</code></pre>
+    <p>
+      <code>seen</code> is there because fields are total.
+      <code>cs</code> has a value for every cohort at every row, but Hail&nbsp;2’s dictionary holds only the cohorts that had an entry to aggregate: the key is created by the first one <em>(checked: GroupedAggregator.scala:185)</em>.
+      The difference shows in the next line, since <code>qc['A']</code> raises when the key is absent <em>(checked: DictFunctions.scala:49)</em>.
+      So this pipeline fails on a row where every cohort-A entry was filtered, if the expression is evaluated there (<a href="../modules/expr.html#error-contract">error contract</a>).
+    </p>
+
+    <h3 id="canary-1-restrict">After <code>restrict</code></h3>
+    <ul>
+      <li>Nothing reads <code>z</code>, so it is removed.
+      <code>mean_dp</code> is then read only as a column field of the output, and never meets the entries.</li>
+      <li>The reads name <code>R.{AF, alleles}</code>, <code>E.{GT, DP}</code> and every field of <code>C</code>.</li>
+      <li>The read of <code>E</code> carries <code>AF &gt; 0.01</code> on <code>row</code> and <code>pop == 'EUR'</code> on <code>col</code>.
+      The filter on <code>qc</code> reaches no read, because it is computed from <code>E</code>.</li>
+    </ul>
+
+    <h3 id="canary-1-scheduled">After <code>schedule</code></h3>
+    <p>
+      <code>qc</code> is a row aggregate that feeds a row filter, which selects the <a href="physical-planning.html#task-shape-is-the-scan-s-partitioning">Row-Range Full-Width</a> shape.
+      Tasks split the rows, and only the row variable is subscripted, so a fiber such as <code>GT[r]</code> holds a row’s entries for every column.
+    </p>
+<pre><code>loops for every statement over the entries:  row range (task), r, column blocks, columns in each
+
+K[]        = collect over c of (position of c, C[c])               weight C.pop[c] == 'EUR'     # C as lists
+E1[r]      = take((GT, DP)[r], K.position)                         inputs E required, K required
+row1       = compact(row, AF[r] &gt; 0.01)
+exists[r1] = zip_map(d -&gt; coalesce(d &gt;= 10, False))(E1.DP[r1])
+qc[r1]     = over(by(call_stats))(K.cohort, E1.GT[r1], alleles[r1])   weight exists[r1]
+row2       = compact(row1, qc[r1]['A'].AN &gt; 100)
+sqc[]      = merge over r2 of each(stats)(E1.DP[r2])               weight exists[r2]
+out[c1]    = unnest(K, sqc)</code></pre>
+
+    <h3 id="canary-1-plan">The DataFusion plan</h3>
+<pre><code>K   = γ[; position, s, cohort, mean_dp, … = array_agg(… ORDER BY position)](σ[pop = 'EUR'](C))    -- one row
+RE  = ZippedScan(R, E; row_filter = [AF &gt; 0.01], shape = RowRangeFullWidth)      -- dropped rows are not decoded
+E1  = π[alleles, cohort, GT = take(GT, position), DP = take(DP, position)](RE × K)
+E2  = π[…, exists = zip_map(DP, d -&gt; coalesce(d &gt;= 10, false))](E1)
+E3  = π[…, qc = over(by(call_stats))(cohort, GT, alleles, exists)](E2)           -- a scalar call per row
+E4  = σ[qc['A'].AN &gt; 100](E3)
+S   = γ[; sqc = each(stats)(DP, exists)](E4)                                     -- the only exchange over entries
+out = unnest(K × S)</code></pre>
+    <p>
+      The entries are scanned once, joined only to the single row of <code>K</code>, and never sorted.
+      The one exchange merges a <code>stats</code> state per column from each task, because <code>sqc</code> reduces over the split dimension.
+      <code>K</code> is used twice and computed twice, since DataFusion does not share subplans (<a href="datafusion-delegation.html">what we leave to DataFusion</a>); it is one pass over the columns.
+    </p>
+    <p>
+      Writing <code>mt</code> in place of <code>mt.cols()</code> is harder.
+      <code>z</code> becomes live, and the entries after the last filter have two consumers, the sink and <code>sqc</code>.
+      Without sharing, the scan and <code>qc</code> run twice.
+    </p>
 
     <div class="opt-note">
       <a class="opt-ref" href="optimizations.html#opt-5">Opt 5 →</a>
       <a class="opt-ref" href="optimizations.html#opt-2">Opt 2 →</a>
       <span>At <em>N</em> = 1M samples, a full-width row of <code>int32</code> is 4&nbsp;MB (spilling L2 between steps).
       <strong>Opt&nbsp;5</strong> switches the default to cache-sized blocked strips using a streaming partitioned window.
-      <strong>Opt&nbsp;2</strong> avoids reading <code>z</code>-only fields before <code>qc['A'].AN &gt; 100</code>.</span>
+      When the entries are written, <strong>Opt&nbsp;2</strong> avoids reading fields such as <code>PL</code> for rows that <code>qc['A'].AN &gt; 100</code> drops.</span>
     </div>
 
     <h2 id="canary-2-continuous-vds-exon-coverage-gt">Canary 2: Continuous VDS → Exon Coverage, GT-Only Densification &amp; Linear Algebra</h2>

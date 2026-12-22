@@ -12,3 +12,7 @@ To do:
 2. Try the cases not yet tried: a filtered looked-up side, `union_cols`, a filter between two reductions over the same dimension.
 3. State the suite check: after the pass, no statement of a Hail 2 plan carries a keep mask on a dimension as a weight.
 4. Say which Hail 2 methods would keep emitting a Compact if a case cannot be recovered.
+
+## Done when
+
+`docs/modules/restrict.html` states the rules precisely with the cases that were tried, its suite section has the check, and `docs/modules/hail2.html` names any method that keeps emitting a Compact.

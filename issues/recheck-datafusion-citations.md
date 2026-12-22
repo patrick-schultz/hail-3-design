@@ -12,3 +12,7 @@ The statements on `docs/topics/datafusion-delegation.html` come from a research 
 2. For each row of the two tables on the delegation page, confirm it by running a small plan and reading `EXPLAIN`, starting with the rows our design leans on: filter pushdown through our logical nodes, join elimination from declared uniqueness, range co-partitioning.
 3. Evaluate the leads noted there and not investigated: nested pruning through `placement()` and `try_swapping_with_projection`, `AsOfJoin` for the interval match, the run-time filter from a hash join's build side, and the four new hooks in 56.
 4. Confirm or correct the claim made from memory that a window with no partition key runs in one partition.
+
+## Done when
+
+Every `(checked` citation names a line in the 56.0.0 source, every row of the two tables on `docs/topics/datafusion-delegation.html` is confirmed by a plan or corrected, and each lead is either adopted on a page or dropped with a reason there.

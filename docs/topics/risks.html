@@ -53,22 +53,9 @@
 
     <h2 id="first-experiments-cheapest-highest-signal-first">First experiments (cheapest &amp; highest signal first)</h2>
     <p>
-      The first experiments need the layouts, the kernels and the aggregators, not the Rust expression type checker, so they can run on hand-built plans before it exists:
+      The benchmarks that test the performance assumptions above run on hand-built plans, before the Rust type checker exists.
+      They are listed in the issue <a href="../../issues/run-the-first-experiments.md">run the first experiments</a>.
     </p>
-    <ol>
-      <li><strong>Canary 1 on a dense MatrixTable</strong> (full-width shape with <code>zip_map</code>, <code>over</code>, <code>by</code>, and <code>each</code>) benchmarked against Hail&nbsp;2 and a hand-written Rust loop.
-      <em>Tests the central bet: are stock DataFusion operators over struct-of-lists fast enough?</em></li>
-      <li><strong>GT-only VDS densification on chr22</strong> using <code>searchsorted</code> + <code>runs</code> aggregate vs. a hand-written sweep.
-      <em>Measures the baseline gap that determines whether <a href="optimizations.html#opt-6">Opt&nbsp;6</a> is worth building early.</em></li>
-      <li><strong>Task-shape comparison:</strong> run the same Canary&nbsp;1 plan in Column-Block, Row-Range Full-Width, and Row-Range Blocked shapes at large <em>N</em>.
-      <em>Directly tests <a href="optimizations.html#opt-5">Opt&nbsp;5</a>’s L2 cache-locality hypothesis.</em></li>
-      <li><strong>Tile-reference join + <code>nd_matmul</code> for <code>X<sup>T</sup>X</code></strong> with Vortex lazy loading into BLAS panels.
-      <em>Validates zero-copy linear algebra and <a href="optimizations.html#opt-4">Opt&nbsp;4</a>’s tile cache.</em></li>
-      <li><strong>Top-level vs. nested placement for <code>V</code> and <code>Ref</code>:</strong> the same chr22 data stored as one DataFusion row per call or block, and as one row per sample per strip with list columns, on per-sample QC and on conversion to dense tiles.
-      <em>Settles the open placement question in <a href="../modules/layout.html#design-detail">layouts and dataset bundles</a>.</em></li>
-      <li><strong>Sparse-fiber alignment:</strong> intersect and union two sparse fibers three ways (walk-and-look-up, a hand-written two-way merge, and unnest → join → pack) at 0.1%, 1%, and 10% density and at length ratios of 1:1 and 1:100, with <code>LA</code>/<code>LAD</code> from a real VDS as one of the inputs.
-      <em>Tells us whether the merge kernel is needed and where the crossover with look-up is.</em></li>
-    </ol>
 
   </article>
 </body>

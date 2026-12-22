@@ -102,7 +102,7 @@
           <text x="346" y="57" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Type-checks; each pass turns frames into frames</text>
 
           <rect x="226" y="68" width="114" height="58" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
-          <text x="283" y="85" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">restrict, order</text>
+          <text x="283" y="85" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">restrict, schedule</text>
           <text x="283" y="100" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Prune fields, push</text>
           <text x="283" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">restrictions; loop order</text>
 
@@ -256,7 +256,7 @@
       <code>fibers::denote</code> maps any stored layout to the form the model uses.
       The contract of every planning module is then the same sentence: <em>it commutes with the model</em>.
     </p>
-    <pre><code>model::eval(restrict(a)) == model::eval(a)               and the same for order
+    <pre><code>model::eval(restrict(a)) == model::eval(a)               and the same for schedule
 denote(execute(lower(o))) == model::eval(o)              for every scheduled action and every input layout</code></pre>
     <p>
       <strong>Registries with law suites.</strong>
@@ -290,7 +290,7 @@ Tier 1   pure planning: no plans, no execution
   <a href="modules/hail2.html">hail2</a>           -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/expr.html">expr</a>
   <a href="modules/combine.html">combine</a>         -&gt; <a href="modules/expr.html">expr</a>, <a href="modules/layout.html">layout</a>
   <a href="modules/restrict.html">restrict</a>        -&gt; <a href="modules/frames.html">frames</a>
-  <a href="modules/schedule.html">order</a>           -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/layout.html">layout</a>, <a href="modules/combine.html">combine</a>
+  <a href="modules/schedule.html">schedule</a>        -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/layout.html">layout</a>, <a href="modules/combine.html">combine</a>
   <a href="modules/model.html">model</a>           -&gt; <a href="modules/frames.html">frames</a>, <a href="modules/expr.html">expr</a>, <a href="modules/aggregators.html">aggregators</a>, <a href="modules/fibers.html">fibers</a>
 
 Tier 2   plan building
@@ -301,7 +301,7 @@ Tier 2   plan building
 
 Tier 3   execution and bridge
   <a href="modules/distributed.html">distributed</a>     (DataFusion physical plans only; nothing Hail-specific)
-  <a href="modules/engine.html">engine</a>          -&gt; <a href="modules/restrict.html">restrict</a>, <a href="modules/schedule.html">order</a>, <a href="modules/lower.html">lower</a>, <a href="modules/storage.html">storage</a>, <a href="modules/df_ext.html">df_ext</a>, <a href="modules/distributed.html">distributed</a>, <a href="modules/model.html">model</a>
+  <a href="modules/engine.html">engine</a>          -&gt; <a href="modules/restrict.html">restrict</a>, <a href="modules/schedule.html">schedule</a>, <a href="modules/lower.html">lower</a>, <a href="modules/storage.html">storage</a>, <a href="modules/df_ext.html">df_ext</a>, <a href="modules/distributed.html">distributed</a>, <a href="modules/model.html">model</a>
   <a href="modules/bridge.html">bridge</a>          -&gt; <a href="modules/engine.html">engine</a>, <a href="modules/hail2.html">hail2</a>
   <a href="modules/hail-python.html">hail (Python)</a>   -&gt; <a href="modules/bridge.html">bridge</a>
 

@@ -30,7 +30,8 @@ This is the one list of them: what on each page still stands, how to read it unt
 
 ## `docs/topics/walkthroughs.html`
 
-- Stands: the three pipelines and the DataFusion plans they end in, as the plans we are aiming for.
+- Canary 1 is revised. This is about Canaries 2 and 3 and the scorecard.
+- Stands: the pipelines and the DataFusion plans they end in, as the plans we are aiming for.
 - Superseded: the steps in between, told as dataset nodes and a demand pass. In the frame IR they are `restrict`, `schedule` and `lower`.
 - The revision is step 1 of `issues/raise-confidence-in-lower.md`.
 
