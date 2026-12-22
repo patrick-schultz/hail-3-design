@@ -34,8 +34,11 @@
       <li><strong>Large values in row-oriented operators:</strong> joins copy columns via Arrow <code>take</code>.
       Strips stay small when batches are sized by <em>element count</em>; tiles must always travel as lightweight references until loaded.</li>
       <li><strong>Lambda evaluation overhead:</strong> <code>zip_map</code> is the entry hot path; it must slice inputs to cache size and avoid copying captured columns (mitigated incrementally by <a href="optimizations.html#opt-3">Opt&nbsp;3</a>).</li>
-      <li><strong>Error &amp; guard hoisting semantics:</strong> Hail’s <code>or_error</code> and masked entry expressions assume fallible expressions are never hoisted out of guards; DataFusion’s expression simplification rules must be audited for this.
-      What Hail&nbsp;3 promises about errors is itself <a href="../modules/expr.html#error-contract">open</a>.</li>
+      <li><strong>Pipelines that rely on a filter to prevent an error.</strong>
+      Only <a href="../modules/expr.html#errors">conditionals are guards</a>, so such a pipeline can work on a small dataset and raise on a large one.
+      Hail’s own Python methods may rely on it too, which is the issue <a href="../../issues/audit-guards-in-hail-methods.md">audit guards in Hail’s methods</a>.
+      The answer is <a href="../modules/expr.html#error-values">error values</a>, which we want before anything is released to users.
+      They touch <code>functions</code>, <code>expr</code>, <code>aggregators</code>, <code>schedule</code>, <code>lower</code> and the sinks.</li>
       <li><strong>Continuous-dimension rules:</strong> which statement forms accept a continuous variable is not yet written out as typing rules (<a href="continuous-dimensions.html#risks">continuous dimensions</a>); what the <code>covered</code> field means is <a href="continuous-dimensions.html#what-covered-stores">open</a>; and anything that exposes where runs start must either define a canonical cut (merge adjacent equal runs) or explicitly document storage dependence.</li>
       <li><strong>The layout interface has to be settled before lowerings are written.</strong>
       Every form in <a href="../modules/lower.html#forms-and-plans">the lowering table</a> goes through the ten primitives.

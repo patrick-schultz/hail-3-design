@@ -1,7 +1,5 @@
 # Gather the semantic statements onto the `model` page
 
-Blocked by: `issues/expression-error-contract.md`, for the part of the specification that says when an expression raises.
-
 The model is the specification every suite compares against, but the statements that define what a query means sit with the modules that implement them:
 
 - fills and how they combine, on `docs/modules/combine.html`;
@@ -12,6 +10,7 @@ The model is the specification every suite compares against, but the statements 
 To do:
 
 1. Collect these on `docs/modules/model.html` as its specification, each stated once.
-2. Leave on the other pages only how the module implements the statement, with a link to it.
+2. Complete the list of exceptions to "at most one correct result" (`docs/modules/model.html#correct-result`): go through the aggregators and the Hail 2 methods for choices left unspecified, and say whether a random function with a fixed seed is one.
+3. Leave on the other pages only how the module implements the statement, with a link to it.
 
 Done when a reader can learn what any frame evaluates to from the `model` page and `docs/modules/frames.html` alone.

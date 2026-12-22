@@ -53,6 +53,7 @@ pub struct ScalarFunction {
     pub pure: bool,
     pub strict: &amp;'static [bool],                 // per argument: an NA there makes the result NA
     pub annihilators: &amp;'static [Annihilator],    // (argument, constant, result): 0.0 in either argument of * gives 0.0
+    pub never_raises: bool,                      // declared only when true of every input
     pub build: fn(Vec&lt;DfExpr&gt;) -&gt; DfExpr,        // the DataFusion form, given translated arguments
 }
 
@@ -76,9 +77,9 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
     </p>
     <ul>
       <li><em>Declarations.</em>
-      <code>NA</code> in each argument declared strict, each annihilator against generated other arguments, repeated calls for purity.</li>
+      <code>NA</code> in each argument declared strict, each annihilator against generated other arguments, repeated calls for purity, generated and edge inputs to every function declared never to raise.</li>
       <li><em>Semantics.</em>
-      Each function against a checked-in fixture of inputs and the outputs Hail 2 computed for them.
+      Each function against a checked-in fixture of inputs and the outputs Hail 2 computed for them, except where we differ <a href="#index-out-of-bounds">on purpose</a>.
       A function with no fixture fails the suite unless it is listed as new in Hail 3, in which case it needs hand-written cases.</li>
     </ul>
     <p>
@@ -100,7 +101,8 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
     <ul>
       <li><code>zip_map(l1, …, lk, [mask], (x1, …, xk) -&gt; body)</code>: maps across aligned entry lists.
       Captured outer columns are <strong>row fields</strong> (from <code>R</code> or <code>E</code>); extra list arguments carry <strong>column fields</strong> (from <code>K</code>).
-      An optional boolean <code>present</code> mask ensures the body is never evaluated on filtered-out entries (protecting fallible expressions), and the function evaluates in cache-sized slices of the child buffer.
+      An optional boolean <code>present</code> mask lets it skip the body on filtered-out entries, and the function evaluates in cache-sized slices of the child buffer.
+      The mask saves work and is not a <a href="expr.html#errors">guard</a>.
       The list arguments must share coordinates.
       Lists from one entry group always do; lists from different groups are aligned first by the rule in <a href="combine.html#design-detail">fills and combining</a> (for a sparse fiber against a dense list, one gather by <code>idx</code>).</li>
       <li><code>take(list, idx)</code>: gathers elements within a list.
@@ -149,6 +151,36 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       <p>
         <strong>Would reverse it.</strong>
         The functions where Hail and DataFusion semantics differ turning out to be most of the registry, so that wrapping saves little.
+      </p>
+    </div>
+
+    <div class="decision" id="index-out-of-bounds">
+      <div class="decision-title">An array index out of bounds is missing</div>
+      <p>
+        <code>a[i]</code> is <code>NA</code> when <code>i</code> is outside the array, where Hail&nbsp;2 raises.
+        Indexing after a filter that makes it valid is common, as in <code>mt.alleles[1]</code> after keeping biallelic rows, and a filter is <a href="expr.html#error-contract">not a guard</a>.
+        If the index raised, such a pipeline could fail depending on its plan and its data.
+        DataFusion’s <code>array_element</code> already returns <code>NULL</code> here <em>(checked in 56.0.0: extract.rs:248)</em>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Raise as Hail&nbsp;2 does, and have the <a href="hail2.html">Hail 2 layer</a> wrap entry expressions in a conditional after <code>filter_entries</code>.
+        That covers entries and not rows.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Users being misled by a wrong index that gives missing values silently.
+        Once <a href="expr.html#error-values">error values</a> exist, raising would be safe after a filter too.
+      </p>
+    </div>
+
+    <div class="decision open" id="other-lookups">
+      <div class="decision-title">Open: whether other failed lookups are missing</div>
+      <p>
+        <code>dict[key]</code> with an absent key raises in Hail&nbsp;2, and <code>dict.get(key)</code> returns <code>NA</code>.
+        The reason for making an array index missing applies here too, but a user who writes <code>[key]</code> and not <code>.get</code> may want the error.
+        Indexing a string, a call or an ndarray raises the same question.
+        Until it is decided they raise.
       </p>
     </div>
 

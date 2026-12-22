@@ -66,7 +66,8 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
       <code>check</code> implements Hail’s typing rules and nothing else can produce a <code>TypedExpr</code>.
       <code>eval</code> is the meaning of an expression.
       In every other scope, evaluating <code>translate</code> on a batch equals <code>eval</code> on each row or element.
-      A fallible subexpression is not evaluated where the original would not have evaluated it.
+      An expression has no side effects.
+      A subexpression in a branch that is not taken does not raise (<a href="#errors">errors</a>).
       <code>strict_in</code> is sound: if it returns true, binding that name to <code>NA</code> makes <code>eval</code> return <code>NA</code>.
     </p>
 
@@ -75,7 +76,7 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
       Accepted and rejected typings.
       <code>eval</code> against hand-computed cases.
       The nested scopes (a <code>zip_map</code> body over lists, a lambda) against <code>eval</code> per element, over generated expressions.
-      Guard cases: an <code>or_error</code> behind a false condition does not fire.
+      Guard cases: an <code>or_error</code> in a branch that is not taken does not fire, for each conditional, inside a lambda, and when two branches share the subexpression that raises.
       Soundness of <code>strict_in</code> and <code>fields_read</code> as properties.
     </p>
 
@@ -90,8 +91,79 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
       <p>
         SQL three-valued logic covers almost all of Hail’s <code>NA</code> rules, with three explicit spellings emitted automatically by the Rust expression translator: <strong>(1)</strong> <code>hl.if_else(c, a, b)</code> lowers to <code>CASE WHEN c IS NULL THEN NULL WHEN c THEN a ELSE b</code>; <strong>(2)</strong> every sort key emits <code>NULLS LAST</code>; <strong>(3)</strong> an aggregate over zero surviving entries coalesces to the aggregator’s empty monoid identity.
         Shared subexpressions in Hail’s expression DAG are emitted once via projected columns or <code>let</code> so trees never blow up.
+        One that can raise is never lifted out of a branch.
       </p>
     </div>
+
+    <h3 id="errors">Errors</h3>
+    <p>
+      A <strong>guard</strong> is a construct that promises an expression will not raise where its condition excludes it.
+      The guards are the conditionals: <code>if_else</code>, <code>case</code>, <code>switch</code>, <code>or_missing</code> and <code>coalesce</code>.
+    </p>
+<pre><code>hl.if_else(ht.y != 0, ht.x // ht.y, 0)             # never raises
+ht.filter((ht.y != 0) &amp; (ht.x // ht.y &gt; 3))         # may raise where y is 0
+ht.filter(ht.y != 0).annotate(z=ht.x // ht.y)      # may raise where y is 0</code></pre>
+    <p>
+      The guarantee comes from two things.
+      <code>CASE</code> in DataFusion evaluates a branch only on the rows that take it <em>(checked in 56.0.0: case.rs:1000)</em>, and we never lift a subexpression that can raise out of a branch.
+      <code>AND</code> gives no such guarantee.
+      Unless at most a fifth of the rows are still undecided, its right side is evaluated on the whole batch <em>(checked in 56.0.0: binary.rs:1424)</em>, and the optimizer reorders the terms of a filter.
+    </p>
+    <p>
+      An error is raised only on account of a value.
+      An <code>or_error</code> in a field nobody reads need not fire, so it is not a way to assert something on the side.
+      If we want standalone assertions, they will be an input of the action and not an expression.
+    </p>
+
+    <h3 id="error-values">Before the first release: error values</h3>
+    <p>
+      With conditionals as the only guards, a pipeline that filters and then uses an expression that can raise usually works, and fails when the plan or the data changes.
+      The second and third lines above can pass on a test chromosome and raise on the full dataset.
+      That is acceptable while we build, and not for users.
+    </p>
+    <p>
+      DataFusion has no error values: a function returns a column or an error, and an error ends the query.
+      The improvement is that a function that can raise returns two things instead, its value (<code>NA</code> on failure) and whether it failed.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Construct</th>
+            <th>Value</th>
+            <th>Failed</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>x // y</code></td>
+            <td><code>NA</code> where <code>y</code> is 0</td>
+            <td><code>y</code> is 0</td>
+          </tr>
+          <tr>
+            <td><code>if_else(c, a, b)</code></td>
+            <td>As usual</td>
+            <td><code>c</code> failed, or the branch taken failed</td>
+          </tr>
+          <tr>
+            <td><code>filter(p)</code></td>
+            <td>Keeps the row if <code>p</code> is true or failed</td>
+            <td>The row carries the failure</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Evaluating an expression whose value is dropped is then harmless.
+      Pruning a field prunes its failures, and a row that another filter drops takes its failure with it, whichever filter runs first.
+      So filters, <code>&amp;</code> and <code>|</code> can be guards without limiting the optimizer.
+      The error is raised where a failed value reaches the output.
+      It can be raised at once wherever no guard could still drop the value, so we expect few plans to carry failures at all.
+    </p>
+    <p>
+      The costs are an extra column where a failure is carried, a form of every such function that does not end the query, the input values the error message needs, aggregates that pass a failure on, and an error found late in a long job.
+      The work is the issue <a href="../../issues/error-values.md">error values</a>.
+    </p>
 
 
     <h2 id="risks">Risks and remaining work</h2>
@@ -99,6 +171,11 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
       <strong>Where aggregations sit is not settled.</strong>
       A Hail&nbsp;2 expression may contain aggregations, and the <a href="hail2.html#interface">Hail 2 layer</a> splits it into statements whose bodies contain none.
       Whether the aggregation forms stay in this tree or move to <code>hail2</code> depends on whether any other front end wants them.
+    </p>
+    <p>
+      <strong>The guarantee about branches rests on reading DataFusion’s source.</strong>
+      No query was run, and <code>coalesce</code> was seen only to declare that it short-circuits.
+      If a rule moves an expression out of a branch, the fix is local: we emit the conditional as a function of our own.
     </p>
 
     <h2 id="decisions">Decisions</h2>
@@ -120,14 +197,41 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
       </p>
     </div>
 
-    <div class="decision open" id="error-contract">
-      <div class="decision-title">Open: when an expression error must be raised</div>
+    <div class="decision" id="error-contract">
+      <div class="decision-title">Conditionals are the only guards</div>
       <p>
-        Some expressions raise instead of returning a value: <code>or_error</code>, an array index out of bounds, integer division by zero.
-        Not decided: when such an error must reach the user, when it may, and when it must not.
-        The answer limits what the implementation may do: evaluate where a keep mask is false, evaluate both branches of a conditional, move a filter, skip a field nobody reads.
-        DataFusion preserves no such guarantee, so whatever we promise we enforce ourselves.
-        The candidates and what is known so far are in the issue <a href="../../issues/expression-error-contract.md">expression error contract</a>.
+        Some expressions raise instead of returning a value: <code>or_error</code>, a failed parse, integer division by zero.
+        If an action returns a result, the result is <a href="model.html#correct-result">correct</a>.
+        An expression in a branch that is not taken never raises.
+        Anywhere else an expression that can raise may do so, even at a coordinate that a filter or a join drops.
+        This leaves the optimizer free to move, share and skip expressions, and it needs nothing DataFusion does not already do.
+        Filters and logical connectives become guards with <a href="#error-values">error values</a>, before the first release to users.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Raise exactly when evaluating every step in the order written would raise.
+        That forbids skipping a field nobody reads and most movement of filters.
+        Hail&nbsp;2 does not do it either: it documents no rule, and it drops errors in unused fields and in fields annotated before a <code>head</code>, a row-key filter or <code>filter_cols</code> <em>(checked by running small pipelines on 0.2.139)</em>.
+      </p>
+      <p>
+        Make filters and <code>&amp;</code> guards from the start, by keeping each predicate that can raise behind the earlier ones in a <code>CASE</code>.
+        That stops DataFusion from reordering and splitting those predicates, and error values give the same guarantee without the cost.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Error values turning out too expensive, in which case the <code>CASE</code> form is the way to make filters guards.
+      </p>
+    </div>
+
+    <div class="decision open" id="error-value-form">
+      <div class="decision-title">Open: how an error value is stored</div>
+      <p>
+        An <a href="#error-values">error value</a> that leaves its expression has to be a column.
+        The likely form is <code>struct&lt;value: T, error: E&gt;</code>, with <code>error</code> null except on failure: <code>value</code> stays an ordinary Arrow column that every kernel accepts.
+        Arrow’s Union type is the closest match to a Rust enum, and DataFusion&nbsp;56 has <code>union_tag</code> and <code>union_extract</code>, but we believe few kernels accept a union and Parquet cannot store one.
+        The Variant type is meant for semi-structured data whose type differs from value to value, where ours is known.
+        Neither statement about support has been checked.
+        The work is in the issue <a href="../../issues/error-values.md">error values</a>.
       </p>
     </div>
 

@@ -15,6 +15,8 @@ The statements on `docs/topics/datafusion-delegation.html` come from a research 
 5. Check that no rule removes a self-join on a unique key, which `docs/modules/schedule.html#merge-frames` assumes.
 6. Find out how a scan can take a value computed by an earlier plan, which a folded gather needs (`docs/modules/lower.html#risks`).
 
+7. Confirm by running plans that nothing moves an expression out of a `CASE` branch, including inside a lambda, and that `coalesce` evaluates a later argument only where the earlier ones are null (`docs/modules/expr.html#errors`).
+
 ## Done when
 
 Every `(checked` citation names a line in the 56.0.0 source, every row of the two tables on `docs/topics/datafusion-delegation.html` is confirmed by a plan or corrected, and each lead is either adopted on a page or dropped with a reason there.

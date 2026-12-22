@@ -93,7 +93,7 @@ pub fn decide(body: &amp;TypedExpr, weight: Option&lt;&amp;TypedExpr&gt;, operan
       <li><strong>What does the result read as where nothing is stored?</strong>
       Evaluate the body at plan time on each operand’s fill.
       This is ordinary constant folding, and the answer is the result’s fill: <code>0.0 + 0.0</code> gives <code>0.0</code>, <code>NA / NA</code> gives <code>NA</code>, <code>is_missing(NA)</code> gives <code>True</code>.
-      The operands are converted to a dense layout first in two cases: the answer is not a single constant, because the body is impure (<code>hl.rand_*</code>) or combines a fill with a field that varies along the unstored dimension; or it is a constant the layout cannot carry, such as <code>log(0.0)</code> for a <code>BlockMatrix</code>.</li>
+      The operands are converted to a dense layout first in two cases: the answer is not a single constant, because the body is impure (<code>hl.rand_*</code>), combines a fill with a field that varies along the unstored dimension, or raises on the fill; or it is a constant the layout cannot carry, such as <code>log(0.0)</code> for a <code>BlockMatrix</code>.</li>
       <li><strong>Can a coordinate be skipped when one operand has nothing stored there?</strong>
       That depends on what the operand reads as:</li>
     </ol>

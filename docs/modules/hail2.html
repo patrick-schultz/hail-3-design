@@ -62,6 +62,11 @@ impl MatrixTable {
       For every method, the frames it emits evaluate under <a href="model.html"><code>model</code></a> to what Hail&nbsp;2 defines for that method.
       “What Hail&nbsp;2 defines” is a small reference model of Hail&nbsp;2’s own semantics, kept in this module’s test support: a MatrixTable as rows, columns and a grid of entries that may be filtered.
     </p>
+    <p>
+      There are two deliberate differences.
+      An <a href="functions.html#index-out-of-bounds">array index out of bounds</a> is missing, and <a href="expr.html#errors">when an error is raised</a> follows our rule, since Hail&nbsp;2 documents none.
+      In particular, an entry expression that can raise may do so at a filtered entry.
+    </p>
 
     <h2 id="suite">Suite</h2>
     <p>
@@ -155,7 +160,7 @@ impl MatrixTable {
       <li><code>filter_entries(p)</code> sets <code>exists = exists &amp; coalesce(p, False)</code> (with <code>~p</code> when <code>keep=False</code>).</li>
       <li><code>unfilter_entries()</code> sets every entry field to <code>NA</code> where <code>exists</code> is false, then drops <code>exists</code>.</li>
       <li>An aggregation over entries gives every aggregator the weight <code>exists</code>.</li>
-      <li>An entry expression is guarded: where <code>exists</code> is false its value is never observed.</li>
+      <li>The value of an entry expression where <code>exists</code> is false is never observed.</li>
     </ul>
     <p>
       <code>exists</code> has to be turned into a value, or built from one, wherever entries leave or enter the grid:
@@ -194,7 +199,7 @@ impl MatrixTable {
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
-      <li><strong>The guard on entry expressions is not checked against Hail&nbsp;2 method by method.</strong>
+      <li><strong>That a filtered entry’s value is never observed is not checked against Hail&nbsp;2 method by method.</strong>
       Hail&nbsp;2’s lowering evaluates the new entry expression on the nullable struct, so a method that builds a fresh struct may bring a filtered entry back.
       The reference model has to copy whatever Hail&nbsp;2 does, and that has not been read.</li>
       <li><strong>The translation table is incomplete.</strong>
@@ -227,7 +232,7 @@ impl MatrixTable {
       <div class="decision-title">Entry filtering is a convention of this layer</div>
       <p>
         The IR has total fields.
-        This layer keeps a Boolean <code>exists</code> field and applies it as a weight and a guard, which reproduces Hail&nbsp;2 and keeps the second kind of missing out of every module behind it.
+        This layer keeps a Boolean <code>exists</code> field, applies it as a weight, and lets no value through where it is false, which reproduces Hail&nbsp;2 and keeps the second kind of missing out of every module behind it.
       </p>
       <p>
         <strong>Would reverse it.</strong>

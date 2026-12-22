@@ -63,7 +63,8 @@ out[c1]            = (C1[c1], sqc[c1])                            # cols()</code
       <code>seen</code> is there because fields are total.
       <code>cs</code> has a value for every cohort at every row, but Hail&nbsp;2’s dictionary holds only the cohorts that had an entry to aggregate: the key is created by the first one <em>(checked: GroupedAggregator.scala:185)</em>.
       The difference shows in the next line, since <code>qc['A']</code> raises when the key is absent <em>(checked: DictFunctions.scala:49)</em>.
-      So this pipeline fails on a row where every cohort-A entry was filtered, if the expression is evaluated there (<a href="../modules/expr.html#error-contract">error contract</a>).
+      So this pipeline raises if every cohort-A entry of a row in <code>R1</code> was filtered.
+      It may also raise on account of a row the <code>AF</code> filter drops, since <a href="../modules/expr.html#errors">a filter is not a guard</a>.
     </p>
 
     <h3 id="canary-1-restrict">After <code>restrict</code></h3>

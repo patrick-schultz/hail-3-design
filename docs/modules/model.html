@@ -45,7 +45,12 @@ pub enum ModelField {
 }
 pub struct ModelFrame { pub roles: BTreeMap&lt;Name, DimensionId&gt;, pub fields: BTreeMap&lt;Name, ModelField&gt; }
 
-pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;ModelFrame&gt;) -&gt; Result&lt;ModelResult, EvalError&gt;;</code></pre>
+pub enum OnError {
+    Raise,
+    Substitute(Seed),                              // a failed expression gets a generated value of its type
+}
+
+pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;ModelFrame&gt;, on_error: OnError) -&gt; Result&lt;ModelResult, EvalError&gt;;</code></pre>
     <p>
       It evaluates expressions with <code>expr::eval</code>, one combination of coordinates at a time, and updates each aggregator from <code>aggregators</code> one value at a time.
       So it shares scalar functions and aggregators with production, and nothing else: layouts, fills, joins, kernels and loop orders are all independent.
@@ -53,7 +58,7 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;Mod
 
     <h2 id="contract">Contract</h2>
     <ul>
-      <li><code>eval</code> is the meaning of the frame IR.</li>
+      <li><code>eval</code> is the meaning of the frame IR, up to the exceptions to <a href="#correct-result">at most one correct result</a>.</li>
       <li>A field on a continuous dimension is a function on its whole domain, so no result depends on where its pieces are cut.</li>
     </ul>
 
@@ -73,6 +78,46 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;Mod
       A statement is evaluated as written: loop over every combination of its index variables, evaluate the body, and keep, reduce or scan.
       Fills do not appear, because a model field has a value everywhere.
       A statement over a continuous variable is evaluated on the common refinement of its inputs’ pieces, with the measure applied per piece.
+    </p>
+
+    <h3 id="correct-result">What a correct result is</h3>
+    <p>
+      An action has at most one correct result, and an engine that returns a result returns that one.
+      What remains is to say what is correct when an expression failed.
+    </p>
+    <p>
+      A failed expression stands for an unknown value of its type, not missing.
+      A result is correct if it is the same whatever that value is.
+      If no result is, the action must raise.
+      So an action whose failed field nobody reads may succeed, and one that writes the failed value must raise.
+      Raising is allowed more widely than that, and what limits it is the <a href="expr.html#errors">guards</a>.
+    </p>
+    <p>
+      “At most one” has exceptions, where several results are correct:
+    </p>
+    <ul>
+      <li><strong>Rounding.</strong>
+      A floating-point sum depends on the order of its terms, and so does anything computed from one.</li>
+      <li><strong>Sketches.</strong>
+      <code>approx_cdf</code> and similar are correct within their stated error bound.</li>
+      <li><strong>Choices we leave unspecified,</strong> such as which of several equal rows is kept.
+      These results can differ completely and not only in the last digits, so each one is named where the method is documented, and we keep them few.</li>
+    </ul>
+
+    <h3 id="comparing-with-the-model">Comparing an engine with the model</h3>
+    <p>
+      Wherever a suite says two results are the same, it means this:
+    </p>
+    <ul>
+      <li>If the engine returns a result, it equals the model’s, up to the exceptions above.
+      If the model raises, it runs twice more with different substitutes for the failed values.
+      When those two runs differ, the engine should have raised.
+      When they agree, the engine’s result must equal theirs.</li>
+      <li>If the engine raises and the model does not, the action must contain an expression that can raise outside a guard.</li>
+    </ul>
+    <p>
+      Two substitutes agreeing does not prove that every value would, so the check can miss a wrong result but never reports a correct one.
+      Most generated actions have to be free of unguarded expressions that can raise, or the second rule hides real failures.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>

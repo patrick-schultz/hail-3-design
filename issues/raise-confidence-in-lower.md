@@ -43,10 +43,6 @@ Questions for the passes before `lower`:
    In Hail 2 `filter(p, group_by(k, A))` creates no key for an element that `p` drops, and `group_by(k, filter(p, A))` does.
    Weights multiply, so one combined weight loses the difference.
    `by` needs the outer weight apart from the inner one, and a filtered entry belongs to the outer.
-6. **An error behind a moved filter.**
-   `qc['A']` raises when the key is absent.
-   DataFusion may merge that filter with `AF > 0.01` and reorder the two, so it could raise on a row the first filter drops.
-   This is a case for `issues/expression-error-contract.md`.
 
 Canaries 2 and 3 should also test the rules that decide which fields share a relation (`docs/modules/schedule.html#what-shares-a-relation`) and where a gather stops (`docs/modules/restrict.html#moving-a-gather`).
 
