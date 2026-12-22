@@ -18,7 +18,7 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      Our DataFusion extensions: everything that presents a tier 0 module to a DataFusion session, the two custom plan nodes, and the two physical rules.
+      Our DataFusion extensions: everything that presents a tier 0 module to a DataFusion session, the custom plan nodes, and the two physical rules.
       Nothing here is specific to Hail’s data model.
     </p>
 
@@ -39,6 +39,7 @@
 pub fn aggregate_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; AggregateUDF;   // also the window and list-scalar forms
 pub struct OrderedIntervalJoin { /* logical node, with its operator driving interval_merge */ }
 pub struct AssertOrdered { /* logical node and operator */ }
+pub struct WriteThrough { /* logical node and operator: a sink that also returns its input */ }
 
 pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;   // ordered join selection, range co-partition alignment</code></pre>
 
@@ -48,6 +49,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       The weight reaches an aggregator as its last argument column.
       <code>OrderedIntervalJoin</code> declares the output ordering it produces.
       <code>AssertOrdered</code> passes sorted input through and fails on unsorted input.
+      <code>WriteThrough</code> writes what a plain sink would and returns its input unchanged, in order.
       A plan with the physical rules applied returns the same rows as the plan without them.
     </p>
 
@@ -64,10 +66,22 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       The plan nodes and the physical rules are described under <a href="../topics/physical-planning.html#the-four-remaining-physical-pieces">the four remaining physical pieces</a>.
     </p>
 
-    <h2 id="risks">Risks and remaining work</h2>
+    <h3 id="write-through"><code>WriteThrough</code></h3>
     <p>
-      None recorded for this module yet.
+      A sink that passes its rows on, so that writing a frame and reducing it take <a href="schedule.html#several-readers">one pass</a>:
     </p>
+    <pre><code>S = γ[; each(stats)(DP, exists)]( WriteThrough(F) )      -- each task writes its files and builds a partial state</code></pre>
+    <p>
+      It is needed only once <code>schedule</code> marks frames as one pass; the baseline has the other two nodes.
+      It must tell DataFusion that it uses every column it writes, that it keeps order, and that no filter may be pushed below it.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong><code>WriteThrough</code> has a side effect inside a plan.</strong>
+      A task that fails may already have written files, so a file must not count until it is committed, as for an <a href="distributed.html#design-detail">exchange</a>.
+      The fallback is to recompute the frame for the second reader.</li>
+    </ul>
 
     <h2 id="decisions">Decisions</h2>
     <p>

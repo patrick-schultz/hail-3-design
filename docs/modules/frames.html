@@ -60,14 +60,14 @@ pub struct Statement {
     pub outputs: Vec&lt;Output&gt;,        // name, body, aggregator, weight, output subscripts
 }
 pub enum Clause { Reduce, Scan }
-pub enum Subscript { Var(Var), Through(DimensionMap), Lookup(Lookup) }
+pub enum Subscript { Var(Var), Through(FieldRef), Lookup(Lookup) }   // Through: an index field of one of the inputs
 
-// Dimension constructors. Each returns the new dimension and dimension maps relating it to its parents.
-pub fn compact(dimension: &amp;Dimension, keep: FieldRef) -&gt; (Dimension, DimensionMap);
-pub fn group(dimension: &amp;Dimension, by: &amp;[FieldRef]) -&gt; (Dimension, DimensionMap);
-pub fn join(left: &amp;Dimension, right: &amp;Dimension, on: Match, kind: JoinKind) -&gt; (Dimension, DimensionMap, DimensionMap);
-pub fn unnest(array: FieldRef) -&gt; (Dimension, DimensionMap, FieldRef);   // parent index, position field
-pub fn lookup(into: &amp;Dimension, at: &amp;[TypedExpr], on: Match) -&gt; DimensionMap;  // matches a key, never one of its ties
+// Dimension constructors. Each takes and returns frames over one dimension; the index fields it makes are fields of a returned frame.
+pub fn compact(frame: &amp;Frame, keep: &amp;TypedExpr) -&gt; Frame;        // the frame’s fields where `keep` holds, and an index field into the old dimension
+pub fn group(frame: &amp;Frame, by: &amp;[TypedExpr]) -&gt; (Frame, Frame);  // the groups, and the given frame with an index field into them
+pub fn join(left: &amp;Frame, right: &amp;Frame, on: Match, kind: JoinKind) -&gt; Frame;   // an index field into each side
+pub fn unnest(array: FieldRef) -&gt; Frame;                          // the elements, an index field to the parent, and a position field
+pub fn lookup(from: &amp;Frame, at: &amp;[TypedExpr], into: &amp;Dimension, on: Match) -&gt; Frame;   // the given frame with an index field into a key, never into one of its ties
 
 pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: WriteTarget }, /* … */ }</code></pre>
     <p>
@@ -80,7 +80,7 @@ pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: Writ
       <li>A frame is well-typed by the rules on this page.</li>
       <li>The meaning of a frame is what <a href="model.html"><code>model</code></a> evaluates it to.</li>
       <li><strong>The frame IR holds no concept a field graph would lack.</strong>
-      Every node can be restated as statements about single fields over the same dimensions, dimension maps and weights (<a href="#the-field-graph">the field graph</a>).</li>
+      Every node can be restated as statements about single fields over the same dimensions, index fields and weights (<a href="#the-field-graph">the field graph</a>).</li>
       <li><strong>A person can look at a frame and know how it will lower.</strong>
       This is a rule for whoever changes the IR, not a property a test can check.
       Its exact form is on <a href="lower.html#contract"><code>lower</code></a>: lowering is a function of the scheduled IR alone.</li>
@@ -151,7 +151,7 @@ fields:  rsid, qual         span {row}
     <p>
       A <strong>discrete</strong> dimension is an ordered list of coordinates.
       A <strong>coordinate</strong> is opaque: the IR promises nothing about its value or its type.
-      A statement only subscripts with it and a dimension map only holds it, which is what leaves the stored form of a map <a href="#dimension-map-physical-form">open</a>.
+      A statement only subscripts with it and an index field only holds it, which is what leaves the stored form of an index field <a href="#index-field-physical-form">open</a>.
       A discrete dimension may have a key:
     </p>
     <ul>
@@ -182,7 +182,7 @@ fields:  rsid, qual         span {row}
           </tr>
           <tr>
             <td>No key</td>
-            <td>Nothing a user sees; it is reached through a dimension map</td>
+            <td>Nothing a user sees; it is reached through an index field</td>
             <td>The elements an Unnest makes; a MatrixTable’s columns, whose key fields are ordinary fields; the result of <code>order_by</code></td>
           </tr>
           <tr>
@@ -209,20 +209,31 @@ fields:  rsid, qual         span {row}
       See <a href="../topics/continuous-dimensions.html">continuous dimensions</a>.
     </p>
 
-    <h3 id="dimension-maps">Dimension maps</h3>
+    <h3 id="index-fields">Index fields</h3>
     <p>
-      An <strong>dimension map</strong> is a field whose values are coordinates of another dimension.
+      An <strong>index field</strong> is a field whose values are coordinates of another dimension.
       It is the one way a field moves between dimensions, and it works in both directions:
     </p>
     <ul>
       <li><strong>Gather</strong> reads through it: a field on the pointed-to dimension becomes a field on the pointing dimension, <code>NA</code> where the index is <code>NA</code>.</li>
       <li><strong>Reduce-by</strong> writes through it: a field on the pointing dimension becomes a field on the pointed-to dimension, combined by an aggregator because several coordinates may point to one.
-      It lowers to an aggregate grouped by the map.
-      A <strong>scatter</strong> is the special case of a one-to-one map, such as a Compact’s, where nothing is combined.</li>
+      It lowers to an aggregate grouped by the index field.
+      A <strong>scatter</strong> is the special case of a one-to-one index field, such as a Compact’s, where nothing is combined.</li>
     </ul>
     <p>
-      A dimension map is logical.
-      Physically it is a unique key, a row id, or nothing at all when the plan already carries the two sides together (<a href="lower.html#reading-a-statement-as-a-plan">reading a statement as a plan</a>).
+      An index field is like a foreign key, except that it holds a coordinate and the dimension it points into need not have a key.
+      Its type names both dimensions: <code>up_c</code> below is <code>col1 → col</code>.
+    </p>
+    <p>
+      Like any field, <strong>an index field lives on a frame</strong>, the one over the dimension it points from.
+      A statement that subscripts with it lists that frame among its inputs, so the join it takes to read through it can be seen:
+    </p>
+    <pre><code>C1        = compact(C, pop == 'EUR')     # over col1: C’s fields, and up_c
+E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre>
+    <p>
+      The fields of <code>C</code> are carried into <code>C1</code> by the Compact itself, with no gather.
+      Physically an index field is a unique key or a row id, or a position in the list when the dimension it points into is held in lists.
+      A field nobody subscripts with is pruned like any other.
     </p>
 
     <h3 id="the-index-statement">The index statement</h3>
@@ -235,8 +246,8 @@ fields:  rsid, qual         span {row}
 af[r]       = mean over c of n_alt(GT[r, c])       # reduce: the dimension is removed
 K[c, c2]    = sum over r of X[r, c] * X[r, c2]     # two inputs: a matrix product
 running[r]  = sum scanned over r of x[r]           # scan: each r gets the sum of x before it
-w[r]        = weight[k[r]]                         # gather: read through a dimension map
-n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through a dimension map</code></pre>
+w[r]        = weight[k[r]]                         # gather: read through an index field
+n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an index field</code></pre>
     <ul>
       <li><strong>Index variables are local to a statement, and nothing is positional.</strong>
       A subscript is matched to a role by the dimension its variable ranges over, so <code>GT[r, c]</code> and <code>GT[c, r]</code> mean the same.
@@ -262,7 +273,7 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through a 
       Two bridges connect arrays to dimensions:
     </p>
     <ul>
-      <li><strong>Unnest</strong> is a dimension constructor: one coordinate per element, with a dimension map to the parent and a field giving each element’s position.</li>
+      <li><strong>Unnest</strong> is a dimension constructor: one coordinate per element, with an index field to the parent and a field giving each element’s position.</li>
       <li><strong>Collect</strong> is the way back: a reduce-by along the parent index with the aggregator that builds an array.</li>
     </ul>
     <p>
@@ -285,31 +296,31 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through a 
         <tbody>
           <tr>
             <td>Compact</td>
-            <td>The coordinates where a Boolean field holds, and a dimension map into the parent</td>
+            <td>A frame over the coordinates where a condition holds: the given frame’s fields, and an index field into the old dimension</td>
             <td>A filter.
             Order is preserved.</td>
           </tr>
           <tr>
             <td>Group</td>
-            <td>One coordinate per distinct value of some fields, and a dimension map from the parent</td>
+            <td>A frame with one coordinate per distinct value of some fields, and the given frame with an index field into it</td>
             <td>Grouping by a dimension’s own key needs no constructor: it is a reduction over the ties.</td>
           </tr>
           <tr>
             <td>Lookup</td>
-            <td>A dimension map on the asking dimension, pointing at a key of the other</td>
+            <td>The asking frame with an index field, pointing at a key of the other dimension</td>
             <td>At most one match.
             <code>NA</code> where there is none, or where the key is <code>NA</code>.
             The asking dimension is unchanged.</td>
           </tr>
           <tr>
             <td>Join</td>
-            <td>A new dimension with one coordinate per matching pair, and a dimension map into each side</td>
+            <td>A frame with one coordinate per matching pair, and an index field into each side</td>
             <td>Inner, left, right or outer.
             Ordered by key; the order among equal keys is unspecified.</td>
           </tr>
           <tr>
             <td>Unnest</td>
-            <td>One coordinate per array element, the parent index, and the position field</td>
+            <td>A frame with one coordinate per array element, holding the element, an index field to the parent, and its position</td>
             <td>See above.</td>
           </tr>
         </tbody>
@@ -356,14 +367,21 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through a 
     <h3 id="two-forms-and-the-passes">Two forms, and the passes between them</h3>
     <pre><code>front end → unscheduled frames → restrict → schedule → scheduled frames → lower → DataFusion logical plan</code></pre>
     <ul>
-      <li><a href="restrict.html"><code>restrict</code></a> prunes fields and carries restrictions back toward the reads.</li>
-      <li><a href="schedule.html"><code>schedule</code></a> chooses the loop order and the variable split across tasks, and writes them down.</li>
+      <li><a href="restrict.html"><code>restrict</code></a> prunes fields and moves filters back toward the reads.</li>
+      <li><a href="schedule.html"><code>schedule</code></a> chooses the loop order, the variable split across tasks, which fields travel in one relation, and what happens to a frame with several readers, and writes them down.</li>
       <li><a href="lower.html"><code>lower</code></a> is a function of the scheduled IR alone.</li>
     </ul>
     <p>
       Every pass before <code>lower</code> takes frames and returns frames, and its contract is the same sentence: its output evaluates to the same result as its input under the model.
       Each pass has one job and a fixed place.
       None applies a set of rules to a fixed point.
+    </p>
+    <p>
+      The two forms differ in what a frame may hold.
+      An unscheduled frame’s fields all span exactly its dimensions.
+      A scheduled frame is one relation over the <em>subscripted</em> variables, and every field is a value on each of its rows.
+      When only <code>r</code> is subscripted, <code>GT[r]</code> is a list over the columns and <code>qc[r]</code> a struct, and one frame holds both.
+      Each field keeps the dimensions it was declared to span (<a href="schedule.html#what-shares-a-relation">what shares a relation</a>).
     </p>
 
     <h3 id="the-field-graph">The field graph</h3>
@@ -377,6 +395,7 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through a 
       A frame node is several field-graph statements that share an iteration space, with the grouping made explicit.
       Going from the field graph to frames is a <em>regrouping</em> pass that fuses statements over the same index variables.
       That pass is the unproven part, which is why frames come first: Hail&nbsp;2’s surface is already frame-shaped, so the <a href="hail2.html">Hail 2 layer</a> needs no regrouping.
+      <code>schedule</code> does a small part of it, with one local rule and a join as the fallback (<a href="schedule.html#merge-frames">decision</a>).
     </p>
     <p>
       The same split appears in the TACO papers, where index notation says what to compute and concrete index notation adds loop order and temporaries.
@@ -513,20 +532,22 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through a 
       </p>
     </div>
 
-    <div class="decision" id="dimension-maps-decision">
-      <div class="decision-title">Dimension maps are the one way a field moves between dimensions</div>
+    <div class="decision" id="index-fields-decision">
+      <div class="decision-title">Index fields are the one way a field moves between dimensions</div>
       <p>
-        Every dimension constructor returns dimension maps; reading through one is a gather and writing through one is a reduce-by, and either may appear as a subscript.
+        Every dimension constructor makes index fields; reading through one is a gather and writing through one is a reduce-by, and either may appear as a subscript.
+        An index field lives on a frame like any other field, so a statement that uses one has its frame as an input.
         A join is computed once and fields are pulled through it on request.
         The notation is the indirect Einsum of the Insum paper.
       </p>
       <p>
         <strong>Alternatives.</strong>
         A node per relationship that carries the fields it moves: a join node, a filter node, a grouped-aggregate node.
+        A free-standing map between two dimensions, which hides the join it takes to read through it.
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        <code>lower</code> being unable to tell cheaply when a gather is physically nothing.
+        <code>schedule</code> being unable to remove most of the joins that index fields make visible.
       </p>
     </div>
 
@@ -606,11 +627,10 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through a 
       </p>
     </div>
 
-    <div class="decision open" id="dimension-map-physical-form">
-      <div class="decision-title">Open: the physical form of a stored dimension map</div>
+    <div class="decision open" id="index-field-physical-form">
+      <div class="decision-title">Open: the physical form of a stored index field</div>
       <p>
-        A dimension map used in the statement that creates it never exists physically.
-        One stored in a frame and used later is a unique key or a row id of the pointed-to dimension.
+        An index field that is read through is a unique key or a row id of the pointed-to dimension, or a position in the list when that dimension is held in lists.
         What it is for a dimension with ties and no row id is not decided; the <a href="hail2.html">Hail 2 layer</a> never produces one.
       </p>
     </div>

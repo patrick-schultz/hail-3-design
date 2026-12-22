@@ -90,7 +90,7 @@
             <td>NumPy and pandas</td>
             <td>The array and table libraries most users know.</td>
             <td><code>axis</code> as an integer position.
-            <code>factorize</code>, which returns codes and uniques: a grouping returning its dimension map.</td>
+            <code>factorize</code>, which returns codes and uniques: a grouping returning its index field.</td>
             <td>From memory</td>
           </tr>
           <tr>
@@ -299,7 +299,7 @@
             Nearest: an array with several attributes (SciDB, TileDB); a fact table at one grain (Kimball).</td>
           </tr>
           <tr>
-            <td>Dimension map</td>
+            <td>Index field</td>
             <td>Index variable (CF ragged arrays); indirect indexing (Insum); foreign key (Kimball); codes (pandas).
             MLIR calls its relation between index spaces a map.</td>
           </tr>
@@ -371,7 +371,7 @@
       That could make our discrete and continuous reductions one form.</li>
       <li><strong>The two stored forms of a ragged array (CF).</strong>
       A count variable gives each parent its number of children; an index variable gives each child its parent.
-      These are the two candidates in <a href="../modules/frames.html#dimension-map-physical-form">the physical form of a dimension map</a>.</li>
+      These are the two candidates in <a href="../modules/frames.html#index-field-physical-form">the physical form of an index field</a>.</li>
       <li><strong>The dimension-to-level map (MLIR).</strong>
       Levels are affine expressions over dimensions, which covers blocked and linearized storage in one description.
       It is a model for describing layouts declaratively.</li>

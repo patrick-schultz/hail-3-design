@@ -73,7 +73,7 @@ class Run:
       What the Rust layer buys over lowering each call eagerly:
     </p>
     <ul>
-      <li>field pruning and restrictions cross a whole pipeline before any plan exists (<a href="restrict.html#design-detail"><code>restrict</code></a>);</li>
+      <li>field pruning and filters cross a whole pipeline before any plan exists (<a href="restrict.html#design-detail"><code>restrict</code></a>);</li>
       <li>loop order and task shape are chosen once, with every consumer of a stored dataset known (<a href="schedule.html#design-detail"><code>schedule</code></a>);</li>
       <li>nothing has to be disguised: interval joins and ordering assertions are our own logical nodes, and aggregator combinators are Rust values, not encoded function names.</li>
     </ul>
@@ -89,7 +89,7 @@ class Run:
       <p>
         Python builds Hail expressions and calls dataset methods.
         A thin <code>pyo3</code> bridge carries them into Rust, where type checking, the Hail&nbsp;2 layer and the passes live.
-        That keeps Hail’s type system in one place, lets restrictions and field liveness cross operations before any plan exists, and removes the coupling to <code>datafusion-python</code> releases.
+        That keeps Hail’s type system in one place, lets filters and field liveness cross operations before any plan exists, and removes the coupling to <code>datafusion-python</code> releases.
       </p>
       <p>
         <strong>Alternatives.</strong>

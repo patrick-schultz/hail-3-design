@@ -42,7 +42,7 @@ impl StoredDataset {
 }
 pub struct ScanRequest {
     pub fields: FieldSet,                                    // at every level
-    pub restrictions: BTreeMap&lt;DimensionName, DimensionRestriction&gt;,   // an interval set or a kept set
+    pub restrictions: BTreeMap&lt;DimensionName, DimensionRestriction&gt;,   // intervals of a domain, or the positions a folded gather keeps
     pub shape: ScanShape,
 }
 pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;[FrameType],

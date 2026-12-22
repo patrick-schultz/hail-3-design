@@ -12,6 +12,8 @@ The statements on `docs/topics/datafusion-delegation.html` come from a research 
 2. For each row of the two tables on the delegation page, confirm it by running a small plan and reading `EXPLAIN`, starting with the rows our design leans on: filter pushdown through our logical nodes, join elimination from declared uniqueness, range co-partitioning.
 3. Evaluate the leads noted there and not investigated: nested pruning through `placement()` and `try_swapping_with_projection`, `AsOfJoin` for the interval match, the run-time filter from a hash join's build side, and the four new hooks in 56.
 4. Confirm or correct the claim made from memory that a window with no partition key runs in one partition.
+5. Check that no rule removes a self-join on a unique key, which `docs/modules/schedule.html#merge-frames` assumes.
+6. Find out how a scan can take a value computed by an earlier plan, which a folded gather needs (`docs/modules/lower.html#risks`).
 
 ## Done when
 

@@ -19,8 +19,8 @@
     <h2 id="holds">What it holds</h2>
     <p>
       The backward pass.
-      It takes unscheduled frames and returns unscheduled frames in which each read names only the fields that are used and carries a restriction per dimension.
-      It does only what DataFusion’s own pushdown cannot.
+      It takes unscheduled frames and returns unscheduled frames in which each read names only the fields that are used, and each filter is applied as close to the reads as it usefully can be.
+      It does what DataFusion’s own pushdown cannot, and the little more that keeps the result readable.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -41,7 +41,7 @@
 // What the pass adds to a read node:
 pub struct ReadRequest {
     pub fields: FieldSet,                          // at every level, inside columns too
-    pub restrictions: BTreeMap&lt;Dimension, Restriction&gt;, // an interval set, a kept set, or a predicate
+    pub domains: BTreeMap&lt;Dimension, IntervalSet&gt;, // continuous dimensions only
 }</code></pre>
 
     <h2 id="contract">Contract</h2>
@@ -54,7 +54,8 @@ pub struct ReadRequest {
     <h2 id="suite">Suite</h2>
     <p>
       One soundness property over generated frames, using <code>model::eval</code> on both sides.
-      Tightness cases: densifying a VDS for <code>GT</code> alone reads no reference field but coverage; a filter on a row field restricts the entries read joined to it; a column filter restricts the lists a statement reads.
+      Tightness cases: densifying a VDS for <code>GT</code> alone reads no reference field but coverage; a column filter above an entry map moves below it; a row filter moves to the entries read.
+      Cases where a gather must stop: at the frame its mask was computed from, and at a computed frame with a second reader.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
@@ -64,29 +65,83 @@ pub struct ReadRequest {
       <li><strong>Prunes fields at every level.</strong>
       A field nobody reads is removed from the statements that compute it and from the reads.
       DataFusion would prune top-level columns for us, but a scan receives column indices only, so a field inside a list-of-struct column would be read whole (<a href="#prune-every-field">decision</a>).</li>
-      <li><strong>Carries a restriction to the reads DataFusion’s pushdown does not reach.</strong>
-      A restriction on a variable a statement keeps applies to every input that spans that variable.
-      DataFusion finds most of these, but not two: a restriction on a dimension held inside values (columns, in the dense layout) is a <code>take</code> on lists and not a filter; and a predicate on a row field does not cross a join to the entries unless it is on the join key.
-      The pass writes the restriction on every read that spans the dimension.
+      <li><strong>Moves gathers toward the reads.</strong>
+      A filter is a Compact, and a gather through its index field for each frame that spans the dimension.
+      The pass moves those gathers down, by substituting one statement into the next (<a href="#moving-a-gather">below</a>).</li>
+      <li><strong>Restricts the domain of a continuous dimension.</strong>
+      A set of surviving variants becomes a set of loci for the fields on a <a href="../topics/continuous-dimensions.html">continuous dimension</a>, and the read carries it.
+      There are no coordinates to gather there, and clipping runs twice is harmless.
       This is what lets <code>filter_rows</code> after a densification prune the reference scan instead of densifying and discarding.</li>
-      <li><strong>Translates a restriction across a dimension map we own.</strong>
-      A set of surviving variants becomes a set of loci for the fields on a <a href="../topics/continuous-dimensions.html">continuous dimension</a>.</li>
     </ul>
     <p>
       Everything else is left alone.
-      A Compact above a chain of maps lowers to a filter above projections, and DataFusion moves it.
+      DataFusion moves a filter on from where this pass leaves it, into the scan where it can.
       Turning a predicate into a row-key range or a set of blocks is done by the table provider in <a href="storage.html"><code>storage</code></a>, from the filters DataFusion hands it.
       The full division is on <a href="../topics/datafusion-delegation.html">what we leave to DataFusion</a>.
     </p>
 
-    <h3 id="weights-as-restrictions">Weights as a source of restrictions</h3>
+    <h3 id="moving-a-gather">Moving a gather</h3>
     <p>
-      The <a href="hail2.html#filtering">Hail 2 layer</a> starts by emitting a Compact for every row and column filter, so a restriction always begins at a Compact.
+      Take a column filter that comes after an entry map:
+    </p>
+<pre><code>mt = mt.annotate_entries(z = mt.DP / mt.mean_dp)
+mt = mt.filter_cols(mt.pop == 'EUR')
+mt = mt.annotate_rows(mean_z = hl.agg.mean(mt.z))</code></pre>
+<pre><code># as emitted
+z[r, c]    = E.DP[r, c] / C.mean_dp[c]
+C1         = compact(C, pop == 'EUR')                       # over col1, with up_c
+z1[r, c1]  = z[r, C1.up_c[c1]]
+mean_z[r]  = mean over c1 of z1[r, c1]
+
+# after restrict
+C1         = compact(C, pop == 'EUR')
+z1[r, c1]  = E.DP[r, C1.up_c[c1]] / C1.mean_dp[c1]
+mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
+    <p>
+      The first form divides for every column and drops most of the results.
+      DataFusion cannot improve it, because the entries of a row are a list, and dropping columns is a <code>take</code> inside a projection and not a filter.
+      In the second form only the kept columns are read, and <a href="schedule.html#folding-a-gather"><code>schedule</code></a> can fold the gather into the read.
+    </p>
+    <p>
+      A gather moves down through maps, and through reductions and scans over <em>other</em> dimensions.
+      It stops at:
+    </p>
+    <ul>
+      <li><strong>a read;</strong></li>
+      <li><strong>a frame its mask was computed from.</strong>
+      In <a href="../topics/walkthroughs.html#canary-1-chained-multi-dimension-qc">Canary 1</a> a row filter tests an aggregate of the entries.
+      Moving that gather to the read would read the entries again and join them to something computed from them;</li>
+      <li><strong>a computed frame with another reader,</strong> which would otherwise be computed twice;</li>
+      <li><strong>a statement it cannot cross:</strong> a scan over the same dimension, or a reduce-by onto it.</li>
+    </ul>
+    <p>
+      Wherever it stops, the statements below it work on the old dimension and those above it on the new one.
+      So stopping early costs work and is never wrong.
+    </p>
+    <div class="callout purple">
+      <div class="callout-title">Later directions</div>
+      <p>
+        <strong>Filters on an aggregate of the entries.</strong>
+        <code>filter_cols(sqc.mean &gt; 20)</code>, with <code>sqc</code> computed from the entries, takes two passes.
+        The gather stops at the entries, so the second pass reads every column and drops some.
+        Sample QC does this often.
+        Once <code>schedule</code> marks that frame as <a href="schedule.html#several-readers">recomputed</a>, the gather could move down in the second copy.
+      </p>
+      <p>
+        <strong>Dropping groups.</strong>
+        After <code>group_cols_by(pop)</code>, a filter on the groups stops at the reduce-by.
+        It could be turned into a filter on the columns that feed the kept groups.
+      </p>
+    </div>
+
+    <h3 id="weights-as-restrictions">Weights as a source of filters</h3>
+    <p>
+      The <a href="hail2.html#filtering">Hail 2 layer</a> starts by emitting a Compact for every row and column filter, so every filter begins as a Compact.
       The planned next step is for it to emit keep masks as weights instead, which is what an xarray-style library would write.
       The pass then needs three more rules:
     </p>
     <ol>
-      <li><strong>A keep mask is a source of restrictions.</strong>
+      <li><strong>A keep mask is a filter.</strong>
       A reduction whose aggregates all carry the same 0-or-1 weight on the reduced dimension needs its inputs only where the weight is 1.</li>
       <li><strong>Hoist a shared weight.</strong>
       That reduction equals a reduction over the Compact of the dimension.
@@ -120,6 +175,24 @@ pub struct ReadRequest {
       <p>
         <strong>Would reverse it.</strong>
         DataFusion pruning nested fields for custom table providers, checked at each release.
+      </p>
+    </div>
+
+    <div class="decision" id="move-gathers">
+      <div class="decision-title">A filter moves as a gather, and a read of a discrete dimension carries no restriction</div>
+      <p>
+        A restriction noted on a read shortens its lists while the statements above still take them to span the whole dimension, and then the filter takes positions from lists that no longer have them.
+        A gather changes the dimension, so every frame says which coordinates it has, and applying a filter twice is a type error.
+        The pass does not read layouts, so it moves row filters too, although DataFusion would move many of them: the analysis is needed for columns anyway, and the result is an IR one can read.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Keep the restriction as a promise that nobody uses the other coordinates, and have the read pad the gaps with <code>NA</code>.
+        A gather that moves needs no padding, and one that stops at a second reader needs every coordinate.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Common pipelines where a gather stops early and a restriction would have saved most of the read.
       </p>
     </div>
 

@@ -18,49 +18,37 @@ Nothing is built, so this is a bet.
 
 Canary 1 is written out at `docs/topics/walkthroughs.html#canary-1-chained-multi-dimension-qc`, by hand; no plan was built.
 It needed no new node in the IR.
-The tables on `docs/modules/lower.html` fell short in these places.
+These are still open.
 
-Forms with no row, or the wrong one:
+Forms with no row in the tables on `docs/modules/lower.html`:
 
-1. **A Compact on a dimension that several relations span.**
-   `filter_cols` filters `C`, stored as rows, and `E`, stored as lists.
-   The table says a gather through a Compact's dimension map is "nothing: the plan already carries both sides in the same rows".
-   Here the kept positions are computed from `C` and have to reach `E` by a join, then a `take`.
-   The same holds for a row filter whenever `R` and `E` are not one zipped scan.
-2. **Reading `C` as lists.**
+1. **Reading `C` as lists.**
    `K` turns one row per column into one row of lists, and `out` turns it back.
    The first is a Collect with no parent, the second an Unnest of several fields.
    `schedule` has to insert both, and to do so it must know the layout of a computed frame (`docs/modules/layout.html#layouts-on-frame-types`).
-   `K` also needs each column's physical position, which the IR does not name (`docs/modules/frames.html#dimension-map-physical-form`).
-3. **A reduce-by that stays inside one row.**
+2. **A reduce-by that stays inside one row.**
    The table gives a grouped list aggregate, a `γ`.
    When the row is kept and all its entries are in one list, it is a `π` with `over(by(A))`.
-4. **A scan that stitches column blocks.**
+3. **A scan that stitches column blocks.**
    The tables assume `E` has one row per (row, column block).
    In the full-width shape it has one row per row, because the column-block variable is not subscripted either.
 
 Questions for the passes before `lower`:
 
-5. **Who writes `by(A)`?**
+4. **Who writes `by(A)`?**
    The Hail 2 layer emits a Group, two reduce-bys and a dictionary; the scheduled form names one kernel.
    The rule that cheap plans are selected by what is written means `schedule` must recognize the shape, or the Hail 2 layer must emit it.
    This belongs to `docs/modules/schedule.html#kernel-vocabulary`.
-6. **Which weight creates a dictionary key?**
+5. **Which weight creates a dictionary key?**
    In Hail 2 `filter(p, group_by(k, A))` creates no key for an element that `p` drops, and `group_by(k, filter(p, A))` does.
    Weights multiply, so one combined weight loses the difference.
    `by` needs the outer weight apart from the inner one, and a filtered entry belongs to the outer.
-7. **What does a restricted read return along a dimension held in lists?**
-   Repeating a `σ` is harmless; repeating a `take` is not, because the positions change.
-   If `restrict` puts the column restriction on the read and leaves the Compact, the two must agree on whether the lists are already shortened.
-8. **How do two plans refer to one frame?**
-   Writing `mt` gives the filtered entries two consumers.
-   `LoweredAction` holds a plan per frame but does not say when a frame is materialized or how another plan reads it, and nothing in the scheduled IR records that choice.
-9. **An error behind a moved filter.**
+6. **An error behind a moved filter.**
    `qc['A']` raises when the key is absent.
    DataFusion may merge that filter with `AF > 0.01` and reorder the two, so it could raise on a row the first filter drops.
    This is a case for `issues/expression-error-contract.md`.
 
-Items 1, 7 and 8 are the ones that could change the design: each is a fact a reader needs to predict the plan and cannot yet find in the scheduled frame.
+Canaries 2 and 3 should also test the rules that decide which fields share a relation (`docs/modules/schedule.html#what-shares-a-relation`) and where a gather stops (`docs/modules/restrict.html#moving-a-gather`).
 
 ## The fallback
 

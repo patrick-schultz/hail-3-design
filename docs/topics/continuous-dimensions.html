@@ -34,7 +34,7 @@
       There is nothing to count, so the statement says what a stretch of the dimension weighs: base pairs, or centimorgans from a genetic map.
       The measure is the aggregator’s weight, and the aggregator must accept its type (<a href="../modules/aggregators.html#design-detail">scalars</a>): <code>count</code> takes base pairs but not centimorgans.</li>
       <li><strong>Reading it at the coordinates of a discrete dimension is a gather.</strong>
-      The discrete dimension has a <a href="../modules/frames.html#dimension-maps">dimension map</a> whose values are points of the continuous one, and a subscript goes through it.</li>
+      The discrete dimension has an <a href="../modules/frames.html#index-fields">index field</a> whose values are points of the continuous one, and a subscript goes through it.</li>
       <li><strong>No result depends on where the pieces are cut.</strong>
       Two equal runs that touch are the same field as their union.
       For an aggregate this is the scaling law <code>(a + b)·m = a·m ⊕ b·m</code>; for floating-point state it holds up to rounding.</li>
@@ -43,7 +43,7 @@
     <h2 id="a-vds-as-fields">A VDS as fields</h2>
     <pre><code>dimensions:    variant (key: locus, alleles)     sample (key: s)     genome (continuous: the loci of GRCh38)
 
-fields:  at_locus               spans {variant}           a dimension map into genome
+fields:  at_locus               spans {variant}           an index field into genome
          LGT, LA, LAD, DP, GQ   span {variant, sample}    stored sparsely, fill NA
          present                spans {variant, sample}   Boolean: a call is stored here
          ref.DP, ref.GQ, …      span {genome, sample}     stored as runs, fill NA

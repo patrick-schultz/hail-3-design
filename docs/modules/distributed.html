@@ -182,6 +182,18 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
     </div>
 
 
+    <div class="callout purple">
+      <div class="callout-title">Later directions</div>
+      <p>
+        <strong>Checkpoints inside a task.</strong>
+        The output of a committed task already survives a failure.
+        A <a href="df_ext.html#write-through"><code>WriteThrough</code></a> that commits in chunks, such as one per range of row keys, would let a retried task read the chunks it finished and compute only the keys after them.
+        The file has to hold every field the rest of the task reads, and not only those of the output.
+        An exchange, <code>persist</code> and a checkpoint would then be one primitive, a sorted write that commits.
+        Until then, nothing should assume that a commit is a whole task.
+      </p>
+    </div>
+
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong>DataFusion’s exchanges may not fall where we want to cut tasks.</strong>

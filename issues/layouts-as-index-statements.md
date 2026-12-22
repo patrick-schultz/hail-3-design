@@ -10,7 +10,7 @@ If it can, "lower a statement over a sparse input" becomes "substitute the layou
 ## Where the idea comes from
 
 The design under discussion has one general node, the index statement: inputs, a body, dimensions to reduce, aggregators.
-A dimension map, a field whose values are coordinates of another dimension, may appear in a subscript.
+An index field, a field whose values are coordinates of another dimension, may appear in a subscript.
 Read through it and the statement is a gather; write through it and it is a scatter with a reduction.
 
 Insum (Won, Ahrens, Emer, Amarasinghe, arXiv:2510.17505) uses the same notation to describe a sparse format.

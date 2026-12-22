@@ -61,11 +61,11 @@
       <li><strong>Dimensions and fields, not kinds of dataset.</strong>
       Python calls Hail&nbsp;2 methods (with Hail expressions) over a thin <code>pyo3</code> bridge, and a Rust layer turns each into <a href="modules/frames.html">frames</a>.
       Rows, columns, entries and globals are fields over zero, one or two dimensions; fields are total, and <code>NA</code> is the only missing.
-      Filters, groupings, joins and unnests make new dimensions and return <em>dimension maps</em> that move fields between dimensions.
+      Filters, groupings, joins and unnests make new dimensions, with <em>index fields</em> that move fields between dimensions.
       Hail&nbsp;2’s conventions, filtered entries among them, stay in the <a href="modules/hail2.html">Hail 2 layer</a>.</li>
       <li><strong>Three passes with one job each, and no rewrite rules in the baseline.</strong>
-      <a href="modules/restrict.html"><code>restrict</code></a> prunes fields and carries restrictions to the reads.
-      <a href="modules/schedule.html"><code>schedule</code></a> chooses the loop order and the split across tasks, and writes them into the IR.
+      <a href="modules/restrict.html"><code>restrict</code></a> prunes fields and moves filters toward the reads.
+      <a href="modules/schedule.html"><code>schedule</code></a> chooses the loop order, the split across tasks and which fields share a relation, and writes them into the IR.
       <a href="modules/lower.html"><code>lower</code></a> turns the scheduled IR into a DataFusion logical plan and chooses nothing.
       That is where we start, not a rule: the <a href="topics/optimizations.html">optional optimizations</a> include a cost-based choice (<a class="opt-ref" href="topics/optimizations.html#opt-8">Opt 8 →</a>) and a rewrite pass (<a class="opt-ref" href="topics/optimizations.html#opt-9">Opt 9 →</a>) we may add where they pay.</li>
       <li><strong>Layouts are encoded in Arrow schemas, not custom operators.</strong>
@@ -74,7 +74,8 @@
       <li><strong>Extend DataFusion with functions, not 2D operators.</strong>
       Entry maps become a higher-order function (<code>zip_map</code>), all nested Hail aggregators share one monoid framework with four combinators and a weight argument, and linear algebra runs as BLAS functions over tile references.</li>
       <li><strong>Keep custom logical/physical nodes minimal and purposeful.</strong>
-      Only two concepts earn custom logical nodes because stock relational algebra genuinely cannot carry them: an <em>ordered interval join</em> (with clip and first-match modes) and an <em>ordering assertion</em>.</li>
+      Only two concepts earn custom logical nodes because stock relational algebra genuinely cannot carry them: an <em>ordered interval join</em> (with clip and first-match modes) and an <em>ordering assertion</em>.
+      A third, a sink that passes its rows on, is planned for writing and aggregating in one pass (<a href="modules/df_ext.html#write-through"><code>WriteThrough</code></a>).</li>
       <li><strong>Static distributed stage cutting with object-store exchanges.</strong>
       Following Ballista’s static planner (not its adaptive planner or runtime), we cut DataFusion’s optimized physical plan at exchange operators—but our exchange writes a sorted, range-partitioned temporary dataset in our own format to GCS/S3, unifying shuffle, <code>persist</code>, bindings, and fault tolerance.</li>
     </ol>
@@ -104,7 +105,7 @@
           <rect x="226" y="68" width="114" height="58" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
           <text x="283" y="85" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">restrict, schedule</text>
           <text x="283" y="100" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Prune fields, push</text>
-          <text x="283" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">restrictions; loop order</text>
+          <text x="283" y="114" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">filters down; loop order</text>
 
           <rect x="352" y="68" width="114" height="58" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
           <text x="409" y="85" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">lower →</text>
@@ -203,7 +204,7 @@
           <li><strong>Tensor index notation, and Insum (<a href="https://arxiv.org/abs/2510.17505">arXiv:2510.17505</a>):</strong> <code>K[c, c2] = sum over r of X[r, c] * X[r, c2]</code> says what to compute and nothing about how.
           Map, reduce, broadcast and the matrix product are one statement form, and the loop order is a separate decision, as in TACO’s concrete index notation.
           Insum adds index arrays as subscripts: a gather when read, a reduction when written.
-          That is our <a href="modules/frames.html#dimension-maps">dimension map</a>, and it is how joins, filters and groupings enter the same notation.</li>
+          That is our <a href="modules/frames.html#index-fields">index field</a>, and it is how joins, filters and groupings enter the same notation.</li>
           <li><strong>SDQL (Semi-Ring Dictionary Query Language, <a href="https://arxiv.org/abs/2103.06376">arXiv:2103.06376</a>):</strong> A table, matrix, or tensor is just a nested dictionary, and nesting <code>{r → {c → v}}</code> is mathematically identical to a compound key <code>{(r, c) → v}</code>.
           Furthermore, every aggregator is a monoid, so arbitrarily nested reductions (like <code>agg.array_agg(agg.group_by(..., agg.call_stats(...)))</code>) flatten into <em>one single-pass sum under a compound group key</em>.
           (SDQL assumes commutative monoids; Hail’s are only associative, which <a href="modules/aggregators.html#design-detail">the aggregator framework</a> accounts for.
@@ -214,7 +215,7 @@
           The <a href="modules/layout.html#design-detail">layout design</a> adopts all three ideas; it does not adopt TACO’s code generator, because DataFusion joins and a fixed set of kernels do the co-iteration.
           Finch (<a href="https://arxiv.org/abs/2404.16730">arXiv:2404.16730</a>) develops the same model further.</li>
           <li><strong>Continuous Tensors (<a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>):</strong> The VDS locus dimension is not a 3-billion-row table; it is a <em>piecewise-constant function over a continuous domain</em>.
-          Reductions along it name a measure (base pairs, centimorgans), sampling at discrete sites is a gather through a dimension map, and no legal query may observe where storage happened to cut adjacent equal reference blocks.
+          Reductions along it name a measure (base pairs, centimorgans), sampling at discrete sites is a gather through an index field, and no legal query may observe where storage happened to cut adjacent equal reference blocks.
           The IR has this as a second kind of dimension (<a href="topics/continuous-dimensions.html">continuous dimensions</a>).</li>
         </ul>
       </div>
@@ -386,12 +387,12 @@ Test support
           <tr>
             <td><a href="modules/restrict.html"><code>restrict</code></a></td>
             <td>Tier 1</td>
-            <td>The backward pass: frames in, frames out, with each read naming only the fields that are used and a restriction per dimension.</td>
+            <td>The backward pass: frames in, frames out, with each read naming only the fields that are used and each filter moved toward the reads.</td>
           </tr>
           <tr>
             <td><a href="modules/schedule.html"><code>schedule</code></a></td>
             <td>Tier 1</td>
-            <td>The pass that turns unscheduled frames into scheduled frames: the loop order and the split across tasks, written into the IR.</td>
+            <td>The pass that turns unscheduled frames into scheduled frames: the loop order, the split across tasks and which fields share a relation, written into the IR.</td>
           </tr>
           <tr>
             <td><a href="modules/model.html"><code>model</code></a></td>

@@ -39,31 +39,27 @@ mt.cols().write(path)</code></pre>
     </p>
 
     <h3 id="canary-1-unscheduled">What the Hail 2 layer emits</h3>
-<pre><code>is_eur[c]        = C.pop[c] == 'EUR'                             # filter_cols
-col1, up_c       = compact(col, is_eur)
-C1[c1]           = C[up_c[c1]]
-E1[r, c1]        = E[r, up_c[c1]]
+<pre><code>C1                 = compact(C, pop == 'EUR')                     # filter_cols: over col1, with up_c
+E1[r, c1]          = E[r, C1.up_c[c1]]
 
-common[r]        = R.AF[r] &gt; 0.01                                # filter_rows
-row1, up_r       = compact(row, common)
-R1[r1]           = R[up_r[r1]]
-E2[r1, c1]       = E1[up_r[r1], c1]
+R1                 = compact(R, AF &gt; 0.01)                        # filter_rows: over row1, with up_r
+E2[r1, c1]         = E1[R1.up_r[r1], c1]
 
-exists[r1, c1]   = coalesce(E2.DP[r1, c1] &gt;= 10, False)          # filter_entries
-z[r1, c1]        = if exists[r1, c1] then E2.DP[r1, c1] / C1.mean_dp[c1] else NA
+exists[r1, c1]     = coalesce(E2.DP[r1, c1] &gt;= 10, False)         # filter_entries
+z[r1, c1]          = if exists[r1, c1] then E2.DP[r1, c1] / C1.mean_dp[c1] else NA
 
-cohort, to_k     = group(col1, C1.cohort)                        # annotate_rows
-cs[r1, to_k[c1]]   += call_stats(E2.GT[r1, c1], R1.alleles[r1])   weight exists[r1, c1]
-seen[r1, to_k[c1]] += count()                                     weight exists[r1, c1]
-qc[r1]           = dict over k of (cohort.key[k], cs[r1, k])      weight seen[r1, k] &gt; 0
+G, C2              = group(C1, cohort)                            # annotate_rows: C2 is C1 with to_g
+cs[r1, C2.to_g[c1]]   += call_stats(E2.GT[r1, c1], R1.alleles[r1])   weight exists[r1, c1]
+seen[r1, C2.to_g[c1]] += count()                                     weight exists[r1, c1]
+qc[r1]             = dict over g of (G.cohort[g], cs[r1, g])      weight seen[r1, g] &gt; 0
 
-enough[r1]       = qc[r1]['A'].AN &gt; 100                          # filter_rows
-row2, up_r2      = compact(row1, enough)
-E3[r2, c1]       = (E2.DP, exists)[up_r2[r2], c1]
+R2                 = compact(R1 + qc, qc['A'].AN &gt; 100)           # filter_rows: over row2, with up_r1
+E3[r2, c1]         = (E2.DP, exists)[R2.up_r1[r2], c1]
 
-sqc[c1]          = stats over r2 of E3.DP[r2, c1]                 weight E3.exists[r2, c1]    # annotate_cols
-out[c1]          = (C1[c1], sqc[c1])                             # cols()</code></pre>
+sqc[c1]            = stats over r2 of E3.DP[r2, c1]               weight E3.exists[r2, c1]    # annotate_cols
+out[c1]            = (C1[c1], sqc[c1])                            # cols()</code></pre>
     <p>
+      <code>+</code> means “this frame’s fields, and”.
       <code>seen</code> is there because fields are total.
       <code>cs</code> has a value for every cohort at every row, but Hail&nbsp;2’s dictionary holds only the cohorts that had an entry to aggregate: the key is created by the first one <em>(checked: GroupedAggregator.scala:185)</em>.
       The difference shows in the next line, since <code>qc['A']</code> raises when the key is absent <em>(checked: DictFunctions.scala:49)</em>.
@@ -71,49 +67,51 @@ out[c1]          = (C1[c1], sqc[c1])                             # cols()</code>
     </p>
 
     <h3 id="canary-1-restrict">After <code>restrict</code></h3>
+<pre><code>E2[r1, c1]         = E.(GT, DP)[R1.up_r[r1], C1.up_c[c1]]         # replaces E1 and E2; z is gone</code></pre>
     <ul>
       <li>Nothing reads <code>z</code>, so it is removed.
       <code>mean_dp</code> is then read only as a column field of the output, and never meets the entries.</li>
       <li>The reads name <code>R.{AF, alleles}</code>, <code>E.{GT, DP}</code> and every field of <code>C</code>.</li>
-      <li>The read of <code>E</code> carries <code>AF &gt; 0.01</code> on <code>row</code> and <code>pop == 'EUR'</code> on <code>col</code>.
-      The filter on <code>qc</code> reaches no read, because it is computed from <code>E</code>.</li>
+      <li>The first two filters <a href="../modules/restrict.html#moving-a-gather">move to the read</a> of <code>E</code>.
+      The third stays where it is, because <code>qc</code> is computed from <code>E2</code>.</li>
     </ul>
 
     <h3 id="canary-1-scheduled">After <code>schedule</code></h3>
     <p>
       <code>qc</code> is a row aggregate that feeds a row filter, which selects the <a href="physical-planning.html#task-shape-is-the-scan-s-partitioning">Row-Range Full-Width</a> shape.
       Tasks split the rows, and only the row variable is subscripted, so a fiber such as <code>GT[r]</code> holds a row’s entries for every column.
+      No step on the entries makes more than one row from a row, so they are <a href="../modules/schedule.html#what-shares-a-relation">one frame that grows</a>, and each filter carries all of it.
     </p>
 <pre><code>loops for every statement over the entries:  row range (task), r, column blocks, columns in each
 
-K[]        = collect over c of (position of c, C[c])               weight C.pop[c] == 'EUR'     # C as lists
-E1[r]      = take((GT, DP)[r], K.position)                         inputs E required, K required
-row1       = compact(row, AF[r] &gt; 0.01)
-exists[r1] = zip_map(d -&gt; coalesce(d &gt;= 10, False))(E1.DP[r1])
-qc[r1]     = over(by(call_stats))(K.cohort, E1.GT[r1], alleles[r1])   weight exists[r1]
-row2       = compact(row1, qc[r1]['A'].AN &gt; 100)
-sqc[]      = merge over r2 of each(stats)(E1.DP[r2])               weight exists[r2]
-out[c1]    = unnest(K, sqc)</code></pre>
+K[]        = collect over c1 of C1.{up_c, s, pop, cohort, mean_dp}      # materialize: small, three readers
+F0[r]      = read R.{AF, alleles}, E.{GT, DP} at K.up_c                 # lists over col1
+F1         = compact(F0, AF &gt; 0.01)
+F2[r1]     = F1 + exists: zip_map(d -&gt; coalesce(d &gt;= 10, False))(DP)
+F3[r1]     = F2 + qc: over(by(call_stats))(K.cohort, GT, alleles)       weight exists;  inputs F2, K
+F4         = compact(F3, qc['A'].AN &gt; 100)
+S[]        = sqc: merge over r2 of each(stats)(F4.DP[r2])               weight F4.exists[r2]
+out[c1]    = unnest(K, S)</code></pre>
 
     <h3 id="canary-1-plan">The DataFusion plan</h3>
-<pre><code>K   = γ[; position, s, cohort, mean_dp, … = array_agg(… ORDER BY position)](σ[pop = 'EUR'](C))    -- one row
-RE  = ZippedScan(R, E; row_filter = [AF &gt; 0.01], shape = RowRangeFullWidth)      -- dropped rows are not decoded
-E1  = π[alleles, cohort, GT = take(GT, position), DP = take(DP, position)](RE × K)
-E2  = π[…, exists = zip_map(DP, d -&gt; coalesce(d &gt;= 10, false))](E1)
-E3  = π[…, qc = over(by(call_stats))(cohort, GT, alleles, exists)](E2)           -- a scalar call per row
-E4  = σ[qc['A'].AN &gt; 100](E3)
-S   = γ[; sqc = each(stats)(DP, exists)](E4)                                     -- the only exchange over entries
+<pre><code>K   = γ[; up_c, s, cohort, … = array_agg(… ORDER BY up_c)](σ[pop = 'EUR'](C))    -- one row; runs first, held by the driver
+
+F1  = ZippedScan(R, E; row_filter = [AF &gt; 0.01], columns = K.up_c, shape = RowRangeFullWidth)
+F2  = π[…, exists = zip_map(DP, d -&gt; coalesce(d &gt;= 10, false))](F1)
+F3  = π[…, qc = over(by(call_stats))(cohort, GT, alleles, exists)](F2 × K)       -- a scalar call per row
+F4  = σ[qc['A'].AN &gt; 100](F3)
+S   = γ[; sqc = each(stats)(DP, exists)](F4)                                     -- the only exchange over entries
 out = unnest(K × S)</code></pre>
     <p>
       The entries are scanned once, joined only to the single row of <code>K</code>, and never sorted.
       The one exchange merges a <code>stats</code> state per column from each task, because <code>sqc</code> reduces over the split dimension.
-      <code>K</code> is used twice and computed twice, since DataFusion does not share subplans (<a href="datafusion-delegation.html">what we leave to DataFusion</a>); it is one pass over the columns.
     </p>
     <p>
-      Writing <code>mt</code> in place of <code>mt.cols()</code> is harder.
-      <code>z</code> becomes live, and the entries after the last filter have two consumers, the sink and <code>sqc</code>.
-      Without sharing, the scan and <code>qc</code> run twice.
+      Writing <code>mt</code> in place of <code>mt.cols()</code> makes <code>z</code> live, and gives <code>F4</code> two readers.
+      The rows and the entries of the output are both in <code>F4</code>, so one sink writes them, and the other reader is <code>sqc</code>.
+      <code>schedule</code> marks <code>F4</code> as <a href="../modules/schedule.html#several-readers">one pass</a>, and apart from computing <code>z</code> and writing the columns, one line changes:
     </p>
+<pre><code>S   = γ[; sqc = each(stats)(DP, exists)](WriteThrough(F4))</code></pre>
 
     <div class="opt-note">
       <a class="opt-ref" href="optimizations.html#opt-5">Opt 5 →</a>

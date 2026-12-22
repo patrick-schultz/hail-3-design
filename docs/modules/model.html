@@ -79,7 +79,7 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;Mod
     <p>
       Every other suite trusts this module.
       It is not a check on scalar function semantics at all; that is the fixture suite of <code>functions</code>.
-      Where the frame IR has no Hail&nbsp;2 counterpart (dimension maps, ties, continuous dimensions), the hand-written cases are the whole check and need review as specification.
+      Where the frame IR has no Hail&nbsp;2 counterpart (index fields, ties, continuous dimensions), the hand-written cases are the whole check and need review as specification.
     </p>
     <p>
       <strong>The model must stay complete.</strong>
@@ -109,6 +109,7 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;Mod
       <div class="decision-title">Open: does the scheduled form get its own evaluator</div>
       <p>
         The cheap option evaluates a scheduled action by erasing the schedule and evaluating the unscheduled statement.
+        A scheduled frame that holds fields with different spans is erased by splitting it into one frame per span.
         That checks the conversions and splits <code>schedule</code> inserts, but not that a kernel on fibers or tiles means what its statement says.
         The other option is a second evaluator that runs the loops as written, which is a second thing every suite trusts.
         The lean is to start with erasure and give each kernel its own contract against the unscheduled statement it stands for.

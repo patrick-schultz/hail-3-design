@@ -19,7 +19,9 @@
     <h2 id="holds">What it holds</h2>
     <p>
       The pass that turns unscheduled frames into scheduled frames.
-      For each statement it chooses the loop order and the variable split across tasks, and writes both into the IR.
+      For each statement it chooses the loop order and the variable split across tasks.
+      From those follow which fields can share a relation and what to do with a frame that has several readers.
+      It writes all of it into the IR.
       It is the only pass that reads layouts and sizes.
     </p>
 
@@ -45,6 +47,7 @@
     pub inputs: Vec&lt;InputKind&gt;,   // per input: Required, or Optional with a fill
 }
 pub enum Body { Kernel(KernelName), Nested(Box&lt;ScheduledStatement&gt;) }
+pub enum Sharing { Recompute, Materialize, OnePass }   // on every scheduled frame with more than one reader
 
 pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes) -&gt; ScheduledAction;</code></pre>
     <p>
@@ -66,6 +69,7 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes) -&gt; ScheduledActio
     <p>
       The first property over generated frames, using <code>model::eval</code> on both sides.
       Named cases for the choice: a per-column aggregate gets the Column-Block order; a per-row aggregate gets a Row-Range order; a matrix product gets a tile kernel as its body.
+      Named cases for merging: a row aggregate used by an entry map makes no join in the Full-Width order, and one in the Blocked order; an average over rows never reads a row field from a frame with several rows per variant.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
@@ -134,6 +138,109 @@ af[r]       = merge over cb of over(mean)(n_alt(GT[r, cb]))        # the body is
       Where the order written does not suit a stored input, this pass puts a conversion in front of it.
     </p>
 
+    <h3 id="what-shares-a-relation">What shares a relation</h3>
+    <p>
+      In <code>x[r, c] = DP[r, c] * qc[r]</code>, <code>qc</code> was computed from the same entries.
+      Unscheduled, the two are in different frames, because they span different dimensions, and reading both would join the entries to themselves.
+      Once only <code>r</code> is subscripted, each is one value per row, and they can be in one frame.
+      The pass puts them there by one rule:
+    </p>
+    <p>
+      <strong>A statement that makes exactly one output row for each input row adds its outputs to its input’s frame.</strong>
+    </p>
+    <p>
+      That covers maps, and reductions over a variable held inside values.
+      A reduction over a subscripted variable makes a new frame, and using its result with the original is a join one can see.
+      So the loop order decides what is free:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Shape</th>
+            <th>One row per</th>
+            <th>A row aggregate such as <code>qc[r]</code></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Row-Range Full-Width</td>
+            <td><code>r</code></td>
+            <td>Reduced within a row, and carried for free</td>
+          </tr>
+          <tr>
+            <td>Row-Range Blocked</td>
+            <td><code>(r, cb)</code></td>
+            <td>Reduced across rows: an aggregate, and a join to use it with the entries</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Frames read from one source with the same rows start out as one frame, from one zipped scan.
+      A Compact of a frame carries all its fields, so a gather through the index field it made is not needed for them.
+      Written with <code>+</code> for “the input’s fields, and”:
+    </p>
+    <pre><code>F0[r]  = read R.{AF, alleles}, E.{GT, DP}
+F1[r]  = F0 + qc
+F2     = compact(F1, qc['A'].AN &gt; 100)       # GT, DP and qc come along: one filter, no join</code></pre>
+    <p>
+      <strong>A carried field can be a copy.</strong>
+      In the Blocked order a row field carried on <code>(r, cb)</code> rows is repeated once per block, and a row with no stored block is not there at all.
+      So a field keeps the dimensions it was declared to span, and a reduction over <code>r</code> alone reads a frame with one row per <code>r</code>.
+    </p>
+
+    <h3 id="folding-a-gather">Folding a gather into a read</h3>
+    <p>
+      <a href="restrict.html#moving-a-gather"><code>restrict</code></a> often leaves a gather directly on a read.
+      When the gathered dimension is held in lists, this pass writes it as part of the read:
+    </p>
+    <pre><code>K[]   = collect over c1 of (C1.up_c, C1.pop, …)       # the kept columns as lists
+F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code></pre>
+    <p>
+      The read returns lists over the new dimension, so nothing after it filters columns again.
+      Positions are always positions in the dimension the index field points into, here the stored columns.
+      The scan needs them before it opens, so <code>K</code> is <a href="#several-readers">materialized</a>.
+      A gather that is not folded is a join and a <code>take</code>.
+    </p>
+
+    <h3 id="several-readers">Frames with several readers</h3>
+    <p>
+      A DataFusion plan is a tree, so a frame with two readers has to be handled on purpose.
+      The pass marks each one, after joining reductions over the same frame with the same loops into one statement:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Mark</th>
+            <th>What happens</th>
+            <th>When</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>One pass</td>
+            <td>The sink writes its rows and hands them on to the reduction (<a href="df_ext.html#write-through"><code>WriteThrough</code></a>)</td>
+            <td>The readers are a sink and a reduction, and the sink does not wait for the reduction’s result</td>
+          </tr>
+          <tr>
+            <td>Materialize</td>
+            <td>The frame is computed first and read back as an input</td>
+            <td>It is small, and goes through the driver; or the user called <code>persist</code></td>
+          </tr>
+          <tr>
+            <td>Recompute</td>
+            <td>The frame is lowered once per reader</td>
+            <td>Otherwise</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Recompute is always correct, so the first version can start with it and add the others where they pay.
+    </p>
+
     <h3 id="what-the-choice-needs">What the choice needs</h3>
     <ol>
       <li>Which dimensions are blocked, and into how many blocks.</li>
@@ -158,6 +265,11 @@ af[r]       = merge over cb of over(mean)(n_alt(GT[r, cb]))        # the body is
       For column-major and sparse layouts it is unvalidated until the second canary pipeline runs distributed.</li>
       <li><strong>More than two dimensions.</strong>
       Loop orders multiply with the number of dimensions, and the heuristic above is written for two.</li>
+      <li><strong>Merging is a restructuring, not an annotation.</strong>
+      It is a small part of the regrouping that the <a href="frames.html#the-field-graph">field graph</a> would need, worked through for <a href="../topics/walkthroughs.html#canary-1-chained-multi-dimension-qc">Canary 1</a> only.
+      A missed case is an extra join, never a wrong answer, and the fallback is to merge nothing.</li>
+      <li><strong>An expensive frame marked recompute is computed twice.</strong>
+      The mark shows it in the printout, and <code>persist</code> is the way out.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
@@ -190,6 +302,42 @@ af[r]       = merge over cb of over(mean)(n_alt(GT[r, cb]))        # the body is
       <p>
         <strong>Would reverse it.</strong>
         Nothing we expect.
+      </p>
+    </div>
+
+    <div class="decision" id="merge-frames">
+      <div class="decision-title">Fields that share rows are merged into one scheduled frame</div>
+      <p>
+        Without this the IR shows a self-join wherever an aggregate is used with what it was computed from.
+        Whether the two share rows depends on the loop order, which the front end does not know.
+        Merging keeps a frame equal to one relation, and lets <code>lower</code> take one statement at a time.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Leave frames as they are and label those that share a relation: this pass only annotates and spans stay uniform, but <code>lower</code> must assemble a relation from several statements, and a wrong label can be written.
+        Leave the self-joins in and remove them with a DataFusion rule: the IR then shows joins that do not happen.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Merged statements being hard to read, or mistakes with spans inside a frame.
+        Labels would use the same rule, so only the notation and <code>lower</code> would change.
+      </p>
+    </div>
+
+    <div class="decision" id="sharing-is-marked">
+      <div class="decision-title">Every frame with several readers is marked, and a large one is never materialized unasked</div>
+      <p>
+        DataFusion does not share subplans, so what happens to such a frame is ours to decide, and it changes the plan, so it is written in the IR.
+        Materializing a large frame unasked means weighing recomputation against writing and reading it back, for which we have no cost model and no measurements.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Always recompute.
+        Materialize automatically from estimated costs.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Common pipelines that need <code>persist</code> to be usable.
       </p>
     </div>
 

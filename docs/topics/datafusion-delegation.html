@@ -51,7 +51,7 @@
             <td>Where a filter runs</td>
             <td>Pushes a filter through projections, sorts, unions, windows, unnests, the preserved side of a join, and an aggregate when the predicate is on its group keys.
             Carries a predicate on a join key to the other side.</td>
-            <td>A Compact lowered to a plain filter.
+            <td>A Compact lowered to a plain filter, from wherever <a href="../modules/restrict.html#moving-a-gather"><code>restrict</code></a> left it.
             Our logical nodes must implement <code>prevent_predicate_push_down_columns</code>; the default blocks pushdown.</td>
           </tr>
           <tr>
@@ -120,14 +120,15 @@
             An opt-in route may exist (<code>placement()</code> on a scalar function, <code>try_swapping_with_projection</code> on a data source); not investigated.</td>
           </tr>
           <tr>
-            <td>Carrying a restriction to a read DataFusion’s pushdown does not reach</td>
-            <td><a href="../modules/restrict.html#what-it-does"><code>restrict</code></a></td>
-            <td>A restriction on a dimension held inside values is a <code>take</code> on lists, not a filter.
-            A predicate on a row field does not cross a join to the entries unless it is on the join key.</td>
+            <td>Moving filters below maps and aggregates</td>
+            <td><a href="../modules/restrict.html#move-gathers"><code>restrict</code></a></td>
+            <td>A filter on a dimension held inside values is a <code>take</code> on lists, not a filter.
+            A predicate on a row field does not cross a join to the entries unless it is on the join key.
+            DataFusion could move the other row filters; we move all of them because the analysis is the same and the IR stays readable.</td>
             <td>The run-time filter from a hash join’s build side may cover the second case; not evaluated.</td>
           </tr>
           <tr>
-            <td>Translating a restriction across a dimension map we own</td>
+            <td>Translating a filter on variants into a restriction on loci</td>
             <td><a href="../modules/restrict.html#what-it-does"><code>restrict</code></a></td>
             <td>That a set of variants implies a set of loci is our knowledge</td>
             <td>Nothing expected</td>
@@ -146,8 +147,15 @@
             <td>Nothing expected</td>
           </tr>
           <tr>
-            <td>Sharing one computed frame between consumers</td>
-            <td>The front end, by writing one frame</td>
+            <td>Which fields share a relation</td>
+            <td><a href="../modules/schedule.html#merge-frames"><code>schedule</code></a></td>
+            <td>Otherwise an aggregate used with its own input is a self-join.
+            We believe no DataFusion rule removes one, which is not checked.</td>
+            <td>A rule that removes a self-join on a unique key would help the plan, but the IR would still show the join</td>
+          </tr>
+          <tr>
+            <td>Recomputing, materializing or sharing a frame with several readers</td>
+            <td><a href="../modules/schedule.html#sharing-is-marked"><code>schedule</code></a></td>
             <td>No rule finds common subplans.
             Release 56 has a <code>MaterializedCte</code> node, but nothing creates it, and it stops pushdown.</td>
             <td>A common-subplan rule</td>

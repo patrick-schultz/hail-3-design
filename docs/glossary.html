@@ -84,6 +84,7 @@
       <dd>
         A set of fields that span exactly the same dimensions, in the same roles.
         It is one logical relation.
+        A <a href="#scheduled">scheduled frame</a> may also hold fields that span more, as values.
         See <a href="modules/frames.html#dimensions-and-fields"><code>frames</code></a>.
         <div class="avoid"><em>Avoid:</em> table, dataset.
         SQL’s frame is always written “window frame”.</div>
@@ -95,30 +96,30 @@
         A frame’s roles are a set: nothing refers to a dimension by its place in a list.
         <div class="avoid"><em>Avoid:</em> slot, mode.</div>
       </dd>
-      <dt id="dimension-map">Dimension map</dt>
+      <dt id="index-field">Index field</dt>
       <dd>
-        A field whose values are coordinates of another dimension, so that it maps the dimension it is on into that one.
-        Usually just “map”.
-        See <a href="modules/frames.html#dimension-maps"><code>frames</code></a>.
-        <div class="avoid"><em>Avoid:</em> index field; index variable, CF’s name for it, which here means a statement’s local variable; foreign key, which suggests comparing values; pointer.</div>
+        A field whose values are coordinates of another dimension, like a foreign key.
+        It lives on a frame over the dimension it points from.
+        See <a href="modules/frames.html#index-fields"><code>frames</code></a>.
+        <div class="avoid"><em>Avoid:</em> dimension map, index map; index variable, CF’s name for it, which here means a statement’s local variable; foreign key as the name, since the dimension it points into may have no key; pointer.</div>
       </dd>
       <dt id="gather">Gather</dt>
       <dd>
-        Reading a field through a dimension map.
+        Reading a field through an index field.
       </dd>
       <dt id="reduce-by">Reduce-by</dt>
       <dd>
-        Writing a field through a dimension map, with an aggregator combining the values that land on one coordinate.
-        It lowers to an aggregate grouped by the map, which is why it is not called a scatter.
+        Writing a field through an index field, with an aggregator combining the values that land on one coordinate.
+        It lowers to an aggregate grouped by the index field, which is why it is not called a scatter.
       </dd>
       <dt id="scatter">Scatter</dt>
       <dd>
-        A reduce-by through a one-to-one map, where nothing is combined.
+        A reduce-by through a one-to-one index field, where nothing is combined.
       </dd>
       <dt id="dimension-constructor">Dimension constructor</dt>
       <dd>
-        An operation that makes a new dimension from existing ones and returns dimension maps relating them: Compact, Group, Join, Unnest.
-        Lookup makes a dimension map and no dimension.
+        An operation on frames that makes a new dimension, and index fields relating it to the old ones: Compact, Group, Join, Unnest.
+        Lookup makes an index field and no dimension.
       </dd>
       <dt id="index-statement">Index statement</dt>
       <dd>
@@ -137,6 +138,7 @@
       <dt id="scheduled">Scheduled frames</dt>
       <dd>
         Frames whose statements carry a schedule.
+        Each is one relation over the subscripted variables, and holds every field that shares its rows.
         Front ends write unscheduled frames.
       </dd>
       <dt id="kernel">Kernel</dt>
@@ -153,7 +155,8 @@
       </dd>
       <dt id="restriction">Restriction</dt>
       <dd>
-        The part of a dimension a read is limited to: an interval set, a kept set, or a predicate.
+        The part of a <a href="#continuous-dimension">continuous dimension</a> a read is limited to, as an interval set.
+        A discrete dimension is filtered by a Compact and gathers.
         See <a href="modules/restrict.html"><code>restrict</code></a>.
       </dd>
       <dt id="measure">Measure</dt>

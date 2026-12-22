@@ -37,9 +37,12 @@
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
     <pre><code>pub trait Source {
-    fn scan(&amp;self, read: &amp;ReadNode) -&gt; Result&lt;LogicalPlan&gt;;   // fields, restrictions and partitioning are on the node
+    fn scan(&amp;self, read: &amp;ReadNode) -&gt; Result&lt;LogicalPlan&gt;;   // fields, folded gathers and partitioning are on the node
 }
-pub struct LoweredAction { pub frames: BTreeMap&lt;FrameId, LogicalPlan&gt;, pub action: ActionPlan }
+pub struct LoweredAction {
+    pub frames: BTreeMap&lt;FrameId, LogicalPlan&gt;,   // one plan per materialized frame, run before the action
+    pub action: ActionPlan,                       // reads those frames as inputs
+}
 
 pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result&lt;LoweredAction&gt;;</code></pre>
     <p>
@@ -80,12 +83,14 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       <li><strong>Each input states its kind:</strong> required, or optional with a fill.
       Two required inputs make an inner join; an optional one makes the join outer on its side and its fields read as the fill where it has no row.
       The kind is chosen by a pass and written down, never by <code>lower</code>.</li>
-      <li><strong>A Lookup in a subscript is a left join on the key.</strong>
-      A stored dimension map in a subscript is a join on the unique key or row id it holds.</li>
-      <li><strong>A Join constructor is one DataFusion join,</strong> and its two dimension maps are the two sides’ columns in the output.
-      A reduce-by is an aggregate grouped by the map, joined back to the pointed-to dimension on the left when that dimension must keep coordinates nothing points to.</li>
+      <li><strong>An index field in a subscript belongs to one of the inputs,</strong> so its join is already counted.
+      The join is on what the field holds: a unique key or a row id.
+      A Lookup in a subscript is a left join on the key.</li>
+      <li><strong>A Join constructor is one DataFusion join,</strong> and its two index fields are the two sides’ columns in the output.
+      A reduce-by is an aggregate grouped by the index field, joined back to the pointed-to dimension on the left when that dimension must keep coordinates nothing points to.</li>
       <li><strong>A variable that is not subscripted never joins.</strong>
       It lives inside values, and the statement’s kernel coiterates it.</li>
+      <li><strong>A frame with several readers is lowered as it is marked:</strong> once per reader, once before the action, or once with a <code>WriteThrough</code> (<a href="schedule.html#several-readers">frames with several readers</a>).</li>
     </ol>
     <pre><code>af[r] = merge over cb of over(mean)(n_alt(GT[r, cb]), weight = keep[cb])
 
@@ -110,7 +115,12 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
         <tbody>
           <tr>
             <td>No clause; one input</td>
-            <td><code>π</code>; with unsubscripted variables, <code>π</code> with <code>zip_map</code> over the lists</td>
+            <td><code>π</code>; with unsubscripted variables, <code>π</code> with <code>zip_map</code> over the lists.
+            The input’s own fields in the output are columns passed along (<a href="schedule.html#what-shares-a-relation">what shares a relation</a>).</td>
+          </tr>
+          <tr>
+            <td>Read with a gather folded in</td>
+            <td>A scan given the positions to keep, whose lists are already over the new dimension</td>
           </tr>
           <tr>
             <td>No clause; several inputs on the same dimensions</td>
@@ -130,7 +140,7 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
             <td><code>γ[; over(A)(…)]</code>, or <code>γ[r; over(A)(…)]</code> when a row’s blocks arrive separately</td>
           </tr>
           <tr>
-            <td>Reduce-by through a Group’s dimension map</td>
+            <td>Reduce-by through a Group’s index field</td>
             <td><code>γ[k; …]</code> when the grouped variable is subscripted; a grouped list aggregate keyed by each position’s group index when it is not</td>
           </tr>
           <tr>
@@ -139,11 +149,11 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
           </tr>
           <tr>
             <td>Compact</td>
-            <td><code>σ</code>; on an unsubscripted dimension, <code>take(f, keep)</code> on the lists</td>
+            <td><code>σ</code>, which carries every field of the frame</td>
           </tr>
           <tr>
-            <td>Gather through a Compact’s or a Sort’s dimension map</td>
-            <td>Nothing: the plan already carries both sides in the same rows</td>
+            <td>Gather through an index field, of a subscripted dimension</td>
+            <td>Join with the frame the index field is on</td>
           </tr>
           <tr>
             <td>Lookup and gather</td>
@@ -167,7 +177,7 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
           </tr>
           <tr>
             <td>Gather along an unsubscripted dimension, within a block</td>
-            <td><code>take</code> on the lists</td>
+            <td>Join with the frame the index field is on, then <code>take</code> on the lists</td>
           </tr>
           <tr>
             <td>Gather along an unsubscripted dimension, across blocks</td>
@@ -187,8 +197,8 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
 
     <h3 id="shapes-and-the-fallback">Recognized shapes, and the fallback</h3>
     <p>
-      Several rows above are a cheap plan for a shape that also has a plain one: a gather that is nothing, a Collect that cancels an Unnest, a reduction that runs in place over lists.
-      The rule is that every such shape has a correct fallback built from the general rows (join on the dimension map; unnest, aggregate, collect), and the suite runs both.
+      Several rows above are a cheap plan for a shape that also has a plain one: a gather folded into a read, a Collect that cancels an Unnest, a reduction that runs in place over lists.
+      The rule is that every such shape has a correct fallback built from the general rows (join on the index field; unnest, aggregate, collect), and the suite runs both.
       Missing a shape is slow, never wrong.
     </p>
     <p>
@@ -209,6 +219,10 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
       It matters for expensive or fallible functions; what we promise about errors is <a href="expr.html#error-contract">open</a>.</li>
       <li><strong>The two-phase distributed scan is ours.</strong>
       That an unpartitioned DataFusion window runs in one partition is from memory and unverified.</li>
+      <li><strong>A folded gather needs a value that exists only at run time.</strong>
+      The positions come from a materialized frame, so the plan holds a reference that <code>engine</code> fills in after that frame has run.
+      Nothing in DataFusion was checked for this.
+      The fallback is not to fold: a join and a <code>take</code>.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
@@ -232,8 +246,9 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
     <div class="decision" id="joins-are-visible">
       <div class="decision-title">A frame is one relation, so joins can be counted from the IR</div>
       <p>
-        Dimension maps make a join look like a subscript, which could hide where a plan joins.
-        The six rules above fix it: the inputs of a statement, their shared variables and their stated kinds determine every join.
+        A subscript that goes through an index field is a join, which could be missed.
+        The rules above fix it: the index field’s frame is an input, and the inputs of a statement, their shared variables and their stated kinds determine every join.
+        A join that is not wanted is removed before this module, by <a href="schedule.html#merge-frames">merging frames</a>, and never skipped here.
       </p>
       <p>
         <strong>Would reverse it.</strong>

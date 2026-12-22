@@ -26,7 +26,7 @@ Each of these is something the implementation would like to be free to do.
 
 - **Evaluate where the result does not count.** At coordinates where a keep mask is false or a weight is zero, behind a false guard (`if_else`, `or_missing`, `coalesce`, short-circuit `&` and `|`), or at entries Hail 2 would call filtered.
 - **Evaluate both branches of a conditional over a whole batch**, then select.
-- **Move a filter.** Pushing a predicate below a join evaluates it on rows the join would have removed. Reordering two predicates changes which one sees which rows.
+- **Move a filter.** Pushing a predicate below a join evaluates it on rows the join would have removed. Reordering two predicates changes which one sees which rows. `restrict` moves filters below maps (`docs/modules/restrict.html#move-gathers`), so an expression is no longer evaluated at the coordinates a later filter drops, and an error there disappears.
 - **Hoist a shared subexpression** out of a guard.
 - **Skip what nobody reads.** A field that raises but is never used is never computed.
 - **Evaluate on a fill.** The plan-time fill evaluator runs an expression once on a fill value to learn the result's fill. That expression may raise.
