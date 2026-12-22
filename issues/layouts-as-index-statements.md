@@ -1,6 +1,6 @@
 # Explore describing layouts as index statements
 
-Status: needs-triage
+Decides: `docs/modules/layout.html#layouts-as-statements`
 
 ## The question
 
@@ -50,3 +50,4 @@ Only the first of these is taken from the paper. The rest are guesses to be test
 
 - Each layout in `docs/modules/layout.html` is either written as a statement or shown not to fit.
 - There is a recommendation: adopt it for all layouts, adopt it as the description while keeping the primitives as the implementation, or drop it.
+- The decision block is marked decided with that recommendation.

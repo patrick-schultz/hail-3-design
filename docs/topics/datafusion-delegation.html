@@ -169,7 +169,7 @@
             <td><a href="physical-planning.html">physical planning</a></td>
             <td>Before release 56, no range partitioning.
             Now two inputs are co-partitioned only when their split points, key count, sort options and partition count are equal.</td>
-            <td>This may already be removable; see the issue in <code>.scratch/range-partitioning</code></td>
+            <td>This may already be removable; it is an <a href="physical-planning.html#range-alignment-rule">open decision</a></td>
           </tr>
           <tr>
             <td>A scan over a whole dimension, distributed</td>
@@ -192,7 +192,7 @@
       <li><strong>Errors.</strong>
       DataFusion has no general notion of an expression that can fail; release 56 has local lists of exceptions.
       Moving a filter can change whether an error is raised, and pushing one through a projection can evaluate a function twice.
-      What Hail&nbsp;3 promises about errors is undecided; see the issue in <code>.scratch/errors</code>.</li>
+      What Hail&nbsp;3 promises about errors is <a href="../modules/expr.html#error-contract">open</a>.</li>
       <li><strong>Order.</strong>
       The upstream soundness bugs in order tracking, and our <code>AssertOrdered</code> node, are on <a href="physical-planning.html">physical planning</a>.</li>
     </ul>

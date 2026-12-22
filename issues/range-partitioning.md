@@ -1,6 +1,6 @@
-# Track what DataFusion's range partitioning supports
+# Verify what DataFusion's range partitioning supports
 
-Status: needs-triage
+Decides: `docs/topics/physical-planning.html#range-alignment-rule`
 
 ## The question
 
@@ -42,4 +42,4 @@ Say on the physical-planning page that this is a decision DataFusion could not m
 ## Done when
 
 - The physical-planning page states what was verified, on which release, and how.
-- Each new DataFusion release is checked for changes here, until Range support is complete or we no longer need it.
+- The decision block is marked decided: the alignment rule stays, with its reason, or comes off the list of exceptions.

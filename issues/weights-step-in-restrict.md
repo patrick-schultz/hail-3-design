@@ -1,9 +1,9 @@
 # Design the weights step in `restrict`
 
-Status: needs-triage
+Blocked by: `issues/expression-error-contract.md`, for whether an expression is evaluated where the keep mask is false.
 
 The Hail 2 layer starts by emitting a Compact for every filter, then moves to emitting keep masks as weights (`docs/modules/hail2.html#compacts-first-then-weights`).
-`docs/modules/restrict.html#weights-as-demand` sketches the three rules `restrict` then needs.
+`docs/modules/restrict.html#weights-as-restrictions` sketches the three rules `restrict` then needs.
 They were worked through on paper for a filter followed by maps, by a reduction over the same dimension or another, and for a predicate that is itself an aggregate.
 
 To do:

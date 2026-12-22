@@ -129,7 +129,7 @@ dp[k[p], s] += mean of ref.DP[p, s], measured in base pairs</code></pre>
       No Hail&nbsp;2 operation needs it, because the reference fields share one run structure.</li>
       <li><strong>Distributed alignment of <code>genome</code> with the variant dimension.</strong>
       Both are partitioned by genomic range, on keys of different shapes.
-      DataFusion 56 has range partitioning and a hook for functions that preserve key order, limited to single keys as read from its source; see the issue in <code>.scratch/range-partitioning</code>.</li>
+      DataFusion 56 has range partitioning and a hook for functions that preserve key order, limited to single keys as read from its source; see the issue <a href="../../issues/range-partitioning.md">range partitioning</a>.</li>
     </ul>
     <div class="callout purple">
       <div class="callout-title">Later directions</div>

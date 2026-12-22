@@ -1,6 +1,6 @@
 # Decide when an expression error must be raised
 
-Status: needs-triage
+Decides: `docs/modules/expr.html#error-contract`
 
 ## The question
 

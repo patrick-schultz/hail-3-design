@@ -1,7 +1,5 @@
 # Check the frame IR against the requirements
 
-Status: needs-triage
-
 The frame IR was walked through entry maps, row and column aggregates, lookups, joins, scans and the matrix product.
 It has not been checked against the full inventory in `docs/background/hail-query-ir-requirements.md` or the stress tests in `docs/background/hail-ir-stress-test.md`.
 

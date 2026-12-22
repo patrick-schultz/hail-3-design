@@ -56,7 +56,31 @@ There is no ADR directory. A decision is recorded on the page it concerns, as on
 - **Would reverse it**: what we would have to learn to change our minds.
 
 An open decision uses the same block, marked open.
+A question whose answer would change the design is an open decision block, even when an issue holds the work of answering it.
 The shape matches an ADR on purpose, so the blocks can be extracted into ADRs when implementation starts.
+
+## Work
+
+Planned work is recorded in two places, and each item in only one. `tools/check.py --work docs` lists both.
+
+| Kind | Where | When |
+| --- | --- | --- |
+| Open decision | A block on the page it concerns. | A question whose answer changes the design. |
+| Issue | `issues/<slug>.md` | A piece of work with an end: an investigation, a check, a rewrite. |
+
+A page carries no status. When a change to the design leaves pages behind, list them in one issue, with what is superseded on each.
+
+An issue has a title, the question or problem, the steps, and a "Done when".
+Do not copy an issue's steps onto a page or into the readme; link to the issue.
+A risk links to an issue only when one exists. Most risks have none.
+
+Two optional lines follow the title:
+
+- `Decides:` names the open decision blocks the issue will close, as `docs/modules/expr.html#error-contract`. Each block links back to the issue.
+- `Blocked by:` names the issues or open decisions it waits on.
+
+An issue names pages by their path from the repo root, in backticks, so the check can follow them.
+There is no status line. An issue that exists is open; when it is done, move its result onto the pages and delete the file.
 
 ## Risks
 
@@ -76,7 +100,8 @@ A risk whose handling is not local goes on `docs/topics/risks.html`, with the mo
 
 `tools/fmt.py --write docs` applies the first three rules; `tools/check.py docs` checks the rest, and every link and anchor.
 The pre-commit hook runs both and blocks the commit on a failure. Enable it once per clone: `git config core.hooksPath tools/hooks`.
-`tools/check.py --decisions docs` lists every decision block; `tools/check.py --open docs` lists only the open ones, which is the list of design work to pick from.
+`tools/check.py` also checks every page and anchor an issue names.
+`tools/check.py --decisions docs` lists every decision block, and `tools/check.py --open docs` lists only the open ones.
 
 - One sentence per line in prose.
 - Literal Unicode characters, not entities. The exceptions are `&nbsp;`, `&lt;`, `&gt;` and `&amp;`.

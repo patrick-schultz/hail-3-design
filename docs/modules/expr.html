@@ -120,6 +120,17 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
       </p>
     </div>
 
+    <div class="decision open" id="error-contract">
+      <div class="decision-title">Open: when an expression error must be raised</div>
+      <p>
+        Some expressions raise instead of returning a value: <code>or_error</code>, an array index out of bounds, integer division by zero.
+        Not decided: when such an error must reach the user, when it may, and when it must not.
+        The answer limits what the implementation may do: evaluate where a keep mask is false, evaluate both branches of a conditional, move a filter, skip a field nobody reads.
+        DataFusion preserves no such guarantee, so whatever we promise we enforce ourselves.
+        The candidates and what is known so far are in the issue <a href="../../issues/expression-error-contract.md">expression error contract</a>.
+      </p>
+    </div>
+
   </article>
 </body>
 </html>

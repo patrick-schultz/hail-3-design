@@ -28,16 +28,12 @@ Nothing here is built.
 The IR is the frame IR: dimensions, fields, frames and one index statement (`docs/modules/frames.html`).
 The design it replaced, about twenty whole-dataset nodes with a demand side table, is kept at the git tag `whole-dataset-nodes` as the fallback.
 
-To find design work: `python3 tools/check.py --open docs` lists every open decision, and the issues are markdown files under `.scratch/`.
+## Finding work
 
-Still to do in the docs:
+`python3 tools/check.py --work docs` lists everything there is to pick from:
 
-1. Finish revising for the frame IR. `layout`, `primitives`, run groups, the walkthroughs, the build inventory and the optimizations each carry a note at the top saying what is superseded.
-2. Carry out the confidence plan for `lower` (`docs/modules/lower.html#risks`), starting with the walkthrough pipelines written as scheduled frames.
-3. Rewrite the storage documents in `docs/background/` as storage format pages under `docs/format/`. They predate the layout design, and the two have not been reconciled.
-4. On each module page, sketch the local fallback for each risk of the form "this assumption may not hold".
-5. Give the optional optimizations descriptive names in place of "Opt 1" to "Opt 9".
-6. Gather the semantic statements (fills, continuous dimensions, aggregator laws) onto the `model` page as its specification. Today they sit with the modules that implement them.
+- the open decisions, each a block on the page it concerns;
+- the issues, markdown files under `issues/`. One of them lists the pages not yet revised for the frame IR.
 
 `AGENTS.md` has the conventions the pages follow.
 

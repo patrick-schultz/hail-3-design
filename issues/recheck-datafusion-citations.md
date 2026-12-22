@@ -1,7 +1,5 @@
 # Re-check DataFusion citations against release 56
 
-Status: needs-triage
-
 ## The problem
 
 Citations of the form `(checked: file.rs:NNN)` on the pages were made against DataFusion 55.2.0.

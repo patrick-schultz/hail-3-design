@@ -200,13 +200,13 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
     <ul>
       <li><strong>This is the module the frame IR bets on, and nothing here is built.</strong>
       One general statement moves work from a list of node kinds into this module’s dispatch on form.
-      The plan for raising confidence, in order: write the three walkthrough pipelines as scheduled frames and lower them by hand from the tables above; write out the forms the tables do not cover (block-sparse products, the interval match under a gather, three inputs with two shared variables); prototype <code>lower</code> for the dense layout against the model before any other layout exists.
+      The plan for raising confidence is the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
       <li><strong>Our logical nodes and DataFusion’s optimizer.</strong>
       <code>OrderedIntervalJoin</code> and any other node of ours blocks filter and projection pushdown unless it implements the hooks for them.</li>
       <li><strong>A filter pushed through a projection can evaluate a function twice.</strong>
       This is DataFusion’s behaviour as read from its source.
-      It matters for expensive or fallible functions; see the errors issue in <code>.scratch/errors</code>.</li>
+      It matters for expensive or fallible functions; what we promise about errors is <a href="expr.html#error-contract">open</a>.</li>
       <li><strong>The two-phase distributed scan is ours.</strong>
       That an unpartitioned DataFusion window runs in one partition is from memory and unverified.</li>
     </ul>

@@ -16,17 +16,6 @@
       <h1>Run groups: lowering fields stored as runs</h1>
     </header>
 
-    <div class="callout warn">
-      <div class="callout-title">Not yet revised for the frame IR</div>
-      <p>
-        The model is now on <a href="continuous-dimensions.html">continuous dimensions</a>: reference data is fields on a continuous dimension, not a group of a MatrixTable.
-        This page remains the account of how such fields lower: the <code>searchsorted</code> change of coordinates, <code>runs(A)</code>, clipping, and measures as weights.
-        Read <code>Ref</code> as the fields on <code>genome</code>, <code>Called</code> as the <code>covered</code> field, “sampling at rows” as a gather through <code>at_locus</code>, and “presence” as the Boolean fields <code>present</code> and <code>covered</code>.
-        The three type rules below are superseded by the four rules there, and “no entry” by <code>NA</code>.
-        <code>blocks()</code> and the per-group filter are not operations of the frame IR.
-      </p>
-    </div>
-
 
     <p>
       The reference data of a VDS defines a value at <strong>every base pair</strong> of the 3-billion-bp genome for every sample, yet stores almost all of it as run-length-encoded intervals <code>[lo, hi)</code>.

@@ -16,17 +16,6 @@
       <h1><code>layout</code></h1>
     </header>
 
-    <div class="callout warn">
-      <div class="callout-title">Not yet revised for the frame IR</div>
-      <p>
-        This page was written when a dataset was a Table or a MatrixTable with entry field groups.
-        The layout descriptor, levels, formats, placements, conversions and schema conventions stand; read “entry field group” as a stored <a href="frames.html#dimensions-and-fields">frame</a>.
-        Superseded: presence, the presence group, and total groups.
-        <a href="frames.html#fields-are-total">Fields are total</a>, so a layout either stores every coordinate or has a <a href="combine.html#design-detail">fill</a>.
-        How a layout and its fill appear on a frame’s type is <a href="#layouts-on-frame-types">open</a>.
-      </p>
-    </div>
-
     <h2 id="holds">What it holds</h2>
     <p>
       The vocabulary every other module shares for "what is stored where": the layout descriptor, dataset types, and the schema conventions that turn a field group with a layout into an Arrow schema.
@@ -629,6 +618,16 @@ VDS = { G, C,
       <p>
         <a href="schedule.html#what-the-choice-needs"><code>schedule</code></a> reads layouts from read nodes, and <a href="combine.html"><code>combine</code></a> reads fills.
         Not decided: whether a computed frame’s type carries a layout before <code>schedule</code> runs, whether the fill is per frame or per field, and what replaces the dataset types on this page.
+      </p>
+    </div>
+
+    <div class="decision open" id="layouts-as-statements">
+      <div class="decision-title">Open: whether a layout is described as an index statement</div>
+      <p>
+        A layout could be stated in the IR’s own notation, as a statement that defines the logical field from the stored arrays: <code>X[row_of[p], col_of[p]] = V[p]</code> for a sparse layout by coordinate.
+        Lowering over a sparse input would then be “substitute the definition, then lower”, and layouts would stop being a separate vocabulary.
+        Not known: whether run, bitmap and tile layouts fit, and whether substitution reaches the fast paths or only a correct slow one.
+        The candidates and what is known so far are in the issue <a href="../../issues/layouts-as-index-statements.md">layouts as index statements</a>.
       </p>
     </div>
 

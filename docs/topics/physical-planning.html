@@ -46,7 +46,7 @@
             <td><strong>Key co-location (range)</strong></td>
             <td><code>Partitioning::Range</code> satisfies <code>Distribution::KeyPartitioned</code> <em>(checked: <code>partitioning.rs</code>)</em></td>
             <td>Release 56 implements range partitioning: two inputs are co-partitioned when their split points, key count, sort options and partition count are equal, and one range input can be adapted to the other.
-            Whether that replaces our range co-partition alignment rule is tracked in the issue in <code>.scratch/range-partitioning</code>.</td>
+            Whether that replaces our range co-partition alignment rule is <a href="#range-alignment-rule">open</a>.</td>
           </tr>
           <tr>
             <td><strong>2D grid partitioning</strong></td>
@@ -179,6 +179,16 @@
       <p>
         <strong>Would reverse it.</strong>
         The task-shape comparison among <a href="risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> showing no gain from the other two shapes at the cohort sizes we target.
+      </p>
+    </div>
+
+    <div class="decision open" id="range-alignment-rule">
+      <div class="decision-title">Open: whether our range co-partition alignment rule stays</div>
+      <p>
+        The rule re-splits one scan’s file ranges to match the other’s split points, so a join of two inputs sorted by locus needs no shuffle.
+        DataFusion 56 adapts one range-partitioned input to another itself, as read from its source; no plan was built to confirm it.
+        If that holds for our scans, the rule comes off the list of <a href="datafusion-delegation.html">decisions we make ourselves</a>.
+        The candidates and what is known so far are in the issue <a href="../../issues/range-partitioning.md">range partitioning</a>.
       </p>
     </div>
 
