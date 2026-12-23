@@ -133,6 +133,13 @@
             <td>The run-time filter from a hash join’s build side may cover the second case; not evaluated.</td>
           </tr>
           <tr>
+            <td>Moving a map below the choice between branches</td>
+            <td><a href="../modules/restrict.html#map-into-branches"><code>restrict</code></a></td>
+            <td>The choice is an aggregate that writes a tile.
+            We believe DataFusion moves no expression through an aggregate, which is not checked.</td>
+            <td>Nothing expected</td>
+          </tr>
+          <tr>
             <td>Translating a filter on variants into a restriction on loci</td>
             <td><a href="../modules/restrict.html#what-it-does"><code>restrict</code></a></td>
             <td>That a set of variants implies a set of loci is our knowledge</td>

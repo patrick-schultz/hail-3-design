@@ -54,7 +54,7 @@ pub struct ReadRequest {
     <h2 id="suite">Suite</h2>
     <p>
       One soundness property over generated frames, using <code>model::eval</code> on both sides.
-      Tightness cases: densifying a VDS for <code>GT</code> alone reads no reference field but coverage; after an interval filter on a VDS no read goes through the filtered genome; a column filter above an entry map moves below it; a row filter moves to the entries read; a filter on groups of columns reads only the columns of kept groups; a filter after a union is applied to each input.
+      Tightness cases: densifying a VDS for <code>GT</code> alone reads no reference field but coverage; after an interval filter on a VDS no read goes through the filtered genome; a column filter above an entry map moves below it; a row filter moves to the entries read; a filter on groups of columns reads only the columns of kept groups; a filter after a union is applied to each input; the allele count of a dense call is computed before anything is made dense.
       Cases where a gather must stop: at the frame its mask was computed from, and at a computed frame with a second reader.
     </p>
 
@@ -163,6 +163,26 @@ n1[r, C3.at_g1[c2]] += sum(n_alt(E.GT[r, C2.up_c[c2]]))</code></pre>
     </p>
     <p>
       A filter on the aggregate that was written, such as <code>n &gt; 20</code>, still stops, because its mask is computed from that frame.
+    </p>
+
+    <h3 id="map-into-branches">A map below a choice</h3>
+    <p>
+      When a dense call is made from a <a href="frames.html#branches">stored call or a reference block</a>, a map often follows it, such as the number of alternate alleles.
+      <code>first</code> only chooses a value and does not change it, so the map can be applied to each branch:
+    </p>
+<pre><code># as emitted
+LGT[v, s] += first(V.LGT[v, s])          where V.present[v, s]
+LGT[v, s] += first(0/0)                  where covered[v, s]
+g[v, s]    = n_alt(LGT[v, s])
+
+# after restrict
+g[v, s]   += first(n_alt(V.LGT[v, s]))   where V.present[v, s]
+g[v, s]   += first(0)                    where covered[v, s]</code></pre>
+    <p>
+      The map has to give <code>NA</code> for <code>NA</code>, because that is what a cell no branch reaches holds.
+      It may read other frames only if the branches still make the same joins.
+      The pass does this when the statement has no other reader.
+      What is then made dense is the small result and not the whole call.
     </p>
 
     <h3 id="lookup-into-a-compact">A Lookup into a filtered dimension</h3>

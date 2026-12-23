@@ -202,8 +202,9 @@ dense = mt.select_entries(
       This is the per-entry choice Hail&nbsp;2’s <code>to_dense_mt</code> makes (<code>hl.if_else(hl.is_defined(var), var, ref)</code>), without the join that precedes it there.
       Where neither group stores the entry, there is no entry.
       The expression is strict in neither group, so by the rule in <a href="../modules/combine.html#design-detail">fills and combining</a> the result needs the <em>union</em> of their coordinates.
-      Lowering samples the <code>Ref</code> runs at the rows (a <code>Projection</code> with <code>searchsorted</code>) and takes a plain <code>Union</code> with the call rows.
-      Only if a consumer needs dense row-major entries does it add the conversion: one scatter into the tile, reference runs first and calls on top.
+      So the layer writes it in frames as two <a href="../modules/frames.html#branches">branches</a>, stored calls first and reference blocks second.
+      Lowering samples the <code>Ref</code> runs at the rows (a <code>Projection</code> with <code>searchsorted</code>) and takes a <code>Union</code> with the call rows.
+      Only if a consumer needs dense row-major entries does it add one aggregate that writes them into a tile (<a href="walkthroughs.html#canary-2-standardize">Canary&nbsp;2</a>).
       A consumer that only aggregates can skip the tile entirely (<a class="opt-ref" href="optimizations.html#opt-1">Opt 1 →</a>).
     </p>
 

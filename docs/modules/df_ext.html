@@ -50,7 +50,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       The weight reaches an aggregator as its last argument column.
       <code>OrderedIntervalJoin</code> declares the output ordering it produces.
       <code>AssertOrdered</code> passes sorted input through and fails on unsorted input.
-      <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs.
+      <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs, and declares that order and the inputs’ partitioning.
       <code>WriteThrough</code> writes what a plain sink would and returns its input unchanged, in order.
       A plan with the physical rules applied returns the same rows as the plan without them.
     </p>
@@ -72,6 +72,8 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
     <p>
       A union of datasets sorted by the same key, such as <a href="hail2.html#unions"><code>union_rows</code></a>, should be merged and not sorted.
       Each task reads one range of keys from every input, so partition <em>i</em> of the result is the merge of partition <em>i</em> of every input.
+      Dense calls use it too, to bring the stored calls and the reference blocks of a strip together (<a href="../topics/walkthroughs.html#canary-2-standardize">Canary&nbsp;2</a>).
+      Because it declares its partitioning, an aggregate by strip above it needs no exchange.
     </p>
     <p>
       DataFusion 56.0.0 has the parts and not the whole <em>(read, not run)</em>:

@@ -428,7 +428,8 @@ g[v, s]    += first(call[v, s])   where present[v, s]   # the call if there is o
 g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
     <ul>
       <li><strong>An aggregator combines the values that reach one cell,</strong> from any branch.
-      It is the same in every branch, and it sees the values in the order the branches are written.</li>
+      It is the same in every branch, and it sees the values in the order the branches are written.
+      <code>first</code> takes the first value that was sent, even if that value is <code>NA</code>.</li>
       <li><strong><code>=</code> is allowed only when no cell can get two values,</strong> and that has to follow from the types.
       Each branch writes every one of its variables, through one-to-one index fields, and along some dimension the branches go through different inputs of one Concat.</li>
       <li><strong>A cell no branch reaches</strong> has the aggregator’s empty result, or <code>NA</code> if there is no aggregator.</li>

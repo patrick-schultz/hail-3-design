@@ -212,7 +212,8 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
             <td>Several branches</td>
             <td>For each branch its own plan, up to a <code>π</code> that makes the new coordinates, then <code>Union</code>, or <code>OrderedUnion</code> where order is needed.
             With an aggregator, one <code>γ[coordinates; …]</code> on top.
-            If the aggregator depends on order, the branch’s number is a column and the first sort key.
+            If the aggregator depends on order, the branch’s number is a column and a sort key.
+            Where the output is held in a tile, the aggregator writes into it, and a run is one row that writes a range (<a href="../topics/walkthroughs.html#canary-2-standardize">Canary&nbsp;2</a>).
             Along concatenated columns held in lists, the <code>π</code> shifts the block number and the lists stay as they are.</td>
           </tr>
           <tr>

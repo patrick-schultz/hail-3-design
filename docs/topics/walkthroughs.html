@@ -160,8 +160,8 @@ over_20[G1.x_of[p1], s] += count()              weight bp(p1) * (Ref1.GQ[p1, s] 
 out[x, s]           = (sum_dp[x, s], over_20[x, s], mean_dp: sum_dp[x, s] / X.size[x])
 
 # to_dense_mt, then n_alt_alleles
-LGT[v1, s]          = if V1.present[v1, s] then V1.LGT[v1, s]
-                      else if Ref1.covered[R1.at1[v1], s] then 0/0 else NA
+LGT[v1, s]         += first(V1.LGT[v1, s])   where V1.present[v1, s]               # the call if one is stored
+LGT[v1, s]         += first(0/0)             where Ref1.covered[R1.at1[v1], s]     # otherwise the block that covers it
 g[v1, s]            = n_alt(LGT[v1, s])
 
 # (b) realized_relationship_matrix
@@ -179,14 +179,16 @@ ld[v1, w1]          = sum over s of z[v1, s] * z[w1, s]           weight near(R1
       <li>The genome is <a href="continuous-dimensions.html#filtering">filtered like the samples</a> of Canary&nbsp;1: a Compact, and a gather for the fields that span it.</li>
       <li>Hail&nbsp;2 writes the standardized matrix to a temporary file, through <code>BlockMatrix.from_entry_expr</code>.
       The layer <a href="../modules/hail2.html#temporary-files">does not copy that</a>; whether <code>z</code> is stored is for <code>schedule</code> to decide.</li>
+      <li>Dense calls are a statement with two <a href="../modules/frames.html#branches">branches</a>.
+      The first one that has a value for a cell decides it, even if that value is <code>NA</code>.</li>
       <li>The <code>exists</code> field of the dense matrix is left out.
       It is true exactly where a call or a reference block is, and <code>LGT</code> is already <code>NA</code> elsewhere.</li>
       <li>Nothing here can raise, so the <a href="../modules/expr.html#errors">error contract</a> is not tested.</li>
     </ul>
 
     <h3 id="canary-2-restrict">After <code>restrict</code></h3>
-<pre><code>g[v1, s]  = n_alt(if V.present[R1.up_v[v1], s] then V.LGT[R1.up_v[v1], s]
-                  else if Ref.covered[R1.at_locus[v1], s] then 0/0 else NA)      # replaces V1, Ref1 and LGT</code></pre>
+<pre><code>g[v1, s] += first(n_alt(V.LGT[R1.up_v[v1], s]))   where V.present[R1.up_v[v1], s]        # replaces V1, Ref1 and LGT
+g[v1, s] += first(0)                              where Ref.covered[R1.at_locus[v1], s]</code></pre>
     <ul>
       <li>(a) reads <code>Ref.{DP, GQ}</code> and no calls.
       (b) and (c) read <code>V.{present, LGT}</code> and <code>Ref.covered</code>, so they never open depth or quality.</li>
@@ -194,6 +196,8 @@ ld[v1, w1]          = sum over s of z[v1, s] * z[w1, s]           weight near(R1
       <li>In (b) and (c) the filtered genome is gone.
       <code>up_p[at1[v1]]</code> is <code>at_locus[v1]</code> by the rule for <a href="../modules/restrict.html#lookup-into-a-compact">a Lookup into a filtered dimension</a>, and <code>defined(at1)</code> asks whether an exon contains the variant’s own locus.
       <code>covered</code> is read only at the loci of <code>R1</code>.</li>
+      <li><code>n_alt</code> has moved <a href="../modules/restrict.html#map-into-branches">into the branches</a>, where <code>n_alt(0/0)</code> is the constant 0.
+      What is made dense is then a count and not a call.</li>
       <li>The gather through <code>up_v1</code> stops at <code>g</code>, because its mask is computed from <code>g</code>, as in Canary&nbsp;1.</li>
     </ul>
 
@@ -235,34 +239,47 @@ out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
     <h3 id="canary-2-standardize">(b) The standardized matrix</h3>
     <p>
       <code>q</code> is a row aggregate that is used with the entries again, so the order is full-width and a box is a few strips across every sample, as in Canary&nbsp;1.
-      The only new step is at the front, where two sparse inputs are made dense.
+      The only new step is at the front, where two sparse inputs become one dense field.
     </p>
 <pre><code>loops:  strips (box), strip, v1 in the strip, column blocks, columns in each
 
 S[st]     = collect over v1 in st of R1.{up_v, at_locus}
-A[v1]     = read V.{present, LGT} at S.up_v          converted to lists over s, fill (False, NA)
-B[v1]     = read Ref.covered at S.at_locus           converted to lists over s, fill False
-F0[v1]    = g: zip_map((p, t, c) -&gt; n_alt(if p then t else if c then 0/0 else NA))(A, B)
+T[st]    += tile over v1, s of first(n_alt(V.LGT[S.up_v, s]))   where V.present                    # one row per stored call
+T[st]    += tile over v1, s of first(0)                         where Ref.covered[S.at_locus, s]   # one row per stored run
+            in order of st, calls before runs
+F0[v1]    = g: the rows of T
 F1[v1]    = F0 + q: over(count, sum, sumsq)(g) + mean, len
 F2        = compact(F1, len &gt; 0.1)
 F3[v2]    = F2 + z: zip_map(d -&gt; coalesce((d - mean) / len, 0.0))(g)
 Z[st, cb] = tile of F3.z                             # materialize: the input of a product</code></pre>
 <pre><code>S   = γ[strip; up_v, at_locus = array_agg(… ORDER BY locus, alleles)](σ[in_intervals(locus, X1)](R))
-A   = γ[strip; dense(pos, s, (present, LGT); fill)](π[pos = position(S.up_v, v)](V ⋈[strip] S))
-B   = γ[strip; dense([lo, hi), s, covered; fill)](π[lo, hi = searchsorted(S.at_locus, lo | hi)](Covered ⋈[strip] S))
-F0  = π[g = zip_map(…)](Unnest[v1](S ⟕[strip] A ⟕[strip] B))
+A   = π[strip, b = 1, lo = pos, hi = pos + 1, s, g = n_alt(LGT)](V ⋈[strip] S)            -- pos = position of v in S.up_v; none: dropped
+B   = π[strip, b = 2, lo, hi = searchsorted(S.at_locus, lo | hi), s, g = 0](Covered ⋈[strip] S)     -- lo = hi: dropped
+T   = γ[strip; tile(first(g) at [lo, hi), s)](OrderedUnion[strip, b](A, B))
+F0  = Unnest[v1](S ⟕[strip] T)                                                            -- no call and no run in the strip: all NA
 F2  = σ[len &gt; 0.1](π[…, q = over(…)(g), mean, len](F0))
 Z   = Write(π[z = zip_map(…)](F2); tiles by (strip, cb))</code></pre>
     <ul>
-      <li>After the conversions every step is one that Canary&nbsp;1 has.
+      <li><strong>Each branch reads only what is stored.</strong>
+      A cell where <code>present</code> or <code>covered</code> is false sends nothing, so neither branch needs an outer join, and the two sparse inputs are never aligned with each other.</li>
+      <li><strong>One aggregate writes the tile.</strong>
+      The rows arrive a strip at a time, calls first, and a run writes only the cells no call has written.
+      The state is one tile of one byte per cell: a count, <code>NA</code>, or “not written”.
+      The last two differ, because a stored call that is <code>NA</code> must not be replaced by the reference.</li>
+      <li><strong>The order is there already.</strong>
+      Both scans are sorted by strip, and <a href="../modules/df_ext.html#ordered-union"><code>OrderedUnion</code></a> keeps the two inputs of a box in one partition.
+      Without the order the aggregate would hold every strip of the box at once.</li>
+      <li>After <code>F0</code> every step is one that Canary&nbsp;1 has.
       <code>g</code> is computed once: its aggregates and the values standardized by them are in <a href="../modules/schedule.html#what-shares-a-relation">one frame</a>.</li>
-      <li>A reference run becomes a range of positions and stays one row until the scatter.</li>
+      <li>A reference run becomes a range of positions and stays one row until the tile is written.</li>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>
       <li><code>Z</code> is <a href="../modules/schedule.html#product-inputs">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
       For (b) with up to about 20,000 samples a box spans every sample, and each strip is multiplied in this pass with no file.</li>
       <li>A task holds one strip at full width.
-      At 4 bytes per call that is 1.6&nbsp;GB for 4,096 variants and 100,000 samples, and a few tens of MB for the 100 or so that an exon filter leaves.
+      For 4,096 variants and 100,000 samples <code>T</code> is 0.4&nbsp;GB.
+      The sink needs more: it collects the tiles of <code>Z</code>, which at 8 bytes per cell are 3.3&nbsp;GB until <a href="../modules/schedule.html#product-inputs">counts are stored in their place</a>.
+      An exon filter leaves 100 variants or so, and then both are small.
       It grows with the samples, which is <a href="../modules/schedule.html#full-width-limit">open</a>.</li>
     </ul>
 
@@ -296,7 +313,7 @@ ld  = π[band(…)](γ[strip, strip2; sum_matmul(a.ref, b.ref)](T b ⋈[strip2, 
     <div class="opt-note">
       <a class="opt-ref" href="optimizations.html#opt-6">Opt 6 →</a>
       <a class="opt-ref" href="optimizations.html#opt-1">Opt 1 →</a>
-      <span><strong>Opt&nbsp;6</strong> replaces the two conversions and their join with one operator that sweeps a compressed strip into dense rows.
+      <span><strong>Opt&nbsp;6</strong> replaces the union and the aggregate with one operator that sweeps a compressed strip into dense rows.
       If the user ran <code>variant_qc</code> instead of the GRM, <strong>Opt&nbsp;1</strong> would compute it with no dense form at all.</span>
     </div>
 

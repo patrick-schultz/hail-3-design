@@ -151,8 +151,9 @@ pub fn decide(body: &amp;TypedExpr, weight: Option&lt;&amp;TypedExpr&gt;, operan
         <strong>Dense entries with column fields.</strong>
         <code>mt.DP / mt.mean_dp</code>: nothing is unstored, so both are required; the two inputs join on <code>cb</code>, then <code>zip_map</code> runs over the two lists.<br />
         <strong>Densifying a VDS.</strong>
-        <code>hl.if_else(present, V.DP, Ref.DP)</code>, the call if one is stored and otherwise the reference block covering that row, is strict in neither input.
-        Both are optional, and the result is scattered into a tile only if the consumer needs dense rows (<a href="../topics/continuous-dimensions.html">continuous dimensions</a>).
+        Written as one map, <code>hl.if_else(present, V.DP, Ref.DP)</code> is strict in neither input, so both are optional and have to be aligned.
+        Written as two <a href="frames.html#branches">branches</a>, one that sends stored calls and one that sends reference blocks, each input is required in its own branch and nothing is aligned.
+        So the <a href="hail2.html">Hail 2 layer</a> writes <code>to_dense_mt</code> the second way.
       </p>
     </div>
 

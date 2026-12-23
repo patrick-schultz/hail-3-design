@@ -57,11 +57,9 @@ Forms with no row in the tables on `docs/modules/lower.html`:
    Here the intervals are materialized and searched, in a `π` and an `Unnest`.
    `schedule` has to choose between the two by size and write which.
 2. **Two optional inputs in different sparse layouts.**
-   The calls are stored by coordinate and `covered` as runs.
-   The rule gives a full outer join, which is not built for that pair.
-   The page converts each to dense and joins those.
-   A statement with two branches, which takes the first of the call and the run, is cheaper, and the IR can say it (`docs/modules/frames.html#branches`).
-   To do: rewrite that step of the page with one, give the plan that writes runs and calls into the same lists, and decide whether the Hail 2 layer emits it or `schedule` finds it.
+   The page avoids this by writing dense calls as two branches (`docs/modules/frames.html#branches`), which the Hail 2 layer emits for `to_dense_mt`.
+   A user who writes the same choice as one `if_else` still needs a full outer join between a sparse and a run layout, which is not built; the fallback makes each input dense first.
+   To decide: whether a pass turns such an `if_else` into branches.
 3. **A weight over two kept dimensions.**
    `near(v, w)` has to become a list of block pairs and a mask on the tiles.
    `schedule` can only do that if it knows `near` is a band in the dimension's order.
@@ -87,9 +85,10 @@ Questions for the notation and the passes before `lower`:
    `v1` keeps the strips of `v`, so tiles are uneven, and small after an exon filter.
    The products are still right.
    Whether to merge small strips, and how a result is numbered and cut to the regular grid of a Hail 2 BlockMatrix, is not decided.
-9. **Computing part of a body before a conversion.**
-   `n_alt` runs after the scatter, so whole calls are scattered where one byte would do.
-   Moving it below the `if` is a local rewrite that no pass owns.
+9. **An aggregator that writes a tile.**
+   The plan for dense calls is an aggregate whose state is a tile, filled from rows that each cover a range of variants (`docs/topics/walkthroughs.html#canary-2-standardize`).
+   It is not on `docs/modules/aggregators.html`, nor is the byte that tells `NA` from "not written".
+   Question 5 needs a similar one.
 
 ## Found while lowering Canary 3
 

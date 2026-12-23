@@ -62,7 +62,8 @@ fields:  at_locus               spans {variant}           an index field into ge
       The three states of a sample at a variant are spelled with the two Boolean fields: a call is stored (<code>present</code>), only a reference block covers it (<code>covered[at_locus[v], s]</code> and not <code>present</code>), or neither.
     </p>
     <pre><code># hl.vds.to_dense_mt: the call if one is stored, otherwise the covering block
-DP[v, s]   = if present[v, s] then DP[v, s] else ref.DP[at_locus[v], s]
+dense.DP[v, s] += first(DP[v, s])                  where present[v, s]
+dense.DP[v, s] += first(ref.DP[at_locus[v], s])    where covered[at_locus[v], s]
 
 # bases per sample at GQ ≥ 20: a reduction over genome, so it names a measure
 n[s]       = sum over p of (ref.GQ[p, s] ≥ 20), measured in base pairs
