@@ -14,7 +14,7 @@ Plain git. Do not use jj here: no `jj git init`, no `jj-adopt-worktree`.
 - **Risk and remaining work are pointed out where they apply.** Say when a claim is unverified. When a claim was checked, say where: `(checked: groups_accumulator.rs:130)`.
 - **A property that holds today is not a constraint.** "The baseline has no rewrite rules" describes the design; it does not forbid adding one.
 - **Statements about DataFusion are checked against its latest release,** and say which release.
-- **The design holds itself to two principles,** stated at `docs/index.html#two-principles`. A decision DataFusion could have made but we make ourselves is an exception: list it, with its reason, on `docs/topics/datafusion-delegation.html`.
+- **The design holds itself to three principles,** stated at `docs/index.html#three-principles`. A person can lower a scheduled frame in their head; our compiler decides nothing DataFusion could have; adapting to the data at run time is preferred over complex planning up front. A decision DataFusion could have made but we make ourselves is an exception: list it, with its reason, on `docs/topics/datafusion-delegation.html`.
 
 ## Pages
 

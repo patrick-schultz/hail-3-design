@@ -44,7 +44,7 @@ This is the one list of them: what on each page still stands, how to read it unt
 ## `docs/topics/optimizations.html`
 
 - Stands: the ideas.
-- Read "the demand pass" as `restrict` or `schedule`, and a rewrite of dataset nodes as a pass over frames. The cost-based task shape of Opt 7 belongs to `schedule`.
+- Read "the demand pass" as `restrict` or `schedule`, and a rewrite of dataset nodes as a pass over frames. Choosing boxes for a whole pipeline, in Opt 7, belongs to `schedule`.
 - To do: re-check each optimization against the passes. Rename them in the same revision (`issues/name-the-optimizations.md`).
 
 ## Done when

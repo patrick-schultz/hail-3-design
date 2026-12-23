@@ -79,11 +79,11 @@ out[c1]            = (C1[c1], sqc[c1])                            # cols()</code
 
     <h3 id="canary-1-scheduled">After <code>schedule</code></h3>
     <p>
-      <code>qc</code> is a row aggregate that feeds a row filter, which selects the <a href="physical-planning.html#task-shape-is-the-scan-s-partitioning">Row-Range Full-Width</a> shape.
-      Tasks split the rows, and only the row variable is subscripted, so a fiber such as <code>GT[r]</code> holds a row’s entries for every column.
+      <code>qc</code> is a row aggregate that feeds a row filter, which selects the <a href="../modules/schedule.html#order-inside-a-box">full-width order</a>.
+      A box is a few strips across every column, and only the row variable is subscripted, so a fiber such as <code>GT[r]</code> holds a row’s entries for every column.
       No step on the entries makes more than one row from a row, so they are <a href="../modules/schedule.html#what-shares-a-relation">one frame that grows</a>, and each filter carries all of it.
     </p>
-<pre><code>loops for every statement over the entries:  row range (task), r, column blocks, columns in each
+<pre><code>loops for every statement over the entries:  strips (box), r, column blocks, columns in each
 
 K[]        = collect over c1 of C1.{up_c, s, pop, cohort, mean_dp}      # materialize: small, three readers
 F0[r]      = read R.{AF, alleles}, E.{GT, DP} at K.up_c                 # lists over col1
@@ -97,7 +97,7 @@ out[c1]    = unnest(K, S)</code></pre>
     <h3 id="canary-1-plan">The DataFusion plan</h3>
 <pre><code>K   = γ[; up_c, s, cohort, … = array_agg(… ORDER BY up_c)](σ[pop = 'EUR'](C))    -- one row; runs first, held by the driver
 
-F1  = ZippedScan(R, E; row_filter = [AF &gt; 0.01], columns = K.up_c, shape = RowRangeFullWidth)
+F1  = ZippedScan(R, E; row_filter = [AF &gt; 0.01], columns = K.up_c, order = FullWidth)
 F2  = π[…, exists = zip_map(DP, d -&gt; coalesce(d &gt;= 10, false))](F1)
 F3  = π[…, qc = over(by(call_stats))(cohort, GT, alleles, exists)](F2 × K)       -- a scalar call per row
 F4  = σ[qc['A'].AN &gt; 100](F3)
@@ -193,9 +193,9 @@ ld[v1, w1]          = sum over s of z[v1, s] * z[w1, s]           weight near(R1
 
     <h3 id="canary-2-coverage">(a) Coverage</h3>
     <p>
-      The result is per sample and nothing reduces over samples, so the shape is Column-Block.
+      The result is per sample and nothing reduces over samples, so a box is one column block and as many strips as a task can take.
     </p>
-<pre><code>loops:  column block (task), strip, sample, pieces of genome
+<pre><code>loops:  column block, strips (box), strip, sample, pieces of genome
 
 X1[]             = collect over x of X.{lo, hi, size}                       # materialize: small
 F0[cb, j, p]     = read Ref.{DP, GQ} in X1                                  # one row per run
@@ -204,7 +204,7 @@ F2[cb, st, x, j] = (sum_dp, over_20) over p in strip st of F1               weig
 F3[cb, x]        = lists over j of (merge over st of F2)                    fill 0
 out              = F3 + mean_dp: zip_map(d -&gt; d / size[x])(sum_dp)</code></pre>
 <pre><code>X1  = γ[; lo, hi, size = array_agg(… ORDER BY lo)](X)                       -- one row; runs first, held by the driver
-F0  = Scan(Ref; columns = DP, GQ, loci = X1, shape = ColumnBlock)           -- sorted by (cb, strip, j, lo)
+F0  = Scan(Ref; columns = DP, GQ, loci = X1)           -- one partition per box, sorted by (cb, strip, j, lo)
 F1  = Unnest[x](π[…, x = range(searchsorted(X1.hi, lo, right), searchsorted(X1.lo, hi, left))](F0))
 F2  = γ[cb, strip, x, j; sum(DP × bp), sum(bp) FILTER (GQ ≥ 20)](F1)        -- bp = least(hi, X1.hi[x]) − greatest(lo, X1.lo[x])
 F3  = γ[cb, x; dense(j, merge(…); fill = 0)]((blocks × X1) ⟕ F2)
@@ -214,21 +214,22 @@ out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
       The exons are few, so a run finds the ones it meets by binary search in a list.
       The ordered interval join would not work as specified: it wants both sides sorted by start, and the runs are sorted within each sample only.</li>
       <li><strong>The reduction stops at each strip.</strong>
-      With 200,000 exons, a task that kept its groups to the end would hold 800 million of them for its 4,096 samples.
-      The input is sorted by <code>(cb, strip)</code>, which lets DataFusion finish a group when its strip ends <em>(read in 56.0.0, not run: ordering.rs:30)</em>.
-      <code>F3</code> then joins up the exons that cross strips.
-      Its input is in order of <code>x</code>, because the exon number never falls from one strip to the next, but DataFusion has to be told so with an <code>AssertOrdered</code>.</li>
-      <li><strong>No exchange over the entries,</strong> because the split variable is never reduced.</li>
+      Exons follow the order of the genome, so few are open at once, and the held state is one strip’s exons times 4,096 samples.
+      The input is sorted by <code>(cb, strip)</code>, which lets DataFusion finish a group when its strip ends <em>(read in 56.0.0, not run: ordering.rs:30)</em>.</li>
+      <li><strong>One exchange, over partial results.</strong>
+      The strips are cut, so <code>F3</code> merges exons that cross a strip or a box.
+      Few of them do, yet every partial result goes through the exchange.
+      Cutting the boxes between exons would avoid that, and is not worked out.</li>
       <li><strong>An exon no run meets still has a value.</strong>
       The left join brings it back, with the aggregators’ empty results as the fill.</li>
     </ul>
 
     <h3 id="canary-2-standardize">(b) The standardized matrix</h3>
     <p>
-      <code>q</code> is a row aggregate that is used with the entries again, so the shape is Row-Range Full-Width, as in Canary&nbsp;1.
+      <code>q</code> is a row aggregate that is used with the entries again, so the order is full-width and a box is a few strips across every sample, as in Canary&nbsp;1.
       The only new step is at the front, where two sparse inputs are made dense.
     </p>
-<pre><code>loops:  strip (task), v1 in the strip, column blocks, columns in each
+<pre><code>loops:  strips (box), strip, v1 in the strip, column blocks, columns in each
 
 S[st]     = collect over v1 in st of R1.{up_v, at_locus}
 A[v1]     = read V.{present, LGT} at S.up_v          converted to lists over s, fill (False, NA)
@@ -251,32 +252,35 @@ Z   = Write(π[z = zip_map(…)](F2); tiles by (strip, cb))</code></pre>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>
       <li>A task holds one strip at full width.
-      At 4 bytes per call that is 1.6&nbsp;GB for 4,096 variants and 100,000 samples, and a few tens of MB for the 100 or so that an exon filter leaves.</li>
+      At 4 bytes per call that is 1.6&nbsp;GB for 4,096 variants and 100,000 samples, and a few tens of MB for the 100 or so that an exon filter leaves.
+      It grows with the samples, which is <a href="../modules/schedule.html#full-width-limit">open</a>.</li>
     </ul>
 
     <h3 id="canary-2-products">(b) and (c) The matrix products</h3>
     <p>
       Both products read the stored <code>Z</code> as <a href="../modules/tiles.html#design-detail">tile references</a>, so every join below moves references and loads tiles last.
     </p>
-<pre><code>rrm[cb, cb2]  = sum over st of gram(Z[st, cb], Z[st, cb2])                  # task (cb, cb2)
-ld[st, st2]   = band(sum over cb of matmul(Z[st, cb], transpose(Z[st2, cb])))
-                inputs Z, P[st, st2], Z                                     # task st</code></pre>
+<pre><code>rrm[cb, cb2] += gram(Z[st, cb], Z[st, cb2])                   inputs B1, Z, Z      # B1: boxes over (cb, cb2, st), cb ≤ cb2
+ld[st, st2]  += matmul(Z[st, cb], transpose(Z[st2, cb]))      inputs B2, Z, Z      # B2: boxes over (st, st2, cb), st and st2 near
+                then band(ld)</code></pre>
 <pre><code>T   = Scan(Z)                                                               -- (strip, cb, rows, ref)
-rrm = γ[cb, cb2; sum(gram(load(a.ref), load(b.ref)))](Repartition[cb, cb2](T a ⋈[strip] T b))
-m   = γ[; sum(rows)](σ[cb = 0](T))                                          -- the number of variants kept
+rrm = γ[cb, cb2; sum_gram(a.ref, b.ref)](T b ⋈[strip, cb2] (T a ⋈[strip, cb] B1))
+m   = γ[; sum(rows)](σ[cb = 0](T))                                          -- variants kept; rrm is then scaled by samples / m
 
-P   = σ[near(a.first, a.last, b.first, b.last)](W a × W b)                  -- W: first and last locus of each strip
-ld  = π[band(…)](γ[strip, strip2; sum(matmul(load(a.ref), load(b.ref)ᵀ))]((T a ⋈[strip] P) ⋈[strip2, cb] T b))</code></pre>
+ld  = π[band(…)](γ[strip, strip2; sum_matmul(a.ref, b.ref)](T b ⋈[strip2, cb] (T a ⋈[strip, cb] B2)))</code></pre>
     <ul>
-      <li><strong>The GRM is split by its output blocks.</strong>
-      Splitting by strip would need no repeated reads, but each task would hold a partial result as large as the whole answer, 80&nbsp;GB for 100,000 samples.
-      DataFusion always plans an aggregate in two phases and merges them only when no exchange comes between <em>(read in 56.0.0, not run: optimizations.rs:230)</em>.
-      So the repartition is written below the aggregate, where it moves only references.
-      The price is that each tile is read once per column block.</li>
-      <li><strong>The LD window becomes a third input.</strong>
-      The weight <code>near</code> does not vary over <code>s</code>, so it decides which cells are computed at all.
-      <code>P</code> lists the pairs of strips with any variants in range, and the join rules on <a href="../modules/lower.html#reading-a-statement-as-a-plan"><code>lower</code></a> then give two joins.
-      <code>band</code> sets the remaining cells out of range to 0.0.</li>
+      <li><strong>Both are driven by a list of <a href="../modules/schedule.html#tasks-are-boxes">boxes</a>.</strong>
+      <code>B1</code> and <code>B2</code> have one row per product of two tiles, and are scanned one box per task.
+      Every dimension can be cut, so a task does not grow with the samples or with the variants.
+      The list is on the right of each join, the side whose partitioning a collecting hash join keeps.</li>
+      <li><strong>The list says what is computed.</strong>
+      <code>B1</code> holds half of the symmetric result.
+      The LD weight <code>near</code> does not vary over <code>s</code>, so it decides which cells are computed at all: <code>B2</code> holds the pairs of strips with any variants in range, and <code>band</code> sets the remaining cells out of range to 0.0.</li>
+      <li><strong>The only exchange is DataFusion’s,</strong> between the two phases of the aggregate.
+      It carries partial output blocks, at most one per box and output block.</li>
+      <li><strong>The aggregator loads the tiles.</strong>
+      A projection below it would compute the products of a whole batch before the first was added.
+      Rows in a box are sorted by <code>(strip, cb, cb2)</code>, so that a loaded tile is used for all its products and then dropped.</li>
     </ul>
 
     <div class="opt-note">
@@ -348,7 +352,7 @@ ld  = π[band(…)](γ[strip, strip2; sum(matmul(load(a.ref), load(b.ref)ᵀ))](
                 <td>4</td>
                 <td>Column gather &amp; remap</td>
                 <td><span class="badge-grade grade-ab">a / b</span></td>
-                <td><code>take</code> within a block; cross-block gathers need a regrouping aggregate on <code>rid</code> (prefers row-range shape).</td>
+                <td><code>take</code> within a block; cross-block gathers need a regrouping aggregate on <code>rid</code> (wants the full-width order).</td>
               </tr>
               <tr>
                 <td>5</td>

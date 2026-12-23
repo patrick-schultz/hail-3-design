@@ -51,6 +51,8 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
     <p>
       For any physical plan, the result equals running the plan in one process, including when tasks fail and are retried.
       No stage reads an exchange file before the stage that writes it has committed.
+      A commit records which partitions of its stage it covers, by a label the plan gives them, and never a task number.
+      For a scan the label is the <a href="schedule.html#tasks-are-boxes">box</a>, which this module does not interpret.
     </p>
 
     <h2 id="suite">Suite</h2>
@@ -67,7 +69,7 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
     <ul>
       <li><strong>Static planner (what we adopt as our blueprint):</strong> takes DataFusion’s already-optimized physical plan and cuts it cleanly at exchange operators (<code>CoalescePartitionsExec</code>, <code>SortPreservingMergeExec</code>, hash <code>RepartitionExec</code>, and <code>CollectLeft</code> broadcast build sides).
       Each cut becomes a writer (computing the input once—e.g., writing a small <code>K</code> to object storage or returning it via the driver) and a reader placeholder in downstream tasks.
-      A plan with no exchanges runs as a single stage—so co-partitioned joins (including <code>E ⋈<sub>cb</sub> K</code> in column-block tasks) and streaming aggregates stay inlined and never shuffle!</li>
+      A plan with no exchanges runs as a single stage—so co-partitioned joins (including <code>E ⋈<sub>cb</sub> K</code> within a box) and streaming aggregates stay inlined and never shuffle!</li>
       <li><strong>Adaptive planner (the default—avoid!):</strong> replans between stages, but wraps every join in a node that hash-shuffles <em>both sides</em> unless both are already key-partitioned with exactly <code>target_partitions</code> partitions.
       Sorted, range-co-partitioned genomic scans get needlessly shuffled.</li>
     </ul>
@@ -75,7 +77,7 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
     <div class="callout teal">
       <div class="callout-title">Recommendation: Adopt Ballista’s Static Planning Model, Replace Its Runtime &amp; Shuffle</div>
       <p>
-        Ballista’s static planner is only ~1,000 lines of Rust and fits our model like a glove: DataFusion’s physical optimizer decides where exchanges belong, plan fragments travel as <code>datafusion-proto</code> bytes with our physical codec, and each task is simply a slice of a stage’s partitions (so “one task per column block” and “one task per row range” are both just partitions!).
+        Ballista’s static planner is only ~1,000 lines of Rust and fits our model like a glove: DataFusion’s physical optimizer decides where exchanges belong, plan fragments travel as <code>datafusion-proto</code> bytes with our physical codec, and each task is simply a slice of a stage’s partitions (so a <a href="schedule.html#tasks-are-boxes">box</a> is just a partition!).
         Where Ballista’s runtime breaks down for Hail is its executor-local Flight shuffle—which we replace with a single unifying primitive: <strong>write a temporary sorted dataset to object storage, then scan it.</strong>
       </p>
     </div>
@@ -182,23 +184,76 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
     </div>
 
 
-    <div class="callout purple">
-      <div class="callout-title">Later directions</div>
-      <p>
-        <strong>Checkpoints inside a task.</strong>
-        The output of a committed task already survives a failure.
-        A <a href="df_ext.html#write-through"><code>WriteThrough</code></a> that commits in chunks, such as one per range of row keys, would let a retried task read the chunks it finished and compute only the keys after them.
-        The file has to hold every field the rest of the task reads, and not only those of the output.
-        An exchange, <code>persist</code> and a checkpoint would then be one primitive, a sorted write that commits.
-        Until then, nothing should assume that a commit is a whole task.
-      </p>
-    </div>
+    <h3 id="scheduler">The scheduler</h3>
+    <p>
+      The tasks of a stage are a list, and an idle worker takes the next one.
+      A task that fails is run again from the start.
+      With tasks of a few minutes that loses little.
+    </p>
+
+    <h3 id="work-at-run-time">Later: handing out work at run time</h3>
+    <p>
+      The size of a task is fixed before the run, and that has three costs:
+    </p>
+    <ul>
+      <li>a task much longer than expected is more likely to be preempted, and then loses everything it did;</li>
+      <li>one slow box can hold up the end of a stage;</li>
+      <li>each task loads its inputs and sends its own partial result, even if the same worker just ran the box next to it.</li>
+    </ul>
+    <p>
+      Three steps remove them, each useful without the next:
+    </p>
+    <ol>
+      <li><strong>Checkpoints inside a task.</strong>
+      A worker goes through its box in ranges along one dimension.
+      Every few minutes it ends the scan, so that the plan finishes on what it has read, and commits the result.
+      A retry starts after the last commit.
+      No operator state has to be saved, and with a <a href="df_ext.html#write-through"><code>WriteThrough</code></a> a commit holds both the files and the partial state of its ranges.
+      An exchange, <code>persist</code> and a checkpoint are then one primitive, a write that commits.</li>
+      <li><strong>A queue along one dimension.</strong>
+      Workers take ranges of the <a href="schedule.html#one-dynamic-dimension">dynamic dimension</a> from a queue on the driver, so a new worker can join at any time.
+      A worker stays with its fixed piece while that has ranges left.
+      It then moves to the piece with the most work left per worker, if that work outweighs loading the inputs and sending one more partial result.
+      Only ranges nobody has started are handed out, so nothing is taken from a running worker.</li>
+      <li><strong>Ranges sized by time.</strong>
+      A worker starts with small ranges and lengthens them until one takes a set time.
+      The <a href="schedule.html#task-settings">minimum number of tasks</a> is then no longer needed.
+      The memory limit still is.</li>
+    </ol>
+    <p>
+      The <a href="engine.html#run-report">report after a run</a> says when they are worth building.
+      Much time lost to failed tasks calls for the first, and a longest task far above the median for the second.
+    </p>
+    <p>
+      What they cost:
+    </p>
+    <ul>
+      <li><strong>More partial results.</strong>
+      A relatedness task that holds 2&nbsp;GB takes about 4&nbsp;seconds to commit it at 0.5&nbsp;GB/s (an assumed rate).
+      So ranges are taken often and commits are made rarely.</li>
+      <li><strong>A driver that matters more.</strong>
+      It hands out ranges, and has to recover from the commits if it fails.</li>
+      <li><strong>Runs that repeat less exactly.</strong>
+      Where the ranges end depends on timing, so the last digits of floating-point sums can differ between two runs.
+      DataFusion’s exchanges may already cause this; it has not been checked.</li>
+      <li><strong>Files of uneven size.</strong>
+      A sink has to end its ranges at block edges, and small files may need combining.</li>
+    </ul>
+    <p>
+      Ranges have to be handed out in ascending order, so that a worker’s scan stays sorted.
+      Every input of a statement is cut by the same range, so rows that belong together stay together.
+      One row that takes very long still cannot be split.
+    </p>
+    <p>
+      DataFusion 56.0.0 has the same idea between the threads of one process: an idle partition takes unopened files from a shared queue, and it stops doing so when a scan has to keep its order or its partitioning <em>(read, not run: file_scan_config/mod.rs:1247)</em>.
+      Its configuration says that engines which run partitions as isolated tasks should turn it off, so we do.
+    </p>
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong>DataFusion’s exchanges may not fall where we want to cut tasks.</strong>
       Stages are cut at the exchanges DataFusion’s physical optimizer inserts.
-      Nothing yet shows that those match the task boundaries we want, such as one task per column block or per row range.
+      Nothing yet shows that those match the task boundaries we want, which is one task per <a href="schedule.html#tasks-are-boxes">box</a>.
       If they do not, the fallback is to cut tasks ourselves before physical planning.
       That is not a local change, so it is recorded under <a href="../topics/risks.html">cross-cutting risks</a>.</li>
     </ul>
@@ -221,6 +276,23 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
       <p>
         <strong>Would reverse it.</strong>
         DataFusion’s exchange operators not falling where we want to break a plan into tasks.
+      </p>
+    </div>
+
+    <div class="decision" id="tasks-fixed-first">
+      <div class="decision-title">Fix the tasks before the run first, and hand out work at run time later</div>
+      <p>
+        A list of small tasks taken by idle workers already adapts to uneven work, and it needs nothing beyond the static planner.
+        <a href="#work-at-run-time">Handing out work at run time</a> is a planned improvement, added in steps when measurements call for it.
+        Two rules keep it cheap to add: a commit names the boxes it covers, and the plan does not depend on where the boxes are cut.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Build the queue from the start, which removes the task count that users set by hand, but needs a driver that hands out ranges and recovers from commits before anything runs on a cluster.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        First runs that lose much of their time to preemption or to a few slow tasks, whatever count is set.
       </p>
     </div>
 

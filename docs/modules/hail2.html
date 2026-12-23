@@ -202,6 +202,9 @@ impl MatrixTable {
       <li><strong>That a filtered entry’s value is never observed is not checked against Hail&nbsp;2 method by method.</strong>
       Hail&nbsp;2’s lowering evaluates the new entry expression on the nullable struct, so a method that builds a fresh struct may bring a filtered entry back.
       The reference model has to copy whatever Hail&nbsp;2 does, and that has not been read.</li>
+      <li><strong>Hail&nbsp;2’s partitioning methods are not mapped.</strong>
+      <code>repartition</code>, <code>naive_coalesce</code> and the <code>n_partitions</code> arguments could set the <a href="schedule.html#task-settings">minimum number of tasks</a>, but that applies to a whole action and not to one table.
+      What <code>n_partitions()</code> should then return is not decided.</li>
       <li><strong>The translation table is incomplete.</strong>
       The last row waits on the open dimension constructors.
       The flagship methods have not been written out as frames.</li>

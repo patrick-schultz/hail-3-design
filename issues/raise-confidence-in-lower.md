@@ -4,7 +4,7 @@
 
 The frame IR replaces about twenty node kinds with one index statement.
 That moves work into `lower`'s dispatch on a statement's form.
-The principle is that a person can read a scheduled frame and know its plan (`docs/modules/lower.html#function-of-the-ir-alone`).
+The principle is that a person can lower a scheduled frame to its plan in their head (`docs/modules/lower.html#function-of-the-ir-alone`).
 Nothing is built, so this is a bet.
 
 ## Steps, cheapest first
@@ -31,7 +31,7 @@ Forms with no row in the tables on `docs/modules/lower.html`:
    When the row is kept and all its entries are in one list, it is a `π` with `over(by(A))`.
 3. **A scan that stitches column blocks.**
    The tables assume `E` has one row per (row, column block).
-   In the full-width shape it has one row per row, because the column-block variable is not subscripted either.
+   In the full-width order it has one row per row, because the column-block variable is not subscripted either.
 
 Questions for the passes before `lower`:
 
@@ -78,10 +78,10 @@ Questions for the notation and the passes before `lower`:
 6. **Does the Hail 2 layer emit `persist` where Hail 2 writes a temporary file?**
    Without it `z` is recomputed for each side of each product.
    `docs/modules/schedule.html#sharing-is-marked` says a large frame is never materialized unasked, and calling `from_entry_expr` would have to count as asking.
-7. **The size of a reduction's state has to shape the schedule.**
-   Coverage must reduce within a strip first and the GRM must be split by a pair of variables.
-   `Schedule.task` holds one variable, and the baseline heuristic considers neither.
-   The GRM also needs an exchange that we place, which `docs/modules/schedule.html#what-is-chosen` says we never do; it would be a new row on `docs/topics/datafusion-delegation.html`.
+7. **Do boxes survive DataFusion's planning?**
+   Tasks are boxes (`docs/modules/schedule.html#tasks-are-boxes`), and the products are driven by a list of them.
+   To check by building the plan for a product: the list's partitioning and order hold through the two joins, the only exchange is between the two phases of the aggregate, and no repartition is added to raise the number of partitions.
+   Reducing within a strip first, as coverage does, is right whenever the kept variable follows the order of the reduced one; `schedule` needs that rule written down.
 8. **Which fields a join carries.**
    The merge rule covers a statement that makes one row per input row.
    Clipping makes several, and still every row of the result has one row of each input behind it, so all their fields can be carried.

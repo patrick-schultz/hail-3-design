@@ -368,7 +368,7 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
     <pre><code>front end → unscheduled frames → restrict → schedule → scheduled frames → lower → DataFusion logical plan</code></pre>
     <ul>
       <li><a href="restrict.html"><code>restrict</code></a> prunes fields and moves filters back toward the reads.</li>
-      <li><a href="schedule.html"><code>schedule</code></a> chooses the loop order, the variable split across tasks, which fields travel in one relation, and what happens to a frame with several readers, and writes them down.</li>
+      <li><a href="schedule.html"><code>schedule</code></a> chooses the loop order, how work is cut into tasks, which fields travel in one relation, and what happens to a frame with several readers, and writes them down.</li>
       <li><a href="lower.html"><code>lower</code></a> is a function of the scheduled IR alone.</li>
     </ul>
     <p>

@@ -175,20 +175,20 @@
     <div class="opt-card" id="opt-5">
       <div class="opt-card-head">
         <h3 class="opt-card-title">Opt 5.
-        Streaming Partitioned Window &amp; Blocked Row-Range Default at Large <em>N</em></h3>
+        Streaming Partitioned Window &amp; Blocked Order at Large <em>N</em></h3>
         <span class="pill pill-r">Cache Win: Est. 1.5–3× at N = 1M</span>
       </div>
       <div class="opt-meta">
-        <span><strong>Applies to:</strong> <a href="../modules/lower.html#design-detail">Canary 1</a> &amp; <a href="physical-planning.html">Task Shapes</a></span>
+        <span><strong>Applies to:</strong> <a href="../modules/lower.html#design-detail">Canary 1</a> &amp; <a href="../modules/schedule.html#order-inside-a-box">the order inside a box</a></span>
         <span><strong>Cost:</strong> 1 small streaming window operator</span>
       </div>
       <p>
-        <strong>Baseline trade-off:</strong> To make row aggregates fed back into entries (Canary&nbsp;1) a simple per-row scalar call, the baseline picks <strong>Row-Range Full-Width</strong>.
+        <strong>Baseline trade-off:</strong> To make row aggregates fed back into entries (Canary&nbsp;1) a simple per-row scalar call, the baseline picks the full-width order.
         At <em>N</em> = 1,000,000 samples, even a single row of one 4-byte field is <strong>4&nbsp;MB</strong>—larger than per-core L2—so every operator in a multi-step entry chain makes a separate RAM-bound pass over the same row.
         (And stock <code>WindowAggExec</code> cannot help in the blocked shape because it buffers its entire input before emitting anything <em>(checked: <code>windows/window_agg_exec.rs</code>)</em>.)
       </p>
       <p>
-        <strong>Incremental fix:</strong> Add a lightweight <strong>streaming partitioned window operator</strong> (flushing each <code>rid</code> group as soon as the sorted <code>rid</code> advances—buffering at most one row’s strips at a time) and make <strong>Row-Range Blocked</strong> the default shape.
+        <strong>Incremental fix:</strong> Add a lightweight <strong>streaming partitioned window operator</strong> (flushing each <code>rid</code> group as soon as the sorted <code>rid</code> advances—buffering at most one row’s strips at a time) and use the blocked order there too.
         Every step in the pipeline then executes over L2/L3-sized 4,096-column strips before moving to the next strip.
       </p>
     </div>
@@ -217,31 +217,25 @@
     <div class="opt-card" id="opt-7">
       <div class="opt-card-head">
         <h3 class="opt-card-title">Opt 7.
-        Tiered Exchanges, Cost-Based Task Shapes &amp; Exact-Stats Adaptive Planning</h3>
+        Tiered Exchanges, Boxes Chosen for a Whole Pipeline &amp; Exact-Stats Adaptive Planning</h3>
         <span class="pill pill-e">Distributed Latency &amp; Shuffle I/O Win</span>
       </div>
       <div class="opt-meta">
         <span><strong>Applies to:</strong> <a href="../modules/distributed.html#design-detail">Distributed Execution</a></span>
-        <span><strong>Cost:</strong> Pluggable exchange trait + driver stats hooks + a task-shape cost model</span>
+        <span><strong>Cost:</strong> Pluggable exchange trait + driver stats hooks + a cost model for whole pipelines</span>
       </div>
       <p>
-        <strong>Baseline trade-off:</strong> Writing every exchange to object storage pays encode, upload, download, and decode latency—and using a heuristic for task shape can cause per-variant aggregates over the column-major groups (<code>V</code>, <code>Ref</code>) in column-block tasks to push one partial accumulator state <em>per variant site per column block</em> through an exchange.
+        <strong>Baseline trade-off:</strong> Writing every exchange to object storage pays encode, upload, download, and decode latency.
+        And <a href="../modules/schedule.html#tasks-are-boxes"><code>schedule</code></a> sizes the boxes of each statement alone, so two statements in a row can cut the same data differently and need a repartition between them.
       </p>
       <p>
         <strong>Incremental fix:</strong>
       </p>
       <ul>
-        <li><strong>Prefer strip-range tasks for VDS per-variant aggregates:</strong> reading one genomic strip across all column-block files computes each variant’s full aggregate locally and avoids the exchange entirely.
-        This is one case of the next item.</li>
-        <li><strong>Choose task shapes by cost instead of by heuristic:</strong> describe a task shape as how many pieces each dimension is cut into across tasks.
-        An aggregate needs an exchange only if a dimension it reduces is cut (<a href="physical-planning.html#task-shape-is-the-scan-s-partitioning">task shapes</a>), and a consumer whose cut differs from its producer’s needs a repartition.
-        Cost each candidate by the bytes that cross exchanges, and choose cuts for the whole DAG by dynamic programming over the nodes in dependency order, as EinDecomp does.
+        <li><strong>Choose boxes for the whole pipeline:</strong> cost each candidate by the bytes it reads and sends, count the repartition where a consumer’s cuts differ from its producer’s, and choose for all statements together by dynamic programming in dependency order, as EinDecomp does.
         For dense groups the block counts are exact, so nothing is estimated; sparse groups need the stored-entry counts of <a href="#opt-8">Opt&nbsp;8</a>.
-          <br /><em>Example.</em>
-          For a matrix product <code>C = A @ B</code>, cutting the summed dimension gives the plan the baseline emits: each task joins one slab, produces a partial output, and the partials are exchanged and summed.
-          Cutting only the two output dimensions gives the “3D” plan: each task reads one row strip of <code>A</code> and one column strip of <code>B</code> and finishes its output block with no exchange, at the price of reading every input tile several times.
-          Because our tiles travel as references and load from object storage, that plan needs no new operator, only the different cut.
-          The tensor-relational-algebra paper measured about 2× between these two plans in either direction, depending on the matrix shapes (dense matrices, 10-node in-memory cluster).
+          <br /><em>Evidence.</em>
+          The tensor-relational-algebra paper measured about 2× between cutting the summed dimension and cutting only the output dimensions, in either direction, depending on the matrix shapes (dense matrices, 10-node in-memory cluster).
           <br /><em>Open questions.</em>
           The published cost model counts values moved between processors; ours has to weigh exchange bytes against repeated tile reads.
           Neither paper covers sparse data.
@@ -376,9 +370,9 @@
           </tr>
           <tr>
             <td><a href="#opt-7"><strong>Opt 7</strong></a></td>
-            <td>Object-store shuffle latency; task shape chosen by heuristic</td>
-            <td><span class="mid">Lower stage latency / I/O; ~2× on mis-shaped matrix products</span></td>
-            <td>Exchange trait + stage planner + task-shape cost model</td>
+            <td>Object-store shuffle latency; boxes chosen one statement at a time</td>
+            <td><span class="mid">Lower stage latency / I/O; fewer repartitions between statements</span></td>
+            <td>Exchange trait + stage planner + pipeline cost model</td>
           </tr>
           <tr>
             <td><a href="#opt-8"><strong>Opt 8</strong></a></td>

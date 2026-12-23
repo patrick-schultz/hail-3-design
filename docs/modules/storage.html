@@ -18,7 +18,7 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The dataset format: table providers, zipped scans, pruning, scan shapes, the <code>gt_missing_intervals</code> sidecar, and sinks.
+      The dataset format: table providers, zipped scans, pruning, partitions, the <code>gt_missing_intervals</code> sidecar, and sinks.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -43,7 +43,8 @@ impl StoredDataset {
 pub struct ScanRequest {
     pub fields: FieldSet,                                    // at every level
     pub restrictions: BTreeMap&lt;DimensionName, DimensionRestriction&gt;,   // intervals of a domain, or the positions a folded gather keeps
-    pub shape: ScanShape,
+    pub boxes: Vec&lt;BlockBox&gt;,       // one partition each
+    pub order: BoxOrder,
 }
 pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;[FrameType],
                    frames: BTreeMap&lt;FrameName, SendableRecordBatchStream&gt;,
@@ -70,7 +71,7 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      Task shapes are under <a href="../topics/physical-planning.html#task-shape-is-the-scan-s-partitioning">physical planning</a>.
+      How the boxes of a statement become partitions of a scan is under <a href="../topics/physical-planning.html#tasks-and-scans">physical planning</a>.
     </p>
     <h3 id="zipped-scan">Frames of one dataset are read together</h3>
     <p>

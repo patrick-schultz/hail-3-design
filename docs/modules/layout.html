@@ -59,7 +59,9 @@ pub struct TableType  { pub globals: HailType, pub key: Vec&lt;Name&gt;, pub row
 pub enum DatasetType  { Table(TableType), Matrix(MatrixType) }
 
 pub enum DimensionRestriction { Intervals(Vec&lt;(Value, Value)&gt;), Kept(Vec&lt;u32&gt;) }
-pub enum ScanShape { ColBlock, RowRangeBlocked, RowRangeFullWidth }
+pub struct Cut { pub block: BlockId, pub within: u32 }   // `within` is 0 unless a block is split
+pub struct BlockBox { pub ranges: Vec&lt;(Dimension, Range&lt;Cut&gt;)&gt; }   // the blocks one task reads
+pub enum BoxOrder { Blocked, FullWidth }
 
 pub fn validate(layout: &amp;Layout) -&gt; Result&lt;(), LayoutError&gt;;
 pub fn group_schema(group: &amp;GroupType) -&gt; arrow::datatypes::Schema;   // the group's relation
@@ -512,7 +514,7 @@ VDS = { G, C,
       <code>Y</code> spans <code>{sample, phenotype}</code> and association results span <code>{variant, phenotype}</code>; the three-dimension product <code>G[v,s] · Y[s,p]</code> exists only inside an expression, until the sum over samples removes it.
       What that needs is one dimension shared between two datasets (here the sample dimension), which no dataset in the first version has.</li>
       <li><strong>What grows with the number of dimensions:</strong> level orders multiply (two for two dimensions, six for three), so the layouts in use no longer fit one table and choosing among them by cost matters more (<a class="opt-ref" href="../topics/optimizations.html#opt-8">Opt 8 →</a>).
-      The <a href="../topics/physical-planning.html#task-shape-is-the-scan-s-partitioning">task shapes</a> become one choice per dimension: split across tasks or kept whole.
+      A task’s <a href="schedule.html#tasks-are-boxes">box</a> gains a side per dimension, by the same rule.
       And a third dimension that is both large and dense would need a third dimension in the tile grid.</li>
     </ul>
 

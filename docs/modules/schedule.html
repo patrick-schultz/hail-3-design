@@ -19,7 +19,7 @@
     <h2 id="holds">What it holds</h2>
     <p>
       The pass that turns unscheduled frames into scheduled frames.
-      For each statement it chooses the loop order and the variable split across tasks.
+      For each statement it chooses the loop order and how the work is cut into tasks.
       From those follow which fields can share a relation and what to do with a frame that has several readers.
       It writes all of it into the IR.
       It is the only pass that reads layouts and sizes.
@@ -41,7 +41,7 @@
     <pre><code>pub struct Schedule {
     pub split: Vec&lt;Split&gt;,        // an index variable cut into a block variable and a within-block variable
     pub loops: Vec&lt;Var&gt;,          // every variable, outer to inner
-    pub task: Option&lt;Var&gt;,        // the block variable split across tasks
+    pub cuts: Vec&lt;(Var, Cuts)&gt;,  // where each block variable is cut; a task is one box
     pub subscripted: Vec&lt;Var&gt;,    // these become DataFusion rows; the rest travel inside values
     pub body: Body,               // a kernel on fibers or tiles, or a nested statement
     pub inputs: Vec&lt;InputKind&gt;,   // per input: Required, or Optional with a fill
@@ -49,7 +49,14 @@
 pub enum Body { Kernel(KernelName), Nested(Box&lt;ScheduledStatement&gt;) }
 pub enum Sharing { Recompute, Materialize, OnePass }   // on every scheduled frame with more than one reader
 
-pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes) -&gt; ScheduledAction;</code></pre>
+pub enum Cuts { Whole, At(Vec&lt;Cut&gt;) }
+pub struct TaskLimits {
+    pub min_tasks: Option&lt;usize&gt;,   // set by the user; replaces `max_work`
+    pub max_work: u64,              // cells a task may visit: counted, not a time
+    pub max_held: u64,              // bytes a task may hold
+}
+
+pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLimits) -&gt; ScheduledAction;</code></pre>
     <p>
       <strong>Seam.</strong>
       <code>Sizes</code>: coordinates per dimension and density per stored field.
@@ -61,6 +68,10 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes) -&gt; ScheduledActio
       <li>The scheduled action evaluates to the same result as the unscheduled one under the model.
       The exception is an order-sensitive aggregator over two dimensions, if that order is left unspecified (<a href="aggregators.html#order-across-two-dimensions">open</a>).</li>
       <li>Every stored input can be read in the order written, or an explicit layout conversion stands in front of it.</li>
+      <li>The boxes of a statement cover each block combination it needs exactly once.</li>
+      <li>Which variables are cut can change the plan.
+      Where they are cut changes only the list of boxes.</li>
+      <li>The limits change no result, except in the last digits of floating-point sums.</li>
       <li>The output needs nothing more to be lowered.
       <a href="lower.html"><code>lower</code></a> reads no sizes and no catalog.</li>
     </ul>
@@ -68,8 +79,9 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes) -&gt; ScheduledActio
     <h2 id="suite">Suite</h2>
     <p>
       The first property over generated frames, using <code>model::eval</code> on both sides.
-      Named cases for the choice: a per-column aggregate gets the Column-Block order; a per-row aggregate gets a Row-Range order; a matrix product gets a tile kernel as its body.
-      Named cases for merging: a row aggregate used by an entry map makes no join in the Full-Width order, and one in the Blocked order; an average over rows never reads a row field from a frame with several rows per variant.
+      Named cases for the choice: a per-column aggregate gets boxes long in the rows; a per-row aggregate gets boxes wide in the columns; a matrix product gets a box near a cube, and one cut along the summed variable only when the result is a single block.
+      Named cases for the limits: more data gives more boxes and not larger ones; a requested number of tasks is met or passed; a box over the memory limit is a single block.
+      Named cases for merging: a row aggregate used by an entry map makes no join in the full-width order, and one in the blocked order; an average over rows never reads a row field from a frame with several rows per variant.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
@@ -82,43 +94,291 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes) -&gt; ScheduledActio
     <ol>
       <li>the split of each dimension variable into a block variable and a within-block variable;</li>
       <li>the full loop order;</li>
-      <li>which block variable is split across tasks;</li>
+      <li>how the block variables are cut into tasks;</li>
       <li>which variables are subscripted;</li>
       <li>the kernel or nested statement that handles the rest.</li>
     </ol>
+
+    <h3 id="tasks-are-boxes">Tasks are boxes</h3>
     <p>
-      The <a href="../topics/physical-planning.html#task-shape-is-the-scan-s-partitioning">three task shapes</a> are three loop orders:
+      The work of a statement is a grid with one axis for each of its block variables.
+      For <code>K[c, c2] = sum over r of X[r, c] * X[r, c2]</code> the axes are two column blocks and a strip.
+      A task is a <strong><a href="../glossary.html#box">box</a></strong> in that grid: a range of blocks along each axis.
+      What a box costs can be read from the subscripts:
     </p>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Shape</th>
-            <th>Loop order</th>
-            <th>Split across tasks</th>
+            <th>Cost</th>
+            <th>Size</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td>Column-Block</td>
-            <td>column block, rows, columns in the block</td>
-            <td>column block</td>
+            <td>Work</td>
+            <td>The volume of the box</td>
           </tr>
           <tr>
-            <td>Row-Range Full-Width</td>
-            <td>row range, rows, column blocks, columns in each</td>
-            <td>row range</td>
+            <td>Read</td>
+            <td>For each input, the face of the box over that input’s variables</td>
           </tr>
           <tr>
-            <td>Row-Range Blocked</td>
-            <td>row range, column block, rows, columns in the block</td>
-            <td>row range</td>
+            <td>Held</td>
+            <td>The face over the kept variables, times the aggregator’s state</td>
+          </tr>
+          <tr>
+            <td>Sent</td>
+            <td>The same face, if a reduced variable is cut; otherwise nothing</td>
           </tr>
         </tbody>
       </table>
     </div>
     <p>
-      An aggregate needs an exchange exactly when it reduces over the split variable.
+      The pass grows a box by one rule:
+    </p>
+    <ol>
+      <li>Start from one block along each axis.</li>
+      <li>Double the side that most lowers the bytes read and sent by all tasks together.
+      On a tie, double a reduced variable.</li>
+      <li>Stop when every doubling would pass a limit on work or on memory held.</li>
+    </ol>
+    <p>
+      So the size of a task is bounded, and more data makes more tasks.
+      Here is the rule on a relatedness matrix, <code>K</code> above, for 100,000 samples and 1M variants: 25 column blocks, 245 strips and tiles of 128&nbsp;MB, computing half of the symmetric result.
+      The times assume 50 GFLOP/s and are not measured.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Box, in blocks</th>
+            <th>Time per task</th>
+            <th>Held</th>
+            <th>Read in total</th>
+            <th>Sent in total</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>1 × 1 × all 245 strips</td>
+            <td>11 min, and grows with the variants</td>
+            <td>0.13&nbsp;GB</td>
+            <td>21&nbsp;TB</td>
+            <td>None</td>
+          </tr>
+          <tr>
+            <td>1 × 1 × 64</td>
+            <td>3 min</td>
+            <td>0.13&nbsp;GB</td>
+            <td>21&nbsp;TB</td>
+            <td>0.2&nbsp;TB</td>
+          </tr>
+          <tr>
+            <td>2 × 2 × 16</td>
+            <td>3 min</td>
+            <td>0.5&nbsp;GB</td>
+            <td>11&nbsp;TB</td>
+            <td>0.7&nbsp;TB</td>
+          </tr>
+          <tr>
+            <td>4 × 4 × 4</td>
+            <td>3 min</td>
+            <td>2.1&nbsp;GB</td>
+            <td>5&nbsp;TB</td>
+            <td>2.7&nbsp;TB</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The first row is the plan that gives each output block to one task.
+      The rule goes toward the last row, and the memory limit decides how far.
+      The familiar plans for a single matrix are boxes too:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Statement</th>
+            <th>Box the rule finds</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>A statistic per column</td>
+            <td>One column block, many strips.
+            Partial states are small, so cutting the rows costs little</td>
+          </tr>
+          <tr>
+            <td>A statistic per row</td>
+            <td>Every column block, a few strips.
+            Nothing is sent</td>
+          </tr>
+          <tr>
+            <td>A product with few samples</td>
+            <td>The one output block, with the strips cut into as many tasks as the work needs</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Boxes are cut into equal numbers of blocks.
+      After a filter some strips are nearly empty, so tasks can be uneven.
+      There are more tasks than workers, and an idle worker takes the next one, which evens out much of it.
+    </p>
+
+    <h4 id="how-boxes-reach-the-plan">How boxes reach the plan</h4>
+    <p>
+      With one stored input, each box is a partition of its scan.
+      With several, the pass writes the boxes down as a small frame, one row per block combination, and the inputs are joined to it:
+    </p>
+    <pre><code>B[b, …]     = boxes over (cb, cb2, st), cb ≤ cb2
+K[cb, cb2] += gram(X[st, cb], X[st, cb2])            inputs B, X, X         # one task per b</code></pre>
+    <p>
+      The list also leaves out what is not needed: half of a symmetric result, or blocks outside a band.
+      The reduction is DataFusion’s ordinary aggregate in two phases.
+      Each task makes a partial result for the output blocks its box touches, and DataFusion places the exchange that merges them.
+      The pass places none.
+      In the 56.0.0 source a hash join that collects its left side keeps the partitioning and order of its right side, so a scan of <code>B</code> partitioned by box should stay so through the joins <em>(read, not run: joins/utils.rs:2115, hash_join/exec.rs:1219)</em>.
+    </p>
+
+    <h4 id="below-one-block">Splitting below one block</h4>
+    <p>
+      One block can be too much work.
+      A regression that takes a second per variant needs over an hour for a strip of 4,096.
+      So when a user asks for more tasks than there are blocks, the pass cuts the rows inside each block.
+      It never does so by itself.
+      On a dense layout a task then reads only its rows.
+      The calls of a VDS are sorted by sample within a strip, so there every such task reads the whole strip.
+    </p>
+
+    <h4 id="task-settings">What a user can set</h4>
+    <p>
+      Work and memory cannot always be estimated: a kernel may be slow, and a <code>collect</code> or a dictionary can be any size.
+      So there are two settings, each with a default for the action:
+    </p>
+    <ul>
+      <li><strong>A minimum number of tasks.</strong>
+      It replaces the limit on work: the pass picks the shape as before, with boxes small enough that there are at least that many.
+      The memory limit can still make more.</li>
+      <li><strong>The memory limit.</strong>
+      More tasks do not always need less memory, because the extra cuts may fall on a reduced variable.
+      So the count is for tasks that are too slow, and this is for tasks that run out of memory.</li>
+    </ul>
+    <p>
+      A setting applies to the whole action.
+      A count that suits a regression may not suit the statement after it, and a user who needs two counts puts a <code>checkpoint</code> between them.
+      After a run <a href="engine.html#run-report"><code>engine</code></a> reports what each stage did, so that a user has numbers to set these by.
+    </p>
+
+    <h4 id="one-dynamic-dimension">Later: one dynamic dimension</h4>
+    <p>
+      All cuts are chosen before anything runs, so a wrong guess about the work costs a rerun with another count.
+      The planned improvement is to cut one block variable at run time.
+      The other variables are cut as now, and a worker keeps its range of them, its fixed piece, while it takes one range after another of the <strong>dynamic</strong> variable.
+    </p>
+    <p>
+      In the IR this is one more kind of <code>Cuts</code>.
+      The plan stays the same: its scan takes ranges from a queue and not from a list.
+    </p>
+    <p>
+      The choice of variable decides what a worker keeps in memory.
+      An input without the dynamic variable is loaded once, and an output without it accumulates in place.
+      Everything else streams through:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Statement</th>
+            <th>Fixed</th>
+            <th>Dynamic</th>
+            <th>Stays in memory</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>A statistic per sample</td>
+            <td>Column blocks</td>
+            <td>Strips</td>
+            <td>Column fields, and the state per sample</td>
+          </tr>
+          <tr>
+            <td>A statistic per variant</td>
+            <td>All columns</td>
+            <td>Strips</td>
+            <td>Column fields</td>
+          </tr>
+          <tr>
+            <td>Relatedness, <code>K[c, c2]</code></td>
+            <td>Pairs of column blocks</td>
+            <td>Strips</td>
+            <td>The output tiles</td>
+          </tr>
+          <tr>
+            <td>LD between all variants</td>
+            <td>Strips of the first variant, column blocks</td>
+            <td>Strips of the second variant</td>
+            <td>The genotypes of the first variants</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>The dynamic variable is usually the one with the most blocks.</strong>
+      What stays in memory spans the others, so this keeps it small and spreads its cost over the most work.</li>
+      <li><strong>The fixed piece follows the box rule, up to the memory limit.</strong>
+      One step of one block along the dynamic variable also has to take much less time than a task should.</li>
+      <li><strong>One dynamic variable is enough.</strong>
+      If a fixed piece is slow, more workers can join it along the dynamic variable.
+      A second one would leave less in memory to reuse.</li>
+      <li><strong>Each worker that joins holds its own copy of what stays in memory.</strong>
+      So the best fixed piece depends on the number of workers, and the pass will need a rough count of them.</li>
+    </ul>
+    <p>
+      It helps less in three cases.
+      A window along the dynamic variable, such as LD within 1&nbsp;Mb, needs consecutive ranges, because each jump loads the window again.
+      After an exchange the work may be divided only by hash, and one large group cannot be split.
+      And a dynamic variable with few blocks leaves little to adapt.
+    </p>
+    <p>
+      How the ranges are handed out, and when this is worth building, is on <a href="distributed.html#work-at-run-time"><code>distributed</code></a>.
+    </p>
+
+    <h3 id="order-inside-a-box">The order inside a box</h3>
+    <p>
+      For a frame stored as lists over the columns there are two orders, and they differ in what one DataFusion row is:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Order</th>
+            <th>Loops, after the box</th>
+            <th>One row per</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Blocked</td>
+            <td>column block, rows, columns in the block</td>
+            <td><code>(r, cb)</code></td>
+          </tr>
+          <tr>
+            <td>Full-width</td>
+            <td>rows, column blocks, columns in each</td>
+            <td><code>r</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The baseline is blocked.
+      A row aggregate that is used with the entries again, or a gather across blocks, asks for full-width, and the box then has to span every column.
+    </p>
+    <p>
+      An aggregate needs an exchange exactly when it reduces over a variable that is cut.
       The pass does not place exchanges; DataFusion does, from what the scans declare (<a href="../topics/datafusion-delegation.html">what we leave to DataFusion</a>).
     </p>
 
@@ -157,19 +417,19 @@ af[r]       = merge over cb of over(mean)(n_alt(GT[r, cb]))        # the body is
       <table>
         <thead>
           <tr>
-            <th>Shape</th>
+            <th>Order</th>
             <th>One row per</th>
             <th>A row aggregate such as <code>qc[r]</code></th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td>Row-Range Full-Width</td>
+            <td>Full-width</td>
             <td><code>r</code></td>
             <td>Reduced within a row, and carried for free</td>
           </tr>
           <tr>
-            <td>Row-Range Blocked</td>
+            <td>Blocked</td>
             <td><code>(r, cb)</code></td>
             <td>Reduced across rows: an aggregate, and a join to use it with the entries</td>
           </tr>
@@ -186,7 +446,7 @@ F1[r]  = F0 + qc
 F2     = compact(F1, qc['A'].AN &gt; 100)       # GT, DP and qc come along: one filter, no join</code></pre>
     <p>
       <strong>A carried field can be a copy.</strong>
-      In the Blocked order a row field carried on <code>(r, cb)</code> rows is repeated once per block, and a row with no stored block is not there at all.
+      In the blocked order a row field carried on <code>(r, cb)</code> rows is repeated once per block, and a row with no stored block is not there at all.
       So a field keeps the dimensions it was declared to span, and a reduction over <code>r</code> alone reads a frame with one row per <code>r</code>.
     </p>
 
@@ -253,18 +513,28 @@ F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code><
       Level formats, fills and the tile size do not affect the choice across blocks; they govern how a level is coiterated inside one.
     </p>
     <p>
-      The baseline is the heuristic on <a href="../topics/physical-planning.html#task-shape-is-the-scan-s-partitioning">physical planning</a>: Column-Block unless a row aggregate or a gather across blocks asks for a Row-Range order.
-      A cost-based choice (<a href="../topics/optimizations.html#opt-7">Opt 7</a>) goes here.
+      The pass compares bytes and nothing else.
+      For a dense layout they are exact, from block counts, and for a sparse one they come from stored sizes.
+      It looks at one statement at a time.
+      Choosing boxes that suit a whole pipeline is <a href="../topics/optimizations.html#opt-7">Opt 7</a>.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong>The scheduled notation is not worked through.</strong>
       The claim that it needs nothing beyond the index statement (a block is a group by an arithmetic index, a tile is a Collect over the within-block variables) is a lead, not a result.</li>
-      <li><strong>The task-shape rule is validated for the dense layout only.</strong>
-      For column-major and sparse layouts it is unvalidated until the second canary pipeline runs distributed.</li>
+      <li><strong>The box rule is worked out on paper.</strong>
+      It was tried in a small simulation on products and on statistics per row and per column, and nothing was run.
+      The default limits are not chosen, and need the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>
+      <li><strong>The merge of partial results still grows with the reduced dimension.</strong>
+      It grows far more slowly than the boxes would: at 4 strips to a box, an output block of the example merges 62 partial tiles, about 8&nbsp;GB.
+      The merge is itself a sum over boxes, so the same rule could cut it into a tree.
+      Hail&nbsp;2’s <code>tree_matmul</code> does one level of this, with the user giving the number of splits.</li>
+      <li><strong>Tiles of 128&nbsp;MB as values in a batch.</strong>
+      How DataFusion’s batches, partial aggregates and exchanges handle them has not been looked at.
+      A task also has to keep the tiles of one strip in the tile cache, or it reads them once per product and the read costs above are wrong.</li>
       <li><strong>More than two dimensions.</strong>
-      Loop orders multiply with the number of dimensions, and the heuristic above is written for two.</li>
+      Boxes work for any number of them, but the two orders inside a box are written for two.</li>
       <li><strong>Merging is a restructuring, not an annotation.</strong>
       It is a small part of the regrouping that the <a href="frames.html#the-field-graph">field graph</a> would need, worked through for <a href="../topics/walkthroughs.html#canary-1-chained-multi-dimension-qc">Canary 1</a> only.
       A missed case is an extra join, never a wrong answer, and the fallback is to merge nothing.</li>
@@ -305,6 +575,45 @@ F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code><
       </p>
     </div>
 
+    <div class="decision" id="tasks-are-boxes-decision">
+      <div class="decision-title">A task is a box of blocks, cut along every dimension</div>
+      <p>
+        A task that takes the whole of any dimension grows with it, and then its size cannot be controlled.
+        So every block variable may be cut, reduced ones included, and one rule sizes the box from the bytes it reads and sends under fixed limits.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Full-width rows only, Hail&nbsp;2’s shape: the simplest lowering, but it gives up column-block parallelism and cache-sized working sets for many samples.
+        One of three shapes per query, each split along one dimension.
+        One task per output block, as Hail&nbsp;2 multiplies block matrices, which grows with the summed dimension.
+        A cost model for whole pipelines, which needs measurements we do not have.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Boxes in the first experiments doing no better than one of the simpler shapes at the cohort sizes we target.
+      </p>
+    </div>
+
+    <div class="decision" id="task-settings-decision">
+      <div class="decision-title">A user can set a minimum number of tasks and a memory limit</div>
+      <p>
+        Estimates of work and memory will be wrong for some kernels and aggregators, and the user has to have a way out.
+        A count is easy to understand, and the pass still chooses the shape.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Setting the sides of the box by hand, which shows strips and column blocks to users.
+        It can be added if the two settings prove too weak.
+        A count on a single frame, which can also be added; until then a <code>checkpoint</code> separates two counts.
+        A limit on work per task in place of the count: it stays right when the data grows, but its unit means little to a user.
+        The report after a run shows it, so it could be accepted later.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Users needing to know the shape of the boxes to get a pipeline through.
+      </p>
+    </div>
+
     <div class="decision" id="merge-frames">
       <div class="decision-title">Fields that share rows are merged into one scheduled frame</div>
       <p>
@@ -338,6 +647,14 @@ F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code><
       <p>
         <strong>Would reverse it.</strong>
         Common pipelines that need <code>persist</code> to be usable.
+      </p>
+    </div>
+
+    <div class="decision open" id="full-width-limit">
+      <div class="decision-title">Open: what to do when full-width rows do not fit in a task</div>
+      <p>
+        Merging a row aggregate into the frame it came from needs a box that spans every column, so that box still grows with the samples.
+        The candidate is to give up the merge when the box passes a limit: compute the aggregate in ordinary boxes, then join it back, reading the entries twice.
       </p>
     </div>
 

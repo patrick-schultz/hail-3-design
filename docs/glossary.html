@@ -130,7 +130,7 @@
       </dd>
       <dt id="schedule">Schedule</dt>
       <dd>
-        What a statement states beyond what to compute: its loop order, the variable split across tasks, which variables are subscripted, and a kernel.
+        What a statement states beyond what to compute: its loop order, how it is cut into tasks, which variables are subscripted, and a kernel.
         The pass that writes it is <a href="modules/schedule.html"><code>schedule</code></a>.
         The cluster’s scheduler is a different thing.
         <div class="avoid"><em>Avoid:</em> ordered, which elsewhere means sorted.</div>
@@ -254,10 +254,11 @@
         One of the ten operations through which every lowering touches stored fields, each implemented once per kind of level.
         See <a href="modules/primitives.html"><code>primitives</code></a>.
       </dd>
-      <dt id="task-shape">Task shape</dt>
+      <dt id="box">Box</dt>
       <dd>
-        The choice of which dimension is split across tasks.
-        It is one of the loop orders <a href="modules/schedule.html#what-is-chosen"><code>schedule</code></a> chooses among.
+        The part of a statement’s work that one task does: a range of blocks along each of its block variables (<a href="modules/schedule.html#tasks-are-boxes"><code>schedule</code></a>).
+        Compilers call this an iteration-space tile, but a tile here is a stored value.
+        <div class="avoid"><em>Avoid:</em> task shape, partition (DataFusion’s term for what a box becomes).</div>
       </dd>
     </dl>
 

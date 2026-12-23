@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Properties, task shapes and physical planning · Hail 3 design</title>
+  <title>Properties, tasks and physical planning · Hail 3 design</title>
   <link rel="stylesheet" href="../assets/style.css" />
   <script src="../assets/doc.js"></script>
 </head>
@@ -13,7 +13,7 @@
       <div class="header-top">
         <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
       </div>
-      <h1>Properties, task shapes and physical planning</h1>
+      <h1>Properties, tasks and physical planning</h1>
     </header>
 
 
@@ -51,96 +51,95 @@
           <tr>
             <td><strong>2D grid partitioning</strong></td>
             <td>None</td>
-            <td>Task-shape selection in <a href="../modules/schedule.html"><code>schedule</code></a> (<a href="#task-shape-is-the-scan-s-partitioning">task shapes</a>)</td>
+            <td>Boxes, chosen by <a href="../modules/schedule.html#tasks-are-boxes"><code>schedule</code></a></td>
           </tr>
         </tbody>
       </table>
     </div>
 
-    <h2 id="task-shape-is-the-scan-s-partitioning">Task shape is the scan’s partitioning</h2>
+    <h2 id="tasks-and-scans">Tasks, boxes and the scan’s partitioning</h2>
     <p>
-      A stored <code>MatrixTable</code> sits on disk as a 2D grid of <code>4096 × 4096</code> tiles.
-      Depending on what a query computes, the exact same stored tiles can be scanned in <strong>three different task shapes</strong>—and because <a href="../modules/schedule.html"><code>schedule</code></a> sees every consumer of a stored frame, it chooses the shape <em>before</em> lowering, writes it as each statement’s loop order, and declares the scan’s sort order and range partitioning so DataFusion’s <code>EnsureRequirements</code> inserts zero unnecessary shuffles.
+      A stored frame sits on disk as a grid of tiles, one per strip and column block.
+      <a href="../modules/schedule.html#tasks-are-boxes"><code>schedule</code></a> cuts the work of each statement into <a href="../glossary.html#box">boxes</a> of that grid, one per task, before anything is lowered.
+      The scan declares the boxes as its partitions, with its sort order, and DataFusion’s <code>EnsureRequirements</code> then adds an exchange only where an aggregate reduces over a dimension that is cut.
     </p>
     <p>
-      Stated generally, a task shape is the choice of <strong>which dimension is split across tasks</strong>, and an aggregate needs an exchange exactly when it reduces over a split dimension.
-      Column-Block splits the column dimension: each task holds every row of its block, so a per-column aggregate finishes inside the task, while a per-row aggregate must merge one partial state per column block.
-      The Row-Range shapes split the row dimension, with the opposite result.
-      The same rule covers the column-major groups: <code>V</code> and <code>Ref</code> are stored one <code>(strip, cb)</code> file at a time, and a scan can hand each task either whole columns of files (best for per-sample aggregates) or whole strips (best for per-locus aggregates and for building tiles).
-      The baseline heuristic does not always pick the better of the two (<a class="opt-ref" href="optimizations.html#opt-7">Opt 7 →</a>).
-      <strong>Risk:</strong> this rule has been worked through for the dense layout only; for the column-major and sparse-fiber layouts it is unvalidated until Canary&nbsp;2 runs distributed.
+      The same holds for the column-major groups.
+      <code>V</code> and <code>Ref</code> are stored one <code>(strip, cb)</code> file at a time, and a box is a set of those files.
+      <strong>Risk:</strong> no plan with boxes has been built, for any layout.
     </p>
 
     <div class="figure">
-      <div class="figure-title">One Stored 2D Tile Grid, Three Scan Shapes (Chosen by <code>schedule</code>)</div>
+      <div class="figure-title">One Stored Tile Grid, Three Boxes (Chosen by <code>schedule</code>)</div>
       <div class="svg-wrap">
-        <svg viewBox="0 0 780 265" width="780" height="265" role="img" aria-label="Comparison of three scan shapes over a 2D tile grid: Column-Block, Row-Range Blocked, and Row-Range Full-Width">
-          <!-- Shape 1: Column-Block -->
+        <svg viewBox="0 0 780 265" width="780" height="265" role="img" aria-label="One task's box over a grid of blocks for three statements: tall for a statistic per column, wide for a statistic per row, and square with depth for a matrix product">
           <rect x="14" y="14" width="238" height="238" rx="8" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
-          <text x="133" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">1. Column-Block (Default)</text>
-          <text x="133" y="51" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">1 partition / col-block, sorted by rid</text>
-
-          <!-- 3x3 grid highlighting 1 column -->
-          <g transform="translate(52, 64)">
-            <rect x="0" y="0" width="50" height="32" rx="3" fill="rgba(37,99,235,0.22)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
-            <rect x="0" y="36" width="50" height="32" rx="3" fill="rgba(37,99,235,0.22)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
-            <rect x="0" y="72" width="50" height="32" rx="3" fill="rgba(37,99,235,0.22)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
-            <rect x="56" y="0" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <rect x="56" y="36" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <rect x="56" y="72" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <rect x="112" y="0" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <rect x="112" y="36" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <rect x="112" y="72" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <text x="25" y="55" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--chart-1, #2563eb)">Task 0</text>
+          <text x="133" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">1. A statistic per column</text>
+          <text x="133" y="51" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">strips down, column blocks across</text>
+          <g transform="translate(52, 62)">
+            <rect x="0" y="0" width="50" height="24" rx="3" fill="rgba(37,99,235,0.22)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+            <rect x="56" y="0" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="0" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="0" y="28" width="50" height="24" rx="3" fill="rgba(37,99,235,0.22)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+            <rect x="56" y="28" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="28" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="0" y="56" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="56" y="56" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="56" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="0" y="84" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="56" y="84" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="84" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
           </g>
-          <text x="26" y="190" font-size="10.5" fill="var(--foreground, #0f172a)"><tspan font-weight="700">Row:</tspan> 4,096-wide strip</text>
-          <text x="26" y="207" font-size="10.5" fill="var(--muted-foreground, #475569)"><tspan font-weight="700" fill="var(--foreground, #0f172a)">Suits:</tspan> sample_qc (each), VDS</text>
-          <text x="26" y="222" font-size="10.5" fill="var(--muted-foreground, #475569)">densify, writing col-block files.</text>
-          <text x="26" y="240" font-size="10" font-weight="600" fill="var(--success, #15803d)">Zero col-agg shuffle!</text>
+          <text x="26" y="194" font-size="10.5" fill="var(--foreground, #0f172a)">One column block, many strips</text>
+          <text x="26" y="211" font-size="10.5" fill="var(--muted-foreground, #475569)">The next strips are another task</text>
+          <text x="26" y="236" font-size="10" font-weight="600" fill="var(--chart-1, #2563eb)">Sends small partial states</text>
 
-          <!-- Shape 2: Row-Range Blocked -->
           <rect x="271" y="14" width="238" height="238" rx="8" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
-          <text x="390" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">2. Row-Range, Blocked</text>
-          <text x="390" y="51" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">1 partition / row-range, sorted (rid, cb)</text>
-
-          <g transform="translate(309, 64)">
-            <rect x="0" y="0" width="50" height="32" rx="3" fill="rgba(13,148,136,0.22)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
-            <rect x="56" y="0" width="50" height="32" rx="3" fill="rgba(13,148,136,0.22)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
-            <rect x="112" y="0" width="50" height="32" rx="3" fill="rgba(13,148,136,0.22)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
-            <rect x="0" y="36" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <rect x="56" y="36" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <rect x="112" y="36" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <rect x="0" y="72" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <rect x="56" y="72" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <rect x="112" y="72" width="50" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <text x="81" y="20" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--chart-2, #0d9488)">Task 0 (3 strips / row)</text>
+          <text x="390" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">2. A statistic per row</text>
+          <text x="390" y="51" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">strips down, column blocks across</text>
+          <g transform="translate(309, 62)">
+            <rect x="0" y="0" width="50" height="24" rx="3" fill="rgba(13,148,136,0.22)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+            <rect x="56" y="0" width="50" height="24" rx="3" fill="rgba(13,148,136,0.22)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+            <rect x="112" y="0" width="50" height="24" rx="3" fill="rgba(13,148,136,0.22)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+            <rect x="0" y="28" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="56" y="28" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="28" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="0" y="56" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="56" y="56" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="56" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="0" y="84" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="56" y="84" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="84" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
           </g>
-          <text x="283" y="190" font-size="10.5" fill="var(--foreground, #0f172a)"><tspan font-weight="700">Row:</tspan> 4,096-wide strip (L2-sized)</text>
-          <text x="283" y="207" font-size="10.5" fill="var(--muted-foreground, #475569)"><tspan font-weight="700" fill="var(--foreground, #0f172a)">Suits:</tspan> variant_qc (row aggs</text>
-          <text x="283" y="222" font-size="10.5" fill="var(--muted-foreground, #475569)">not fed back into entries).</text>
-          <text x="283" y="240" font-size="10" font-weight="600" fill="var(--chart-2, #0d9488)">No rid shuffle; cache-friendly!</text>
+          <text x="283" y="194" font-size="10.5" fill="var(--foreground, #0f172a)">A few strips, every column block</text>
+          <text x="283" y="211" font-size="10.5" fill="var(--muted-foreground, #475569)">Also the box for full-width rows</text>
+          <text x="283" y="236" font-size="10" font-weight="600" fill="var(--chart-2, #0d9488)">Sends nothing</text>
 
-          <!-- Shape 3: Row-Range Full-Width -->
           <rect x="528" y="14" width="238" height="238" rx="8" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
-          <text x="647" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">3. Row-Range, Full-Width</text>
-          <text x="647" y="51" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">1 partition / row-range, unique rid</text>
-
-          <g transform="translate(566, 64)">
-            <rect x="0" y="0" width="162" height="32" rx="3" fill="rgba(124,58,237,0.22)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
-            <rect x="0" y="36" width="162" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <rect x="0" y="72" width="162" height="32" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
-            <text x="81" y="20" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--chart-4, #7c3aed)">Task 0 (all N cols stitched)</text>
+          <text x="647" y="36" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">3. A matrix product</text>
+          <text x="647" y="51" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">output: column blocks both ways</text>
+          <g transform="translate(566, 62)">
+            <rect x="0" y="0" width="50" height="24" rx="3" fill="rgba(124,58,237,0.22)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+            <rect x="56" y="0" width="50" height="24" rx="3" fill="rgba(124,58,237,0.22)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+            <rect x="112" y="0" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="0" y="28" width="50" height="24" rx="3" fill="rgba(124,58,237,0.22)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+            <rect x="56" y="28" width="50" height="24" rx="3" fill="rgba(124,58,237,0.22)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+            <rect x="112" y="28" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="0" y="56" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="56" y="56" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="56" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="0" y="84" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="56" y="84" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
+            <rect x="112" y="84" width="50" height="24" rx="3" fill="var(--code-background, #f1f5f9)" stroke="var(--border, #cbd5e1)" />
           </g>
-          <text x="540" y="190" font-size="10.5" fill="var(--foreground, #0f172a)"><tspan font-weight="700">Row:</tspan> all N entries of 1 variant</text>
-          <text x="540" y="207" font-size="10.5" fill="var(--muted-foreground, #475569)"><tspan font-weight="700" fill="var(--foreground, #0f172a)">Suits:</tspan> row aggs fed back into</text>
-          <text x="540" y="222" font-size="10.5" fill="var(--muted-foreground, #475569)">entries, whole-row solvers (LR).</text>
-          <text x="540" y="240" font-size="10" font-weight="600" fill="var(--chart-4, #7c3aed)">Row agg = direct scalar call!</text>
+          <text x="540" y="194" font-size="10.5" fill="var(--foreground, #0f172a)">A square of output blocks, each</text>
+          <text x="540" y="211" font-size="10.5" fill="var(--muted-foreground, #475569)">summed over a few strips</text>
+          <text x="540" y="236" font-size="10" font-weight="600" fill="var(--chart-4, #7c3aed)">Sends partial output blocks</text>
         </svg>
       </div>
       <div class="figure-caption">
-        If nothing above the scan keys on <code>rid</code>, <code>schedule</code> defaults to <strong>Column-Block</strong>.
-        A row aggregate or cross-block gather selects a <strong>Row-Range</strong> shape—avoiding shuffling one partial state per row per column block.
-        In all shapes, cache tiling stays inside kernels (<code>zip_map</code> slices child buffers; <code>each(A)</code> walks full-width batches one 4,096-sample block at a time) and batch sizing follows <em>element count</em>, never fixed row count.
+        The highlighted blocks are one task.
+        Inside a box, cache tiling stays in the kernels (<code>zip_map</code> slices child buffers; <code>each(A)</code> walks full-width batches one 4,096-sample block at a time), and batch sizing follows <em>element count</em>, never a fixed row count.
       </div>
     </div>
 
@@ -148,7 +147,7 @@
       <a class="opt-ref" href="optimizations.html#opt-4">Opt 4 →</a>
       <a class="opt-ref" href="optimizations.html#opt-5">Opt 5 →</a>
       <span>Our scan provider should configure Vortex’s <code>SplitBy::RowCount</code> for 256-row window decoding (<strong>Opt&nbsp;4</strong>).
-      And for multi-step entry chains at <em>N</em> = 1M where full-width rows exceed L2, <strong>Opt&nbsp;5</strong> adds a streaming partitioned window so <strong>Row-Range Blocked</strong> becomes the cache-resident default.</span>
+      And for multi-step entry chains at <em>N</em> = 1M where full-width rows exceed L2, <strong>Opt&nbsp;5</strong> adds a streaming partitioned window so the blocked order serves them too, and stays in cache.</span>
     </div>
 
     <h2 id="the-four-remaining-physical-pieces">The four remaining physical pieces</h2>
@@ -164,23 +163,9 @@
     </ul>
 
     <h2 id="decisions">Decisions</h2>
-    <div class="decision" id="three-scan-shapes">
-      <div class="decision-title">Three scan shapes, not full-width rows only</div>
-      <p>
-        The same stored tiles can be scanned as column blocks, as blocked row ranges, or as full-width row ranges.
-        Which one is chosen per query, by the dimension its aggregates reduce.
-        Full width is one of the three, not the data model.
-      </p>
-      <p>
-        <strong>Alternatives.</strong>
-        Full-width rows only, Hail&nbsp;2’s shape.
-        It gives the simplest lowering but gives up column-block parallelism, strip sparsity, and cache-sized working sets at large N.
-      </p>
-      <p>
-        <strong>Would reverse it.</strong>
-        The task-shape comparison among <a href="risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> showing no gain from the other two shapes at the cohort sizes we target.
-      </p>
-    </div>
+    <p>
+      How work is cut into tasks is decided on <a href="../modules/schedule.html#tasks-are-boxes-decision"><code>schedule</code></a>.
+    </p>
 
     <div class="decision open" id="range-alignment-rule">
       <div class="decision-title">Open: whether our range co-partition alignment rule stays</div>

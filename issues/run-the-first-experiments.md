@@ -6,14 +6,15 @@ Several choices rest on performance we have not measured (`docs/topics/risks.htm
 These experiments need the layouts, the kernels and the aggregators, not the Rust expression type checker, so they can run on hand-built plans before it exists.
 Cheapest and highest signal first:
 
-1. **Canary 1 on a dense MatrixTable** (full-width shape with `zip_map`, `over`, `by` and `each`), against Hail 2 and a hand-written Rust loop.
+1. **Canary 1 on a dense MatrixTable** (full-width order with `zip_map`, `over`, `by` and `each`), against Hail 2 and a hand-written Rust loop.
    Tests the central bet: are stock DataFusion operators over struct-of-lists fast enough?
 2. **GT-only VDS densification on chr22**, using `searchsorted` and the `runs` aggregate, against a hand-written sweep.
    Measures the gap that determines whether `docs/topics/optimizations.html#opt-6` is worth building early.
-3. **Task-shape comparison:** the same Canary 1 plan in the Column-Block, Row-Range Full-Width and Row-Range Blocked shapes at large *N*.
-   Tests the L2 cache-locality hypothesis of `docs/topics/optimizations.html#opt-5`, and whether three scan shapes are worth having.
+3. **Order and box comparison:** the same Canary 1 plan in the full-width and the blocked order at large *N*, and a per-column statistic with boxes of different heights.
+   Tests the L2 cache-locality hypothesis of `docs/topics/optimizations.html#opt-5`, and what cutting a dimension costs.
 4. **Tile-reference join and `nd_matmul` for XᵀX**, with Vortex lazy loading into BLAS panels.
    Validates zero-copy linear algebra and the tile cache of `docs/topics/optimizations.html#opt-4`.
+   Run it with several boxes of equal volume, from one output block by many strips to a cube, to check the costs on `docs/modules/schedule.html#tasks-are-boxes` and to choose the default limits.
 5. **Top-level against nested placement for a VDS's calls and reference blocks:** the same chr22 data stored as one DataFusion row per call or block, and as one row per sample per strip with list columns, on per-sample QC and on conversion to dense tiles.
    Settles the placement decision.
 6. **Sparse-fiber alignment:** intersect and union two sparse fibers three ways (walk-and-look-up, a hand-written two-way merge, and unnest, join, pack) at 0.1%, 1% and 10% density and at length ratios of 1:1 and 1:100, with `LA`/`LAD` from a real VDS as one of the inputs.

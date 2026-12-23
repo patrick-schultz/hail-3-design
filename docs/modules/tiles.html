@@ -81,7 +81,7 @@ impl TileCache {
       <li><strong>Join references, then load!</strong>
       Copying 128&nbsp;MiB <code>float64</code> tiles through a hash or merge join would waste gigabytes of RAM bandwidth.
       Instead, scanning a stored <code>BlockMatrix</code> yields tiny <code>(rb, cb, tile_ref)</code> rows straight from the manifest’s file table.
-      Filters, joins, and partitioning run over those tiny descriptors, and <code>nd_load(tile_ref)</code> runs in the projection <em>above</em> the join backed by a per-task tile cache.
+      Filters, joins, and partitioning run over those tiny descriptors, and <code>nd_load(tile_ref)</code> runs <em>above</em> the join, backed by a per-task tile cache: in a projection, or inside the aggregator for a product (<a href="../topics/walkthroughs.html#canary-2-products">Canary 2</a>).
       The fused lazy <code>GT → standardized float64</code> path is the exact same plan with <code>nd_standardize(nd_load(ref), mean, sd)</code>.</li>
       <li><strong>Block sparsity is just row absence (zero extra metadata).</strong>
       The block level is top-level and sparse, and the group is total with fill <code>0.0</code>, so a tile with no row in <code>T(rb, cb; x)</code> is all zeros.

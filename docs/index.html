@@ -157,8 +157,8 @@
 
           <rect x="28" y="226" width="152" height="80" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.1" />
           <text x="104" y="244" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">Local / Batch Workers</text>
-          <text x="38" y="261" font-size="10" fill="var(--muted-foreground, #475569)">• Partition = 1 col-block</text>
-          <text x="38" y="275" font-size="10" fill="var(--muted-foreground, #475569)">&nbsp;&nbsp;or 1 row-range task</text>
+          <text x="38" y="261" font-size="10" fill="var(--muted-foreground, #475569)">• Partition = 1 task:</text>
+          <text x="38" y="275" font-size="10" fill="var(--muted-foreground, #475569)">&nbsp;&nbsp;a box of blocks</text>
           <text x="36" y="291" font-size="9.5" fill="var(--muted-foreground, #475569)">• Proto bytes + custom codec</text>
 
           <rect x="192" y="226" width="160" height="80" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.1" />
@@ -174,14 +174,18 @@
       </div>
     </div>
 
-    <h3 id="two-principles">Two principles</h3>
+    <h3 id="three-principles">Three principles</h3>
     <pre><code>Hail 2 layer → unscheduled frames → restrict → schedule → scheduled frames → lower → DataFusion logical plan</code></pre>
     <ul>
-      <li><strong>A person can read a frame and know how it will lower.</strong>
+      <li><strong>A person can lower a scheduled frame to its DataFusion plan in their head.</strong>
+      This is about the last step only: <a href="modules/schedule.html"><code>schedule</code></a> may be as clever as it needs to be, as long as its output says what it chose.
       Made exact: lowering is a deterministic function of the scheduled IR alone, with no statistics or catalog behind it (<a href="modules/lower.html#function-of-the-ir-alone"><code>lower</code></a>).
       Every pass before it takes frames and returns frames, so each decision can be read in a printout.</li>
       <li><strong>Our compiler makes no decision DataFusion could have made for us.</strong>
       The known exceptions are listed with their reasons and re-read at each DataFusion release (<a href="topics/datafusion-delegation.html">what we leave to DataFusion</a>).</li>
+      <li><strong>Prefer adapting to the data at run time over complex planning up front.</strong>
+      The IR fixes what the plan is, and the data decides how much work each copy of it gets.
+      The first version does this simply, with small tasks that idle workers take from a list, and <a href="modules/distributed.html#work-at-run-time">handing out work at run time</a> is the planned improvement.</li>
     </ul>
 
     <details class="deep-dive">
@@ -408,7 +412,7 @@ Test support
           <tr>
             <td><a href="modules/storage.html"><code>storage</code></a></td>
             <td>Tier 2</td>
-            <td>The dataset format: table providers, zipped scans, pruning, scan shapes, the <code>gt_missing_intervals</code> sidecar, and sinks.</td>
+            <td>The dataset format: table providers, zipped scans, pruning, partitions, the <code>gt_missing_intervals</code> sidecar, and sinks.</td>
           </tr>
           <tr>
             <td><a href="modules/primitives.html"><code>primitives</code></a></td>
@@ -467,7 +471,7 @@ Test support
       <li><a href="topics/datafusion-delegation.html">What we leave to DataFusion</a>: what it decides, and every decision we make ourselves, with the reason.</li>
       <li><a href="topics/run-groups.html">Run groups</a>: how fields stored as runs are sampled, aggregated and densified.</li>
       <li><a href="topics/walkthroughs.html">Walkthroughs</a>: three canary pipelines lowered end to end, and the stress-test scorecard.</li>
-      <li><a href="topics/physical-planning.html">Physical planning</a>: what DataFusion tracks, task shapes, and the physical pieces we add.</li>
+      <li><a href="topics/physical-planning.html">Physical planning</a>: what DataFusion tracks, how tasks reach the scans, and the physical pieces we add.</li>
       <li><a href="topics/optimizations.html">Optional optimizations</a>: Opt 1 to Opt 9, each an increment on the baseline.</li>
       <li><a href="topics/nested-aggregator-fast-paths.html">Nested aggregator fast paths</a>: a deep dive on Opt 3.</li>
       <li><a href="topics/build-inventory.html">Build inventory</a>: everything that is not stock DataFusion, and the alternatives considered.</li>

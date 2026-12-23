@@ -134,11 +134,18 @@
             <td>Nothing expected</td>
           </tr>
           <tr>
-            <td>Loop order and the variable split across tasks</td>
+            <td>Loop order, and how work is cut into tasks</td>
             <td><a href="../modules/schedule.html"><code>schedule</code></a></td>
             <td>DataFusion takes a scan’s partitioning and order as declared.
             It never chooses among the ways a provider could be read.</td>
             <td>A planner that asks a provider for alternatives</td>
+          </tr>
+          <tr>
+            <td>Turning off DataFusion’s sharing of files between idle partitions</td>
+            <td><a href="../modules/distributed.html#work-at-run-time"><code>distributed</code></a></td>
+            <td>It works within one process, and our tasks run in several.
+            Its configuration says such engines should turn it off (<code>enable_file_stream_work_stealing</code>, on by default).</td>
+            <td>Sharing between processes</td>
           </tr>
           <tr>
             <td>Required or optional inputs</td>

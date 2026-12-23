@@ -40,9 +40,16 @@
 }
 impl Run {
     pub async fn wait(self) -&gt; Result&lt;Output&gt;;       // a record batch stream, a scalar, or a written dataset
+    pub fn report(&amp;self) -&gt; Vec&lt;StageReport&gt;;        // so far, or for the whole run once it is done
     pub fn cancel(&amp;self);
 }
 pub struct DataFusionBackend { /* config, object stores, local or distributed execution */ }
+pub struct StageReport {
+    pub frames: Vec&lt;FrameId&gt;,                        // the scheduled frames it computed
+    pub tasks: usize, pub cells_per_task: u64,
+    pub median_time: Duration, pub longest_time: Duration, pub peak_memory: u64,
+    pub lost_time: Duration,                         // spent in tasks that failed and were run again
+}
 pub struct ModelBackend { /* reads stored datasets into the model, evaluates, encodes the result */ }</code></pre>
     <p>
       <strong>Seam.</strong>
@@ -68,6 +75,16 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       The sizes <code>schedule</code> needs come from stored metadata, through the adapter this module supplies.
       The plans of materialized frames run first, in dependency order, and their results are inputs to the plans that read them (<a href="schedule.html#several-readers">frames with several readers</a>).
       What happens after lowering is on <a href="../topics/physical-planning.html">physical planning</a>.
+    </p>
+
+    <h3 id="run-report">The report after a run</h3>
+    <p>
+      For each stage a user sees the number of tasks, the work per task, the median and longest time, the peak memory, and the time lost to tasks that failed.
+      The <a href="schedule.html#task-settings">settings</a> are the minimum number of tasks and the memory limit, and without these numbers choosing them is guesswork.
+      A longest time far above the median says that the tasks are uneven, which more tasks may not fix.
+    </p>
+    <p>
+      The same numbers tell us when to build the steps for <a href="distributed.html#work-at-run-time">handing out work at run time</a>.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>

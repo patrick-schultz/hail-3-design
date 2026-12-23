@@ -10,7 +10,7 @@ How much of that does DataFusion support today, and what do we do about the rest
 ## Where the design depends on it
 
 - `docs/topics/physical-planning.html` says `Partitioning::Range` satisfies `Distribution::KeyPartitioned`, and adds a rule of our own, range co-partition alignment, that re-splits one scan's file ranges to match the other's split points.
-- The task shapes declare a scan's sort order and range partitioning so that DataFusion inserts no unnecessary exchange.
+- A scan declares its sort order and its partitions, one per box (`docs/topics/physical-planning.html#tasks-and-scans`), so that DataFusion inserts no unnecessary exchange.
 
 ## What we know
 
