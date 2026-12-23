@@ -9,7 +9,7 @@ Nothing is built, so this is a bet.
 
 ## Steps, cheapest first
 
-1. Write the three walkthrough pipelines (`docs/topics/walkthroughs.html`) as unscheduled frames, then as scheduled frames, and lower each by hand using only the tables on `docs/modules/lower.html`. Record every place a table was not enough. This is also the revision that page is waiting for. Canary 1 is done; what it found is below.
+1. Write the three walkthrough pipelines (`docs/topics/walkthroughs.html`) as unscheduled frames, then as scheduled frames, and lower each by hand using only the tables on `docs/modules/lower.html`. Record every place a table was not enough. This is also the revision that page is waiting for. Canaries 1 and 2 are done; what they found is below.
 2. Write out the forms those tables do not cover: block-sparse products, the interval match under a gather, a statement with three inputs and two shared variables, a gather along a dimension stored in lists when the two sides are blocked differently.
 3. Settle the scheduled notation (`docs/modules/schedule.html#risks`): can a block split and a tile be written with the index statement alone? The kernels it may name are the open decision `docs/modules/schedule.html#kernel-vocabulary`.
 4. Prototype `lower` for the dense layout against the model, before any other layout exists.
@@ -44,7 +44,57 @@ Questions for the passes before `lower`:
    Weights multiply, so one combined weight loses the difference.
    `by` needs the outer weight apart from the inner one, and a filtered entry belongs to the outer.
 
-Canaries 2 and 3 should also test the rules that decide which fields share a relation (`docs/modules/schedule.html#what-shares-a-relation`) and where a gather stops (`docs/modules/restrict.html#moving-a-gather`).
+## Found while lowering Canary 2
+
+Canary 2 is written out at `docs/topics/walkthroughs.html#canary-2-continuous-vds-exon-coverage-gt`, by hand; no plan was built.
+It needed no new node, and the rules for sharing a relation, stopping a gather and counting joins held.
+These are open, and the page takes the first choice named in each.
+
+Forms with no row in the tables on `docs/modules/lower.html`:
+
+1. **A Lookup into a small table of intervals.**
+   The table gives `OrderedIntervalJoin`.
+   Here the intervals are materialized and searched, in a `π` and an `Unnest`.
+   `schedule` has to choose between the two by size and write which.
+2. **Two optional inputs in different sparse layouts.**
+   The calls are stored by coordinate and `covered` as runs.
+   The rule gives a full outer join, which is not built for that pair.
+   The page converts each to dense and joins those.
+   One scatter over a `Union`, runs first and calls on top, is cheaper, but nothing in the IR says to use it.
+3. **A weight over two kept dimensions.**
+   `near(v, w)` has to become a list of block pairs and a mask on the tiles.
+   `schedule` can only do that if it knows `near` is a band in the dimension's order.
+4. **The fill of a reduction.**
+   Cells that no input reaches read as the aggregator's empty result.
+   `docs/modules/combine.html` gives the fill of a map only.
+
+Questions for the notation and the passes before `lower`:
+
+5. **What is a filter on a continuous dimension?**
+   The page writes a map that returns the fill outside the intervals.
+   The alternative is a constructor that makes a smaller dimension, as Compact does.
+   The two differ only for a reduction that also counts loci where the data is missing, such as the size of the domain.
+   Also, `lookup` takes expressions over a frame, and here the point looked up is the index variable itself.
+6. **Does the Hail 2 layer emit `persist` where Hail 2 writes a temporary file?**
+   Without it `z` is recomputed for each side of each product.
+   `docs/modules/schedule.html#sharing-is-marked` says a large frame is never materialized unasked, and calling `from_entry_expr` would have to count as asking.
+7. **The size of a reduction's state has to shape the schedule.**
+   Coverage must reduce within a strip first and the GRM must be split by a pair of variables.
+   `Schedule.task` holds one variable, and the baseline heuristic considers neither.
+   The GRM also needs an exchange that we place, which `docs/modules/schedule.html#what-is-chosen` says we never do; it would be a new row on `docs/topics/datafusion-delegation.html`.
+8. **Which fields a join carries.**
+   The merge rule covers a statement that makes one row per input row.
+   Clipping makes several, and still every row of the result has one row of each input behind it, so all their fields can be carried.
+   The rule should say that.
+9. **Strips after a filter.**
+   `v1` keeps the strips of `v`, so tiles are uneven, and small after an exon filter.
+   The products are still right.
+   Whether to merge small strips, and how a result is numbered and cut to the regular grid of a Hail 2 BlockMatrix, is not decided.
+10. **Computing part of a body before a conversion.**
+    `n_alt` runs after the scatter, so whole calls are scattered where one byte would do.
+    Moving it below the `if` is a local rewrite that no pass owns.
+
+Canary 3 should also test the rules that decide which fields share a relation (`docs/modules/schedule.html#what-shares-a-relation`) and where a gather stops (`docs/modules/restrict.html#moving-a-gather`).
 
 ## The fallback
 

@@ -9,7 +9,7 @@ An expression may be evaluated, and may raise, where the keep mask is false (`do
 To do:
 
 1. Write the rules precisely, with keep masks as lists of conjuncts that are field references.
-2. Try the cases not yet tried: a filtered looked-up side, `union_cols`, a filter between two reductions over the same dimension.
+2. Try the cases not yet tried: a filtered looked-up side, `union_cols`, a filter between two reductions over the same dimension, a mask on a continuous dimension that is read only at rows filtered by the same mask (`docs/topics/walkthroughs.html#canary-2-restrict`).
 3. State the suite check: after the pass, no statement of a Hail 2 plan carries a keep mask on a dimension as a weight.
 4. Say which Hail 2 methods would keep emitting a Compact if a case cannot be recovered.
 

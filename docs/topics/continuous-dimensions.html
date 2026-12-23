@@ -125,8 +125,9 @@ dp[k[p], s] += mean of ref.DP[p, s], measured in base pairs</code></pre>
       <li><strong>The typing rules are not written out.</strong>
       Which statement forms accept a continuous variable, and that pieces for one sample never overlap, are stated here in prose only.</li>
       <li><strong>Combining two fields on <code>genome</code> with different run structures is not built.</strong>
-      It needs the interval join in a splitting mode.
-      No Hail&nbsp;2 operation needs it, because the reference fields share one run structure.</li>
+      This is about a statement that needs values where only one of the two has a run, which takes an interval join that splits runs.
+      Where both are required, clipping each to the other is enough, as when <a href="walkthroughs.html#canary-2-coverage">coverage</a> meets the reference data with the exons.
+      No Hail&nbsp;2 operation needs more than that, because the reference fields share one run structure.</li>
       <li><strong>Distributed alignment of <code>genome</code> with the variant dimension.</strong>
       Both are partitioned by genomic range, on keys of different shapes.
       DataFusion 56 has range partitioning and a hook for functions that preserve key order, limited to single keys as read from its source; see the issue <a href="../../issues/range-partitioning.md">range partitioning</a>.</li>
