@@ -25,6 +25,7 @@ This is the one list of them: what on each page still stands, how to read it unt
 
 - Stands: the account of how fields on a continuous dimension lower: the `searchsorted` change of coordinates, `runs(A)`, clipping, and measures as weights.
 - The model is now on `docs/topics/continuous-dimensions.html`: reference data is fields on a continuous dimension, not a group of a MatrixTable.
+- Read `filter_intervals` as a Compact of the genome and one of the variants (`docs/topics/continuous-dimensions.html#filtering`), not as a restriction of one row key space.
 - Read `Ref` as the fields on `genome`, `Called` as the `covered` field, "sampling at rows" as a gather through `at_locus`, and "presence" as the Boolean fields `present` and `covered`.
 - Superseded: the three type rules, by the four rules on the continuous-dimensions page; "no entry", by `NA`; `blocks()` and the per-group filter, which are not operations of the frame IR.
 

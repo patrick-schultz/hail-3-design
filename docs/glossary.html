@@ -61,8 +61,8 @@
       </dd>
       <dt id="continuous-dimension">Continuous dimension</dt>
       <dd>
-        A dimension that is an ordered domain with no coordinates to enumerate.
-        Fields on it are piecewise constant.
+        A dimension that is an ordered domain whose points are not listed, such as the loci of a genome.
+        Apart from its key, fields that hold values on it are piecewise constant.
         See <a href="topics/continuous-dimensions.html">continuous dimensions</a>.
       </dd>
       <dt id="field">Field</dt>
@@ -155,8 +155,8 @@
       </dd>
       <dt id="restriction">Restriction</dt>
       <dd>
-        The part of a <a href="#continuous-dimension">continuous dimension</a> a read is limited to, as an interval set.
-        A discrete dimension is filtered by a Compact and gathers.
+        The part of a <a href="#continuous-dimension">continuous dimension</a> a read is limited to, as an interval set, because nothing reads the rest.
+        It leaves the dimension as it is; a filter is a Compact.
         See <a href="modules/restrict.html"><code>restrict</code></a>.
       </dd>
       <dt id="measure">Measure</dt>

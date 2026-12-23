@@ -463,6 +463,10 @@ F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code><
       The scan needs them before it opens, so <code>K</code> is <a href="#several-readers">materialized</a>.
       A gather that is not folded is a join and a <code>take</code>.
     </p>
+    <p>
+      A gather into a <a href="../topics/continuous-dimensions.html#filtering">filtered genome</a> folds in the same way.
+      The read is given the kept intervals, and each run that meets them is clipped.
+    </p>
 
     <h3 id="several-readers">Frames with several readers</h3>
     <p>

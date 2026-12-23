@@ -63,9 +63,16 @@ impl MatrixTable {
       “What Hail&nbsp;2 defines” is a small reference model of Hail&nbsp;2’s own semantics, kept in this module’s test support: a MatrixTable as rows, columns and a grid of entries that may be filtered.
     </p>
     <p>
-      There are two deliberate differences.
-      An <a href="functions.html#index-out-of-bounds">array index out of bounds</a> is missing, and <a href="expr.html#errors">when an error is raised</a> follows our rule, since Hail&nbsp;2 documents none.
-      In particular, an entry expression that can raise may do so at a filtered entry.
+      There are three deliberate differences:
+    </p>
+    <ul>
+      <li>An <a href="functions.html#index-out-of-bounds">array index out of bounds</a> is missing.</li>
+      <li><a href="expr.html#errors">When an error is raised</a> follows our rule, since Hail&nbsp;2 documents none.
+      In particular, an entry expression that can raise may do so at a filtered entry.</li>
+      <li><a href="#interval-filters">An interval filter on a VDS</a> always clips the reference data.</li>
+    </ul>
+    <p>
+      The documentation of each method they affect has to say so.
     </p>
 
     <h2 id="suite">Suite</h2>
@@ -201,6 +208,29 @@ impl MatrixTable {
       <li><strong>If that proves difficult,</strong> stay with Compacts, or emit them only in the methods that hit a bad case.</li>
     </ol>
 
+    <h3 id="interval-filters">Interval filters on a VDS</h3>
+    <p>
+      <code>hl.vds.filter_intervals</code> is a Compact of the variants and one of the <a href="../topics/continuous-dimensions.html#filtering">genome</a>, so reference data outside the intervals is gone, to the base.
+      Intervals that overlap are merged first.
+    </p>
+    <p>
+      In Hail&nbsp;2 that is what <code>split_reference_blocks=True</code> does.
+      The default keeps whole blocks <em>(checked: <code>vds/methods.py:466</code>)</em>:
+    </p>
+    <ul>
+      <li>a block that reaches into an interval is kept in full, and so are nearby blocks that end before it;</li>
+      <li>all reference data is kept if the dataset does not record its longest block, or with <code>keep=False</code>.</li>
+    </ul>
+    <p>
+      <code>sample_qc</code> adds up the lengths of the blocks it is given <em>(checked: <code>vds/sample_qc.py:257</code>)</em>.
+      Take a block over positions 1–1000 and a filter for 900–949: Hail&nbsp;2’s default counts 1,000 bases, and ours counts 50.
+      Its answer depends on where the blocks were cut, which <a href="../topics/continuous-dimensions.html#two-kinds-of-dimension">no result of ours may</a>.
+      <code>to_dense_mt</code> gives the same result either way.
+    </p>
+    <p>
+      The argument <code>split_reference_blocks</code> is accepted and changes nothing.
+    </p>
+
     <h3 id="temporary-files"><code>persist</code> and temporary files</h3>
     <p>
       In Hail&nbsp;2 <code>persist</code> is not lazy.
@@ -316,6 +346,23 @@ impl MatrixTable {
         <strong>Would reverse it.</strong>
         The weight rules in <code>restrict</code> missing cases often enough that plans regress.
         Then Compacts stay, everywhere or where needed.
+      </p>
+    </div>
+
+    <div class="decision" id="always-clip">
+      <div class="decision-title">An interval filter on a VDS always clips reference blocks</div>
+      <p>
+        Hail&nbsp;2 clips only when asked, because it is expensive there, and otherwise returns base counts that depend on how the data was cut into blocks.
+        Here clipping is cheap and the only filter the genome has, so the counts are exact.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Leave the reference data unfiltered by default, which is Hail&nbsp;2’s result when the longest block is not recorded.
+        Base counts then cover the whole genome after a filter that says otherwise.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Users who need the unclipped blocks after a filter.
       </p>
     </div>
 

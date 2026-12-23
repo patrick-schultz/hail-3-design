@@ -39,7 +39,7 @@
     <pre><code>pub struct Dimension(Arc&lt;DimensionNode&gt;);   // identity is the node; its label is only for printing
 pub enum DimensionKind {
     Discrete { key: Key, ties: bool },         // `ties` if coordinates may share a key
-    Continuous { domain: Domain },             // e.g. the loci of a reference genome
+    Continuous { domain: Domain },             // what its points are, e.g. loci of GRCh38; they are its key
 }
 pub enum Key {
     None,                 // coordinates are told apart only by their order
@@ -204,8 +204,9 @@ fields:  rsid, qual         span {row}
       Physically this costs nothing, because a relation sorted by key already is its distinct keys with contiguous runs of ties.
     </p>
     <p>
-      A <strong>continuous</strong> dimension has no coordinates to enumerate.
-      Fields on it are piecewise constant, and a reduction over it names a measure.
+      A <strong>continuous</strong> dimension, such as a genome, does not list its coordinates.
+      Its key is the point itself, a locus.
+      Every other field that holds values on it is piecewise constant, and a reduction over it names a measure.
       See <a href="../topics/continuous-dimensions.html">continuous dimensions</a>.
     </p>
 
@@ -297,7 +298,7 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
           <tr>
             <td>Compact</td>
             <td>A frame over the coordinates where a condition holds: the given frame’s fields, and an index field into the old dimension</td>
-            <td>A filter.
+            <td>A filter, on either kind of dimension (<a href="../topics/continuous-dimensions.html#filtering">filtering a genome</a>).
             Order is preserved.</td>
           </tr>
           <tr>

@@ -146,19 +146,22 @@ hl.ld_matrix(mt.LGT.n_alt_alleles(), mt.locus, radius=1e6).write(…)       # (c
     </p>
 
     <h3 id="canary-2-unscheduled">What the Hail 2 layer emits</h3>
-<pre><code>x_of[p]             = lookup(X, p, contains)                      # over genome: an index field into the exons
-R1                  = compact(R, defined(x_of[at_locus[v]]))      # filter_intervals: over v1, with up_v
+<pre><code># filter_intervals
+Gx                  = lookup(G, G.locus, X, contains)             # over genome, with x_of: an index field into the exons
+G1                  = compact(Gx, defined(x_of))                  # over genome1, with up_p
+Ref1[p1, s]         = Ref[G1.up_p[p1], s]
+Ra                  = lookup(R, R.locus, G1)                      # over variant, with at1: an index field into genome1
+R1                  = compact(Ra, defined(at1))                   # over variant1, with up_v
 V1[v1, s]           = V[R1.up_v[v1], s]
-Ref1[p, s]          = if defined(x_of[p]) then Ref[p, s] else (NA, …, covered: False)
 
 # (a) interval_coverage
-sum_dp[x_of[p], s]  += sum(Ref1.DP[p, s])       weight bp(p)
-over_20[x_of[p], s] += count()                  weight bp(p) * (Ref1.GQ[p, s] &gt;= 20)      # and the other thresholds
+sum_dp[G1.x_of[p1], s]  += sum(Ref1.DP[p1, s])  weight bp(p1)
+over_20[G1.x_of[p1], s] += count()              weight bp(p1) * (Ref1.GQ[p1, s] &gt;= 20)    # and the other thresholds
 out[x, s]           = (sum_dp[x, s], over_20[x, s], mean_dp: sum_dp[x, s] / X.size[x])
 
 # to_dense_mt, then n_alt_alleles
 LGT[v1, s]          = if V1.present[v1, s] then V1.LGT[v1, s]
-                      else if Ref1.covered[R1.at_locus[v1], s] then 0/0 else NA
+                      else if Ref1.covered[R1.at1[v1], s] then 0/0 else NA
 g[v1, s]            = n_alt(LGT[v1, s])
 
 # (b) realized_relationship_matrix
@@ -171,9 +174,9 @@ out[s, s2]          = rrm[s, s2] * (count over s of C) / (count over v2 of R2)
 # (c) ld_matrix: z as in (b), but over v1, because no variant is dropped
 ld[v1, w1]          = sum over s of z[v1, s] * z[w1, s]           weight near(R1.locus[v1], R1.locus[w1])</code></pre>
     <ul>
-      <li>One field, <code>x_of</code>, does all the interval work: it filters the variants, masks the reference data, and groups the bases.</li>
-      <li>Filtering the reference data needs no constructor.
-      It is a map that returns the fill outside the exons, and the runs it leaves are the clipped ones.</li>
+      <li>One field, <code>x_of</code>, does all the interval work: it filters the genome, through it the variants, and it groups the bases.
+      <code>interval_coverage</code> asks for the same Lookup again, on <code>genome1</code>; it is written once here.</li>
+      <li>The genome is <a href="continuous-dimensions.html#filtering">filtered like the samples</a> of Canary&nbsp;1: a Compact, and a gather for the fields that span it.</li>
       <li>Hail&nbsp;2 writes the standardized matrix to a temporary file, through <code>BlockMatrix.from_entry_expr</code>.
       The layer <a href="../modules/hail2.html#temporary-files">does not copy that</a>; whether <code>z</code> is stored is for <code>schedule</code> to decide.</li>
       <li>The <code>exists</code> field of the dense matrix is left out.
@@ -187,8 +190,10 @@ ld[v1, w1]          = sum over s of z[v1, s] * z[w1, s]           weight near(R1
     <ul>
       <li>(a) reads <code>Ref.{DP, GQ}</code> and no calls.
       (b) and (c) read <code>V.{present, LGT}</code> and <code>Ref.covered</code>, so they never open depth or quality.</li>
-      <li>The domain of <code>genome</code> is the exons in (a), and the loci of <code>R1</code> in (b) and (c).</li>
-      <li>In (b) and (c) the exon test on <code>covered</code> is dropped: it is read only at rows of <code>R1</code>, which passed the same test.</li>
+      <li>In (a) the gather through <code>up_p</code> is already on the read, and stays there.</li>
+      <li>In (b) and (c) the filtered genome is gone.
+      <code>up_p[at1[v1]]</code> is <code>at_locus[v1]</code> by the rule for <a href="../modules/restrict.html#lookup-into-a-compact">a Lookup into a filtered dimension</a>, and <code>defined(at1)</code> asks whether an exon contains the variant’s own locus.
+      <code>covered</code> is read only at the loci of <code>R1</code>.</li>
       <li>The gather through <code>up_v1</code> stops at <code>g</code>, because its mask is computed from <code>g</code>, as in Canary&nbsp;1.</li>
     </ul>
 
@@ -199,9 +204,9 @@ ld[v1, w1]          = sum over s of z[v1, s] * z[w1, s]           weight near(R1
 <pre><code>loops:  column block, strips (box), strip, sample, pieces of genome
 
 X1[]             = collect over x of X.{lo, hi, size}                       # materialize: small
-F0[cb, j, p]     = read Ref.{DP, GQ} in X1                                  # one row per run
-F1[cb, j, p]     = F0 + x: search(X1)[p]                                    # one row per run and exon it meets
-F2[cb, st, x, j] = (sum_dp, over_20) over p in strip st of F1               weight bp(p)
+F0[cb, j, p1]    = read Ref.{DP, GQ} at G1.up_p                             # the runs that meet an exon
+F1[cb, j, p1]    = F0 + x: G1.x_of, by search in X1                         # one row per run and exon it meets
+F2[cb, st, x, j] = (sum_dp, over_20) over p1 in strip st of F1              weight bp(p1)
 F3[cb, x]        = lists over j of (merge over st of F2)                    fill 0
 out              = F3 + mean_dp: zip_map(d -&gt; d / size[x])(sum_dp)</code></pre>
 <pre><code>X1  = γ[; lo, hi, size = array_agg(… ORDER BY lo)](X)                       -- one row; runs first, held by the driver
@@ -211,6 +216,8 @@ F2  = γ[cb, strip, x, j; sum(DP × bp), sum(bp) FILTER (GQ ≥ 20)](F1)        
 F3  = γ[cb, x; dense(j, merge(…); fill = 0)]((blocks × X1) ⟕ F2)
 out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
     <ul>
+      <li><strong>The filtered genome is never built.</strong>
+      Its points are stored as loci, so <code>up_p</code> takes no column, and <code>G1</code> is the list <code>X1</code>.</li>
       <li><strong>No interval join.</strong>
       The exons are few, so a run finds the ones it meets by binary search in a list.
       The ordered interval join would not work as specified: it wants both sides sorted by start, and the runs are sorted within each sample only.</li>

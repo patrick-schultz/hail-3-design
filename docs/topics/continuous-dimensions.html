@@ -16,20 +16,24 @@
       <h1>Continuous dimensions</h1>
       <p class="subtitle">
         The reference data of a VDS has a value at every base pair of the genome for every sample.
-        The frame IR says so directly: it is a field on a dimension that has no coordinates to enumerate.
+        The frame IR says so directly: it is a field on a dimension whose coordinates are not listed.
       </p>
     </header>
 
     <h2 id="two-kinds-of-dimension">Two kinds of dimension</h2>
     <p>
       A <a href="../modules/frames.html#what-a-dimension-is">discrete dimension</a> is a list of coordinates.
-      A <strong>continuous dimension</strong> is an ordered domain, such as the loci of a reference genome, and nothing more.
-      Four rules follow from having no coordinates:
+      A <strong>continuous dimension</strong> is an ordered domain, such as the loci of a reference genome, whose points nobody lists.
+      It has a key like any other, here <code>locus</code>, and it is filtered like any other (<a href="#filtering">below</a>).
+      Four rules follow from not listing the points:
     </p>
     <ol>
       <li><strong>A field on a continuous dimension is piecewise constant.</strong>
       It is stored as runs <code>[lo, hi)</code>, each with one value.
-      A statement that reads only such fields, plus fields that do not span the dimension, produces another one.</li>
+      A statement that reads only such fields, plus fields that do not span the dimension, produces another one.
+      The key is the exception, since it differs at every point.
+      An expression may use it if the result is piecewise constant: <code>contig(locus) == 'chrX'</code>, <code>locus &lt; c</code>, or a Lookup of the interval that contains it.
+      Making a new field equal to <code>locus</code> is a type error.</li>
       <li><strong>A reduction over a continuous variable names a <a href="../glossary.html#measure">measure</a>.</strong>
       There is nothing to count, so the statement says what a stretch of the dimension weighs: base pairs, or centimorgans from a genetic map.
       The measure is the aggregator’s weight, and the aggregator must accept its type (<a href="../modules/aggregators.html#design-detail">scalars</a>): <code>count</code> takes base pairs but not centimorgans.</li>
@@ -47,7 +51,11 @@ fields:  at_locus               spans {variant}           an index field into ge
          LGT, LA, LAD, DP, GQ   span {variant, sample}    stored sparsely, fill NA
          present                spans {variant, sample}   Boolean: a call is stored here
          ref.DP, ref.GQ, …      span {genome, sample}     stored as runs, fill NA
-         covered                spans {genome, sample}    Boolean: a reference block covers this locus</code></pre>
+         covered                spans {genome, sample}    Boolean: a reference block covers this locus
+         locus                  spans {genome}            the key of genome, never stored</code></pre>
+    <p>
+      Below, <code>R</code>, <code>C</code> and <code>G</code> are the frames over <code>variant</code>, <code>sample</code> and <code>genome</code> alone.
+    </p>
     <p>
       There is no VDS in the IR, and no entry field group either.
       How the reader’s files are organized is the reader’s business; what it presents is fields.
@@ -60,8 +68,8 @@ DP[v, s]   = if present[v, s] then DP[v, s] else ref.DP[at_locus[v], s]
 n[s]       = sum over p of (ref.GQ[p, s] ≥ 20), measured in base pairs
 
 # hl.vds.interval_coverage: loci grouped by the interval that contains them
-k[p]       = lookup(intervals, p, contains)
-dp[k[p], s] += mean of ref.DP[p, s], measured in base pairs</code></pre>
+G1         = lookup(G, G.locus, intervals, contains)       # G, and an index field k
+dp[G1.k[p], s] += mean of ref.DP[p, s], measured in base pairs</code></pre>
     <p>
       In the last statement <code>k</code> is itself a piecewise-constant field on <code>genome</code>, so the reduce-by needs no new rule.
     </p>
@@ -81,9 +89,9 @@ dp[k[p], s] += mean of ref.DP[p, s], measured in base pairs</code></pre>
             <td>Nothing: the reference data still covers those loci</td>
           </tr>
           <tr>
-            <td><code>filter_intervals</code></td>
+            <td><code>filter_intervals</code>, <code>filter_chromosomes</code></td>
             <td>Compact</td>
-            <td>A restriction of the domain; runs are clipped</td>
+            <td><a href="#filtering">Compact</a>; runs are clipped</td>
           </tr>
           <tr>
             <td>A map over reference fields, column fields and globals</td>
@@ -100,6 +108,52 @@ dp[k[p], s] += mean of ref.DP[p, s], measured in base pairs</code></pre>
     </div>
     <p>
       How these lower (the <code>searchsorted</code> change of coordinates, the difference array behind <code>runs(A)</code>, clipping) is on <a href="run-groups.html">run groups</a>.
+    </p>
+
+    <h2 id="filtering">Filtering a continuous dimension</h2>
+    <p>
+      A filter makes a smaller dimension, by the same constructor as for samples:
+    </p>
+    <pre><code>C1          = compact(C, pop == 'EUR')                   # over sample1, with up_c
+GT1[v, s1]  = GT[v, C1.up_c[s1]]
+
+Gx          = lookup(G, G.locus, X, contains)            # G, and an index field x_of into the exons
+G1          = compact(Gx, defined(x_of))                 # over genome1, with up_p and x_of
+Ref1[p1, s] = Ref[G1.up_p[p1], s]</code></pre>
+    <p>
+      So <code>genome1</code> is the exons and nothing else, and “the fraction of it that is covered” divides by the size of the exons.
+      Three things are particular to a continuous dimension:
+    </p>
+    <ul>
+      <li><strong>Its index field shifts stretches.</strong>
+      An index field from one continuous dimension into another, such as <code>up_p</code>, takes each stretch to one of the same length, in the same order.
+      Rule&nbsp;1 is for fields that hold values, and an index field holds coordinates.</li>
+      <li><strong>Measures carry over.</strong>
+      Base pairs are the same on <code>genome1</code>, because lengths are kept.
+      Any other measure is read through <code>up_p</code>.</li>
+      <li><strong>Runs may touch where something was removed.</strong>
+      Two equal runs on either side of an intron are one run on <code>genome1</code>.
+      By rule&nbsp;4 nothing can tell.</li>
+    </ul>
+    <p>
+      <strong>What points into the genome has to be pointed again.</strong>
+      <code>at_locus</code> goes to <code>genome</code>, and reading <code>Ref1</code> takes an index field into <code>genome1</code>.
+      That is a Lookup by key, and it also filters the variants:
+    </p>
+    <pre><code>Ra = lookup(R, R.locus, G1)           # R, and an index field at1 into genome1: NA outside the exons
+R1 = compact(Ra, defined(at1))        # over variant1</code></pre>
+    <p>
+      <a href="../modules/restrict.html#lookup-into-a-compact"><code>restrict</code></a> undoes the detour, so that the calls and the reference data are read by locus as before.
+    </p>
+    <p>
+      <strong>None of this costs anything in the plan.</strong>
+      A coordinate is <a href="../modules/frames.html#what-a-dimension-is">opaque</a>, so a point of <code>genome1</code> is stored as the locus it came from.
+      Then <code>up_p</code> is the identity and takes no column, and the filter is only a clipping of runs: the larger of the two starts and the smaller of the two ends.
+    </p>
+    <p>
+      <strong>A dataset written after such a filter stores the kept intervals</strong> as the extent of its genome dimension.
+      The Hail&nbsp;2 VDS format has no place for them.
+      Written there, the data is put back on the whole genome with <code>NA</code> outside, and a later reader cannot tell what was removed from what was missing.
     </p>
 
     <h2 id="what-a-library-shows">What a library shows</h2>
@@ -123,7 +177,10 @@ dp[k[p], s] += mean of ref.DP[p, s], measured in base pairs</code></pre>
       <code>to_dense_mt</code>, <code>interval_coverage</code>, <code>sample_qc</code> and the filters are sketched above.
       <code>to_merged_sparse_mt</code>, <code>segment_reference_blocks</code>, <code>vds.reference_data</code> and anything else that exposes where runs start are not: they need the runs as coordinates, which rule&nbsp;4 forbids without a canonical cut.</li>
       <li><strong>The typing rules are not written out.</strong>
-      Which statement forms accept a continuous variable, and that pieces for one sample never overlap, are stated here in prose only.</li>
+      Which statement forms accept a continuous variable, that pieces for one sample never overlap, and which functions of the key are piecewise constant, are stated here in prose only.</li>
+      <li><strong>Filtering is worked through on paper.</strong>
+      The arithmetic of the shifted stretches, the base counts and the Lookup into <code>genome1</code> was compared with a count base by base on 100,000 small random genomes, in Python.
+      No plan was built.</li>
       <li><strong>Combining two fields on <code>genome</code> with different run structures is not built.</strong>
       This is about a statement that needs values where only one of the two has a run, which takes an interval join that splits runs.
       Where both are required, clipping each to the other is enough, as when <a href="walkthroughs.html#canary-2-coverage">coverage</a> meets the reference data with the exons.
@@ -160,6 +217,24 @@ dp[k[p], s] += mean of ref.DP[p, s], measured in base pairs</code></pre>
       <p>
         <strong>Would reverse it.</strong>
         A required <code>hl.vds</code> operation that needs the runs themselves as coordinates and has no canonical cut.
+      </p>
+    </div>
+
+    <div class="decision" id="filter-is-a-compact">
+      <div class="decision-title">A filter on a continuous dimension is a Compact</div>
+      <p>
+        Both kinds of dimension are then filtered in one way, and one rule in <code>restrict</code> moves both filters to the reads.
+        A reduction over the filtered genome covers what was kept.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A map that returns <code>NA</code> outside the kept intervals and leaves the dimension alone.
+        Every field stays on one genome, and <code>at_locus</code> needs no second Lookup.
+        But <code>restrict</code> has to find the filter inside a conditional, what was removed looks like missing data, and the two kinds of dimension behave differently.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Pipelines that often combine reference data filtered in different ways, where each combination needs a gather.
       </p>
     </div>
 

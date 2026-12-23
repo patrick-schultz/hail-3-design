@@ -152,6 +152,11 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
             <td><code>σ</code>, which carries every field of the frame</td>
           </tr>
           <tr>
+            <td>Compact of a continuous dimension, and gathers through its index field</td>
+            <td>A scan limited to the kept intervals, then <code>π</code> that clips each run to them.
+            The index field takes no column, because the new coordinates are stored as the old loci.</td>
+          </tr>
+          <tr>
             <td>Gather through an index field, of a subscripted dimension</td>
             <td>Join with the frame the index field is on</td>
           </tr>

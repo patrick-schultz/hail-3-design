@@ -42,6 +42,7 @@
 pub enum ModelField {
     Cells(BTreeMap&lt;Vec&lt;Coord&gt;, Value&gt;),            // a value at every combination of coordinates
     Pieces(Vec&lt;Piece&gt;),                            // (other coordinates, lo, hi, value) on a continuous dimension
+    Stretches(Vec&lt;(Point, Point, Point)&gt;),         // (lo, hi, where lo goes): an index field between two continuous dimensions
 }
 pub struct ModelFrame { pub roles: BTreeMap&lt;Name, DimensionId&gt;, pub fields: BTreeMap&lt;Name, ModelField&gt; }
 

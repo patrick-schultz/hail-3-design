@@ -41,7 +41,7 @@
 // What the pass adds to a read node:
 pub struct ReadRequest {
     pub fields: FieldSet,                          // at every level, inside columns too
-    pub domains: BTreeMap&lt;Dimension, IntervalSet&gt;, // continuous dimensions only
+    pub domains: BTreeMap&lt;Dimension, IntervalSet&gt;, // continuous dimensions only: where a sampled field is read
 }</code></pre>
 
     <h2 id="contract">Contract</h2>
@@ -54,7 +54,7 @@ pub struct ReadRequest {
     <h2 id="suite">Suite</h2>
     <p>
       One soundness property over generated frames, using <code>model::eval</code> on both sides.
-      Tightness cases: densifying a VDS for <code>GT</code> alone reads no reference field but coverage; a column filter above an entry map moves below it; a row filter moves to the entries read.
+      Tightness cases: densifying a VDS for <code>GT</code> alone reads no reference field but coverage; after an interval filter on a VDS no read goes through the filtered genome; a column filter above an entry map moves below it; a row filter moves to the entries read.
       Cases where a gather must stop: at the frame its mask was computed from, and at a computed frame with a second reader.
     </p>
 
@@ -68,9 +68,11 @@ pub struct ReadRequest {
       <li><strong>Moves gathers toward the reads.</strong>
       A filter is a Compact, and a gather through its index field for each frame that spans the dimension.
       The pass moves those gathers down, by substituting one statement into the next (<a href="#moving-a-gather">below</a>).</li>
-      <li><strong>Restricts the domain of a continuous dimension.</strong>
-      A set of surviving variants becomes a set of loci for the fields on a <a href="../topics/continuous-dimensions.html">continuous dimension</a>, and the read carries it.
-      There are no coordinates to gather there, and clipping runs twice is harmless.
+      <li><strong>Restricts where a continuous dimension is sampled.</strong>
+      A filter on a genome is a Compact, and its gathers move like any others.
+      A filter on variants leaves the genome alone, but then its fields are read only at the variants that survive.
+      Those become a set of loci on the read of the <a href="../topics/continuous-dimensions.html">continuous</a> fields.
+      It is only a hint: the dimension does not change, and nobody reads elsewhere.
       This is what lets <code>filter_rows</code> after a densification prune the reference scan instead of densifying and discarding.</li>
     </ul>
     <p>
@@ -133,6 +135,26 @@ mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
         It could be turned into a filter on the columns that feed the kept groups.
       </p>
     </div>
+
+    <h3 id="lookup-into-a-compact">A Lookup into a filtered dimension</h3>
+    <p>
+      When a dimension is filtered, what pointed into it needs a new index field, found by a Lookup.
+      Reading the old fields then goes into the smaller dimension and straight back out:
+    </p>
+<pre><code>G1           = compact(G, keep)                   # over genome1, with up_p
+Ra           = lookup(R, R.locus, G1)             # at1 : variant → genome1
+… Ref[G1.up_p[Ra.at1[v]], s]</code></pre>
+    <p>
+      One rule removes the detour:
+    </p>
+    <p>
+      <strong>A Lookup into a Compact is the Lookup into the original dimension, and <code>NA</code> where the condition does not hold.</strong>
+    </p>
+    <p>
+      So <code>up_p[at1[v]]</code> becomes <code>at_locus[v]</code> wherever <code>at1</code> is defined, and <code>defined(at1)</code> becomes a test of the condition at the variant’s own locus.
+      It holds for discrete dimensions too, such as a table of trios that points into filtered samples.
+      Without it the result is the same, with a join more.
+    </p>
 
     <h3 id="weights-as-restrictions">Weights as a source of filters</h3>
     <p>

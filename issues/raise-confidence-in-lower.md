@@ -74,26 +74,21 @@ Forms with no row in the tables on `docs/modules/lower.html`:
 
 Questions for the notation and the passes before `lower`:
 
-6. **What is a filter on a continuous dimension?**
-   The page writes a map that returns the fill outside the intervals.
-   The alternative is a constructor that makes a smaller dimension, as Compact does.
-   The two differ only for a reduction that also counts loci where the data is missing, such as the size of the domain.
-   Also, `lookup` takes expressions over a frame, and here the point looked up is the index variable itself.
-7. **Do boxes survive DataFusion's planning?**
+6. **Do boxes survive DataFusion's planning?**
    Tasks are boxes (`docs/modules/schedule.html#tasks-are-boxes`), and the products are driven by a list of them.
    To check by building the plan for a product: the list's partitioning and order hold through the two joins, the only exchange is between the two phases of the aggregate, and no repartition is added to raise the number of partitions.
    Reducing within a strip first, as coverage does, is right whenever the kept variable follows the order of the reduced one; `schedule` needs that rule written down.
-8. **Which fields a join carries.**
+7. **Which fields a join carries.**
    The merge rule covers a statement that makes one row per input row.
    Clipping makes several, and still every row of the result has one row of each input behind it, so all their fields can be carried.
    The rule should say that.
-9. **Strips after a filter.**
+8. **Strips after a filter.**
    `v1` keeps the strips of `v`, so tiles are uneven, and small after an exon filter.
    The products are still right.
    Whether to merge small strips, and how a result is numbered and cut to the regular grid of a Hail 2 BlockMatrix, is not decided.
-10. **Computing part of a body before a conversion.**
-    `n_alt` runs after the scatter, so whole calls are scattered where one byte would do.
-    Moving it below the `if` is a local rewrite that no pass owns.
+9. **Computing part of a body before a conversion.**
+   `n_alt` runs after the scatter, so whole calls are scattered where one byte would do.
+   Moving it below the `if` is a local rewrite that no pass owns.
 
 Canary 3 should also test the rules that decide which fields share a relation (`docs/modules/schedule.html#what-shares-a-relation`) and where a gather stops (`docs/modules/restrict.html#moving-a-gather`).
 
