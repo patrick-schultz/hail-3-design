@@ -31,10 +31,9 @@ This is the one list of them: what on each page still stands, how to read it unt
 
 ## `docs/topics/walkthroughs.html`
 
-- Canaries 1 and 2 are revised. This is about Canary 3 and the scorecard.
-- Stands: the pipelines and the DataFusion plans they end in, as the plans we are aiming for.
-- Superseded: the steps in between, told as dataset nodes and entry field groups. In the frame IR they are `restrict`, `schedule` and `lower`.
-- The revision is step 1 of `issues/raise-confidence-in-lower.md`.
+- The three canaries are revised. This is about the scorecard.
+- Stands: the ratings, except where a canary found otherwise.
+- Superseded: explanations told as entry field groups, `blocks()` and dataset nodes.
 
 ## `docs/topics/build-inventory.html`
 

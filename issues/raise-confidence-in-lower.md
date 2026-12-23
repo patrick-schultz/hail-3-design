@@ -9,7 +9,7 @@ Nothing is built, so this is a bet.
 
 ## Steps, cheapest first
 
-1. Write the three walkthrough pipelines (`docs/topics/walkthroughs.html`) as unscheduled frames, then as scheduled frames, and lower each by hand using only the tables on `docs/modules/lower.html`. Record every place a table was not enough. This is also the revision that page is waiting for. Canaries 1 and 2 are done; what they found is below.
+1. Write the three walkthrough pipelines (`docs/topics/walkthroughs.html`) as unscheduled frames, then as scheduled frames, and lower each by hand using only the tables on `docs/modules/lower.html`. Record every place a table was not enough. This is also the revision that page is waiting for. All three are done; what they found is below, and is still open.
 2. Write out the forms those tables do not cover: block-sparse products, the interval match under a gather, a statement with three inputs and two shared variables, a gather along a dimension stored in lists when the two sides are blocked differently.
 3. Settle the scheduled notation (`docs/modules/schedule.html#risks`): can a block split and a tile be written with the index statement alone? The kernels it may name are the open decision `docs/modules/schedule.html#kernel-vocabulary`.
 4. Prototype `lower` for the dense layout against the model, before any other layout exists.
@@ -90,7 +90,44 @@ Questions for the notation and the passes before `lower`:
    `n_alt` runs after the scatter, so whole calls are scattered where one byte would do.
    Moving it below the `if` is a local rewrite that no pass owns.
 
-Canary 3 should also test the rules that decide which fields share a relation (`docs/modules/schedule.html#what-shares-a-relation`) and where a gather stops (`docs/modules/restrict.html#moving-a-gather`).
+## Found while lowering Canary 3
+
+Canary 3 is written out at `docs/topics/walkthroughs.html#canary-3-structural-2d-transforms`, by hand; no plan was built.
+It needed two dimension constructors that are not decided, and no other new node.
+The page takes the first choice named in each.
+
+Dimension constructors (`docs/modules/frames.html#dimension-constructors`):
+
+1. **`sort`, for `key_by` and `order_by`.**
+   The page makes it a constructor of its own, with an index field back and ties in their old order.
+   A Group does not do: it gives the distinct values, and says nothing about the order of what is grouped.
+2. **`entries()` is a Compact of a frame over two dimensions.**
+   One new dimension with an index field into each old one.
+   It covers a filter before the flattening, which is how `entries()` has to be used on real data.
+
+Forms with no row in the tables on `docs/modules/lower.html`:
+
+3. **A gather between strips.**
+   The rows of the result are stored first, and then the entries are placed tile by tile, from a list of the pairs of strips that share a row.
+   That suits an index field that is nearly in order.
+   For a shuffled one every pair of strips meets, and an ordinary sort is better.
+   The length of the list tells the two apart, but it is known only after the rows are stored, and `schedule` runs before that.
+4. **A Compact along a variable held in lists.**
+   Each row keeps different positions, so the result is a list of varying length, and the Unnest after it makes the rows.
+5. **The unmatched side of an outer join.**
+   The join gives `NA` for a whole list, where the frame says that each element is `NA`.
+   Kernels need to read one as the other, with the length taken from elsewhere.
+
+Questions for the passes before `lower`:
+
+6. **Several gathers from one field.**
+   Child, father and mother are three gathers from `GT`.
+   `schedule` folds them into one read of the columns any of them needs, followed by a `take` for each; the rule on `docs/modules/schedule.html#folding-a-gather` covers one gather.
+7. **Which fields a Join carries.**
+   As in question 7 of Canary 2: each row of the result has at most one row of each side behind it, so the entries of both can come along.
+8. **Repeated sample ids.**
+   In Hail 2 `trio_matrix` silently uses the last sample with an id, and `concordance` refuses repeated ids.
+   A Lookup points at all of them.
 
 ## The fallback
 

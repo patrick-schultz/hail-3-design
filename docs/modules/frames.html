@@ -626,6 +626,11 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
         Compact, Group, Lookup, Join and Unnest are specified above.
         Not specified: a constructor that flattens a product of dimensions into one (for <code>entries()</code>), one that concatenates (for <code>union_rows</code> and <code>union_cols</code>), and whether Sort is a Group.
       </p>
+      <p>
+        <a href="../topics/walkthroughs.html#canary-3-structural-2d-transforms">Canary 3</a> tries a candidate for two of them.
+        A <strong>Sort</strong> is a constructor of its own: the same coordinates in the order of some fields, which may become the key, with ties in their old order and an index field into the old dimension.
+        <strong>Flattening</strong> is a Compact of a frame over several dimensions: one coordinate per kept combination, and an index field into each.
+      </p>
     </div>
 
     <div class="decision open" id="index-field-physical-form">

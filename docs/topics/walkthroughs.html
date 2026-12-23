@@ -300,15 +300,155 @@ ld  = π[band(…)](γ[strip, strip2; sum_matmul(a.ref, b.ref)](T b ⋈[strip2, 
       If the user ran <code>variant_qc</code> instead of the GRM, <strong>Opt&nbsp;1</strong> would compute it with no dense form at all.</span>
     </div>
 
-    <h2 id="canary-3-structural-2d-transforms">Canary 3: Structural 2D Transforms</h2>
+    <h2 id="canary-3-structural-2d-transforms">Canary 3: Split, Trios and Concordance</h2>
+    <p>
+      This canary changes the shape of a dataset: rows are split and get new keys, columns become trios, and two datasets are joined on both dimensions.
+      The aims are to never sort the entries, and to make one pass over them per result.
+    </p>
+<pre><code>mt = hl.split_multi_hts(mt).checkpoint(…)                                 # (a)
+
+mt = mt.filter_cols(mt.call_rate &gt;= 0.95)
+errors, _, by_person, by_variant = hl.mendel_errors(mt.GT, pedigree)      # (b)
+summary, by_sample, by_variant = hl.concordance(mt, truth)                # (c)</code></pre>
+    <p>
+      Both datasets are stored dense, with the frames <code>R</code>, <code>C</code> and <code>E</code> of Canary&nbsp;1; those of <code>truth</code> are <code>Rt</code>, <code>Ct</code> and <code>Et</code>.
+      <code>T</code> is the pedigree, one row per trio, sorted by the child’s id.
+    </p>
+    <p>
+      Everything below was lowered by hand; no plan was built or run.
+      The arithmetic of each part was compared with a direct evaluation in Python on 60,000 small random datasets.
+      Two <a href="../modules/frames.html#dimension-constructors">dimension constructors that are not decided</a> are used: <code>sort</code>, and a Compact of a frame over two dimensions.
+      These and the other gaps are listed in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
+    </p>
+
+    <h3 id="canary-3-split">(a) Splitting multiallelic variants</h3>
+<pre><code># what the Hail 2 layer emits
+R1         = R + alts: for each i with alleles[i] != '*':  (i, min_rep(locus, [alleles[0], alleles[i]]))
+W          = sort(unnest(R1.alts), key: locus, alleles)           # over w, with to_v and i; ties keep their order
+X[w, s]    = split_entry(E[W.to_v[w], s], W.i[w])                 # GT, AD, DP, PL and GQ for allele i</code></pre>
+    <p>
+      <code>min_rep</code> trims the bases an allele shares with the reference, which can move the variant.
+      It only ever moves forward, by less than the length of the reference allele <em>(checked: VariantMethods.scala:28)</em>.
+      So <code>W</code> is nearly in the order of <code>R</code>, and a strip of the result comes from one or two strips of the input.
+    </p>
+    <p>
+      The plan uses that by handling the rows first.
+      Once they are sorted, it is known where each entry goes, and the entries are placed there without a sort:
+    </p>
+<pre><code># rows
+W                = sort(unnest(R1.alts), key: locus, alleles)     # materialize: these are the rows of the result
+
+# entries.  loops: column block, strips of the result (box), strips of the input, rows
+P[st1, st]       = lists over w of (place in st, i, place in st1)
+X[st1, cb]      += scatter(split_entry(E[st, cb], P[st1, st]))    inputs B3, P, E    # B3: the pairs (st1, st) in P, for each cb</code></pre>
+<pre><code>W = Write(Sort[locus, alleles, v, i](Unnest[alts](π[v, alts = …](R))))
+P = γ[strip1, strip; array_agg((place, i, place1))](W)
+X = Write(γ[strip1, cb; scatter(split_entry(e.ref, places))](Scan(E) as e ⋈[strip, cb] (P × column blocks)))</code></pre>
     <ul>
-      <li><strong><code>split_multi_hts</code>:</strong> <code>Unnest</code> <code>R</code> over its alternate alleles, compute <code>min_rep</code>, and join <code>E</code> on the old <code>rid</code> with <code>zip_map</code> downcoding <code>GT</code>/<code>PL</code> via <code>LA</code>.
-      For the ~99% of rows whose locus does not move, filtering <code>new_locus = locus</code> automatically transfers the existing sort order onto <code>new_locus</code> because DataFusion’s <code>FilterExec</code> adds column equalities from its predicate to its equivalence classes <em>(checked: <code>filter.rs</code>)</em>!
-      Only the ~1% moved rows get sorted and merged back via <code>merge(σ[unmoved], sort(σ[moved]))</code> (plus a tiny partial sort on alleles within a locus).</li>
-      <li><strong><code>trio_matrix</code> &amp; <code>mendel_errors</code>:</strong> <code>C</code> becomes the trio table, and each entry field becomes three aligned lists gathered through nullable index lists (<code>take</code> within a block; cross-block gather aggregate on <code>rid</code> when a parent lives in another column block).
-      <code>mendel_errors</code> is then a single <code>zip_map</code> over the three genotype lists followed by <code>over</code>, <code>each</code>, and <code>by</code> aggregates.</li>
-      <li><strong><code>concordance</code> (via <code>full_outer_join_mt</code>):</strong> 1D full outer joins of <code>R</code> and <code>C</code> on their keys, a gather of each side into the unified column space, and a join on <code>rid</code>.
-      Each side’s entry presence (here, the <code>present</code> flags of its bitmap level) stays distinct from a stored <code>GT = NA</code>, so the result can tell the two apart.</li>
+      <li><strong>Only rows are sorted.</strong>
+      They hold no entries, so this is an ordinary DataFusion sort of a small table.</li>
+      <li><strong>The entries are a gather between strips.</strong>
+      It has the form of a <a href="#canary-2-products">matrix product</a> whose left factor only picks rows: a list of pairs of strips, tile references in the join, and an aggregator that loads the tiles.
+      A box takes whole strips of the result, so one task fills each tile and nothing is merged between tasks.
+      An input strip that feeds two boxes is read twice.</li>
+      <li><strong>Ties need an order.</strong>
+      Two alleles can become the same variant.
+      <code>sort</code> breaks ties by the old order, and because <code>W</code> is sorted once, every column block agrees on it.</li>
+      <li><strong>Hail&nbsp;2’s way does not carry over.</strong>
+      It separates the variants that move, sorts only those and merges the two parts.
+      In DataFusion 56.0.0 the part that stays would get a full sort of its entries, because the sort that uses an existing prefix is chosen for unbounded inputs only <em>(read, not run: enforce_sorting/mod.rs:195)</em>.
+      It would also read the entries twice.</li>
+      <li><strong><code>permit_shuffle</code> and <code>left_aligned</code> are accepted and change nothing.</strong>
+      In Hail&nbsp;2 they choose between an error and a shuffle, and here there is no shuffle of entries to avoid.</li>
+    </ul>
+
+    <h3 id="canary-3-trios">(b) Mendel errors</h3>
+<pre><code># what the Hail 2 layer emits
+C1          = compact(C, call_rate &gt;= 0.95)                       # filter_cols: over s1, with up_c
+K1          = sort(C1, key: s)                                    # over k: the samples by id
+T1          = T + kid, dad, mom: lookup of id, pat_id, mat_id in K1
+T2          = compact(T1, defined(kid) &amp; defined(dad) &amp; defined(mom))      # complete trios: over t
+T3          = T2 + kid_c, dad_c, mom_c: K1.up_c[kid], K1.up_c[dad], K1.up_c[mom]
+
+code[v, t]  = mendel_error_code(R.locus[v], T3.is_female[t], E.GT[v, T3.dad_c[t]], E.GT[v, T3.mom_c[t]], E.GT[v, T3.kid_c[t]])
+
+errors      = compact(code, defined(code))                        # entries(): over q, with to_v and to_t
+by_variant[v]              = count over t                         weight defined(code[v, t])
+per_trio[t]                = (all, snp: …) sum over v of implicated[code[v, t]]      weight defined(code[v, t])
+Q                          = unnest([(pat_id, 0), (mat_id, 1), (id, 2)] of T3)       # over m, with to_t
+G, Q1                      = group(Q, person, fam_id)
+by_person[Q1.to_g[m]]     += sum(per_trio[Q1.to_t[m]][Q1.role[m]])</code></pre>
+    <p>
+      The frames over samples and trios are small, and are computed before the entries are read.
+      What is left is three gathers from <code>GT</code>, by three lists of columns.
+    </p>
+<pre><code>loops:  strips (box), v, trios
+
+K[]      = collect over t of T3.{id, fam_id, is_female, kid_c, dad_c, mom_c}         # materialize: small
+U[]      = the distinct columns in K.{kid_c, dad_c, mom_c}, and where each trio’s are among them
+F0[v]    = read R.{locus, alleles}, E.GT at U
+F1       = F0 + code: zip_map(mendel_error_code)(locus, K.is_female, take(GT, U.dad), take(GT, U.mom), take(GT, U.kid))
+
+errors     = unnest(F1.code where defined, with K.{id, fam_id})
+by_variant = F1 + n: over(count)(defined(code))
+per_trio   = merge over v of each(sum)(implicated[code])</code></pre>
+<pre><code>F1         = π[…, code = zip_map(…)](ZippedScan(R, E; columns = U, order = FullWidth) × K)
+errors     = Unnest[hits](π[locus, alleles, hits = filter(zip(K.id, K.fam_id, code), defined(code))](F1))
+by_variant = π[locus, alleles, n = count_defined(code)](F1)
+per_trio   = γ[; each(sum)(…)](F1)                                                   -- the only exchange over entries</code></pre>
+    <ul>
+      <li><strong>A parent in another column block costs nothing extra.</strong>
+      In the <a href="../modules/schedule.html#order-inside-a-box">full-width order</a> a row holds every column that is read, so each gather is a <code>take</code>.
+      The box then spans the columns, which is <a href="../modules/schedule.html#full-width-limit">open</a> for very many samples.</li>
+      <li><strong>The three gathers are one read,</strong> of the samples that are in some trio.</li>
+      <li><strong>Errors are filtered inside the row.</strong>
+      Nearly every code is <code>NA</code>, so dropping those before the Unnest avoids a row for every trio at every variant.
+      The result is in key order, because <code>T</code> is sorted by id; only variants that occur twice need their rows sorted.</li>
+      <li><strong>The rule for <a href="../modules/restrict.html#lookup-into-a-compact">a Lookup into a filtered dimension</a> was not needed.</strong>
+      The filtered samples are a small frame that exists, so going through it is a small join.
+      The rule matters where the filtered dimension is never built, as in Canary&nbsp;2.</li>
+      <li><strong>Each table is its own pass,</strong> if each is written by its own action, as in Hail&nbsp;2.</li>
+    </ul>
+
+    <h3 id="canary-3-concordance">(c) Concordance</h3>
+<pre><code># what the Hail 2 layer emits, with K1 from (b) and Kt = sort(Ct, key: s)
+J           = join(K1, Kt, s, inner)                              # over j: the shared samples, with up_c and up_t
+V           = join(R, Rt, (locus, alleles), outer)                # over w: with to_v and to_u, NA where a side has no such variant
+
+l[w, j]     = if defined(V.to_v[w]) then coalesce(2 + n_alt(E.GT[V.to_v[w], J.up_c[j]]), 1) else 0       # 0: no such variant
+r[w, j]     = if defined(V.to_u[w]) then coalesce(2 + n_alt(Et.GT[V.to_u[w], J.up_t[j]]), 1) else 0      # 1: no call
+
+summary[]      = count over w, j, by (l, r)
+by_sample[j]   = count over w,    by (l, r)
+by_variant[w]  = count over j,    by (l, r)</code></pre>
+<pre><code>loops:  strips (box), w, shared samples
+
+K2[]     = collect over j of J.{s, up_c, up_t}                    # materialize: small
+FL[v]    = read R.{locus, alleles}, E.GT at K2.up_c               # lists over j
+FR[u]    = read Rt.{locus, alleles}, Et.GT at K2.up_t             # lists over j, in the same order
+F[w]     = join(FL, FR, (locus, alleles), outer)                  # carries both lists
+F1       = F + l, r: zip_map(state)(GT, side present)</code></pre>
+<pre><code>F          = ZippedScan(R, E; columns = K2.up_c) ⟗[locus, alleles] ZippedScan(Rt, Et; columns = K2.up_t)      -- merge join
+F1         = π[coalesce(locus), coalesce(alleles), l = state(GT, matched), r = state(GT_t, matched_t)](F)
+by_variant = π[locus, alleles, over(by(count))(l, r)](F1)
+by_sample  = γ[; each(by(count))(l, r)](F1)                       -- one exchange
+summary    = γ[; over(by(count))(l, r)](F1)                       -- one exchange</code></pre>
+    <ul>
+      <li><strong>One join, on rows.</strong>
+      Samples are matched beforehand, so both reads return lists over the same samples in the same order.
+      Each side’s entries are carried through the join of its rows.</li>
+      <li><strong>A side with no match has no list.</strong>
+      The outer join gives <code>NA</code> in place of the whole list, and it has to read as a list of “no such variant”.
+      Treating it as an empty or strict input would drop the variant from the counts.</li>
+      <li><strong>The order has to be asserted.</strong>
+      Both inputs are sorted by variant, and a merge join returns them in that order, but DataFusion 56.0.0 declares none for a full outer join <em>(read, not run: sort_merge_join/exec.rs:244)</em>.
+      That is one of <a href="physical-planning.html#the-four-remaining-physical-pieces">the physical pieces we build</a>.
+      Without it <code>by_variant</code> is sorted again, which is cheap because it holds no entries.</li>
+      <li><strong>The two datasets are cut into strips at different variants,</strong> so the join depends on <a href="physical-planning.html#range-alignment-rule">aligning range-partitioned inputs</a>.</li>
+      <li><strong>The check that variants are biallelic is part of a value.</strong>
+      Hail&nbsp;2 wraps the row in a conditional that raises, and the layer emits the same for <code>locus</code> and <code>alleles</code>.
+      By the <a href="../modules/expr.html#errors">error contract</a> it runs only if one of them is used.
+      Here the join uses both, and in (b) the error code uses <code>locus</code>.</li>
     </ul>
 
     <!-- =================================================================== -->
@@ -368,15 +508,15 @@ ld  = π[band(…)](γ[strip, strip2; sum_matmul(a.ref, b.ref)](T b ⋈[strip2, 
                 <td>5</td>
                 <td>Row explosion &amp; locus-moving rekey</td>
                 <td><span class="badge-grade grade-ab">a / b</span></td>
-                <td>Stock nodes.
-                Relies on <code>FilterExec</code> equality equivalence preserving order on unmoved rows (verified in source, not yet benchmarked end-to-end).</td>
+                <td>The rows are split and sorted alone, and the entries are gathered into place strip by strip (<a href="#canary-3-split">Canary&nbsp;3</a>).
+                Not built or measured.</td>
               </tr>
               <tr>
                 <td>6</td>
                 <td>2D MatrixTable joins &amp; unions</td>
                 <td><span class="badge-grade grade-b">b</span></td>
-                <td>Composed from 1D joins + gathers.
-                <code>full_outer_join_mt</code> is the heaviest lowering in the system.</td>
+                <td>One join on rows that carries each side’s entries, after the columns are matched (<a href="#canary-3-concordance">Canary&nbsp;3</a>).
+                Needs an ordered full outer join and aligned ranges.</td>
               </tr>
               <tr>
                 <td>7</td>
@@ -442,7 +582,8 @@ ld  = π[band(…)](γ[strip, strip2; sum_matmul(a.ref, b.ref)](T b ⋈[strip2, 
             </tbody>
           </table>
         </div>
-        <p><strong>Weakest spots:</strong> item&nbsp;6 (<code>full_outer_join_mt</code>) and the cross-block half of item&nbsp;4 (e.g., <code>trio_matrix</code> when a parent is in a different 4,096-sample block), both of which route through a per-row regrouping aggregate.</p>
+        <p><strong>Weakest spots:</strong> item&nbsp;6, for the two physical pieces it needs, and the cross-block half of item&nbsp;4.
+        In the full-width order a gather across blocks is a <code>take</code>, and only the blocked order needs a per-row regrouping aggregate.</p>
       </div>
     </details>
 
