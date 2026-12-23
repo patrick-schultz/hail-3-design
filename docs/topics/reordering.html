@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Reordering a dataset · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Reordering a dataset</h1>
+      <p class="subtitle">
+        How a dataset is written in a new row order: the rows are sorted first, without their entries, and then the entries are moved by a plan that knows where each one goes.
+      </p>
+    </header>
+
+    <h2 id="sort-the-rows-first">Sort the rows first</h2>
+    <p>
+      <code>key_by</code> on new fields, or a split that moves variants, changes the order of the rows.
+      The entries have to follow, and they are nearly all of the data.
+    </p>
+    <pre><code>W        = sort(R, key: …)          # over w, with the index field to_v into the old rows.  materialize
+X[w, s]  = E[W.to_v[w], s]          # the entries follow: a gather</code></pre>
+    <p>
+      <a href="../modules/frames.html#lookup-and-join">Sort</a> handles row fields only.
+      Its result <code>W</code> is stored before the entries are read, and it says which old row each new row comes from.
+      Counting it gives the exact number of rows that go from each input strip to each output strip.
+      So the plan for the entries needs no sampling, and one plan serves every column block and every field.
+    </p>
+
+    <h2 id="rounds">Moving the entries in rounds</h2>
+    <p>
+      A <a href="../glossary.html#box">box</a> here is some strips of the output by a few column blocks.
+      How to fill it depends on how far the rows move.
+    </p>
+
+    <h3 id="one-round">One round, when rows stay near their place</h3>
+    <p>
+      Each task reads the input strips its rows come from and writes its box.
+      After <a href="walkthroughs.html#canary-3-split">splitting multiallelic variants</a>, 64 output strips come from about 65 input strips, so almost nothing is read twice.
+    </p>
+
+    <h3 id="two-rounds">Two rounds, when rows are shuffled</h3>
+    <p>
+      Take 100M variants in random order.
+      That is 24,415 strips, and a task that holds 64 strips of one column block holds about 1&nbsp;GB at one byte per cell.
+      There are 382 such boxes.
+      In one round each would need about 11 rows from every input block, and the input would be read 382 times.
+    </p>
+    <p>
+      So the entries go through an intermediate dataset, whose rows are a third dimension <code>m</code>:
+    </p>
+    <pre><code>M              = sort(W, by: input group of to_v, w)      # over m, with to_w.  An input group is 64 neighbouring input strips
+Y[m, s]        = E[M.to_v[m], s]                          # round 1: one task per input group
+X[M.to_w[m], s] = Y[m, s]                                 # round 2: one task per box of the output</code></pre>
+    <ol>
+      <li><strong>Round 1</strong> reads one input group, puts its rows in output order, and writes one file.</li>
+      <li><strong>Round 2</strong> reads one contiguous piece from each of the 382 files, and puts those rows in order.
+      A piece is about 690 rows, or 2.8&nbsp;MB.</li>
+    </ol>
+    <p>
+      Work done per entry, such as computing the split genotypes, goes in round 1.
+      Both rounds are ordinary statements, so the scheduled frames show every round and the IR has no shuffle node.
+    </p>
+    <p>
+      Two rounds were compared with a direct evaluation in Python on 20,000 small random datasets, with pieces arriving in any order.
+      No plan was built or run.
+    </p>
+
+    <h3 id="how-many-rounds">How many rounds</h3>
+    <p>
+      <a href="../modules/schedule.html"><code>schedule</code></a> decides from the counts in <code>W</code>:
+    </p>
+    <ul>
+      <li><strong>One round if the boxes together read at most three times the input.</strong>
+      Two rounds read it, write it and read it again, which is three times the bytes.</li>
+      <li><strong>Otherwise two,</strong> with groups and boxes as large as the memory limit allows.</li>
+      <li><strong>Another round if the pieces would be too small to be worth a request.</strong>
+      At 1&nbsp;billion variants the pieces above shrink to 0.3&nbsp;MB.
+      The extra round merges some of the files into one: it is one more dimension like <code>M</code>, with larger groups.</li>
+    </ul>
+    <p>
+      The counts exist only after <code>W</code> is stored, so <a href="../modules/engine.html#design-detail"><code>engine</code></a> runs the rows first and then schedules the rest.
+      No setting says whether the data is nearly sorted; the plan follows from what the rows turned out to be.
+    </p>
+
+    <h2 id="inside-a-task">Inside a task</h2>
+    <p>
+      The rows of a task arrive piece by piece and have to be written in order.
+      The plan is a DataFusion sort on one integer column, the row’s place in the output:
+    </p>
+    <pre><code>round 1:  Write(Sort[m](π[m, cb, entries](Scan(M) ⋈[v] Scan(E))))
+round 2:  Write(Sort[w](Scan(Y)))                                    -- w is stored with Y</code></pre>
+    <p>
+      The sink declares the order it needs, and DataFusion adds the sort.
+      What the sort does, from the source of 56.0.0 <em>(read, not run)</em>:
+    </p>
+    <ul>
+      <li>A box that fits in memory is sorted there, and disk is not used.</li>
+      <li>A box that does not fit is written to local disk as sorted runs, which are then merged <em>(sort.rs:131)</em>.</li>
+      <li>If there are too many runs to merge at once within the memory limit, it merges in several passes <em>(multi_level_merge.rs:40)</em>.</li>
+    </ul>
+    <p>
+      This matters because <code>W</code> gives exact numbers of rows and not of bytes.
+      A box that turns out too large makes its task slower and does not end it.
+    </p>
+    <p>
+      <strong>Open files are a setting, not a property of the plan.</strong>
+      The sort takes the pieces in any order, so a task fetches as many at a time as we choose, whether it needs 382 or 4,000.
+    </p>
+    <p>
+      Two DataFusion settings have to fit these plans:
+    </p>
+    <ul>
+      <li><strong>Rows per batch.</strong>
+      A batch of 8,192 rows by 4,096 one-byte cells is 33&nbsp;MB, and a merge holds at least one batch per run.
+      Reordering plans need smaller batches.</li>
+      <li><strong>Space on local disk.</strong>
+      The default limit is 100&nbsp;GB in total <em>(disk_manager.rs:21)</em>, and it should match the worker.</li>
+    </ul>
+
+    <h2 id="the-intermediate-dataset">What the intermediate dataset needs from the format</h2>
+    <p>
+      A piece of 690 rows is much smaller than a block of 4,096.
+      If blocks had a fixed height, a task would read each block for a sixth of its rows.
+      So the strips of <code>M</code> end wherever a piece ends, and blocks of different heights have to be allowed.
+      The alternative is a format that can read part of a block.
+      This is a requirement on the <a href="../../issues/write-the-format-pages.md">format pages</a>, which are not written.
+    </p>
+
+    <h2 id="size-by-disk">Later: size boxes by local disk</h2>
+    <p>
+      At first, boxes are sized by memory, and disk only catches bad estimates.
+      Sizing them by disk would make them far larger and remove rounds.
+      With 40&nbsp;GB per task:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Shuffled variants</th>
+            <th>Sized by memory, 1&nbsp;GB</th>
+            <th>Sized by disk, 40&nbsp;GB</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>10M</td>
+            <td>Two rounds, about 1,500 pieces per column block</td>
+            <td>One round: a task holds the whole column block</td>
+          </tr>
+          <tr>
+            <td>100M</td>
+            <td>Two rounds, about 146,000 pieces per column block</td>
+            <td>Two rounds, about 100 pieces per column block</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The price is fewer and longer tasks, and a preempted task loses all it has done.
+      Only the size of the boxes changes, not the plan, so this can be added when measurements call for it.
+    </p>
+
+    <h2 id="compared-with-hail-2">Compared with Hail 2</h2>
+    <p>
+      Hail&nbsp;2 sorts whole rows, entries included.
+      Each round samples the keys, splits the data into at most 64 ranges, and writes all of it; ranges under 512&nbsp;MB are then sorted in memory <em>(checked: LowerDistributedSort.scala)</em>.
+      By that arithmetic 10&nbsp;TB is written about four times, and here it is written twice.
+    </p>
+    <p>
+      Sorting the keys first does not by itself make the data cheaper to move.
+      Putting blocks into a known order costs as much as sorting them, except when memory is tiny (Aggarwal and Vitter, on <a href="prior-art.html#engines-and-storage">prior art</a>).
+      The gain is in the planning: exact sizes, no skewed ranges, one plan for all column blocks, and tasks one column block wide.
+    </p>
+
+    <h2 id="narrow-frames">Frames over one dimension</h2>
+    <p>
+      A table has no entries to leave behind, so none of this applies to it.
+      It is sorted by DataFusion, whole.
+      <code>W</code> itself is sorted that way: 100M rows at an assumed 50 bytes each are 5&nbsp;GB, which one machine can sort.
+      Sorting a table too large for that is an <a href="../modules/distributed.html#sort-across-tasks">open decision</a>.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>DataFusion’s sort has not been tried on rows this wide.</strong>
+      It copies every row at least once, and once more per merge.
+      The fallback is local to the task: place rows directly at positions that are already known, in a box that fits in memory.
+      Measuring it is one of the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>
+      <li><strong>Finding a piece costs a request too.</strong>
+      A task needs the place of its piece in every file.
+      If it reads that from each file, the number of requests doubles; if the driver sends it, the driver holds one entry per piece.</li>
+      <li><strong>The smallest piece worth a request is not chosen.</strong>
+      It needs a measurement on the object store.</li>
+      <li><strong>Boxes are cut into equal numbers of rows.</strong>
+      For sparse entries that can be uneven in bytes, and the counts do not show it.</li>
+      <li><strong>Reordering columns is the same problem on the other dimension.</strong>
+      It is not worked out.
+      Within the full-width order it is a <code>take</code>.</li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+
+    <div class="decision" id="keys-first">
+      <div class="decision-title">Sort the rows first, then move the entries in rounds of gathers</div>
+      <p>
+        Entries are nearly all of the data, and once the rows are sorted the place of each entry is known.
+        So the rows are sorted and stored, and the entries are moved by one or more gathers planned from the exact counts.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Hail&nbsp;2’s sort, which samples keys and moves whole rows in every round.
+        A DataFusion sort of whole rows, which would exchange every entry and could not work one column block at a time.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Datasets whose row fields are as large as their entries being common.
+      </p>
+    </div>
+
+    <div class="decision" id="datafusion-sorts-the-box">
+      <div class="decision-title">A task puts its rows in order with a DataFusion sort</div>
+      <p>
+        The sort decides at run time whether a box fits in memory, and uses local disk when it does not.
+        A wrong estimate then costs time and not the task.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Copy each row to its known place in memory: no comparisons, but the task fails if the box does not fit.
+        Merge all pieces as they stream in: very little memory, but every piece is open at once.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The sort being much slower than the copy on boxes that fit in memory.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

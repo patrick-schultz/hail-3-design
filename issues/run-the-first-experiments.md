@@ -19,6 +19,9 @@ Cheapest and highest signal first:
    Settles the placement decision.
 6. **Sparse-fiber alignment:** intersect and union two sparse fibers three ways (walk-and-look-up, a hand-written two-way merge, and unnest, join, pack) at 0.1%, 1% and 10% density and at length ratios of 1:1 and 1:100, with `LA`/`LAD` from a real VDS as one of the inputs.
    Tells us whether the merge kernel is needed (`docs/modules/combine.html`) and where the crossover with look-up is.
+7. **DataFusion's sort on wide rows:** one box of a reordering, 64 strips by one column block, sorted on an integer column (`docs/topics/reordering.html#inside-a-task`).
+   Run it within memory and with a memory limit that forces it to disk, at several batch sizes, against copying each row to its known place.
+   Tells us whether the plan holds up, and which batch size to set.
 
 Remove an experiment here when its result is on the page it informs.
 

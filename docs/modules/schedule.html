@@ -47,7 +47,7 @@
     pub inputs: Vec&lt;InputKind&gt;,   // per input: Required, or Optional with a fill
 }
 pub enum Body { Kernel(KernelName), Nested(Box&lt;ScheduledStatement&gt;) }
-pub enum Sharing { Recompute, Materialize, OnePass }   // on every frame with more than one reader, and on the inputs of a product
+pub enum Sharing { Recompute, Materialize, OnePass }   // on every frame with more than one reader, on the inputs of a product, and on the rows of a sort
 
 pub enum Cuts { Whole, At(Vec&lt;Cut&gt;) }
 pub struct TaskLimits {
@@ -59,7 +59,7 @@ pub struct TaskLimits {
 pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLimits) -&gt; ScheduledAction;</code></pre>
     <p>
       <strong>Seam.</strong>
-      <code>Sizes</code>: coordinates per dimension and density per stored field.
+      <code>Sizes</code>: coordinates per dimension, density per stored field, and, for a stored index field, how many rows go from each block to each block.
       Its adapters are stored metadata and fixed values in tests.
     </p>
 
@@ -491,7 +491,7 @@ F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code><
           <tr>
             <td>Materialize</td>
             <td>The frame is computed first and read back as an input</td>
-            <td>It is small, and goes through the driver; or it is <a href="#product-inputs">the input of a product</a></td>
+            <td>It is small, and goes through the driver; or it is <a href="#product-inputs">the input of a product</a>; or it is a sort whose <a href="#new-order">entries follow</a></td>
           </tr>
           <tr>
             <td>Recompute</td>
@@ -503,7 +503,7 @@ F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code><
     </div>
     <p>
       Recompute is always correct, so the first version can start with it and add the others where they pay.
-      The exception is the input of a product.
+      The exceptions are the input of a product and the rows of a sort.
     </p>
 
     <h4 id="product-inputs">The inputs of a product</h4>
@@ -535,6 +535,14 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
       What is stored could be smaller.
       <code>z</code> takes 8 bytes per entry, and the allele counts it is made from fit in 1.
       Storing the counts and standardizing each tile as it is loaded is a later improvement.
+    </p>
+
+    <h3 id="new-order">Entries in a new order</h3>
+    <p>
+      After a <a href="frames.html#lookup-and-join">Sort</a> of the rows, the entries follow by a gather whose reads and writes are in different orders.
+      The sorted rows are marked Materialize.
+      Once they are stored, the pass knows how many rows go from each input strip to each output strip, and writes the gather as one round, or as two or more with an intermediate dataset between them.
+      How it chooses is on <a href="../topics/reordering.html#rounds">reordering a dataset</a>.
     </p>
 
     <h3 id="what-the-choice-needs">What the choice needs</h3>
@@ -673,11 +681,12 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
     </div>
 
     <div class="decision" id="sharing-is-marked">
-      <div class="decision-title">Every frame with several readers is marked, and a large one is materialized only for a product</div>
+      <div class="decision-title">Every frame with several readers is marked, and a large one is materialized only for a product or a sort</div>
       <p>
         DataFusion does not share subplans, so what happens to such a frame is ours to decide, and it changes the plan, so it is written in the IR.
         Materializing a large frame in general means weighing recomputation against writing and reading it back, for which we have no cost model and no measurements.
-        <a href="#product-inputs">The input of a product</a> is the exception, because the shape of the boxes decides it.
+        There are two exceptions that need no estimate.
+        For <a href="#product-inputs">the input of a product</a> the shape of the boxes decides, and <a href="#new-order">the rows of a sort</a> have to exist before the entries can be planned.
       </p>
       <p>
         <strong>Alternatives.</strong>

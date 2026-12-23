@@ -28,7 +28,7 @@
     <div class="callout warn">
       <div class="callout-title">How this page was checked</div>
       <p>
-        A row marked <em>read</em> was read on 2026-12-21, through page fetches that returned the first part of a long page verbatim and the rest as a summary.
+        A row marked <em>read</em> was read on 2026-12-21 unless it gives another date, through page fetches that returned the first part of a long page verbatim and the rest as a summary.
         Every quotation is from text read verbatim.
         A row marked <em>from memory</em> was not opened; confirm it before relying on it.
       </p>
@@ -225,6 +225,29 @@
             A Zarr hierarchy of groups and arrays held in a store is another directory-shaped dataset.</td>
             <td>Zarr’s specification read, in part.
             Dask from memory.</td>
+          </tr>
+          <tr>
+            <td><a href="https://arxiv.org/html/1911.11727v1">Starling</a> and <a href="https://arxiv.org/pdf/1912.00937">Lambada</a></td>
+            <td>Query engines on cloud functions that exchange data through object storage.</td>
+            <td><a href="reordering.html">Reordering a dataset</a>.
+            In Starling a producer writes “a single object to S3 containing all partitions”, consumers read ranges of it, and a combining stage between them lowers the number of requests.
+            Lambada does the last with exchanges of several levels.</td>
+            <td>Starling read on 2026-12-23, in part.
+            Lambada from a search summary.</td>
+          </tr>
+          <tr>
+            <td><a href="https://rechunker.readthedocs.io/en/latest/algorithm.html">Rechunker</a></td>
+            <td>A Python package that changes the chunks of a stored array within a memory limit.</td>
+            <td>The intermediate dataset of a <a href="reordering.html#two-rounds">reordering</a>.
+            Its intermediate chunks are the smaller of the read and write chunks on each axis, much as our intermediate blocks end at the edges of boxes.</td>
+            <td>From a search summary</td>
+          </tr>
+          <tr>
+            <td><a href="https://kotz.cs.dartmouth.edu/research/project/pario/archive/bib/bibtex/aggarwal-sorting.bib">Aggarwal and Vitter, 1988</a></td>
+            <td>Bounds on the reads and writes needed to sort and to permute data larger than memory.</td>
+            <td>What sorting keys first can and cannot save.
+            Moving the data into a known order costs as many reads and writes as sorting it, except when memory is extremely small.</td>
+            <td>Abstract read on 2026-12-23</td>
           </tr>
           <tr>
             <td>Hail&nbsp;2</td>

@@ -154,7 +154,15 @@ impl MatrixTable {
             <td>A write, then frames that read the result (<a href="#temporary-files">temporary files</a>)</td>
           </tr>
           <tr>
-            <td><code>entries()</code>, <code>union_rows</code>, <code>union_cols</code>, <code>key_by</code>, <code>order_by</code></td>
+            <td><code>key_by</code>, <code>order_by</code>, <code>key_rows_by</code></td>
+            <td>Sort; the entries follow by a gather (<a href="../topics/reordering.html">reordering a dataset</a>)</td>
+          </tr>
+          <tr>
+            <td><code>entries()</code></td>
+            <td>Collect over the columns, then Unnest (<a href="#entries-method"><code>entries()</code></a>)</td>
+          </tr>
+          <tr>
+            <td><code>union_rows</code>, <code>union_cols</code></td>
             <td>Not yet specified (<a href="frames.html#dimension-constructors">open</a>)</td>
           </tr>
         </tbody>
@@ -207,6 +215,55 @@ impl MatrixTable {
       This exercises the path the later library needs while Hail&nbsp;2’s test suite is there to catch mistakes.</li>
       <li><strong>If that proves difficult,</strong> stay with Compacts, or emit them only in the methods that hit a bad case.</li>
     </ol>
+
+    <h3 id="entries-method"><code>entries()</code></h3>
+    <p>
+      <code>entries()</code> turns a MatrixTable into a table with one row per entry that is not filtered, in the order of the row key and then the column key.
+      It needs no constructor of its own:
+    </p>
+    <pre><code>cells[r]  = collect over c of (C.s[c], E[r, c])        weight exists[r, c]
+T         = unnest(cells)                              # over q, with an index field to r</code></pre>
+    <ul>
+      <li><strong>The nesting gives the order.</strong>
+      Columns not stored in key order are collected through a Sort of the column frame.
+      Row keys that repeat are collected together over their ties.
+      DataFusion cannot see the order inside a list, so the result is marked with <a href="../topics/physical-planning.html#what-datafusion-55-already-tracks-vs-what"><code>AssertOrdered</code></a>.</li>
+      <li><strong>A filter runs inside the row.</strong>
+      <code>filter_entries</code> before <code>entries()</code> is part of the weight, so a row of output is made only for a cell that is kept.</li>
+      <li><strong>It reads full-width rows,</strong> whose limit is <a href="schedule.html#full-width-limit">open</a>.</li>
+    </ul>
+    <p>
+      Many uses of it in Hail&nbsp;2 are better written another way:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Use</th>
+            <th>Here</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>A list of kept cells: Mendel errors, de novo calls, related pairs, pairs in LD</td>
+            <td><code>entries()</code></td>
+          </tr>
+          <tr>
+            <td>A small summary: <code>group_rows_by(…).aggregate(…).entries()</code></td>
+            <td><code>entries()</code></td>
+          </tr>
+          <tr>
+            <td><code>entries().group_by(…).aggregate(…)</code></td>
+            <td>A reduce-by through two index fields, one from the rows and one from the columns, with no list of entries.
+            No pass finds this yet: as an old script writes it, the list is made and then grouped.</td>
+          </tr>
+          <tr>
+            <td><code>mt[row, col]</code> from a table, which calls <code>entries()</code> in Hail&nbsp;2 <em>(checked: matrixtable.py:3240)</em></td>
+            <td>Two Lookups, then a gather through both index fields</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <h3 id="interval-filters">Interval filters on a VDS</h3>
     <p>
@@ -299,7 +356,7 @@ impl MatrixTable {
       <li><strong>The conversion that replaces <code>from_entry_expr</code> has no name yet.</strong>
       Hail&nbsp;2 has no public method that makes a BlockMatrix from entries without writing a file, so it is an addition to the Python library.</li>
       <li><strong>The translation table is incomplete.</strong>
-      The last row waits on the open dimension constructors.
+      The last row waits on the constructor that concatenates.
       The flagship methods have not been written out as frames.</li>
       <li><strong>Hail&nbsp;2 semantics are defined by an implementation.</strong>
       The reference model is our reading of it.
@@ -382,6 +439,22 @@ impl MatrixTable {
       <p>
         <strong>Would reverse it.</strong>
         Many pipelines that reuse a result across actions and are too slow without a <code>persist</code> that users did not need before.
+      </p>
+    </div>
+
+    <div class="decision" id="entries-is-collect-and-unnest">
+      <div class="decision-title"><code>entries()</code> is a Collect and an Unnest</div>
+      <p>
+        The method stays, because some results are lists of cells and existing scripts use it.
+        The two bridges between arrays and dimensions already express it, order included.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A Compact of a frame over two dimensions, with an index field into each: a new form for one method, whose order would still have to be produced.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Many samples making full-width rows too large for a task, with no local way around it.
       </p>
     </div>
 

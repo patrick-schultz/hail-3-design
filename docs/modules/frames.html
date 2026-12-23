@@ -66,6 +66,7 @@ pub enum Subscript { Var(Var), Through(FieldRef), Lookup(Lookup) }   // Through:
 pub fn compact(frame: &amp;Frame, keep: &amp;TypedExpr) -&gt; Frame;        // the frame’s fields where `keep` holds, and an index field into the old dimension
 pub fn group(frame: &amp;Frame, by: &amp;[TypedExpr]) -&gt; (Frame, Frame);  // the groups, and the given frame with an index field into them
 pub fn join(left: &amp;Frame, right: &amp;Frame, on: Match, kind: JoinKind) -&gt; Frame;   // an index field into each side
+pub fn sort(frame: &amp;Frame, by: &amp;[SortField], rekey: bool) -&gt; Frame;   // the frame’s fields in the new order, and an index field into the old dimension
 pub fn unnest(array: FieldRef) -&gt; Frame;                          // the elements, an index field to the parent, and a position field
 pub fn lookup(from: &amp;Frame, at: &amp;[TypedExpr], into: &amp;Dimension, on: Match) -&gt; Frame;   // the given frame with an index field into a key, never into one of its ties
 
@@ -320,6 +321,13 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
             Ordered by key; the order among equal keys is unspecified.</td>
           </tr>
           <tr>
+            <td>Sort</td>
+            <td>A frame over the same coordinates in the order of some fields: the given frame’s fields, and an index field into the old dimension</td>
+            <td>The fields may become the key.
+            Ties keep their old order.
+            Fields over other dimensions follow by a gather (<a href="../topics/reordering.html">reordering a dataset</a>).</td>
+          </tr>
+          <tr>
             <td>Unnest</td>
             <td>A frame with one coordinate per array element, holding the element, an index field to the parent, and its position</td>
             <td>See above.</td>
@@ -409,9 +417,7 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       One general statement means <code>lower</code> dispatches on a statement’s shape.
       The fallback if that grows too complicated is local to this module and <code>lower</code>: split the statement back into a few node kinds.</li>
       <li><strong>The constructor set is not closed.</strong>
-      <code>mt.entries()</code> needs a constructor that flattens a product of dimensions into one dimension.
       <code>union_rows</code> and <code>union_cols</code> need one that concatenates.
-      Whether a sort is a Group is not settled.
       See the <a href="#dimension-constructors">open decision</a>.</li>
       <li><strong>Filtering a range-keyed dimension keeps its integers.</strong>
       A key survives a filter, so the rows of a filtered matrix keep their original numbers.
@@ -620,16 +626,27 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       </p>
     </div>
 
-    <div class="decision open" id="dimension-constructors">
-      <div class="decision-title">Open: the full set of dimension constructors</div>
+    <div class="decision" id="sort-is-a-constructor">
+      <div class="decision-title">Sort is a dimension constructor of its own</div>
       <p>
-        Compact, Group, Lookup, Join and Unnest are specified above.
-        Not specified: a constructor that flattens a product of dimensions into one (for <code>entries()</code>), one that concatenates (for <code>union_rows</code> and <code>union_cols</code>), and whether Sort is a Group.
+        <code>key_by</code> and <code>order_by</code> keep every coordinate and change only their order and key.
+        Sort takes a frame over one dimension, so the entries are not part of it: they follow by a gather through the index field it makes.
       </p>
       <p>
-        <a href="../topics/walkthroughs.html#canary-3-structural-2d-transforms">Canary 3</a> tries a candidate for two of them.
-        A <strong>Sort</strong> is a constructor of its own: the same coordinates in the order of some fields, which may become the key, with ties in their old order and an index field into the old dimension.
-        <strong>Flattening</strong> is a Compact of a frame over several dimensions: one coordinate per kept combination, and an index field into each.
+        <strong>Alternatives.</strong>
+        A Group on the sort fields, which gives their distinct values and says nothing about the order of what is grouped.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+
+    <div class="decision open" id="dimension-constructors">
+      <div class="decision-title">Open: a constructor that concatenates</div>
+      <p>
+        <code>union_rows</code> and <code>union_cols</code> put the coordinates of several dimensions into one.
+        No constructor above does that.
       </p>
     </div>
 

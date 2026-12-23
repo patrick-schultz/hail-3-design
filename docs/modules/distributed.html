@@ -296,6 +296,16 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
       </p>
     </div>
 
+    <div class="decision open" id="sort-across-tasks">
+      <div class="decision-title">Open: how a large table is sorted across tasks</div>
+      <p>
+        <a href="../topics/reordering.html">Reordering a dataset</a> sorts only the rows of a MatrixTable, but a table is sorted whole.
+        DataFusion sorts each partition and merges them in one task (from memory, unverified), which is enough until that task is too slow or its disk too small.
+        The candidate after that is to sample split points, exchange by range, and sort each range.
+        DataFusion 56 has an exchange by range; Hail&nbsp;2’s iterative sort is the other model.
+      </p>
+    </div>
+
   </article>
 </body>
 </html>

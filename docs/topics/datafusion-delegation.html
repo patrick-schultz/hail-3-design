@@ -86,6 +86,11 @@
             <td>Scans that declare their partitioning and order</td>
           </tr>
           <tr>
+            <td>Memory or disk for a sort</td>
+            <td>Sorts in memory, writes sorted runs to local disk when memory runs out, and merges them in as many passes as memory needs <em>(read in 56.0.0: sort.rs:131)</em></td>
+            <td>A limit on memory and on disk, and batches small enough for wide rows</td>
+          </tr>
+          <tr>
             <td>Aggregation in two phases</td>
             <td>Partial per partition, final after an exchange</td>
             <td>Aggregators with mergeable state (<a href="../modules/aggregators.html"><code>aggregators</code></a>)</td>
@@ -146,6 +151,13 @@
             <td>It works within one process, and our tasks run in several.
             Its configuration says such engines should turn it off (<code>enable_file_stream_work_stealing</code>, on by default).</td>
             <td>Sharing between processes</td>
+          </tr>
+          <tr>
+            <td>How entries are moved into a new order</td>
+            <td><a href="reordering.html"><code>schedule</code></a></td>
+            <td>DataFusion sorts and exchanges whole rows, so every entry would go through the sort, and it cannot plan the move from rows that are already sorted.
+            Putting one task’s rows in order is still its sort.</td>
+            <td>A distributed sort that moves keys and payload separately</td>
           </tr>
           <tr>
             <td>Required or optional inputs</td>

@@ -93,39 +93,27 @@ Questions for the notation and the passes before `lower`:
 ## Found while lowering Canary 3
 
 Canary 3 is written out at `docs/topics/walkthroughs.html#canary-3-structural-2d-transforms`, by hand; no plan was built.
-It needed two dimension constructors that are not decided, and no other new node.
+It needed one new dimension constructor, Sort (`docs/modules/frames.html#sort-is-a-constructor`), and no other new node.
 The page takes the first choice named in each.
-
-Dimension constructors (`docs/modules/frames.html#dimension-constructors`):
-
-1. **`sort`, for `key_by` and `order_by`.**
-   The page makes it a constructor of its own, with an index field back and ties in their old order.
-   A Group does not do: it gives the distinct values, and says nothing about the order of what is grouped.
-2. **`entries()` is a Compact of a frame over two dimensions.**
-   One new dimension with an index field into each old one.
-   It covers a filter before the flattening, which is how `entries()` has to be used on real data.
 
 Forms with no row in the tables on `docs/modules/lower.html`:
 
-3. **A gather between strips.**
-   The rows of the result are stored first, and then the entries are placed tile by tile, from a list of the pairs of strips that share a row.
-   That suits an index field that is nearly in order.
-   For a shuffled one every pair of strips meets, and an ordinary sort is better.
-   The length of the list tells the two apart, but it is known only after the rows are stored, and `schedule` runs before that.
-4. **A Compact along a variable held in lists.**
-   Each row keeps different positions, so the result is a list of varying length, and the Unnest after it makes the rows.
-5. **The unmatched side of an outer join.**
+1. **A scan that reads the strips another input names.**
+   When entries are put in a new order (`docs/topics/reordering.html#one-round`), a task holds a range of the new rows and reads only the strips of `E` those rows come from.
+   The statement shows a plain join, and the list of strips per box has to be written in the scheduled form.
+   That both scans can declare the same partitioning by box is part of question 6 of Canary 2.
+2. **The unmatched side of an outer join.**
    The join gives `NA` for a whole list, where the frame says that each element is `NA`.
    Kernels need to read one as the other, with the length taken from elsewhere.
 
 Questions for the passes before `lower`:
 
-6. **Several gathers from one field.**
+3. **Several gathers from one field.**
    Child, father and mother are three gathers from `GT`.
    `schedule` folds them into one read of the columns any of them needs, followed by a `take` for each; the rule on `docs/modules/schedule.html#folding-a-gather` covers one gather.
-7. **Which fields a Join carries.**
+4. **Which fields a Join carries.**
    As in question 7 of Canary 2: each row of the result has at most one row of each side behind it, so the entries of both can come along.
-8. **Repeated sample ids.**
+5. **Repeated sample ids.**
    In Hail 2 `trio_matrix` silently uses the last sample with an id, and `concordance` refuses repeated ids.
    A Lookup points at all of them.
 

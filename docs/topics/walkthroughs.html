@@ -303,7 +303,7 @@ ld  = π[band(…)](γ[strip, strip2; sum_matmul(a.ref, b.ref)](T b ⋈[strip2, 
     <h2 id="canary-3-structural-2d-transforms">Canary 3: Split, Trios and Concordance</h2>
     <p>
       This canary changes the shape of a dataset: rows are split and get new keys, columns become trios, and two datasets are joined on both dimensions.
-      The aims are to never sort the entries, and to make one pass over them per result.
+      The aims are to never sort the entries across tasks, and to make one pass over them per result.
     </p>
 <pre><code>mt = hl.split_multi_hts(mt).checkpoint(…)                                 # (a)
 
@@ -317,8 +317,7 @@ summary, by_sample, by_variant = hl.concordance(mt, truth)                # (c)<
     <p>
       Everything below was lowered by hand; no plan was built or run.
       The arithmetic of each part was compared with a direct evaluation in Python on 60,000 small random datasets.
-      Two <a href="../modules/frames.html#dimension-constructors">dimension constructors that are not decided</a> are used: <code>sort</code>, and a Compact of a frame over two dimensions.
-      These and the other gaps are listed in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
+      The gaps it found are listed in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
     </p>
 
     <h3 id="canary-3-split">(a) Splitting multiallelic variants</h3>
@@ -332,32 +331,30 @@ X[w, s]    = split_entry(E[W.to_v[w], s], W.i[w])                 # GT, AD, DP, 
       So <code>W</code> is nearly in the order of <code>R</code>, and a strip of the result comes from one or two strips of the input.
     </p>
     <p>
-      The plan uses that by handling the rows first.
-      Once they are sorted, it is known where each entry goes, and the entries are placed there without a sort:
+      This is a <a href="reordering.html">reordering</a>: the rows are sorted and stored first, and then the entries follow.
+      Because the rows hardly move, <code>schedule</code> finds that one round is enough:
     </p>
 <pre><code># rows
-W                = sort(unnest(R1.alts), key: locus, alleles)     # materialize: these are the rows of the result
+W            = sort(unnest(R1.alts), key: locus, alleles)         # materialize: these are the rows of the result
 
-# entries.  loops: column block, strips of the result (box), strips of the input, rows
-P[st1, st]       = lists over w of (place in st, i, place in st1)
-X[st1, cb]      += scatter(split_entry(E[st, cb], P[st1, st]))    inputs B3, P, E    # B3: the pairs (st1, st) in P, for each cb</code></pre>
+# entries, one round.  loops: strips of the result (box), column blocks (box), w
+X[w, cb]     = zip_map(split_entry)(E[W.to_v[w], cb], W.i[w])     inputs W, E</code></pre>
 <pre><code>W = Write(Sort[locus, alleles, v, i](Unnest[alts](π[v, alts = …](R))))
-P = γ[strip1, strip; array_agg((place, i, place1))](W)
-X = Write(γ[strip1, cb; scatter(split_entry(e.ref, places))](Scan(E) as e ⋈[strip, cb] (P × column blocks)))</code></pre>
+X = Write(Sort[w](π[w, cb, split_entry(e, i)](Scan(W) ⋈[v] Scan(E))))        -- each task scans the strips of E that its part of W names</code></pre>
     <ul>
-      <li><strong>Only rows are sorted.</strong>
-      They hold no entries, so this is an ordinary DataFusion sort of a small table.</li>
-      <li><strong>The entries are a gather between strips.</strong>
-      It has the form of a <a href="#canary-2-products">matrix product</a> whose left factor only picks rows: a list of pairs of strips, tile references in the join, and an aggregator that loads the tiles.
-      A box takes whole strips of the result, so one task fills each tile and nothing is merged between tasks.
+      <li><strong>Only rows are sorted across the dataset.</strong>
+      They hold no entries, so this is a small table.</li>
+      <li><strong>Each task sorts its own box,</strong> on the one integer <code>w</code>.
+      DataFusion adds that sort because the sink needs the order (<a href="reordering.html#inside-a-task">inside a task</a>).
+      A box takes whole strips of the result, so nothing is merged between tasks.
       An input strip that feeds two boxes is read twice.</li>
+      <li><strong>Data that is really shuffled gets another plan.</strong>
+      The same two frames, with a key that has nothing to do with the old order, become <a href="reordering.html#two-rounds">two rounds</a>.</li>
       <li><strong>Ties need an order.</strong>
       Two alleles can become the same variant.
       <code>sort</code> breaks ties by the old order, and because <code>W</code> is sorted once, every column block agrees on it.</li>
-      <li><strong>Hail&nbsp;2’s way does not carry over.</strong>
-      It separates the variants that move, sorts only those and merges the two parts.
-      In DataFusion 56.0.0 the part that stays would get a full sort of its entries, because the sort that uses an existing prefix is chosen for unbounded inputs only <em>(read, not run: enforce_sorting/mod.rs:195)</em>.
-      It would also read the entries twice.</li>
+      <li><strong>Hail&nbsp;2’s way is not needed.</strong>
+      It separates the variants that move, sorts only those with their entries, and merges the two parts, which reads the entries twice.</li>
       <li><strong><code>permit_shuffle</code> and <code>left_aligned</code> are accepted and change nothing.</strong>
       In Hail&nbsp;2 they choose between an error and a shuffle, and here there is no shuffle of entries to avoid.</li>
     </ul>
@@ -372,7 +369,8 @@ T3          = T2 + kid_c, dad_c, mom_c: K1.up_c[kid], K1.up_c[dad], K1.up_c[mom]
 
 code[v, t]  = mendel_error_code(R.locus[v], T3.is_female[t], E.GT[v, T3.dad_c[t]], E.GT[v, T3.mom_c[t]], E.GT[v, T3.kid_c[t]])
 
-errors      = compact(code, defined(code))                        # entries(): over q, with to_v and to_t
+hits[v]     = collect over t of (T3.id[t], T3.fam_id[t], code[v, t])      weight defined(code[v, t])
+errors      = unnest(hits)                                        # entries(): over q, with an index field to v
 by_variant[v]              = count over t                         weight defined(code[v, t])
 per_trio[t]                = (all, snp: …) sum over v of implicated[code[v, t]]      weight defined(code[v, t])
 Q                          = unnest([(pat_id, 0), (mat_id, 1), (id, 2)] of T3)       # over m, with to_t
@@ -508,7 +506,7 @@ summary    = γ[; over(by(count))(l, r)](F1)                       -- one exchan
                 <td>5</td>
                 <td>Row explosion &amp; locus-moving rekey</td>
                 <td><span class="badge-grade grade-ab">a / b</span></td>
-                <td>The rows are split and sorted alone, and the entries are gathered into place strip by strip (<a href="#canary-3-split">Canary&nbsp;3</a>).
+                <td>The rows are split and sorted alone, and the entries follow in one or more rounds (<a href="reordering.html">reordering a dataset</a>).
                 Not built or measured.</td>
               </tr>
               <tr>

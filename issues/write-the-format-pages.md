@@ -10,7 +10,8 @@ To do:
 2. Write the format pages, one per file under a new `format` directory in the docs: what is on disk and why, in the layout page's vocabulary.
 3. Cut `docs/modules/storage.html` back to the code that reads and writes the format, and give it its risks.
 4. Say where a dataset stores the extent of a filtered genome dimension (`docs/topics/continuous-dimensions.html#filtering`).
-5. Link the pages from `docs/index.html`.
+5. Allow strips of different heights, or reads of part of a block; the intermediate dataset of a reordering needs one of them (`docs/topics/reordering.html#the-intermediate-dataset`).
+6. Link the pages from `docs/index.html`.
 
 One disagreement is already an open decision: `docs/topics/continuous-dimensions.html#what-covered-stores`.
 
