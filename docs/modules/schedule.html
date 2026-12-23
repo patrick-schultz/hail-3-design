@@ -47,7 +47,7 @@
     pub inputs: Vec&lt;InputKind&gt;,   // per input: Required, or Optional with a fill
 }
 pub enum Body { Kernel(KernelName), Nested(Box&lt;ScheduledStatement&gt;) }
-pub enum Sharing { Recompute, Materialize, OnePass }   // on every scheduled frame with more than one reader
+pub enum Sharing { Recompute, Materialize, OnePass }   // on every frame with more than one reader, and on the inputs of a product
 
 pub enum Cuts { Whole, At(Vec&lt;Cut&gt;) }
 pub struct TaskLimits {
@@ -79,7 +79,7 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
     <h2 id="suite">Suite</h2>
     <p>
       The first property over generated frames, using <code>model::eval</code> on both sides.
-      Named cases for the choice: a per-column aggregate gets boxes long in the rows; a per-row aggregate gets boxes wide in the columns; a matrix product gets a box near a cube, and one cut along the summed variable only when the result is a single block.
+      Named cases for the choice: a per-column aggregate gets boxes long in the rows; a per-row aggregate gets boxes wide in the columns; a matrix product gets a box near a cube, and one cut along the summed variable only when the result is a single block; a computed input of a product is materialized, unless the box spans every column and both sides come from one strip.
       Named cases for the limits: more data gives more boxes and not larger ones; a requested number of tasks is met or passed; a box over the memory limit is a single block.
       Named cases for merging: a row aggregate used by an entry map makes no join in the full-width order, and one in the blocked order; an average over rows never reads a row field from a frame with several rows per variant.
     </p>
@@ -487,7 +487,7 @@ F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code><
           <tr>
             <td>Materialize</td>
             <td>The frame is computed first and read back as an input</td>
-            <td>It is small, and goes through the driver; or the user called <code>persist</code></td>
+            <td>It is small, and goes through the driver; or it is <a href="#product-inputs">the input of a product</a></td>
           </tr>
           <tr>
             <td>Recompute</td>
@@ -499,6 +499,38 @@ F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code><
     </div>
     <p>
       Recompute is always correct, so the first version can start with it and add the others where they pay.
+      The exception is the input of a product.
+    </p>
+
+    <h4 id="product-inputs">The inputs of a product</h4>
+    <p>
+      For a matrix product the number of readers is the wrong count.
+      One frame with one reader can still be needed by many <a href="#tasks-are-boxes">boxes</a>:
+    </p>
+    <pre><code>z[v, s]   = the standardized genotypes, made a strip at a time from every sample
+K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
+    <p>
+      In the example above, boxes of 4 × 4 × 4 read 5&nbsp;TB of tiles from a <code>z</code> of 0.8&nbsp;TB, so each tile is used about six times.
+      Without a stored copy every task would compute whole strips to get at a few of their tiles.
+    </p>
+    <p>
+      So the pass goes by the shape of the box:
+    </p>
+    <ul>
+      <li><strong>A product reads stored tiles.</strong>
+      A computed input is marked Materialize, and written as tiles on the grid.</li>
+      <li><strong>Unless a box takes in all of what is made at a time.</strong>
+      When both sides come from the same strip and the whole output fits the memory limit, the box spans every column.
+      Each strip is then multiplied in the pass that makes it, with no file.
+      At a limit of 4&nbsp;GB that covers about 20,000 samples.</li>
+    </ul>
+    <p>
+      Neither needs an estimate of cost, and the mark shows in the printout.
+    </p>
+    <p>
+      What is stored could be smaller.
+      <code>z</code> takes 8 bytes per entry, and the allele counts it is made from fit in 1.
+      Storing the counts and standardizing each tile as it is loaded is a later improvement.
     </p>
 
     <h3 id="what-the-choice-needs">What the choice needs</h3>
@@ -538,8 +570,11 @@ F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code><
       <li><strong>Merging is a restructuring, not an annotation.</strong>
       It is a small part of the regrouping that the <a href="frames.html#the-field-graph">field graph</a> would need, worked through for <a href="../topics/walkthroughs.html#canary-1-chained-multi-dimension-qc">Canary 1</a> only.
       A missed case is an extra join, never a wrong answer, and the fallback is to merge nothing.</li>
+      <li><strong>Multiplying in the pass that makes the input needs a kernel we have not described.</strong>
+      It has to gather the rows of a strip into a tile and add their product to the state.
+      If it does not work out, small products are materialized like large ones.</li>
       <li><strong>An expensive frame marked recompute is computed twice.</strong>
-      The mark shows it in the printout, and <code>persist</code> is the way out.</li>
+      The mark shows it in the printout, and writing the frame and reading it back is the way out.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
@@ -634,19 +669,20 @@ F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code><
     </div>
 
     <div class="decision" id="sharing-is-marked">
-      <div class="decision-title">Every frame with several readers is marked, and a large one is never materialized unasked</div>
+      <div class="decision-title">Every frame with several readers is marked, and a large one is materialized only for a product</div>
       <p>
         DataFusion does not share subplans, so what happens to such a frame is ours to decide, and it changes the plan, so it is written in the IR.
-        Materializing a large frame unasked means weighing recomputation against writing and reading it back, for which we have no cost model and no measurements.
+        Materializing a large frame in general means weighing recomputation against writing and reading it back, for which we have no cost model and no measurements.
+        <a href="#product-inputs">The input of a product</a> is the exception, because the shape of the boxes decides it.
       </p>
       <p>
         <strong>Alternatives.</strong>
         Always recompute.
-        Materialize automatically from estimated costs.
+        Materialize automatically from estimated costs, which is where we expect to end up once there are measurements.
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        Common pipelines that need <code>persist</code> to be usable.
+        Common pipelines that are usable only with a <code>persist</code> written by hand.
       </p>
     </div>
 

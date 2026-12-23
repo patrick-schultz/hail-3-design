@@ -163,7 +163,7 @@
           <tr>
             <td>Recomputing, materializing or sharing a frame with several readers</td>
             <td><a href="../modules/schedule.html#sharing-is-marked"><code>schedule</code></a></td>
-            <td>No rule finds common subplans.
+            <td>No rule finds common subplans, or stores the input of a product so that many tasks can read its tiles.
             Release 56 has a <code>MaterializedCte</code> node, but nothing creates it, and it stops pushdown.</td>
             <td>A common-subplan rule</td>
           </tr>

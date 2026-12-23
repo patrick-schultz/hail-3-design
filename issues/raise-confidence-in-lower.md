@@ -67,17 +67,18 @@ Forms with no row in the tables on `docs/modules/lower.html`:
 4. **The fill of a reduction.**
    Cells that no input reaches read as the aggregator's empty result.
    `docs/modules/combine.html` gives the fill of a map only.
+5. **A product in the pass that makes its input.**
+   With few samples a strip is multiplied as soon as it is computed (`docs/modules/schedule.html#product-inputs`).
+   The plan is an aggregate over rows of lists whose state is the output tile, and it has to gather rows into a tile before it calls BLAS.
+   Neither the form nor the aggregator is described.
 
 Questions for the notation and the passes before `lower`:
 
-5. **What is a filter on a continuous dimension?**
+6. **What is a filter on a continuous dimension?**
    The page writes a map that returns the fill outside the intervals.
    The alternative is a constructor that makes a smaller dimension, as Compact does.
    The two differ only for a reduction that also counts loci where the data is missing, such as the size of the domain.
    Also, `lookup` takes expressions over a frame, and here the point looked up is the index variable itself.
-6. **Does the Hail 2 layer emit `persist` where Hail 2 writes a temporary file?**
-   Without it `z` is recomputed for each side of each product.
-   `docs/modules/schedule.html#sharing-is-marked` says a large frame is never materialized unasked, and calling `from_entry_expr` would have to count as asking.
 7. **Do boxes survive DataFusion's planning?**
    Tasks are boxes (`docs/modules/schedule.html#tasks-are-boxes`), and the products are driven by a list of them.
    To check by building the plan for a product: the list's partitioning and order hold through the two joins, the only exchange is between the two phases of the aggregate, and no repartition is added to raise the number of partitions.

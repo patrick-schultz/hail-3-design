@@ -143,6 +143,10 @@ impl MatrixTable {
             <td>Statements over fields on a discrete and a <a href="../topics/continuous-dimensions.html">continuous dimension</a></td>
           </tr>
           <tr>
+            <td><code>persist</code>, <code>checkpoint</code>, <code>BlockMatrix.from_entry_expr</code></td>
+            <td>A write, then frames that read the result (<a href="#temporary-files">temporary files</a>)</td>
+          </tr>
+          <tr>
             <td><code>entries()</code>, <code>union_rows</code>, <code>union_cols</code>, <code>key_by</code>, <code>order_by</code></td>
             <td>Not yet specified (<a href="frames.html#dimension-constructors">open</a>)</td>
           </tr>
@@ -197,6 +201,60 @@ impl MatrixTable {
       <li><strong>If that proves difficult,</strong> stay with Compacts, or emit them only in the methods that hit a bad case.</li>
     </ol>
 
+    <h3 id="temporary-files"><code>persist</code> and temporary files</h3>
+    <p>
+      In Hail&nbsp;2 <code>persist</code> is not lazy.
+      It writes the dataset to a temporary directory at once and returns a read of it <em>(checked: <code>backend.py:336</code>)</em>.
+      So it is a write followed by a read, and the frame IR needs nothing for it.
+    </p>
+    <p>
+      Hail&nbsp;2’s own methods write temporary files for three reasons, and we treat them differently:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Reason</th>
+            <th>Example</th>
+            <th>Here</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>The user asked</td>
+            <td><code>persist</code>, <code>checkpoint</code></td>
+            <td>The same: a write, then a read</td>
+          </tr>
+          <tr>
+            <td>A result should not be computed again at each use</td>
+            <td><code>linear_regression_rows</code> returns a persisted table</td>
+            <td>The same, since users rely on it</td>
+          </tr>
+          <tr>
+            <td>A step inside a method needs it</td>
+            <td><code>realized_relationship_matrix</code> and <code>ld_matrix</code> go through <code>from_entry_expr</code></td>
+            <td>Not copied.
+            The method is written as frames, and <a href="schedule.html#product-inputs"><code>schedule</code></a> decides what to store</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <strong><code>BlockMatrix.from_entry_expr</code> is deprecated.</strong>
+      In Hail&nbsp;2 its file turns row partitions into a grid of blocks, and also saves the result.
+      Here entries and block matrices are frames on the same grid, so the first needs no work, and <code>schedule</code> does the second where it pays.
+      None of our methods call it.
+      It stays for existing scripts and still writes its file, as documented, because a script may use the matrix in several actions.
+      New code uses a conversion that writes nothing, followed by <code>persist</code> if the matrix is reused.
+    </p>
+    <p>
+      A method whose author knows that a result is expensive and used more than once can still write it and read it back, as <code>pc_relate</code> may have to.
+    </p>
+    <p>
+      Nothing moves across such a write: a later filter does not reduce what is computed, and fields nobody reads are written.
+      In return the next plan knows its input’s exact sizes.
+    </p>
+
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong>That a filtered entry’s value is never observed is not checked against Hail&nbsp;2 method by method.</strong>
@@ -205,6 +263,11 @@ impl MatrixTable {
       <li><strong>Hail&nbsp;2’s partitioning methods are not mapped.</strong>
       <code>repartition</code>, <code>naive_coalesce</code> and the <code>n_partitions</code> arguments could set the <a href="schedule.html#task-settings">minimum number of tasks</a>, but that applies to a whole action and not to one table.
       What <code>n_partitions()</code> should then return is not decided.</li>
+      <li><strong>Reuse across actions can be slower than in Hail&nbsp;2.</strong>
+      A relatedness matrix used by two actions computes its standardized genotypes twice, where Hail&nbsp;2 reads them from the temporary file and repeats only the product.
+      A <code>persist</code> on the matrix avoids both.</li>
+      <li><strong>The conversion that replaces <code>from_entry_expr</code> has no name yet.</strong>
+      Hail&nbsp;2 has no public method that makes a BlockMatrix from entries without writing a file, so it is an addition to the Python library.</li>
       <li><strong>The translation table is incomplete.</strong>
       The last row waits on the open dimension constructors.
       The flagship methods have not been written out as frames.</li>
@@ -253,6 +316,25 @@ impl MatrixTable {
         <strong>Would reverse it.</strong>
         The weight rules in <code>restrict</code> missing cases often enough that plans regress.
         Then Compacts stay, everywhere or where needed.
+      </p>
+    </div>
+
+    <div class="decision" id="persist-is-a-write">
+      <div class="decision-title"><code>persist</code> is a write and a read, and internal temporary files are not copied</div>
+      <p>
+        This is what Hail&nbsp;2 does when a user asks, and it keeps the IR free of a caching construct.
+        Where a method of Hail&nbsp;2 writes a file for its own needs, <code>schedule</code> knows better whether one is needed: a relatedness matrix over few samples needs none.
+        <code>from_entry_expr</code> is kept only for existing scripts, and is deprecated.
+        As <code>schedule</code> learns to materialize more by itself, <code>persist</code> should become unnecessary and can go, since a write and a read always replace it.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A lazy <code>persist</code> in the IR: filters and unused fields could move across it, but the session would have to track what is cached from one action to the next.
+        A write wherever Hail&nbsp;2 has one.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Many pipelines that reuse a result across actions and are too slow without a <code>persist</code> that users did not need before.
       </p>
     </div>
 

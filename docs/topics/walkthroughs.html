@@ -164,7 +164,7 @@ g[v1, s]            = n_alt(LGT[v1, s])
 # (b) realized_relationship_matrix
 q[v1]               = (n: count, sum, sumsq) over s of g[v1, s]   weight defined(g[v1, s])
 R2                  = compact(R1 + q + (mean, len), len &gt; 0.1)    # drops constant variants: over v2, with up_v1
-z[v2, s]            = coalesce((g[R2.up_v1[v2], s] - R2.mean[v2]) / R2.len[v2], 0.0)       # persist
+z[v2, s]            = coalesce((g[R2.up_v1[v2], s] - R2.mean[v2]) / R2.len[v2], 0.0)
 rrm[s, s2]          = sum over v2 of z[v2, s] * z[v2, s2]
 out[s, s2]          = rrm[s, s2] * (count over s of C) / (count over v2 of R2)
 
@@ -174,7 +174,8 @@ ld[v1, w1]          = sum over s of z[v1, s] * z[w1, s]           weight near(R1
       <li>One field, <code>x_of</code>, does all the interval work: it filters the variants, masks the reference data, and groups the bases.</li>
       <li>Filtering the reference data needs no constructor.
       It is a map that returns the fill outside the exons, and the runs it leaves are the clipped ones.</li>
-      <li><code>persist</code> is there because Hail&nbsp;2 builds both matrices through <code>BlockMatrix.from_entry_expr</code>, which writes a temporary file and reads it back <em>(documented on <code>row_correlation</code>)</em>.</li>
+      <li>Hail&nbsp;2 writes the standardized matrix to a temporary file, through <code>BlockMatrix.from_entry_expr</code>.
+      The layer <a href="../modules/hail2.html#temporary-files">does not copy that</a>; whether <code>z</code> is stored is for <code>schedule</code> to decide.</li>
       <li>The <code>exists</code> field of the dense matrix is left out.
       It is true exactly where a call or a reference block is, and <code>LGT</code> is already <code>NA</code> elsewhere.</li>
       <li>Nothing here can raise, so the <a href="../modules/expr.html#errors">error contract</a> is not tested.</li>
@@ -238,7 +239,7 @@ F0[v1]    = g: zip_map((p, t, c) -&gt; n_alt(if p then t else if c then 0/0 else
 F1[v1]    = F0 + q: over(count, sum, sumsq)(g) + mean, len
 F2        = compact(F1, len &gt; 0.1)
 F3[v2]    = F2 + z: zip_map(d -&gt; coalesce((d - mean) / len, 0.0))(g)
-Z[st, cb] = tile of F3.z                             # persist</code></pre>
+Z[st, cb] = tile of F3.z                             # materialize: the input of a product</code></pre>
 <pre><code>S   = γ[strip; up_v, at_locus = array_agg(… ORDER BY locus, alleles)](σ[in_intervals(locus, X1)](R))
 A   = γ[strip; dense(pos, s, (present, LGT); fill)](π[pos = position(S.up_v, v)](V ⋈[strip] S))
 B   = γ[strip; dense([lo, hi), s, covered; fill)](π[lo, hi = searchsorted(S.at_locus, lo | hi)](Covered ⋈[strip] S))
@@ -251,6 +252,8 @@ Z   = Write(π[z = zip_map(…)](F2); tiles by (strip, cb))</code></pre>
       <li>A reference run becomes a range of positions and stays one row until the scatter.</li>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>
+      <li><code>Z</code> is <a href="../modules/schedule.html#product-inputs">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
+      For (b) with up to about 20,000 samples a box spans every sample, and each strip is multiplied in this pass with no file.</li>
       <li>A task holds one strip at full width.
       At 4 bytes per call that is 1.6&nbsp;GB for 4,096 variants and 100,000 samples, and a few tens of MB for the 100 or so that an exon filter leaves.
       It grows with the samples, which is <a href="../modules/schedule.html#full-width-limit">open</a>.</li>
