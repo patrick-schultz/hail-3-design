@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>The algebra of fields · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>The algebra of fields</h1>
+      <p class="subtitle">
+        What dimensions, index fields, aggregators and statements are as mathematics, and the laws that the rewrites use.
+      </p>
+    </header>
+
+    <p>
+      No other page needs this one to be understood.
+      It is here for two uses: to check that a rewrite is correct, and to see whether the <a href="../modules/frames.html">frame IR</a> is missing an operation.
+      The words of category theory stay on this page.
+    </p>
+
+    <h2 id="dimensions-and-maps">Dimensions and maps</h2>
+    <p>
+      A discrete dimension is a finite ordered set.
+      An index field from <em>A</em> to <em>B</em> is a function <code>f : A → B</code>.
+      Dimensions can be put together in two ways:
+    </p>
+    <ul>
+      <li><strong>The product <code>A × B</code></strong> holds the pairs of coordinates.
+      A frame over variants and samples is a frame over <code>variant × sample</code>, and a frame over nothing is over the dimension with one point.</li>
+      <li><strong>The sum <code>A + B</code></strong> holds the coordinates of both.
+      It is what a Concat makes.</li>
+    </ul>
+    <p>
+      The product comes with projections, such as <code>variant × sample → sample</code>, and with diagonals, such as <code>variant → variant × variant</code>.
+      Both are used all the time: reading a sample field in an entry expression goes through a projection, and using one variable twice, as in <code>X[r, c] * X[r, c2]</code>, goes through a diagonal.
+      So the category of dimensions is cartesian and not only monoidal.
+    </p>
+
+    <h2 id="pull-and-push">Pull and push</h2>
+    <p>
+      A field of type <em>T</em> over <em>A</em> is a function from <em>A</em> to <em>T</em>.
+      Each map <code>f : A → B</code> moves fields in both directions:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>From</th>
+            <th>To</th>
+            <th>Our words</th>
+            <th>Needs</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Pull</strong> along <em>f</em></td>
+            <td>A field on <em>B</em></td>
+            <td>A field on <em>A</em></td>
+            <td>Gather.
+            Along a projection: broadcast</td>
+            <td>Nothing</td>
+          </tr>
+          <tr>
+            <td><strong>Push</strong> along <em>f</em></td>
+            <td>A field on <em>A</em></td>
+            <td>A field on <em>B</em></td>
+            <td>Reduce-by.
+            Along a projection: a reduction over a variable</td>
+            <td>An aggregator, since several coordinates may land on one</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      An aggregator is exactly what is needed.
+      Commutative monoids are the same thing as product-preserving functors on the category of spans of finite sets, where a span <code>B ← X → C</code> means “pull along the first map, then push along the second” (<a href="prior-art.html#algebra-of-fields">prior art</a>).
+      So to give an aggregator is to say how fields move both ways along every map, with the laws below.
+      Many of Hail’s aggregators are associative and not commutative, and for them <a href="#order">order</a> matters.
+    </p>
+
+    <h2 id="statement">A statement is a pull, a body and a push</h2>
+    <p>
+      Call the combinations of a statement’s index variables its <strong>iteration space</strong> <em>X</em>.
+      The input subscripts are maps out of <em>X</em>, and so are the output subscripts:
+    </p>
+    <pre><code>inputs  ←  X  →  output          pull every input to X, apply the body at each point, push the result</code></pre>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Statement</th>
+            <th><em>X</em></th>
+            <th>Pull</th>
+            <th>Push</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>x[r, c] = AD[r, c] / w[c]</code></td>
+            <td><code>r × c</code></td>
+            <td><code>w</code>, along the projection to <code>c</code></td>
+            <td>None</td>
+          </tr>
+          <tr>
+            <td><code>w[r] = weight[k[r]]</code></td>
+            <td><code>r</code></td>
+            <td><code>weight</code>, along <code>k</code></td>
+            <td>None</td>
+          </tr>
+          <tr>
+            <td><code>n[r, to_g[c]] += sum(n_alt(GT[r, c]))</code></td>
+            <td><code>r × c</code></td>
+            <td>None</td>
+            <td>Along <code>to_g</code> on the second part</td>
+          </tr>
+          <tr>
+            <td><code>K[c, c2] = sum over r of X[r, c] * X[r, c2]</code></td>
+            <td><code>r × c × c2</code></td>
+            <td><code>X</code> twice, along two projections</td>
+            <td>Along the projection to <code>c × c2</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="several-branches">Several branches</h3>
+    <p>
+      A map out of <code>X₁ + X₂</code> is the same as a pair of maps, one out of each part.
+      This is the universal property of the sum.
+      So a statement with several <a href="../modules/frames.html#branches">branches</a> is one whose iteration space is a sum, written as one equation per part.
+      It needs no Concat to be written.
+    </p>
+    <p>
+      The aggregator can be left out when the combined map out of <code>X₁ + X₂</code> is one-to-one.
+      Then at most one value lands on each cell and there is nothing to combine.
+      It has to be the combined map: two maps can each be one-to-one and still meet.
+    </p>
+
+    <h2 id="laws">The laws</h2>
+    <p>
+      Write <code>f*</code> for the pull along <em>f</em> and <code>f₊</code> for the push.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Law</th>
+            <th>Says</th>
+            <th>Holds for</th>
+            <th>Where we use it</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Pulls compose</strong></td>
+            <td><code>f*(g* x) = (g ∘ f)* x</code></td>
+            <td>All fields</td>
+            <td><a href="../modules/restrict.html#moving-a-gather">Moving a gather</a> toward the reads.
+            <a href="../modules/restrict.html#lookup-into-a-compact">A Lookup into a filtered dimension</a>.</td>
+          </tr>
+          <tr>
+            <td><strong>Pushes compose</strong></td>
+            <td><code>g₊(f₊ x) = (g ∘ f)₊ x</code></td>
+            <td>Commutative aggregators.
+            Others if <em>f</em> keeps order</td>
+            <td>Aggregating in two phases.
+            A reduction after a reduce-by, done as one.</td>
+          </tr>
+          <tr>
+            <td><strong>Base change</strong></td>
+            <td><code>h*(f₊ x) = f′₊(h′* x)</code>, where <code>f′</code> and <code>h′</code> come from the matching pairs of <em>f</em> and <em>h</em></td>
+            <td>All aggregators</td>
+            <td><a href="../modules/restrict.html#filter-through-a-write">A filter through a reduce-by</a>: <em>h</em> is the index field of a Compact.</td>
+          </tr>
+          <tr>
+            <td><strong>Factoring</strong> (projection formula)</td>
+            <td><code>f₊(x · f* y) = (f₊ x) · y</code></td>
+            <td>A product that distributes over the aggregator</td>
+            <td>Moving a factor or a <a href="../modules/aggregators.html#design-detail">weight</a> out of a sum (<a class="opt-ref" href="optimizations.html#opt-9">Opt 9 →</a>).</td>
+          </tr>
+          <tr>
+            <td><strong>Splitting</strong></td>
+            <td>A field on <code>A + B</code> is a field on <em>A</em> and one on <em>B</em></td>
+            <td>All fields</td>
+            <td>Lowering each branch by itself.
+            Cutting work into tasks: a dimension is the sum of its blocks.</td>
+          </tr>
+          <tr>
+            <td><strong>Distributing</strong></td>
+            <td><code>C × (A + B) = C × A + C × B</code></td>
+            <td>All dimensions, up to order</td>
+            <td>The entries of <a href="../modules/hail2.html#unions"><code>union_cols</code></a>.
+            Matrix products <a href="../modules/schedule.html#tasks-are-boxes">block by block</a>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Each was tested in Python on 20,000 random cases, and the laws about pushes also with an aggregator that depends on order.
+      Factoring was tried with sums of products and with maxima of sums.
+      A law says that two results are equal, not which is cheaper, and it holds for floating-point sums up to rounding.
+    </p>
+
+    <h3 id="order">Order</h3>
+    <p>
+      An aggregator that is only associative, such as <code>collect</code>, sees the values that land on one coordinate in their dimension’s order.
+      Every law still holds except that pushes compose only if the first map <a href="../modules/frames.html#facts">keeps order</a>.
+      With arbitrary maps and an aggregator that builds lists, composing them gave a different result in 5,575 of the 20,000 cases, and in none when the first map kept order.
+      That is why the third fact about an index field is recorded, next to one-to-one and onto.
+    </p>
+
+    <h2 id="constructors">The constructors</h2>
+    <p>
+      Each <a href="../modules/frames.html#lookup-and-join">dimension constructor</a> is a standard construction on finite sets:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Constructor</th>
+            <th>Construction</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Compact</td>
+            <td>A subset, with its inclusion</td>
+          </tr>
+          <tr>
+            <td>Group</td>
+            <td>A quotient, with the map onto it</td>
+          </tr>
+          <tr>
+            <td>Join</td>
+            <td>Inner: a pullback, the pairs whose keys match.
+            Outer: the sum of that and the unmatched coordinates of each side</td>
+          </tr>
+          <tr>
+            <td>Unnest</td>
+            <td>A dependent sum: the elements of every parent’s array together</td>
+          </tr>
+          <tr>
+            <td>Concat</td>
+            <td>A sum, with the map from each part</td>
+          </tr>
+          <tr>
+            <td>Sort</td>
+            <td>The same set in another order</td>
+          </tr>
+          <tr>
+            <td>Lookup</td>
+            <td>No new dimension: a map defined on part of the asking dimension</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      One standard construction is not on the list: the product as a dimension of its own, with a map to each side.
+      Frames over two dimensions make it unnecessary so far, and <a href="../modules/hail2.html#entries-method"><code>entries()</code></a> is the one method that might want it.
+    </p>
+
+    <h2 id="not-covered">What this does not cover</h2>
+    <p>
+      The model is worked out for discrete dimensions, total maps and plain aggregators.
+      The rest is the issue <a href="../../issues/extend-the-algebra.md">extend the algebra</a>:
+    </p>
+    <ul>
+      <li><strong>Missing values.</strong>
+      An index field may be <code>NA</code>, so it is a map on part of its dimension.
+      A value that is <code>NA</code>, a value that is not sent, and a cell nothing reaches are three different things.</li>
+      <li><strong>Weights.</strong>
+      The <a href="../modules/aggregators.html#design-detail">scaling laws</a> say how a weight acts on an aggregator’s state, and they are not yet part of this picture.</li>
+      <li><strong>Continuous dimensions.</strong>
+      Pulls work as they do here.
+      A push has infinitely many points to combine, so it needs a <a href="continuous-dimensions.html#two-kinds-of-dimension">measure</a>.</li>
+      <li><strong>Scans.</strong>
+      A scan is a pull and a push over the pairs <code>i &lt; j</code>.
+      That is the right meaning and a quadratic plan.</li>
+    </ul>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>The correspondence between aggregators and spans is cited from summaries.</strong>
+      The papers were not read for this page.
+      The laws do not depend on it, because each was tested by itself.</li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+
+    <div class="decision" id="rewrites-name-their-law">
+      <div class="decision-title">A rewrite that moves data between dimensions names the law it uses</div>
+      <p>
+        Such rewrites are easy to get wrong for repeated keys, empty groups or aggregators that depend on order.
+        There are six laws, each with a condition, and <a href="../modules/model.html#suite"><code>model</code></a> tests each one.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        An argument of its own for each rewrite, tested only through the pass that applies it.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Useful rewrites that are not instances of any law, once missing values, weights and continuous dimensions are covered.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

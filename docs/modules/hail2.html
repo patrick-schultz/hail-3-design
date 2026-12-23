@@ -162,8 +162,8 @@ impl MatrixTable {
             <td>Collect over the columns, then Unnest (<a href="#entries-method"><code>entries()</code></a>)</td>
           </tr>
           <tr>
-            <td><code>union_rows</code>, <code>union_cols</code></td>
-            <td>Not yet specified (<a href="frames.html#dimension-constructors">open</a>)</td>
+            <td><code>Table.union</code>, <code>union_rows</code>, <code>union_cols</code></td>
+            <td>Concat; the entries follow, one branch per input (<a href="#unions">unions</a>)</td>
           </tr>
         </tbody>
       </table>
@@ -255,7 +255,8 @@ T         = unnest(cells)                              # over q, with an index f
           <tr>
             <td><code>entries().group_by(…).aggregate(…)</code></td>
             <td>A reduce-by through two index fields, one from the rows and one from the columns, with no list of entries.
-            No pass finds this yet: as an old script writes it, the list is made and then grouped.</td>
+            No pass finds this yet: as an old script writes it, the list is made and then grouped.
+            A constructor for pairs, with an index field into the rows and one into the columns, might let a rewrite find it; it has not been worked through.</td>
           </tr>
           <tr>
             <td><code>mt[row, col]</code> from a table, which calls <code>entries()</code> in Hail&nbsp;2 <em>(checked: matrixtable.py:3240)</em></td>
@@ -264,6 +265,46 @@ T         = unnest(cells)                              # over q, with an index f
         </tbody>
       </table>
     </div>
+
+    <h3 id="unions">Unions</h3>
+    <p>
+      <code>Table.union</code> is a <a href="frames.html#lookup-and-join">Concat</a>.
+      With <code>unify=True</code> the layer first gives every table the same fields, <code>NA</code> where it had none.
+      For a MatrixTable the entries follow by a statement with one <a href="frames.html#branches">branch</a> per input.
+    </p>
+    <p>
+      <strong><code>union_rows</code></strong> concatenates the rows:
+    </p>
+    <pre><code>U, R1a, R2a = concat(R1, R2)                              # over u: merged by key, with to_u from each side
+E[R1a.to_u[r1], c] = E1[r1, c]
+E[R2a.to_u[r2], c] = E2[r2, c]</code></pre>
+    <ul>
+      <li><strong>The columns have to be the same dimension.</strong>
+      When both sides come from one dataset, as in <code>split_multi_hts</code>, they are.
+      Otherwise the layer checks that the column keys are equal, as Hail&nbsp;2 does when the method is called <em>(checked: matrixtable.py:3956)</em>, and then matches the columns by position with a Lookup.</li>
+      <li><strong>Rows with equal keys</strong> are all kept, in the order of the inputs, as in Hail&nbsp;2 <em>(read, not run: StreamUtils.scala:248)</em>.</li>
+    </ul>
+    <p>
+      <strong><code>union_cols</code></strong> concatenates the columns and matches the rows.
+      It keeps the first row of each key on both sides, as Hail&nbsp;2 does, and here <code>R1</code> and <code>R2</code> are what is left:
+    </p>
+    <pre><code>D, C1a, C2a = concat(C1, C2)                              # over d: C1’s samples, then C2’s
+U, R1a, R2a = concat(R1, R2)                              # over u: merged by key
+V, Ua       = group(U, key)                               # over v: one row per key, with to_v from u
+E[Ua.to_v[R1a.to_u[r1]], C1a.to_d[c1]] = E1[r1, c1]
+E[Ua.to_v[R2a.to_u[r2]], C2a.to_d[c2]] = E2[r2, c2]</code></pre>
+    <ul>
+      <li><strong>This is the outer form.</strong>
+      The inner form, which is the default, adds a Compact of <code>V</code> to the keys that both sides have, and the filter <a href="restrict.html#filter-through-a-write">moves to each branch</a>.</li>
+      <li><strong>Row fields</strong> come from the left side, by a reduction over the ties of <code>U</code>.</li>
+      <li><strong>An entry nobody supplied is not a filtered entry.</strong>
+      In the outer form Hail&nbsp;2 fills the gaps with entries whose fields are missing <em>(checked: LowerMatrixIR.scala:807)</em>.
+      So if either side has <code>exists</code>, it is true where no branch writes.</li>
+    </ul>
+    <p>
+      <code>VariantDataset.union_rows</code> is the first form for the variant data.
+      What it is for the reference data is <a href="../topics/continuous-dimensions.html#joining-genomes">open</a>.
+    </p>
 
     <h3 id="interval-filters">Interval filters on a VDS</h3>
     <p>
@@ -356,7 +397,6 @@ T         = unnest(cells)                              # over q, with an index f
       <li><strong>The conversion that replaces <code>from_entry_expr</code> has no name yet.</strong>
       Hail&nbsp;2 has no public method that makes a BlockMatrix from entries without writing a file, so it is an addition to the Python library.</li>
       <li><strong>The translation table is incomplete.</strong>
-      The last row waits on the constructor that concatenates.
       The flagship methods have not been written out as frames.</li>
       <li><strong>Hail&nbsp;2 semantics are defined by an implementation.</strong>
       The reference model is our reading of it.

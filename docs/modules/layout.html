@@ -37,7 +37,7 @@
     <pre><code>pub struct Layout {
     pub order:  Vec&lt;Dimension&gt;,   // outer to inner. Two dimensions today: [Row, Col] (row-major) or [Col, Row] (column-major)
     pub levels: Vec&lt;Level&gt;,  // one per dimension, in that order
-    pub tile:   TileGrid,    // strip height and column-block width
+    pub tile:   TileGrid,    // strip height and column-block width; blocks may be smaller
     // None: an unstored coordinate is not in the group (the usual case).
     // Some: the group is total, with one fill per field (NA or a constant).
     pub fill:   Option&lt;Vec&lt;Value&gt;&gt;,

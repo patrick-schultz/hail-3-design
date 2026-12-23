@@ -440,7 +440,7 @@ summary    = γ[; over(by(count))(l, r)](F1)                       -- one exchan
       Treating it as an empty or strict input would drop the variant from the counts.</li>
       <li><strong>The order has to be asserted.</strong>
       Both inputs are sorted by variant, and a merge join returns them in that order, but DataFusion 56.0.0 declares none for a full outer join <em>(read, not run: sort_merge_join/exec.rs:244)</em>.
-      That is one of <a href="physical-planning.html#the-four-remaining-physical-pieces">the physical pieces we build</a>.
+      That is one of <a href="physical-planning.html#remaining-physical-pieces">the physical pieces we build</a>.
       Without it <code>by_variant</code> is sorted again, which is cheap because it holds no entries.</li>
       <li><strong>The two datasets are cut into strips at different variants,</strong> so the join depends on <a href="physical-planning.html#range-alignment-rule">aligning range-partitioned inputs</a>.</li>
       <li><strong>The check that variants are biallelic is part of a value.</strong>
@@ -514,7 +514,8 @@ summary    = γ[; over(by(count))(l, r)](F1)                       -- one exchan
                 <td>2D MatrixTable joins &amp; unions</td>
                 <td><span class="badge-grade grade-b">b</span></td>
                 <td>One join on rows that carries each side’s entries, after the columns are matched (<a href="#canary-3-concordance">Canary&nbsp;3</a>).
-                Needs an ordered full outer join and aligned ranges.</td>
+                A union merges the rows and moves the entries block by block (<a href="../modules/hail2.html#unions">unions</a>).
+                Needs an ordered full outer join, an ordered union and aligned ranges.</td>
               </tr>
               <tr>
                 <td>7</td>
@@ -580,7 +581,7 @@ summary    = γ[; over(by(count))(l, r)](F1)                       -- one exchan
             </tbody>
           </table>
         </div>
-        <p><strong>Weakest spots:</strong> item&nbsp;6, for the two physical pieces it needs, and the cross-block half of item&nbsp;4.
+        <p><strong>Weakest spots:</strong> item&nbsp;6, for the three physical pieces it needs, and the cross-block half of item&nbsp;4.
         In the full-width order a gather across blocks is a <code>take</code>, and only the blocked order needs a per-row regrouping aggregate.</p>
       </div>
     </details>

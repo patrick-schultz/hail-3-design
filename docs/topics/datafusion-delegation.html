@@ -186,6 +186,12 @@
             <td>A per-join choice from input order</td>
           </tr>
           <tr>
+            <td>Merging the sorted inputs of a union, one range of keys at a time</td>
+            <td>Our <a href="../modules/df_ext.html#ordered-union"><code>OrderedUnion</code></a> node</td>
+            <td>Its merge puts every partition into one, and its operator that combines matching partitions loses their order</td>
+            <td>An <code>InterleaveExec</code> that keeps order</td>
+          </tr>
+          <tr>
             <td>The interval match</td>
             <td>Our <code>OrderedIntervalJoin</code> node</td>
             <td>No join by “interval contains point”</td>

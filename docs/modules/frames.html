@@ -36,7 +36,7 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub struct Dimension(Arc&lt;DimensionNode&gt;);   // identity is the node; its label is only for printing
+    <pre><code>pub struct Dimension(Arc&lt;DimensionNode&gt;);   // identified by how it was made; its label is only for printing
 pub enum DimensionKind {
     Discrete { key: Key, ties: bool },         // `ties` if coordinates may share a key
     Continuous { domain: Domain },             // what its points are, e.g. loci of GRCh38; they are its key
@@ -54,10 +54,15 @@ impl Frame {
 }
 
 pub struct Statement {
-    pub vars: Vec&lt;(Var, Dimension)&gt;, // index variables, local to the statement, and the dimension each ranges over
+    pub branches: Vec&lt;Branch&gt;,       // usually one; several write into the same output frame
+    pub outputs: Vec&lt;(Name, Option&lt;Aggregator&gt;)&gt;,   // None only if no cell can get two values
+}
+pub struct Branch {
+    pub vars: Vec&lt;(Var, Dimension)&gt;, // index variables, local to the branch, and the dimension each ranges over
     pub inputs: Vec&lt;Input&gt;,          // a frame, with a subscript for each role it fixes
     pub clauses: Vec&lt;(Var, Clause)&gt;, // in order; a variable with no clause stays in the output
-    pub outputs: Vec&lt;Output&gt;,        // name, body, aggregator, weight, output subscripts
+    pub values: Vec&lt;(TypedExpr, Option&lt;Weight&gt;)&gt;,   // for each output, a body and a weight
+    pub to: BTreeMap&lt;Name, Subscript&gt;,              // where in the output a value goes
 }
 pub enum Clause { Reduce, Scan }
 pub enum Subscript { Var(Var), Through(FieldRef), Lookup(Lookup) }   // Through: an index field of one of the inputs
@@ -68,6 +73,7 @@ pub fn group(frame: &amp;Frame, by: &amp;[TypedExpr]) -&gt; (Frame, Frame);  // 
 pub fn join(left: &amp;Frame, right: &amp;Frame, on: Match, kind: JoinKind) -&gt; Frame;   // an index field into each side
 pub fn sort(frame: &amp;Frame, by: &amp;[SortField], rekey: bool) -&gt; Frame;   // the frame’s fields in the new order, and an index field into the old dimension
 pub fn unnest(array: FieldRef) -&gt; Frame;                          // the elements, an index field to the parent, and a position field
+pub fn concat(frames: &amp;[Frame]) -&gt; (Frame, Vec&lt;Frame&gt;);           // all their coordinates, and each given frame with an index field into them
 pub fn lookup(from: &amp;Frame, at: &amp;[TypedExpr], into: &amp;Dimension, on: Match) -&gt; Frame;   // the given frame with an index field into a key, never into one of its ties
 
 pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: WriteTarget }, /* … */ }</code></pre>
@@ -147,7 +153,7 @@ fields:  rsid, qual         span {row}
       A dimension is a value with its own identity.
       It carries a label for printing, and the label is not the identity: a filtered variant dimension is still labelled <code>variant</code>.
       Fields refer to it, so two frames derived from one source share its dimensions and combine with no comparison of keys.
-      Frames on different dimensions combine only through an explicit <a href="#lookup-and-join">Lookup or Join</a>.
+      Frames on different dimensions combine only through <a href="#index-fields">index fields</a>, which a <a href="#lookup-and-join">dimension constructor</a> has to make.
     </p>
     <p>
       A <strong>discrete</strong> dimension is an ordered list of coordinates.
@@ -211,6 +217,59 @@ fields:  rsid, qual         span {row}
       See <a href="../topics/continuous-dimensions.html">continuous dimensions</a>.
     </p>
 
+    <h3 id="same-dimension">When two dimensions are the same</h3>
+    <p>
+      A dimension is identified by how it was made, so <strong>the same construction gives the same dimension</strong>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Dimension</th>
+            <th>Identified by</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Of a read</td>
+            <td>The stored dataset, its version, and which of its dimensions</td>
+          </tr>
+          <tr>
+            <td>Compact</td>
+            <td>The old dimension and the condition</td>
+          </tr>
+          <tr>
+            <td>Group, Sort</td>
+            <td>The old dimension and the fields</td>
+          </tr>
+          <tr>
+            <td>Join</td>
+            <td>The two dimensions, the match rule and the kind</td>
+          </tr>
+          <tr>
+            <td>Unnest</td>
+            <td>The parent dimension and the array</td>
+          </tr>
+          <tr>
+            <td>Concat</td>
+            <td>The list of dimensions</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      So a script that filters one table twice by <code>AC &gt; 10</code>, or groups it twice by <code>gene</code>, gets results that line up with no join.
+      The other fields of the frame play no part.
+    </p>
+    <ul>
+      <li><strong>Only the way it is written is compared.</strong>
+      Nothing tries to prove that two conditions mean the same.
+      A miss costs a join and never gives a wrong answer.</li>
+      <li><strong>A construction has to give the same coordinates each time.</strong>
+      The order among equal keys of a Join is unspecified, so a coordinate of a Join is the pair of rows it came from and not a position.
+      A condition that uses an unseeded random function equals no other.</li>
+    </ul>
+
     <h3 id="index-fields">Index fields</h3>
     <p>
       An <strong>index field</strong> is a field whose values are coordinates of another dimension.
@@ -220,7 +279,7 @@ fields:  rsid, qual         span {row}
       <li><strong>Gather</strong> reads through it: a field on the pointed-to dimension becomes a field on the pointing dimension, <code>NA</code> where the index is <code>NA</code>.</li>
       <li><strong>Reduce-by</strong> writes through it: a field on the pointing dimension becomes a field on the pointed-to dimension, combined by an aggregator because several coordinates may point to one.
       It lowers to an aggregate grouped by the index field.
-      A <strong>scatter</strong> is the special case of a one-to-one index field, such as a Compact’s, where nothing is combined.</li>
+      Where nothing needs combining it is a <strong>scatter</strong>, and no aggregator is given.</li>
     </ul>
     <p>
       An index field is like a foreign key, except that it holds a coordinate and the dimension it points into need not have a key.
@@ -238,6 +297,89 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
       A field nobody subscripts with is pruned like any other.
     </p>
 
+    <h4 id="facts">What is known about an index field</h4>
+    <p>
+      Most rewrites and most cheap plans depend on three facts about an index field:
+    </p>
+    <ul>
+      <li><strong>One-to-one:</strong> no two coordinates point to the same place.
+      Writing through it needs no aggregate.</li>
+      <li><strong>Onto:</strong> every coordinate is pointed to.
+      Writing through it leaves no gaps to fill.</li>
+      <li><strong>Keeps order:</strong> a later coordinate never points to an earlier place.
+      Sorted input stays sorted, so several inputs need a merge and not a sort.</li>
+    </ul>
+    <p>
+      They follow from the constructor and the keys, and nobody declares them:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Made by</th>
+            <th>Points from, to</th>
+            <th>One-to-one</th>
+            <th>Onto</th>
+            <th>Keeps order</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Compact</td>
+            <td>new → old</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>Sort</td>
+            <td>new → old</td>
+            <td>Yes</td>
+            <td>Yes</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td>Join</td>
+            <td>new → each side</td>
+            <td>If the other side’s key is unique</td>
+            <td>For a side that keeps its unmatched rows</td>
+            <td>By key, not among equal keys</td>
+          </tr>
+          <tr>
+            <td>Unnest</td>
+            <td>new → parent</td>
+            <td>No</td>
+            <td>No: an array can be empty</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>Group</td>
+            <td>old → new</td>
+            <td>From a dimension on which the fields are unique</td>
+            <td>Yes</td>
+            <td>If grouped by a prefix of the key</td>
+          </tr>
+          <tr>
+            <td>Concat</td>
+            <td>each old → new</td>
+            <td>Yes</td>
+            <td>Together: each new coordinate is pointed to exactly once</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>Lookup</td>
+            <td>asking → a key</td>
+            <td>If the asking fields are unique</td>
+            <td>No</td>
+            <td>If the asking dimension is sorted by them</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Going through two index fields in a row keeps each fact that both have.
+    </p>
+
     <h3 id="the-index-statement">The index statement</h3>
     <p>
       One node does the computing.
@@ -249,13 +391,17 @@ af[r]       = mean over c of n_alt(GT[r, c])       # reduce: the dimension is re
 K[c, c2]    = sum over r of X[r, c] * X[r, c2]     # two inputs: a matrix product
 running[r]  = sum scanned over r of x[r]           # scan: each r gets the sum of x before it
 w[r]        = weight[k[r]]                         # gather: read through an index field
-n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an index field</code></pre>
+n[r, to_g[c]] += sum(n_alt(GT[r, c]))              # reduce-by: write through an index field</code></pre>
+    <p>
+      A line with <code>=</code> is an equation that holds at every combination of its variables.
+      Where several values can land on one cell there is no such equation, so the line has <code>+=</code> and names the aggregator that combines them.
+    </p>
     <ul>
       <li><strong>Index variables are local to a statement, and nothing is positional.</strong>
       A subscript is matched to a role by the dimension its variable ranges over, so <code>GT[r, c]</code> and <code>GT[c, r]</code> mean the same.
       Where a frame uses a dimension twice, a subscript names the roles: <code>K[c: i, c2: j]</code>.
       An output that keeps two variables over one dimension takes their names as its roles.</li>
-      <li><strong>A statement is one coiteration over its index variables,</strong> however many inputs it has.
+      <li><strong>A branch is one coiteration over its index variables,</strong> however many inputs it has.
       The matrix product is the triple loop over <code>r</code>, <code>c</code>, <code>c2</code>; a recognized kernel replaces that loop where one exists.
       To compute a product of three inputs pairwise, write two statements with a frame between them.</li>
       <li><strong>An aggregator takes an optional weight.</strong>
@@ -267,6 +413,34 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       An aggregator that is only associative pins the loop order to the one written.
       Whether that promise survives for two dimensions is <a href="aggregators.html#order-across-two-dimensions">open</a>.</li>
     </ul>
+
+    <h3 id="branches">Several branches with one destination</h3>
+    <p>
+      Parts of a frame can come from different places.
+      A statement then has several <strong>branches</strong>, each with its own variables, inputs and body, and all of them write into one frame.
+      It is written like a function defined by several equations: the same field on the left, at different indices.
+    </p>
+    <pre><code>D, C1a, C2a = concat(C1, C2)                            # over d: with to_d, from each side
+E[r, C1a.to_d[c1]] = E1[r, c1]                          # no cell can get two values
+E[r, C2a.to_d[c2]] = E2[r, c2]
+
+g[v, s]    += first(call[v, s])   where present[v, s]   # the call if there is one, otherwise the reference
+g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
+    <ul>
+      <li><strong>An aggregator combines the values that reach one cell,</strong> from any branch.
+      It is the same in every branch, and it sees the values in the order the branches are written.</li>
+      <li><strong><code>=</code> is allowed only when no cell can get two values,</strong> and that has to follow from the types.
+      Each branch writes every one of its variables, through one-to-one index fields, and along some dimension the branches go through different inputs of one Concat.</li>
+      <li><strong>A cell no branch reaches</strong> has the aggregator’s empty result, or <code>NA</code> if there is no aggregator.</li>
+      <li><strong><code>where</code> is a weight of 0 or 1,</strong> as anywhere else.
+      It is needed above because fields are <a href="#fields-are-total">total</a>: without it a missing call would hide the reference value below it.</li>
+      <li><strong>A branch can move along several dimensions at once,</strong> as in an outer <a href="hail2.html#unions"><code>union_cols</code></a>.</li>
+      <li><strong>Only a statement with one branch can scan.</strong></li>
+    </ul>
+    <p>
+      A Concat is needed only when the new dimension is wanted for itself.
+      Counting alleles per variant over two cohorts is one <code>sum</code> with two branches.
+    </p>
 
     <h3 id="arrays-are-values">Arrays are values, with two bridges to dimensions</h3>
     <p>
@@ -305,7 +479,8 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
           <tr>
             <td>Group</td>
             <td>A frame with one coordinate per distinct value of some fields, and the given frame with an index field into it</td>
-            <td>Grouping by a dimension’s own key needs no constructor: it is a reduction over the ties.</td>
+            <td>A reduction by a dimension’s own key needs no constructor: it is a reduction over the ties.
+            A Group by it gives an index field into the keys.</td>
           </tr>
           <tr>
             <td>Lookup</td>
@@ -331,6 +506,14 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
             <td>Unnest</td>
             <td>A frame with one coordinate per array element, holding the element, an index field to the parent, and its position</td>
             <td>See above.</td>
+          </tr>
+          <tr>
+            <td>Concat</td>
+            <td>A frame with every coordinate of the given frames, holding their fields, and each given frame with an index field into it</td>
+            <td>The frames have the same fields.
+            If all are keyed by the same fields, the result is in key order, with ties in the order of the inputs.
+            If they have no key, they follow one another.
+            Fields over other dimensions follow by a statement with one <a href="#branches">branch</a> per input.</td>
           </tr>
         </tbody>
       </table>
@@ -411,14 +594,24 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       That comparison is from memory and has not been re-read.
     </p>
 
+    <h3 id="the-algebra">The algebra behind it</h3>
+    <p>
+      Index fields, aggregators and statements follow a few laws, and the rewrites in the passes are instances of them.
+      They are on <a href="../topics/algebra.html">the algebra of fields</a>.
+      Nothing on this page depends on it.
+    </p>
+
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong>Lowering from frames may not stay mechanical.</strong>
       One general statement means <code>lower</code> dispatches on a statement’s shape.
       The fallback if that grows too complicated is local to this module and <code>lower</code>: split the statement back into a few node kinds.</li>
-      <li><strong>The constructor set is not closed.</strong>
-      <code>union_rows</code> and <code>union_cols</code> need one that concatenates.
-      See the <a href="#dimension-constructors">open decision</a>.</li>
+      <li><strong>Two cases of combining datasets are not worked out.</strong>
+      One is reference data from several VDSs, which lies on a genome and not on a list of rows (<a href="../topics/continuous-dimensions.html#joining-genomes">open</a>).
+      The other is the VDS combiner: it has the shape of an outer <code>union_cols</code> with thousands of branches, and nobody has written it out.</li>
+      <li><strong>Concat and branches were tested for meaning only.</strong>
+      Both unions, a union of up to four datasets on both dimensions, dense calls from reference and variant data, and moving a filter through each were compared with direct evaluation in Python, on 20,000 small random cases.
+      No plan was built.</li>
       <li><strong>Filtering a range-keyed dimension keeps its integers.</strong>
       A key survives a filter, so the rows of a filtered matrix keep their original numbers.
       NumPy renumbers from 0; doing so here is a scan the front end adds.
@@ -551,6 +744,8 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
         <strong>Alternatives.</strong>
         A node per relationship that carries the fields it moves: a join node, a filter node, a grouped-aggregate node.
         A free-standing map between two dimensions, which hides the join it takes to read through it.
+        Dimensions written as expressions of others, such as <code>col1 + col2</code>, with rules for moving fields between them.
+        They say nothing that an index field does not say once it knows its constructor, and data still needs a way to move in both directions.
       </p>
       <p>
         <strong>Would reverse it.</strong>
@@ -562,7 +757,7 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       <div class="decision-title">One node computes: the index statement</div>
       <p>
         Map, zip, broadcast, reduce, scan, gather, reduce-by and the matrix product are forms of one statement in tensor index notation.
-        A statement is one coiteration over its index variables.
+        A statement reads its inputs through index fields, evaluates a body, and writes through index fields (<a href="../topics/algebra.html#statement">the algebra</a>).
       </p>
       <p>
         <strong>Alternatives.</strong>
@@ -642,11 +837,59 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       </p>
     </div>
 
-    <div class="decision open" id="dimension-constructors">
-      <div class="decision-title">Open: a constructor that concatenates</div>
+    <div class="decision" id="concat-points-into-the-result">
+      <div class="decision-title">Concat’s index fields point from the inputs into the result</div>
       <p>
         <code>union_rows</code> and <code>union_cols</code> put the coordinates of several dimensions into one.
-        No constructor above does that.
+        Like Group, Concat gives each input an index field into the new dimension, so every index field still has one dimension it points into.
+        Keyed inputs are merged and not sorted, because they are in key order already.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One index field from the result, pointing into one of several dimensions: a second kind of index field.
+        One from the result into each input, <code>NA</code> where the coordinate came from another: then nothing says that exactly one of them is defined, and reading through them is an outer join per input.
+        A Concat of the inputs followed by a Sort, which sorts rows that are sorted.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+
+    <div class="decision" id="branches-decision">
+      <div class="decision-title">A statement can have several branches with one destination</div>
+      <p>
+        Maps out of a sum of dimensions are tuples of maps, one per part, so writing from several frames is the same operation as writing from one.
+        A reduce-by is the case with one branch, and one aggregator settles collisions within a branch and between branches.
+        Each pass handles a branch as it handled a statement, and <code>lower</code> puts a <code>Union</code> over them.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A node of its own that only moves data, with its own rules for overlap and for which values are sent.
+        A map over the concatenated dimension that chooses an input for each coordinate: no new form, but the plan is a union only if a pass splits it, and it cannot combine values that collide.
+        A Concat of whole frames along one dimension, whose inputs may differ in that one dimension only.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Statements whose plan cannot be read off the scheduled form.
+      </p>
+    </div>
+
+    <div class="decision" id="same-construction-same-dimension">
+      <div class="decision-title">The same construction gives the same dimension</div>
+      <p>
+        A dimension’s identity is the constructor, its inputs and its arguments, or for a read the stored dataset, its version and the dimension.
+        A Hail&nbsp;2 self-join, or a table grouped twice by one field, is then an alignment with no comparison of keys.
+        How a stored dataset states its version belongs to the <a href="../../issues/write-the-format-pages.md">format pages</a>, which are not written.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A new dimension at every call, so that only frames derived from one result line up.
+        Proving that two conditions are equivalent.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Constructions that often give different coordinates when they are computed twice.
       </p>
     </div>
 
@@ -663,15 +906,6 @@ n[r, g[c]] += n_alt(GT[r, c])                      # reduce-by: write through an
       <p>
         A field that uses one dimension in two roles can be symmetric, and storage could keep one triangle.
         The proposal is a declared property of the field, not a repeated role name, because a repeated index variable already means the diagonal.
-      </p>
-    </div>
-
-    <div class="decision open" id="reads-share-dimensions">
-      <div class="decision-title">Open: whether two reads of one stored dataset yield the same dimensions</div>
-      <p>
-        If they do, a Hail&nbsp;2 self-join becomes an alignment with no comparison of keys.
-        The lean is yes, with a dimension’s identity taken from the stored dataset and its version.
-        What storage would have to expose for that is not worked out.
       </p>
     </div>
 

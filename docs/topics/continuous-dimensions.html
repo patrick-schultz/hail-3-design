@@ -69,7 +69,7 @@ n[s]       = sum over p of (ref.GQ[p, s] ≥ 20), measured in base pairs
 
 # hl.vds.interval_coverage: loci grouped by the interval that contains them
 G1         = lookup(G, G.locus, intervals, contains)       # G, and an index field k
-dp[G1.k[p], s] += mean of ref.DP[p, s], measured in base pairs</code></pre>
+dp[G1.k[p], s] += mean(ref.DP[p, s]), measured in base pairs</code></pre>
     <p>
       In the last statement <code>k</code> is itself a piecewise-constant field on <code>genome</code>, so the reduce-by needs no new rule.
     </p>
@@ -235,6 +235,17 @@ R1 = compact(Ra, defined(at1))        # over variant1</code></pre>
       <p>
         <strong>Would reverse it.</strong>
         Pipelines that often combine reference data filtered in different ways, where each combination needs a gather.
+      </p>
+    </div>
+
+    <div class="decision open" id="joining-genomes">
+      <div class="decision-title">Open: how reference data from several VDSs is put together</div>
+      <p>
+        <code>VariantDataset.union_rows</code> joins datasets with the same samples and different parts of the genome, such as one per chromosome.
+        A genome has no list of coordinates to concatenate, and a Concat would give each locus two coordinates.
+        A statement with one <a href="../modules/frames.html#branches">branch</a> per dataset, all writing onto one genome, is a plain union of their runs, but only if no locus is covered by two of them.
+        Hail&nbsp;2 documents that the parts are disjoint and does not check it <em>(checked: variant_dataset.py:428)</em>.
+        To be settled: whether a VDS records which part of the genome it covers, and what happens when two parts overlap.
       </p>
     </div>
 

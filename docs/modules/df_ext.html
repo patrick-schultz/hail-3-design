@@ -39,6 +39,7 @@
 pub fn aggregate_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; AggregateUDF;   // also the window and list-scalar forms
 pub struct OrderedIntervalJoin { /* logical node, with its operator driving interval_merge */ }
 pub struct AssertOrdered { /* logical node and operator */ }
+pub struct OrderedUnion { /* logical node and operator: merges sorted inputs, one range of keys per partition */ }
 pub struct WriteThrough { /* logical node and operator: a sink that also returns its input */ }
 
 pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;   // ordered join selection, range co-partition alignment</code></pre>
@@ -49,6 +50,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       The weight reaches an aggregator as its last argument column.
       <code>OrderedIntervalJoin</code> declares the output ordering it produces.
       <code>AssertOrdered</code> passes sorted input through and fails on unsorted input.
+      <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs.
       <code>WriteThrough</code> writes what a plain sink would and returns its input unchanged, in order.
       A plan with the physical rules applied returns the same rows as the plan without them.
     </p>
@@ -63,7 +65,27 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
     <h2 id="design-detail">Design detail</h2>
     <p>
       The three entry points of an aggregator are on <a href="aggregators.html#design-detail"><code>aggregators</code></a>.
-      The plan nodes and the physical rules are described under <a href="../topics/physical-planning.html#the-four-remaining-physical-pieces">the four remaining physical pieces</a>.
+      The plan nodes and the physical rules are described under <a href="../topics/physical-planning.html#remaining-physical-pieces">the remaining physical pieces</a>.
+    </p>
+
+    <h3 id="ordered-union"><code>OrderedUnion</code></h3>
+    <p>
+      A union of datasets sorted by the same key, such as <a href="hail2.html#unions"><code>union_rows</code></a>, should be merged and not sorted.
+      Each task reads one range of keys from every input, so partition <em>i</em> of the result is the merge of partition <em>i</em> of every input.
+    </p>
+    <p>
+      DataFusion 56.0.0 has the parts and not the whole <em>(read, not run)</em>:
+    </p>
+    <ul>
+      <li><code>UnionExec</code> keeps each input partition as it is, so one range of keys ends up in several partitions.</li>
+      <li><code>InterleaveExec</code> combines matching partitions, but it does not keep their order <em>(union.rs:762)</em>.</li>
+      <li><code>SortPreservingMergeExec</code> keeps order, but it merges every partition into one <em>(sort_preserving_merge.rs:172)</em>.</li>
+    </ul>
+    <p>
+      So the operator is small: one public <code>StreamingMergeBuilder</code> for each partition.
+      By default the builder alternates between inputs on equal keys, and we turn that off to keep ties in the order of the inputs.
+      It has to let filters and column pruning through to its inputs, as <code>Union</code> does.
+      Its inputs must have the same split points, as for <a href="../topics/physical-planning.html#range-alignment-rule">a join of two sorted inputs</a>.
     </p>
 
     <h3 id="write-through"><code>WriteThrough</code></h3>
@@ -72,7 +94,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
     </p>
     <pre><code>S = γ[; each(stats)(DP, exists)]( WriteThrough(F) )      -- each task writes its files and builds a partial state</code></pre>
     <p>
-      It is needed only once <code>schedule</code> marks frames as one pass; the baseline has the other two nodes.
+      It is needed only once <code>schedule</code> marks frames as one pass; the baseline has the other nodes.
       It must tell DataFusion that it uses every column it writes, that it keeps order, and that no filter may be pushed below it.
     </p>
 
@@ -81,6 +103,9 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       <li><strong><code>WriteThrough</code> has a side effect inside a plan.</strong>
       A task that fails may already have written files, so a file must not count until it is committed, as for an <a href="distributed.html#design-detail">exchange</a>.
       The fallback is to recompute the frame for the second reader.</li>
+      <li><strong><code>OrderedUnion</code> has not been tried on wide rows.</strong>
+      It holds at least one batch per input and copies every row once.
+      If the copying is too slow, it can merge the keys alone and then take the entries by position.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>

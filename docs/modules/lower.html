@@ -88,6 +88,9 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       A Lookup in a subscript is a left join on the key.</li>
       <li><strong>A Join constructor is one DataFusion join,</strong> and its two index fields are the two sides’ columns in the output.
       A reduce-by is an aggregate grouped by the index field, joined back to the pointed-to dimension on the left when that dimension must keep coordinates nothing points to.</li>
+      <li><strong>Branches make a union and not a join.</strong>
+      Each branch is lowered by itself, and its joins are counted by the rules above.
+      Writing through an index field takes no join where the new coordinate can be computed from the branch’s own row: through a Concat, or to a key the row carries.</li>
       <li><strong>A variable that is not subscripted never joins.</strong>
       It lives inside values, and the statement’s kernel coiterates it.</li>
       <li><strong>A frame that carries a mark is lowered as it is marked:</strong> once per reader, once before the action, or once with a <code>WriteThrough</code> (<a href="schedule.html#several-readers">frames with several readers</a>).</li>
@@ -198,6 +201,19 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
           <tr>
             <td>Gather along an unsubscripted dimension, across blocks</td>
             <td><code>γ[r; gather(…)]</code>, then <code>Unnest</code> into the new blocks</td>
+          </tr>
+          <tr>
+            <td>Concat</td>
+            <td><code>Union</code> of the inputs, each with its number as a column.
+            The input’s number and its old coordinate are the new coordinate, so the index fields take no column.
+            Where order is needed, our <code>OrderedUnion</code> logical node (<a href="df_ext.html#ordered-union"><code>df_ext</code></a>).</td>
+          </tr>
+          <tr>
+            <td>Several branches</td>
+            <td>For each branch its own plan, up to a <code>π</code> that makes the new coordinates, then <code>Union</code>, or <code>OrderedUnion</code> where order is needed.
+            With an aggregator, one <code>γ[coordinates; …]</code> on top.
+            If the aggregator depends on order, the branch’s number is a column and the first sort key.
+            Along concatenated columns held in lists, the <code>π</code> shifts the block number and the lists stay as they are.</td>
           </tr>
           <tr>
             <td>Statement with a tile kernel as its body</td>

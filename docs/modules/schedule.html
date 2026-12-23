@@ -545,6 +545,27 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
       How it chooses is on <a href="../topics/reordering.html#rounds">reordering a dataset</a>.
     </p>
 
+    <h3 id="concatenated">Concatenated dimensions</h3>
+    <p>
+      A <a href="frames.html#lookup-and-join">Concat</a> moves no data by itself, and the pass keeps it that way:
+    </p>
+    <ul>
+      <li><strong>With no key, the blocks of the result are the inputs’ blocks, side by side.</strong>
+      Concatenating 10,000 and 5,000 samples gives column blocks of 4,096, 4,096, 1,808, 4,096 and 904.
+      Filling them up would move entries between blocks.
+      A write does so only if the blocks are less than half full on average, as after joining many small cohorts.</li>
+      <li><strong>With a key, a box is a range of keys.</strong>
+      Its task reads that range from every input and merges them.
+      The cuts are chosen among the inputs’ own strip edges, so where inputs overlap a cut goes through at most one strip of each of the others, and two tasks read that strip.
+      With one file per chromosome no strip is cut.</li>
+      <li><strong>The last strip a task writes is usually short,</strong> because the number of rows in a key range is not known before the run.</li>
+    </ul>
+    <p>
+      In a statement with several <a href="frames.html#branches">branches</a> each branch has a schedule of its own.
+      The statement says one thing more, whether its rows are needed in order, which decides between two kinds of union (<a href="lower.html#forms-and-plans">forms and their plans</a>).
+      An aggregate over the result does not need order; a write does.
+    </p>
+
     <h3 id="what-the-choice-needs">What the choice needs</h3>
     <ol>
       <li>Which dimensions are blocked, and into how many blocks.</li>

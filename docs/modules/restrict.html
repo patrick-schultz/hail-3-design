@@ -54,7 +54,7 @@ pub struct ReadRequest {
     <h2 id="suite">Suite</h2>
     <p>
       One soundness property over generated frames, using <code>model::eval</code> on both sides.
-      Tightness cases: densifying a VDS for <code>GT</code> alone reads no reference field but coverage; after an interval filter on a VDS no read goes through the filtered genome; a column filter above an entry map moves below it; a row filter moves to the entries read.
+      Tightness cases: densifying a VDS for <code>GT</code> alone reads no reference field but coverage; after an interval filter on a VDS no read goes through the filtered genome; a column filter above an entry map moves below it; a row filter moves to the entries read; a filter on groups of columns reads only the columns of kept groups; a filter after a union is applied to each input.
       Cases where a gather must stop: at the frame its mask was computed from, and at a computed frame with a second reader.
     </p>
 
@@ -114,8 +114,11 @@ mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
       In <a href="../topics/walkthroughs.html#canary-1-chained-multi-dimension-qc">Canary 1</a> a row filter tests an aggregate of the entries.
       Moving that gather to the read would read the entries again and join them to something computed from them;</li>
       <li><strong>a computed frame with another reader,</strong> which would otherwise be computed twice;</li>
-      <li><strong>a statement it cannot cross:</strong> a scan over the same dimension, or a reduce-by onto it.</li>
+      <li><strong>a statement it cannot cross:</strong> a scan over the same dimension.</li>
     </ul>
+    <p>
+      Below a reduce-by onto the filtered dimension it goes on as <a href="#filter-through-a-write">a filter on what is written</a>.
+    </p>
     <p>
       Wherever it stops, the statements below it work on the old dimension and those above it on the new one.
       So stopping early costs work and is never wrong.
@@ -129,12 +132,38 @@ mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
         Sample QC does this often.
         Once <code>schedule</code> marks that frame as <a href="schedule.html#several-readers">recomputed</a>, the gather could move down in the second copy.
       </p>
-      <p>
-        <strong>Dropping groups.</strong>
-        After <code>group_cols_by(pop)</code>, a filter on the groups stops at the reduce-by.
-        It could be turned into a filter on the columns that feed the kept groups.
-      </p>
     </div>
+
+    <h3 id="filter-through-a-write">A filter through a reduce-by</h3>
+    <p>
+      Here the filter is on groups of columns:
+    </p>
+<pre><code># as emitted
+G, C1              = group(C, pop)                     # over g, with to_g from c
+n[r, C1.to_g[c]]  += sum(n_alt(E.GT[r, c]))
+G1                 = compact(G, pop != 'oth')          # over g1, with up_g
+n1[r, g1]          = n[r, G1.up_g[g1]]
+
+# after restrict
+C2                 = compact(C1, pop != 'oth')         # over c2, with up_c: the columns that feed a kept group
+C3                 = lookup(C2, C2.pop, G1)            # at_g1 : c2 → g1, never NA
+n1[r, C3.at_g1[c2]] += sum(n_alt(E.GT[r, C2.up_c[c2]]))</code></pre>
+    <p>
+      One rule covers it:
+    </p>
+    <p>
+      <strong>To filter what is written through an index field, filter the coordinates that write to a kept place.</strong>
+    </p>
+    <p>
+      In general the condition is read through the index field: <code>keep[to_g[c]]</code>.
+      This is <a href="../topics/algebra.html#laws">base change</a>, and it holds for every aggregator.
+      In a statement with several branches it applies to each.
+      After a <a href="hail2.html#unions">union</a> the new dimension’s fields are the inputs’ own, so each input tests the condition on itself, with no join.
+      DataFusion pushes a row filter through its own <code>Union</code> in the same way <em>(read in 56.0.0, not run: push_down_filter.rs:1078)</em>, but it cannot do so for columns held in lists.
+    </p>
+    <p>
+      A filter on the aggregate that was written, such as <code>n &gt; 20</code>, still stops, because its mask is computed from that frame.
+    </p>
 
     <h3 id="lookup-into-a-compact">A Lookup into a filtered dimension</h3>
     <p>

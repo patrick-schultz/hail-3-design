@@ -31,7 +31,8 @@
       </dd>
       <dt id="dimension">Dimension</dt>
       <dd>
-        Something fields vary along, with its own identity: variants, samples, the loci of a genome.
+        Something fields vary along: variants, samples, the loci of a genome.
+        It is identified by how it was made, and the same construction gives the same dimension.
         Two fields are aligned when they refer to the same dimension, never because their keys or labels compare equal.
         See <a href="modules/frames.html#what-a-dimension-is"><code>frames</code></a>.
         <div class="avoid"><em>Avoid:</em> axis, which elsewhere is an integer position; scope.</div>
@@ -114,11 +115,11 @@
       </dd>
       <dt id="scatter">Scatter</dt>
       <dd>
-        A reduce-by through a one-to-one index field, where nothing is combined.
+        Writing through index fields where nothing is combined, because no cell can get two values.
       </dd>
       <dt id="dimension-constructor">Dimension constructor</dt>
       <dd>
-        An operation on frames that makes a new dimension, and index fields relating it to the old ones: Compact, Group, Join, Sort, Unnest.
+        An operation on frames that makes a new dimension, and index fields relating it to the old ones: Compact, Group, Join, Sort, Unnest, Concat.
         Lookup makes an index field and no dimension.
       </dd>
       <dt id="index-statement">Index statement</dt>
@@ -127,6 +128,13 @@
         Its index variables are local to it.
         Usually just “statement”.
         See <a href="modules/frames.html#the-index-statement"><code>frames</code></a>.
+      </dd>
+      <dt id="branch">Branch</dt>
+      <dd>
+        One of several equations of a statement that write into the same frame, each with its own variables, inputs and body.
+        Most statements have one.
+        See <a href="modules/frames.html#branches"><code>frames</code></a>.
+        <div class="avoid"><em>Avoid:</em> source, term.</div>
       </dd>
       <dt id="schedule">Schedule</dt>
       <dd>

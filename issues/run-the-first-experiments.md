@@ -22,6 +22,7 @@ Cheapest and highest signal first:
 7. **DataFusion's sort on wide rows:** one box of a reordering, 64 strips by one column block, sorted on an integer column (`docs/topics/reordering.html#inside-a-task`).
    Run it within memory and with a memory limit that forces it to disk, at several batch sizes, against copying each row to its known place.
    Tells us whether the plan holds up, and which batch size to set.
+   On the same rows, cut into two sorted inputs, time DataFusion's `StreamingMergeBuilder`, against merging the keys alone and then taking the entries (`docs/modules/df_ext.html#ordered-union`).
 
 Remove an experiment here when its result is on the page it informs.
 

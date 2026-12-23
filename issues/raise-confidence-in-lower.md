@@ -60,7 +60,8 @@ Forms with no row in the tables on `docs/modules/lower.html`:
    The calls are stored by coordinate and `covered` as runs.
    The rule gives a full outer join, which is not built for that pair.
    The page converts each to dense and joins those.
-   One scatter over a `Union`, runs first and calls on top, is cheaper, but nothing in the IR says to use it.
+   A statement with two branches, which takes the first of the call and the run, is cheaper, and the IR can say it (`docs/modules/frames.html#branches`).
+   To do: rewrite that step of the page with one, give the plan that writes runs and calls into the same lists, and decide whether the Hail 2 layer emits it or `schedule` finds it.
 3. **A weight over two kept dimensions.**
    `near(v, w)` has to become a list of block pairs and a mask on the tiles.
    `schedule` can only do that if it knows `near` is a band in the dimension's order.

@@ -164,6 +164,42 @@
       SDQL, Galley and the papers on relations of tiles are cited in the <a href="../index.html">overview</a>’s references, with what the design takes from each.
     </p>
 
+    <h2 id="algebra-of-fields">The algebra of fields</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Source</th>
+            <th>What it is</th>
+            <th>Compare it for</th>
+            <th>Checked</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>J. Cranch, <em>Algebraic theories, span diagrams and commutative monoids in homotopy theory</em>, <a href="https://arxiv.org/abs/1109.1598">arXiv:1109.1598</a></td>
+            <td>Commutative monoids as functors on spans of finite sets.</td>
+            <td>Why an aggregator is what lets a field move both ways along an index field (<a href="algebra.html#pull-and-push">the algebra of fields</a>).</td>
+            <td>Search summary, 2026-12-23</td>
+          </tr>
+          <tr>
+            <td>N. Gambino, J. Kock, <em>Polynomial functors and polynomial monads</em>, <a href="https://arxiv.org/abs/0906.4931">arXiv:0906.4931</a></td>
+            <td>The same picture with a second operation that distributes over the first.</td>
+            <td>Bodies that multiply, and weights.</td>
+            <td>Search summary, 2026-12-23</td>
+          </tr>
+          <tr>
+            <td>P. Schultz, D. Spivak, C. Vasilakopoulou, R. Wisnesky, <em>Algebraic Databases</em>, <a href="https://arxiv.org/abs/1602.03501">arXiv:1602.03501</a></td>
+            <td>Databases as functors on a schema, with values from an algebraic theory.
+            A map of schemas gives three operations that move data along it, Δ, Σ and Π.</td>
+            <td>Δ is like our gather, and Σ is the nearest to our reduce-by.
+            We have not looked for aggregation there.</td>
+            <td>Search summary, 2026-12-23</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
     <h2 id="engines-and-storage">Engines, storage and modeling</h2>
     <div class="table-wrap">
       <table>
@@ -329,7 +365,8 @@
           <tr>
             <td>Gather, reduce-by, scatter</td>
             <td>Gather, scatter (Insum, PyTorch); segment sum (JAX); <code>reduceByKey</code> (Spark, from memory).
-            Our scatter is only the case where nothing is combined.</td>
+            Our scatter is only the case where nothing is combined.
+            Pull and push (category theory), used only on <a href="algebra.html">the algebra of fields</a>.</td>
           </tr>
           <tr>
             <td>Index statement, index variable</td>
