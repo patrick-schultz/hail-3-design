@@ -53,6 +53,7 @@ pub struct TaskLimits {
     pub min_tasks: Option&lt;usize&gt;,   // set by the user; replaces `max_work`
     pub max_work: u64,              // cells a task may visit: counted, not a time
     pub max_held: u64,              // bytes a task may hold
+    pub max_small: u64,             // bytes of a frame that every task may hold a copy of
 }
 
 pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLimits) -&gt; ScheduledAction;</code></pre>
@@ -77,7 +78,7 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
 
     <h2 id="suite">Suite</h2>
     <p>
-      The first property over generated frames, using <code>model::eval</code> on both sides.
+      The first property over generated frames, using <code>model::eval</code> on both sides, with the limits generated too, so that each frame is tried both as small and as large.
       Named cases for the choice: a per-column aggregate gets boxes long in the rows; a per-row aggregate gets boxes wide in the columns; a matrix product gets a box near a cube, and one cut along the summed variable only when the result is a single block; a computed input of a product is materialized, unless the box spans every column and both sides come from one strip.
       Named cases for the limits: more data gives more boxes and not larger ones; a requested number of tasks is met or passed; a box over the memory limit is a single block.
       Named cases for merging: a row aggregate used by an entry map makes no join in the full-width order, and one in the blocked order; an average over rows never reads a row field from a frame with several rows per variant.
@@ -119,7 +120,8 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
           </tr>
           <tr>
             <td>Read</td>
-            <td>For each input, the face of the box over that input’s variables</td>
+            <td>For each input, the blocks its subscripts point to.
+            Usually that is the face of the box over the input’s variables; with a gather it is <a href="#folding-a-gather">whatever the index field reaches</a></td>
           </tr>
           <tr>
             <td>Held</td>
@@ -416,7 +418,7 @@ K[cb, cb2][c, c2]   += dot(X[st, cb][r, c], X[st, cb2][r, c2])                  
       <code>n[r]{GQ[r][c]} += count()</code>.
       The value holds only the keys that occur, and any other reads as the aggregator’s empty result.
       The groups of a small materialized frame, such as the cohorts of the samples, have positions and need no braces.
-      If there are too many keys to hold, this pass makes <code>k</code> top-level and packs the result afterwards.</li>
+      <a href="#small-frames">Which of the three a group gets</a> depends on where its key is.</li>
       <li><strong>The elements of an array start out nested,</strong> because they are inside a value already.
       <code>AD[r][c, i]</code> is one of them.</li>
     </ul>
@@ -437,13 +439,14 @@ K[cb, cb2][c, c2]   += dot(X[st, cb][r, c], X[st, cb2][r, c2])                  
       In <code>x[r, c] = DP[r, c] * qc[r]</code>, <code>qc</code> was computed from the same entries.
       Unscheduled, the two are in different frames, because they span different dimensions, and reading both would join the entries to themselves.
       Once only <code>r</code> is top-level, each is one value per row, and they can be in one frame.
-      The pass puts them there by one rule:
+      The pass puts them there by two rules:
     </p>
+    <ul>
+      <li><strong>A statement that makes exactly one output row for each input row adds its outputs to its input’s frame.</strong></li>
+      <li><strong>If every output row has at most one row of an input behind it, that input’s fields come along,</strong> as far as something reads them.</li>
+    </ul>
     <p>
-      <strong>A statement that makes exactly one output row for each input row adds its outputs to its input’s frame.</strong>
-    </p>
-    <p>
-      That covers maps, and reductions over a nested variable.
+      The first covers maps, and reductions over a nested variable.
       A reduction over a top-level variable makes a new frame, and using its result with the original is a join one can see.
       So the loop order decides what is free:
     </p>
@@ -472,7 +475,12 @@ K[cb, cb2][c, c2]   += dot(X[st, cb][r, c], X[st, cb2][r, c2])                  
     </div>
     <p>
       Frames read from one source with the same rows start out as one frame, from one zipped scan.
-      A Compact of a frame carries all its fields, so a gather through the index field it made is not needed for them.
+      Then the second rule applies, to a Compact, a Join, an Unnest, and a run that is clipped to several intervals.
+      A field that comes along is a gather with no join, because the row it would be read from is already there.
+      So the entries of both sides of <a href="../topics/walkthroughs.html#canary-3-concordance">a concordance</a> go through one join of their rows.
+      Entries never come along through a Sort: <a href="#new-order">they follow it</a>.
+    </p>
+    <p>
       Written with <code>+</code> for “the input’s fields, and”:
     </p>
     <pre><code>F0[r]  = read R.{AF, alleles}, E.{GT, DP}
@@ -496,6 +504,18 @@ F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over col1</code
       Positions are always positions in the dimension the index field points into, here the stored columns.
       The scan needs them before it opens, so <code>K</code> is <a href="#several-readers">materialized</a>.
       A gather that is not folded is a join and a <code>take</code>.
+    </p>
+    <p>
+      <strong>Several gathers from one frame are one read.</strong>
+      It takes every position that any of them needs, once and in stored order, and each gather is then a <code>take</code> from that.
+      With one gather that keeps order and never repeats a position, the <code>take</code> would change nothing and is left out, as above.
+      The <a href="../topics/walkthroughs.html#canary-3-trios">trios</a> read the samples of every child, father and mother this way.
+    </p>
+    <p>
+      <strong>A gather along a top-level dimension folds as far as the strips.</strong>
+      When rows are <a href="#new-order">put in a new order</a>, a box lists the input strips its rows come from, and only those are read.
+      Finding the rows inside them is still a join.
+      The list can be made because the frame with the index field is materialized.
     </p>
     <p>
       A gather into a <a href="../topics/continuous-dimensions.html#filtering">filtered genome</a> folds in the same way.
@@ -540,6 +560,47 @@ F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over col1</code
       The exceptions are the input of a product and the rows of a sort.
     </p>
 
+    <h4 id="small-frames">What is small</h4>
+    <p>
+      A frame is small if its stored size bounds it below one limit, <code>max_small</code>.
+      A Compact, Group, Sort or Lookup of a small frame has no more rows than that frame, so it is small too.
+      A small frame is <a href="lower.html#small-frames-are-values">a value in the plan</a>, and that settles two choices:
+    </p>
+    <ul>
+      <li><strong>A Lookup into a small frame is a search in a value.</strong>
+      Into any other it is a join.
+      The same goes for finding the interval that contains a point.</li>
+      <li><strong>A group’s variable goes where its key is:</strong></li>
+    </ul>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>The key is</th>
+            <th>Example</th>
+            <th>The variable is</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>A field of a small frame held as lists</td>
+            <td>The cohort of a sample</td>
+            <td>Nested, by position: <code>[r][g]</code></td>
+          </tr>
+          <tr>
+            <td>A field of the rows</td>
+            <td>The gene of a variant</td>
+            <td>Top-level, <code>[g][c]</code>, and packed afterwards if the result is a dictionary</td>
+          </tr>
+          <tr>
+            <td>Different in each entry</td>
+            <td><code>GQ</code></td>
+            <td>Nested, by key: <code>[r]{k}</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
     <h4 id="product-inputs">The inputs of a product</h4>
     <p>
       For a matrix product the number of readers is the wrong count.
@@ -572,6 +633,29 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
       Storing the counts and standardizing each tile as it is loaded is a later improvement.
     </p>
 
+    <h3 id="groups-that-follow">Groups that follow the strips</h3>
+    <p>
+      In <a href="../topics/walkthroughs.html#canary-2-coverage">coverage by exon</a> the groups follow the genome, but the reference data is sorted by sample within a strip.
+      So DataFusion cannot tell when an exon is complete, and would hold every exon of the box until the end.
+      The pass reduces within each strip first:
+    </p>
+    <pre><code>F2[cb, st, x, j]  += sum(DP[cb, j, p])  weight bp(p)        # finished when the strip ends
+F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the exons that cross a strip</code></pre>
+    <p>
+      <strong>It does this when the index field that groups the rows <a href="frames.html#facts">keeps order</a>, and the rows are not already sorted by group.</strong>
+      Only a group that crosses from one strip to the next is split, so for each sample there are fewer extra partial results than strips.
+      If the index field does not keep order, every strip may hold every group, and the pass leaves the reduction as it is.
+    </p>
+    <p>
+      The results are equal because <a href="../topics/algebra.html#laws">pushes compose</a>, for any aggregator, since the order is kept.
+      One that is not a sum passes on its state in place of a result.
+    </p>
+    <p>
+      The partial results still all go through an exchange, although few groups cross a box.
+      A later improvement is to cut the boxes between groups.
+      DataFusion would then have to be told that no group is in two partitions, which a scan cannot say about a value computed after it.
+    </p>
+
     <h3 id="new-order">Entries in a new order</h3>
     <p>
       After a <a href="frames.html#lookup-and-join">Sort</a> of the rows, the entries follow by a gather whose reads and writes are in different orders.
@@ -588,7 +672,8 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
       <li><strong>With no key, the blocks of the result are the inputs’ blocks, side by side.</strong>
       Concatenating 10,000 and 5,000 samples gives column blocks of 4,096, 4,096, 1,808, 4,096 and 904.
       Filling them up would move entries between blocks.
-      A write does so only if the blocks are less than half full on average, as after joining many small cohorts.</li>
+      A write only puts neighbouring blocks together, as <a href="#small-strips">for strips</a>.
+      It changes nothing here, and after joining many small cohorts it makes a few large blocks.</li>
       <li><strong>With a key, a box is a range of keys.</strong>
       Its task reads that range from every input and merges them.
       The cuts are chosen among the inputs’ own strip edges, so where inputs overlap a cut goes through at most one strip of each of the others, and two tasks read that strip.
@@ -601,12 +686,33 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
       An aggregate over the result does not need order; a write does.
     </p>
 
+    <h3 id="small-strips">Small strips after a filter</h3>
+    <p>
+      A filter leaves its rows in the strips they came from, and an exon filter may leave 100 of 4,096.
+      <strong>A write puts neighbouring strips together for as long as whole ones fit in 4,096 rows.</strong>
+    </p>
+    <ul>
+      <li><strong>Any two neighbours in the result hold more than 4,096 rows between them,</strong> so strips are at least half full on average, except perhaps the last one of a task.
+      64 strips of 100 rows become two, of 4,000 and 2,400.</li>
+      <li><strong>Without a filter nothing changes,</strong> and no strip is ever split.</li>
+      <li><strong>For rows, the sink decides as they arrive.</strong>
+      It needs no estimate of what a filter keeps.
+      Tasks that write the same rows for different column blocks see the same counts, so they agree.</li>
+      <li><strong>For columns, this pass decides,</strong> because every task has to use the same column blocks.
+      It can, because the kept columns are known before the entries are read.</li>
+    </ul>
+    <p>
+      Strips are put together within a task only, so a task that reads few strips can still write a small one.
+      Strips of different heights are something the <a href="../../issues/write-the-format-pages.md">format</a> has to allow.
+    </p>
+
     <h3 id="what-the-choice-needs">What the choice needs</h3>
     <ol>
       <li>Which dimensions are blocked, and into how many blocks.</li>
       <li>For each stored input and dimension, whether it can be read one block at a time.</li>
       <li>Sizes: coordinates per dimension, and density for sparse inputs.</li>
       <li>For each aggregator, the size of its state and whether it is commutative.</li>
+      <li>For each index field, whether it <a href="frames.html#facts">keeps order</a>.</li>
     </ol>
     <p>
       The first two are on the read nodes’ types.
@@ -636,11 +742,14 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
       <li><strong>More than two dimensions.</strong>
       Boxes work for any number of them, but the two orders inside a box are written for two.</li>
       <li><strong>Merging is a restructuring, not an annotation.</strong>
-      It is a small part of the regrouping that the <a href="frames.html#the-field-graph">field graph</a> would need, worked through for <a href="../topics/walkthroughs.html#canary-1-chained-multi-dimension-qc">Canary 1</a> only.
+      It is a small part of the regrouping that the <a href="frames.html#the-field-graph">field graph</a> would need, worked through for the <a href="../topics/walkthroughs.html">canaries</a> only.
       A missed case is an extra join, never a wrong answer, and the fallback is to merge nothing.</li>
       <li><strong>Multiplying in the pass that makes the input is not measured.</strong>
       It gives BLAS a few hundred rows at a time.
       If that is too slow, the aggregator can copy rows until it has a larger piece, and if that is too, small products are materialized like large ones.</li>
+      <li><strong>Reducing within a strip and joining strips were tested for their results only.</strong>
+      On 20,000 random cases each, in Python, the first gave the same lists as a direct <code>collect</code>, and the second kept to its bound.
+      No plan was built with either, except the one for <a href="../topics/physical-planning.html#plans-built">coverage</a>.</li>
       <li><strong>An expensive frame marked recompute is computed twice.</strong>
       The mark shows it in the printout, and writing the frame and reading it back is the way out.</li>
     </ul>
@@ -714,6 +823,24 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
       <p>
         <strong>Would reverse it.</strong>
         Users needing to know the shape of the boxes to get a pipeline through.
+      </p>
+    </div>
+
+    <div class="decision" id="one-small-limit">
+      <div class="decision-title">One limit says which frames are small</div>
+      <p>
+        Whether a frame is a value or a relation decides between a search and a join, and between positions and keys for a group.
+        One limit in bytes answers it everywhere, from an upper bound that follows from stored sizes.
+        The default waits for the <a href="../../issues/run-the-first-experiments.md">first experiments</a>, and it is not a setting for users until one needs it.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Estimating what a filter keeps or how many groups there are, which needs statistics and can be far off.
+        Running each frame first and then deciding: more exact, and possible later, because small frames run before the rest anyway.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Frames that are small after a filter but have a large bound turning up often.
       </p>
     </div>
 

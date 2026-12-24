@@ -100,7 +100,7 @@ out[c1]        = (K[][c1], S[][c1])</code></pre>
     <p>
       <code>K</code> packs one row per column into lists, and <code>out</code> unpacks them: <code>c1</code> moves between the brackets.
       <code>cs</code> and <code>seen</code> stay on the row, because <code>r1</code> stays in the first bracket.
-      There are few cohorts, so each has a position, and the dictionary is made at the end from the ones that were seen.
+      The cohorts are groups of <a href="../modules/schedule.html#small-frames">a small frame</a>, so each has a position, and the dictionary is made at the end from the ones that were seen.
     </p>
 
     <h3 id="canary-1-plan">The DataFusion plan</h3>
@@ -240,16 +240,16 @@ out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
       <li><strong>The filtered genome is never built.</strong>
       Its points are stored as loci, so <code>up_p</code> takes no column, and <code>G1</code> is the list <code>X1</code>.</li>
       <li><strong>No interval join.</strong>
-      The exons are few, so a run finds the ones it meets by binary search in a list.
+      The table of exons is <a href="../modules/schedule.html#small-frames">small</a>, so a run finds the ones it meets by binary search in a list.
       The ordered interval join would not work as specified: it wants both sides sorted by start, and the runs are sorted within each sample only.</li>
-      <li><strong>The reduction stops at each strip.</strong>
-      Exons follow the order of the genome, so few are open at once, and the held state is one strip’s exons times 4,096 samples.
+      <li><strong>The reduction stops at each strip,</strong> because <a href="../modules/schedule.html#groups-that-follow">the exons follow the genome</a>.
+      The held state is one strip’s exons times 4,096 samples.
       The input is sorted by <code>(cb, strip)</code>, which lets DataFusion finish a group when its strip ends <em>(run on 56.0.0: the plan shows the aggregate as clustered by both)</em>.
       That needs <code>X1</code> to be <a href="../modules/lower.html#small-frames-are-values">a value</a>, because a cross join with it would lose the order.</li>
       <li><strong>One exchange, over partial results.</strong>
       The strips are cut, so <code>F3</code> merges exons that cross a strip or a box.
       Few of them do, yet every partial result goes through the exchange.
-      Cutting the boxes between exons would avoid that, and is not worked out.</li>
+      Cutting the boxes between exons would avoid that, and is a later improvement.</li>
       <li><strong>An exon no run meets still has a value.</strong>
       The left join brings it back, with the aggregators’ empty results as the fill.</li>
     </ul>
@@ -436,7 +436,7 @@ per_trio   = γ[; each(sum)(…)](F1)                                           
       <li><strong>A parent in another column block costs nothing extra.</strong>
       In the <a href="../modules/schedule.html#order-inside-a-box">full-width order</a> a row holds every column that is read, so each gather is a <code>take</code>.
       The box then spans the columns, which is <a href="../modules/schedule.html#full-width-limit">open</a> for very many samples.</li>
-      <li><strong>The three gathers are one read,</strong> of the samples that are in some trio.</li>
+      <li><strong>The three gathers are <a href="../modules/schedule.html#folding-a-gather">one read</a>,</strong> of the samples that are in some trio.</li>
       <li><strong>Errors are filtered inside the row.</strong>
       Nearly every code is <code>NA</code>, so dropping those before the Unnest avoids a row for every trio at every variant.
       The result is in key order, because <code>T</code> is sorted by id; only variants that occur twice need their rows sorted.</li>
@@ -476,7 +476,7 @@ summary    = γ[; over(each(each(count)))(l, r)](F1)                       -- on
     <ul>
       <li><strong>One join, on rows.</strong>
       Samples are matched beforehand, so both reads return lists over the same samples in the same order.
-      Each side’s entries are carried through the join of its rows.</li>
+      Each side’s entries <a href="../modules/schedule.html#what-shares-a-relation">come along</a> through the join of its rows.</li>
       <li><strong>A side with no match has no list.</strong>
       The outer join gives <code>NA</code> in place of the whole list, and it has to read as a list of “no such variant”.
       Treating it as an empty or strict input would drop the variant from the counts.</li>

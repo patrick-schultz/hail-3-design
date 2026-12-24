@@ -22,9 +22,6 @@ These are still open.
 1. **A scan that stitches column blocks.**
    The tables assume `E` has one row per (row, column block).
    In the full-width order it has one row per row, because the column block is a nested variable too.
-2. **Where a small Group is computed.**
-   The cohorts get positions because the groups are a small materialized frame.
-   `schedule` needs a rule for when a Group is small enough, and otherwise writes `{k}`.
 
 ## Found while lowering Canary 2
 
@@ -34,33 +31,22 @@ These are open, and the page takes the first choice named in each.
 
 Forms with no row in the tables on `docs/modules/lower.html`:
 
-1. **A Lookup into a small table of intervals.**
-   The table gives `OrderedIntervalJoin`.
-   Here the intervals are materialized and searched, in a `π` and an `Unnest`.
-   `schedule` has to choose between the two by size and write which.
-2. **Two optional inputs in different sparse layouts.**
+1. **Two optional inputs in different sparse layouts.**
    The page avoids this by writing dense calls as two branches (`docs/modules/frames.html#branches`), which the Hail 2 layer emits for `to_dense_mt`.
    A user who writes the same choice as one `if_else` still needs a full outer join between a sparse and a run layout, which is not built; the fallback makes each input dense first.
    To decide: whether a pass turns such an `if_else` into branches.
-3. **A weight over two kept dimensions.**
+2. **A weight over two kept dimensions.**
    `near(v, w)` has to become a list of block pairs and a mask on the tiles.
    `schedule` can only do that if it knows `near` is a band in the dimension's order.
-4. **The fill of a reduction.**
+3. **The fill of a reduction.**
    Cells that no input reaches read as the aggregator's empty result.
    `docs/modules/combine.html` gives the fill of a map only.
 
 Questions for the notation and the passes before `lower`:
 
-5. **When to reduce within a strip first.**
-   Reducing within a strip first, as coverage does, is right whenever the kept variable follows the order of the reduced one; `schedule` needs that rule written down.
-6. **Which fields a join carries.**
-   The merge rule covers a statement that makes one row per input row.
-   Clipping makes several, and still every row of the result has one row of each input behind it, so all their fields can be carried.
-   The rule should say that.
-7. **Strips after a filter.**
-   `v1` keeps the strips of `v`, so tiles are uneven, and small after an exon filter.
-   The products are still right.
-   Whether to merge small strips, and how a result is numbered and cut to the regular grid of a Hail 2 BlockMatrix, is not decided.
+4. **The grid of a result.**
+   Strips have different heights after a filter (`docs/modules/schedule.html#small-strips`).
+   How a result is numbered and cut to the regular grid of a Hail 2 BlockMatrix is not decided.
 
 ## Found while lowering Canary 3
 
@@ -70,21 +56,13 @@ The page takes the first choice named in each.
 
 Forms with no row in the tables on `docs/modules/lower.html`:
 
-1. **A scan that reads the strips another input names.**
-   When entries are put in a new order (`docs/topics/reordering.html#one-round`), a task holds a range of the new rows and reads only the strips of `E` those rows come from.
-   The statement shows a plain join, and the list of strips per box has to be written in the scheduled form, with the box as a join key (`docs/topics/physical-planning.html#declaring-ranges`).
-2. **The unmatched side of an outer join.**
+1. **The unmatched side of an outer join.**
    The join gives `NA` for a whole list, where the frame says that each element is `NA`.
    Kernels need to read one as the other, with the length taken from elsewhere.
 
 Questions for the passes before `lower`:
 
-3. **Several gathers from one field.**
-   Child, father and mother are three gathers from `GT`.
-   `schedule` folds them into one read of the columns any of them needs, followed by a `take` for each; the rule on `docs/modules/schedule.html#folding-a-gather` covers one gather.
-4. **Which fields a Join carries.**
-   As in question 6 of Canary 2: each row of the result has at most one row of each side behind it, so the entries of both can come along.
-5. **Repeated sample ids.**
+2. **Repeated sample ids.**
    In Hail 2 `trio_matrix` silently uses the last sample with an id, and `concordance` refuses repeated ids.
    A Lookup points at all of them.
 

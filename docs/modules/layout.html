@@ -60,7 +60,7 @@ pub enum DatasetType  { Table(TableType), Matrix(MatrixType) }
 
 pub enum DimensionRestriction { Intervals(Vec&lt;(Value, Value)&gt;), Kept(Vec&lt;u32&gt;) }
 pub struct Cut { pub block: BlockId, pub within: u32 }   // `within` is 0 unless a block is split
-pub struct BlockBox { pub ranges: Vec&lt;(Dimension, Range&lt;Cut&gt;)&gt; }   // the blocks one task reads
+pub struct BlockBox { pub ranges: Vec&lt;(Dimension, Vec&lt;Range&lt;Cut&gt;&gt;)&gt; }   // the blocks one task reads; several ranges after a gather
 pub enum BoxOrder { Blocked, FullWidth }
 
 pub fn validate(layout: &amp;Layout) -&gt; Result&lt;(), LayoutError&gt;;

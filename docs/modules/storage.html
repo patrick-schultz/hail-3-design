@@ -62,6 +62,7 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
     <h2 id="contract">Contract</h2>
     <p>
       <code>scan</code> after <code>write</code> returns what was written.
+      <code>write</code> puts <a href="schedule.html#small-strips">neighbouring strips</a> of a task together for as long as whole ones fit, and never splits one.
       A scan with a request equals the full scan filtered and projected by that request.
       The provider’s declared ordering and partitioning are true of what it returns.
     </p>

@@ -171,7 +171,7 @@ out[c1]            = S[][c1]                  Unnest(S)                         
 
     <h3 id="small-frames-are-values">Small frames are values</h3>
     <p>
-      A frame marked Materialize because <a href="schedule.html#several-readers">it is small</a> has been computed before the plan that reads it.
+      A frame marked Materialize because <a href="schedule.html#small-frames">it is small</a> has been computed before the plan that reads it.
       It enters that plan as one value, a list for each field, and a subscript picks an element:
     </p>
     <pre><code>K[][c]     one row, lists over the columns                   K.cohort[][c]
@@ -255,7 +255,8 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
           </tr>
           <tr>
             <td>Lookup and gather</td>
-            <td>Left join on the key; with ties on the looked-up side, <code>γ[key; first]</code> or <code>γ[key; collect]</code> under the join</td>
+            <td>Left join on the key; with ties on the looked-up side, <code>γ[key; first]</code> or <code>γ[key; collect]</code> under the join.
+            Into <a href="#small-frames-are-values">a small frame</a>, a <code>π</code> that searches the value</td>
           </tr>
           <tr>
             <td>Join</td>
@@ -263,7 +264,8 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
           </tr>
           <tr>
             <td>Lookup or Join by “interval contains point”</td>
-            <td>Our <code>OrderedIntervalJoin</code> logical node (<a href="interval_merge.html"><code>interval_merge</code></a>)</td>
+            <td>Our <code>OrderedIntervalJoin</code> logical node (<a href="interval_merge.html"><code>interval_merge</code></a>).
+            Into a small frame, a <code>π</code> that searches the value, and for a Join an <code>Unnest</code> of the matches</td>
           </tr>
           <tr>
             <td>Unnest</td>
