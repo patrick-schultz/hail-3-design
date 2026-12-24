@@ -48,7 +48,7 @@
     <pre><code>dimensions:    variant (key: locus, alleles)     sample (key: s)     genome (continuous: the loci of GRCh38)
 
 fields:  at_locus               spans {variant}           an index field into genome
-         LGT, LA, LAD, DP, GQ   span {variant, sample}    stored sparsely, fill NA
+         LGT, LA, LAD, DP, GQ   span {variant, sample}    stored sparsely, fill NA.  LA holds coordinates of an allele dimension
          present                spans {variant, sample}   Boolean: a call is stored here
          ref.DP, ref.GQ, …      span {genome, sample}     stored as runs, fill NA
          covered                spans {genome, sample}    Boolean: a reference block covers this locus
@@ -240,14 +240,34 @@ R1 = compact(Ra, defined(at1))        # over variant1</code></pre>
       </p>
     </div>
 
-    <div class="decision open" id="joining-genomes">
-      <div class="decision-title">Open: how reference data from several VDSs is put together</div>
+    <div class="decision" id="one-genome">
+      <div class="decision-title">A genome is identified by its reference genome, not by the dataset</div>
       <p>
-        <code>VariantDataset.union_rows</code> joins datasets with the same samples and different parts of the genome, such as one per chromosome.
-        A genome has no list of coordinates to concatenate, and a Concat would give each locus two coordinates.
-        A statement with one <a href="../modules/frames.html#branches">branch</a> per dataset, all writing onto one genome, is a plain union of their runs, but only if no locus is covered by two of them.
-        Hail&nbsp;2 documents that the parts are disjoint and does not check it <em>(checked: variant_dataset.py:428)</em>.
-        To be settled: whether a VDS records which part of the genome it covers, and what happens when two parts overlap.
+        A genome has no list of coordinates that could differ between datasets, so all of them share one, and reference data from several datasets combines with no comparison of keys.
+        A dataset that covers part of it, such as one written after a filter, is on a Compact of that genome, and <code>up_p</code> leads back.
+        So reference data is put together by a statement with one <a href="../modules/frames.html#branches">branch</a> per dataset, all writing onto the genome: for new samples in <a href="combiner.html">the combiner</a>, and for other chromosomes in <a href="../modules/hail2.html#unions"><code>union_rows</code></a>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A genome for each dataset, like any other dimension of a read.
+        Combining two would then take a Lookup from one genome into the other.
+        A Concat of genomes, which would give each locus two coordinates.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+
+    <div class="decision open" id="joining-genomes">
+      <div class="decision-title">Open: how <code>union_rows</code> knows that its parts do not overlap</div>
+      <p>
+        <code>VariantDataset.union_rows</code> joins datasets with the same samples and different parts of the genome.
+        Its branches are a plain union of runs only if no locus is covered twice.
+        Hail&nbsp;2 documents that and does not check it <em>(checked: variant_dataset.py:428)</em>.
+        The lean is that a VDS records which part of the genome it covers, so that an overlap is an error before anything runs.
+        A Hail&nbsp;2 VDS has no such record.
+        There the sink could raise when two runs of one sample overlap, which it sees because it writes them in order.
       </p>
     </div>
 

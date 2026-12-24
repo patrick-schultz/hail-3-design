@@ -24,6 +24,11 @@ Cheapest and highest signal first:
    Run it within memory and with a memory limit that forces it to disk, at several batch sizes, against copying each row to its known place.
    Tells us whether the plan holds up, and which batch size to set.
    On the same rows, cut into two sorted inputs, time DataFusion's `StreamingMergeBuilder`, against merging the keys alone and then taking the entries (`docs/modules/df_ext.html#ordered-union`).
+8. **One task of the gVCF combiner:** 1.2 Mb of 4,096 whole-genome files, with the byte ranges known beforehand, parsed, sorted and written as blocks (`docs/topics/combiner.html#combining-gvcfs`).
+   Measure the time spent on requests, on parsing and on the sort, and the memory held.
+   A few public files read many times under different names are enough.
+   Tells us whether an intermediate dataset is needed.
+   On the result, measure the share of `LA` with ids and with numbers, and how uneven the strips are in our own format.
 
 Remove an experiment here when its result is on the page it informs.
 

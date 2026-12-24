@@ -271,10 +271,11 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
       </p>
     </div>
     <div class="decision open" id="not-placed">
-      <div class="decision-title">Open: where the combiner, import and export, and the flagship methods go</div>
+      <div class="decision-title">Open: where import and export, and the flagship methods go</div>
       <p>
-        The VDS combiner, import and export formats, and the flagship statistical methods are not placed in a module.
+        Import and export formats other than gVCF, and the flagship statistical methods, are not placed in a module.
         Each is either a library method over the bridge or a new source and sink behind <code>storage</code>’s interface; which, is undecided.
+        The VDS combiner shows one way to divide it: <a href="combiner.html#combiner-is-a-method">the method is in <code>hail2</code>, and the gVCF reader in <code>storage</code></a>.
       </p>
     </div>
   </article>

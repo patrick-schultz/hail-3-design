@@ -14,7 +14,10 @@ To do:
 6. Allow column blocks of different widths; concatenating columns leaves short ones (`docs/modules/schedule.html#concatenated`).
 7. Say what identifies a version of a stored dataset, since two reads of one version share their dimensions (`docs/modules/frames.html#same-dimension`).
 8. Say whether a VDS records which part of the genome it covers (`docs/topics/continuous-dimensions.html#joining-genomes`).
-9. Link the pages from `docs/index.html`.
+9. Say where a VDS stores its strip edges, and the ids of a row's alleles (`docs/topics/combiner.html#strip-edges`, `docs/topics/combiner.html#allele-ids`).
+10. Put neighbouring blocks together in one file, so that many small ones are one request; most blocks of an exome VDS are small (`docs/topics/combiner.html#strip-skew`).
+11. Say whether two datasets can share block files, so that adding samples writes only new blocks and a new rows frame (`docs/topics/combiner.html#combining-vdss`).
+12. Link the pages from `docs/index.html`.
 
 One disagreement is already an open decision: `docs/topics/continuous-dimensions.html#what-covered-stores`.
 

@@ -152,7 +152,7 @@ hl.ld_matrix(mt.LGT.n_alt_alleles(), mt.locus, radius=1e6).write(…)       # (c
     <p>
       The stored dataset has the fields on <a href="continuous-dimensions.html#a-vds-as-fields">continuous dimensions</a>: <code>R</code> over <code>variant</code>, <code>C</code> over <code>sample</code>, the calls <code>V</code> over both, and the reference data <code>Ref</code> over <code>genome</code> and <code>sample</code>.
       <code>X</code> is the table of exons, which are disjoint, as Hail&nbsp;2 requires here.
-      The entries are stored as one file per genomic strip and column block, sorted by sample and then locus, and no run crosses a strip.
+      The entries are stored in blocks, one per <a href="combiner.html#strip-edges">genomic strip</a> and column block, sorted by sample and then locus, and no run crosses a strip.
     </p>
     <p>
       Everything below was lowered by hand.
@@ -613,7 +613,8 @@ summary    = γ[; over(each(each(count)))(l, r)](F1)                       -- on
                 <td>15</td>
                 <td>N-way VDS combiner &amp; 1D zip join</td>
                 <td><span class="badge-grade grade-a">a</span></td>
-                <td>Already prototyped in <code>datafusion-sandbox</code> as merge trees + self-contained 64-bit <code>allele_id</code>s.</td>
+                <td>Blocks are put side by side, with alleles named by id, so no call is renumbered (<a href="combiner.html">combining VDSs and gVCFs</a>).
+                Reading thousands of files in a task is untested.</td>
               </tr>
               <tr>
                 <td>16</td>

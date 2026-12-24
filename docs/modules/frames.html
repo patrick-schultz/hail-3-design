@@ -236,6 +236,10 @@ fields:  rsid, qual         span {row}
             <td>The stored dataset, its version, and which of its dimensions</td>
           </tr>
           <tr>
+            <td>A genome</td>
+            <td>The reference genome, whichever dataset is read, and the part of it the dataset <a href="../topics/continuous-dimensions.html#one-genome">covers</a></td>
+          </tr>
+          <tr>
             <td>Compact</td>
             <td>The old dimension and the condition</td>
           </tr>
@@ -432,7 +436,7 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       It is the same in every branch, and it sees the values in the order the branches are written.
       <code>first</code> takes the first value that was sent, even if that value is <code>NA</code>.</li>
       <li><strong><code>=</code> is allowed only when no cell can get two values,</strong> and that has to follow from the types.
-      Each branch writes every one of its variables, through one-to-one index fields, and along some dimension the branches go through different inputs of one Concat.</li>
+      Each branch writes every one of its variables, through one-to-one index fields, and along some dimension the branches go through different inputs of one Concat, or onto parts of a genome that are known not to overlap.</li>
       <li><strong>A cell no branch reaches</strong> has the aggregator’s empty result, or <code>NA</code> if there is no aggregator.</li>
       <li><strong><code>where</code> is a weight of 0 or 1,</strong> as anywhere else.
       It is needed above because fields are <a href="#fields-are-total">total</a>: without it a missing call would hide the reference value below it.</li>
@@ -442,6 +446,11 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
     <p>
       A Concat is needed only when the new dimension is wanted for itself.
       Counting alleles per variant over two cohorts is one <code>sum</code> with two branches.
+    </p>
+    <p id="many-reads">
+      <strong>Many datasets with the same fields are one read.</strong>
+      <code>read([p1, p2, …])</code> is the Concat of the reads, and a statement over it stands for one branch per dataset, all alike.
+      The list of paths is data, so <a href="../topics/combiner.html#many-inputs">100,000 files</a> make the IR and the plan no larger than two do.
     </p>
 
     <h3 id="arrays-are-values">Arrays are values, with two bridges to dimensions</h3>
@@ -610,9 +619,6 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       <li><strong>Lowering from frames may not stay mechanical.</strong>
       One general statement means <code>lower</code> dispatches on a statement’s shape.
       The fallback if that grows too complicated is local to this module and <code>lower</code>: split the statement back into a few node kinds.</li>
-      <li><strong>Two cases of combining datasets are not worked out.</strong>
-      One is reference data from several VDSs, which lies on a genome and not on a list of rows (<a href="../topics/continuous-dimensions.html#joining-genomes">open</a>).
-      The other is the VDS combiner: it has the shape of an outer <code>union_cols</code> with thousands of branches, and nobody has written it out.</li>
       <li><strong>Concat and branches were tested for meaning only.</strong>
       Both unions, a union of up to four datasets on both dimensions, dense calls from reference and variant data, and moving a filter through each were compared with direct evaluation in Python, on 20,000 small random cases.
       A plan was built for dense calls only (<a href="../topics/physical-planning.html#plans-built">what building the plans showed</a>).</li>
@@ -879,10 +885,27 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       </p>
     </div>
 
+    <div class="decision" id="many-reads-decision">
+      <div class="decision-title">Many datasets with the same fields are one read</div>
+      <p>
+        A combiner has up to 100,000 inputs that differ only in their path.
+        As branches they would each pass through every pass and become a scan of their own; as one read they are a list that one scan goes through.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One branch for each, joined by a pass that finds the ones that are alike.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Inputs that mostly differ in their fields.
+      </p>
+    </div>
+
     <div class="decision" id="same-construction-same-dimension">
       <div class="decision-title">The same construction gives the same dimension</div>
       <p>
         A dimension’s identity is the constructor, its inputs and its arguments, or for a read the stored dataset, its version and the dimension.
+        A genome is the exception: every dataset on one reference genome shares it.
         A Hail&nbsp;2 self-join, or a table grouped twice by one field, is then an alignment with no comparison of keys.
         How a stored dataset states its version belongs to the <a href="../../issues/write-the-format-pages.md">format pages</a>, which are not written.
       </p>
@@ -902,6 +925,7 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       <p>
         An index field that is read through is a unique key or a row id of the pointed-to dimension, or a position in the list when that dimension is held in lists.
         What it is for a dimension with ties and no row id is not decided; the <a href="hail2.html">Hail 2 layer</a> never produces one.
+        For alleles it is decided: <a href="../topics/combiner.html#la-stores-ids"><code>LA</code> stores keys</a>.
       </p>
     </div>
 

@@ -302,8 +302,18 @@ E[Ua.to_v[R2a.to_u[r2]], C2a.to_d[c2]] = E2[r2, c2]</code></pre>
       So if either side has <code>exists</code>, it is true where no branch writes.</li>
     </ul>
     <p>
-      <code>VariantDataset.union_rows</code> is the first form for the variant data.
-      What it is for the reference data is <a href="../topics/continuous-dimensions.html#joining-genomes">open</a>.
+      <strong><code>VariantDataset.union_rows</code></strong> is the first form for the variant data.
+      The reference data takes no Concat, because every dataset is on <a href="../topics/continuous-dimensions.html#one-genome">one genome</a>:
+    </p>
+    <pre><code>Ref[G1.up_p[p1], c] = Ref1[p1, c]                         # G1, G2: the part of the genome each dataset covers
+Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
+    <p>
+      How the layer knows that the parts do not overlap is <a href="../topics/continuous-dimensions.html#joining-genomes">open</a>.
+    </p>
+    <p>
+      <strong><code>hl.vds.new_combiner</code></strong> is a <code>union_cols</code> whose rows are matched by locus and whose alleles are merged.
+      It has <a href="../topics/combiner.html">a page of its own</a>.
+      Because calls name their alleles by <a href="../topics/combiner.html#allele-ids">id</a>, the layer turns <code>LA</code> into places in <code>alleles</code> wherever a script reads it.
     </p>
 
     <h3 id="interval-filters">Interval filters on a VDS</h3>

@@ -19,6 +19,7 @@
     <h2 id="holds">What it holds</h2>
     <p>
       The dataset format: table providers, zipped scans, pruning, partitions, the <code>gt_missing_intervals</code> sidecar, and sinks.
+      It also holds the reader for gVCF files.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -37,6 +38,8 @@
     <pre><code>pub struct StoredDataset { /* … */ }
 impl StoredDataset {
     pub async fn open(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path) -&gt; Result&lt;StoredDataset&gt;;
+    pub async fn open_many(store: Arc&lt;dyn ObjectStore&gt;, paths: &amp;[Path]) -&gt; Result&lt;StoredDataset&gt;;    // the same fields in each; samples one after another
+    pub async fn open_gvcfs(store: Arc&lt;dyn ObjectStore&gt;, paths: &amp;[Path]) -&gt; Result&lt;StoredDataset&gt;;   // one sample each; reads headers, and indexes when boxes are chosen
     pub fn frames(&amp;self) -&gt; &amp;[FrameType];             // the frames it presents, with their dimensions and layouts
     pub fn scan(&amp;self, frames: &amp;[FrameName], request: &amp;ScanRequest) -&gt; Result&lt;Arc&lt;dyn TableProvider&gt;&gt;;
 }
@@ -62,14 +65,17 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
     <h2 id="contract">Contract</h2>
     <p>
       <code>scan</code> after <code>write</code> returns what was written.
-      <code>write</code> puts <a href="schedule.html#small-strips">neighbouring strips</a> of a task together for as long as whole ones fit, and never splits one.
+      <code>write</code> puts <a href="schedule.html#small-strips">neighbouring strips</a> of a task together for as long as whole ones fit, and splits one only if it has more than 4,096 rows.
+      It keeps the <a href="../topics/combiner.html#strip-edges">strip edges of a VDS</a> as they are.
+      <code>open_many</code> presents the <a href="frames.html#many-reads">Concat</a> of its datasets, and raises if their fields differ.
       A scan with a request equals the full scan filtered and projected by that request.
       The provider’s declared ordering and partitioning are true of what it returns.
     </p>
 
     <h2 id="suite">Suite</h2>
     <p>
-      Those three properties over generated datasets in each layout.
+      Those properties over generated datasets in each layout.
+      For gVCFs, small files with known contents.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
@@ -87,9 +93,10 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <ul>
+      <li><strong>Reading thousands of files in one task has not been tried.</strong>
+      What it would take, and the fallback, are on <a href="../topics/combiner.html#combining-gvcfs">combining gVCFs</a>.</li>
+    </ul>
 
     <h2 id="decisions">Decisions</h2>
     <p>

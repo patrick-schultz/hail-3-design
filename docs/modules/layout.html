@@ -37,7 +37,7 @@
     <pre><code>pub struct Layout {
     pub order:  Vec&lt;Dimension&gt;,   // outer to inner. Two dimensions today: [Row, Col] (row-major) or [Col, Row] (column-major)
     pub levels: Vec&lt;Level&gt;,  // one per dimension, in that order
-    pub tile:   TileGrid,    // strip height and column-block width; blocks may be smaller
+    pub tile:   TileGrid,    // strip height (or, for a VDS, the loci strips are cut at) and column-block width; blocks may be smaller
     // None: an unstored coordinate is not in the group (the usual case).
     // Some: the group is total, with one fill per field (NA or a constant).
     pub fill:   Option&lt;Vec&lt;Value&gt;&gt;,
@@ -277,8 +277,8 @@ BlockMatrix = MatrixTable with no row/col fields and one total float64 entry fie
 A stored VDS is one MatrixTable with three entry field groups:
 
 VDS = { G, C,
-        R = A(locus, alleles, …)                         the rows: one per variant
-        V(strip, cb, j, locus; LA, LGT, LAD, …)          sparse calls, stored at rows of R
+        R = A(locus, alleles, allele_ids, …)             the rows: one per variant
+        V(strip, cb, j, locus; LA, LGT, LAD, …)          sparse calls, stored at rows of R; LA holds allele ids
         Ref(strip, cb, j, lo, hi; DP, GQ, MIN_DP)          reference blocks: runs over locus (run groups)
         Called(strip, cb, j, lo, hi; state?) }             where the sample has an entry at all (sidecar or derived)</code></pre>
 
@@ -287,6 +287,7 @@ VDS = { G, C,
       Its row dimension is the ordered key space of <code>(locus, alleles)</code>, and <code>R</code> lists the rows that exist: the variants.
       <code>V</code> stores calls at those rows.
       (It is shown keyed by <code>locus</code>; a dataset with several rows per locus, as after <code>split_multi</code>, needs the full row key or <code>rid</code>.)
+      <code>LA</code> names a call’s alleles <a href="../topics/combiner.html#allele-ids">by id</a>, and the strips are <a href="../topics/combiner.html#strip-edges">stretches of the genome</a>, so datasets can be combined without rewriting calls.
       <code>Ref</code> and <code>Called</code> are <strong>run groups</strong>: each run covers a locus interval for one sample, and so covers every row whose locus falls inside it.
       Being continuous along the genome is a property of those two groups, not of the dataset.
       <code>Called</code> has its own, much coarser, run structure and serves as the presence group of <a href="combine.html#design-detail">fills and combining</a>.
@@ -499,7 +500,8 @@ VDS = { G, C,
         <li><code>filter_alleles</code> and <code>split_multi</code> become the ordinary restrict and reindex primitives along a dimension (<a href="primitives.html#the-layout-interface-ten-primitives">the ten primitives</a>), in place of bespoke array rewriting.</li>
         <li>Per-allele aggregates use <code>each(A)</code> along a named level, with lengths known to match.</li>
         <li><strong>Local alleles are a sparse fiber.</strong>
-        In a VDS, <code>LA</code> lists which of a row’s alleles a sample carries, and <code>LAD</code> holds one depth per listed allele: an index list plus a value list, with fill <code>0</code>.
+        In a VDS, <code>LA</code> lists which of a row’s alleles a sample carries, and <code>LAD</code> holds one depth per listed allele.
+        Once the ids in <code>LA</code> are turned into places, that is an index list plus a value list, with fill <code>0</code>.
         Hail’s <code>local_to_global(LAD, LA, n_alleles, fill_value=0, number='R')</code> is the sparse-to-dense conversion of <a href="#converting-between-layouts">converting between layouts</a>.
         This is the proof of concept for sparse fibers, on real data.</li>
       </ul>

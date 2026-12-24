@@ -219,6 +219,16 @@
         The value of a field over two remaining dimensions: one cell of the 4096 × 4096 grid a frame is stored on.
         See <a href="modules/tiles.html"><code>tiles</code></a>.
       </dd>
+      <dt id="strip">Strip</dt>
+      <dd>
+        A block of neighbouring rows that is stored and read together: up to 4,096 rows, or for a VDS a <a href="topics/combiner.html#strip-edges">stretch of the genome</a>.
+        A strip by a column block is one stored block of entries.
+      </dd>
+      <dt id="allele-id">Allele id</dt>
+      <dd>
+        A 64-bit name for an allele at a locus, made from its trimmed reference and alternate alleles alone, so it is the same in every dataset.
+        See <a href="topics/combiner.html#allele-ids">combining VDSs and gVCFs</a>.
+      </dd>
       <dt id="entry-field-group">Entry field group</dt>
       <dd>
         A set of fields that are stored together and share stored coordinates.

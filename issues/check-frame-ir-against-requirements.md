@@ -5,7 +5,7 @@ It has not been checked against the full inventory in `docs/background/hail-quer
 
 Known gaps to start from:
 
-- the VDS combiner, which has the shape of an outer `union_cols` with thousands of branches (`docs/modules/hail2.html#unions`), and `Table.multi_way_zip_join`;
+- `Table.multi_way_zip_join`;
 - `key_by()` with no fields, which drops the key and keeps the order;
 - the `hl.vds` methods that expose where runs start (`docs/topics/continuous-dimensions.html#risks`);
 - whether Hail 2 guards every entry expression on a filtered entry (`docs/modules/hail2.html#risks`);

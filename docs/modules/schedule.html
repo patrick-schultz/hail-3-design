@@ -59,7 +59,7 @@ pub struct TaskLimits {
 pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLimits) -&gt; ScheduledAction;</code></pre>
     <p>
       <strong>Seam.</strong>
-      <code>Sizes</code>: coordinates per dimension, density per stored field, and, for a stored index field, how many rows go from each block to each block.
+      <code>Sizes</code>: coordinates per dimension, stored bytes per field and block, and, for a stored index field, how many rows go from each block to each block.
       Its adapters are stored metadata and fixed values in tests.
     </p>
 
@@ -80,7 +80,7 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
     <p>
       The first property over generated frames, using <code>model::eval</code> on both sides, with the limits generated too, so that each frame is tried both as small and as large.
       Named cases for the choice: a per-column aggregate gets boxes long in the rows; a per-row aggregate gets boxes wide in the columns; a matrix product gets a box near a cube, and one cut along the summed variable only when the result is a single block; a computed input of a product is materialized, unless the box spans every column and both sides come from one strip.
-      Named cases for the limits: more data gives more boxes and not larger ones; a requested number of tasks is met or passed; a box over the memory limit is a single block.
+      Named cases for the limits: more data gives more boxes and not larger ones; a requested number of tasks is met or passed; a box over the memory limit is a single block; with one strip much larger than the rest, the boxes still hold about equal bytes.
       Named cases for merging: a row aggregate used by an entry map makes no join in the full-width order, and one in the blocked order; an average over rows never reads a row field from a frame with several rows per variant.
     </p>
 
@@ -223,9 +223,13 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
         </tbody>
       </table>
     </div>
+    <p id="cut-by-bytes">
+      The rule gives the size of a box, and the cuts are then placed so that boxes hold <strong>about equal numbers of stored bytes</strong>, not of blocks.
+      For a dense layout the two are nearly the same.
+      The strips of a VDS are stretches of the genome, and the largest may hold 40 times the mean, but tasks of many strips <a href="../topics/combiner.html#strip-skew">come out nearly even</a>.
+    </p>
     <p>
-      Boxes are cut into equal numbers of blocks.
-      After a filter some strips are nearly empty, so tasks can be uneven.
+      Stored bytes do not show what a filter on values removes, so tasks can still be uneven.
       There are more tasks than workers, and an idle worker takes the next one, which evens out much of it.
     </p>
 
@@ -673,7 +677,8 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the 
       Concatenating 10,000 and 5,000 samples gives column blocks of 4,096, 4,096, 1,808, 4,096 and 904.
       Filling them up would move entries between blocks.
       A write only puts neighbouring blocks together, as <a href="#small-strips">for strips</a>.
-      It changes nothing here, and after joining many small cohorts it makes a few large blocks.</li>
+      It changes nothing here, and after joining many small cohorts it makes a few large blocks.
+      <a href="../topics/combiner.html">Combining VDSs</a> is this case.</li>
       <li><strong>With a key, a box is a range of keys.</strong>
       Its task reads that range from every input and merges them.
       The cuts are chosen among the inputs’ own strip edges, so where inputs overlap a cut goes through at most one strip of each of the others, and two tasks read that strip.
@@ -694,7 +699,9 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the 
     <ul>
       <li><strong>Any two neighbours in the result hold more than 4,096 rows between them,</strong> so strips are at least half full on average, except perhaps the last one of a task.
       64 strips of 100 rows become two, of 4,000 and 2,400.</li>
-      <li><strong>Without a filter nothing changes,</strong> and no strip is ever split.</li>
+      <li><strong>Without a filter nothing changes.</strong>
+      A strip is split only if it has more than 4,096 rows, which happens when dense entries are made from a VDS.</li>
+      <li><strong>The strips of a VDS are left alone,</strong> because <a href="../topics/combiner.html#strip-edges">their edges are loci</a> that other datasets share.</li>
       <li><strong>For rows, the sink decides as they arrive.</strong>
       It needs no estimate of what a filter keeps.
       Tasks that write the same rows for different column blocks see the same counts, so they agree.</li>
@@ -710,7 +717,7 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the 
     <ol>
       <li>Which dimensions are blocked, and into how many blocks.</li>
       <li>For each stored input and dimension, whether it can be read one block at a time.</li>
-      <li>Sizes: coordinates per dimension, and density for sparse inputs.</li>
+      <li>Sizes: coordinates per dimension, and the stored bytes of each strip and column block.</li>
       <li>For each aggregator, the size of its state and whether it is commutative.</li>
       <li>For each index field, whether it <a href="frames.html#facts">keeps order</a>.</li>
     </ol>
@@ -792,6 +799,7 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the 
       <p>
         A task that takes the whole of any dimension grows with it, and then its size cannot be controlled.
         So every block variable may be cut, reduced ones included, and one rule sizes the box from the bytes it reads and sends under fixed limits.
+        The cuts follow stored bytes, because blocks of sparse data differ in size.
       </p>
       <p>
         <strong>Alternatives.</strong>

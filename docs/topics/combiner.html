@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Combining VDSs and gVCFs · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Combining VDSs and gVCFs</h1>
+      <p class="subtitle">
+        How many single-sample files, or several VDSs, become one VDS: calls and reference blocks are put side by side unchanged, and only the list of alleles at each site is computed.
+      </p>
+    </header>
+
+    <h2 id="what-hail-2-does">What Hail 2 does</h2>
+    <p>
+      <code>hl.vds.new_combiner</code> merges its inputs in a tree, 100 at a time by default <em>(checked: variant_dataset_combiner.py:181)</em>.
+      100,000 gVCFs become 1,000 datasets, then 10, then the result, so all of the data is written three times.
+      At each site a merge does two things:
+    </p>
+    <ul>
+      <li><strong>It merges the inputs’ lists of alleles into one,</strong> padded to the longest reference allele.</li>
+      <li><strong>It renumbers <code>LA</code> in every call,</strong> because the numbers are places in that list <em>(checked: combine.py, <code>combine_variant_rows</code>)</em>.</li>
+    </ul>
+    <p>
+      The second is what makes combining expensive.
+      No call can be written before the alleles of every input are known, and adding samples to a dataset rewrites all the calls it had.
+    </p>
+
+    <h2 id="alleles-as-a-dimension">Alleles are a dimension</h2>
+    <p>
+      An element of <code>LA</code> says which allele a sample carries, so it is a coordinate, and <code>LA</code> is an array of them.
+      The dimension it points into has one coordinate for each distinct allele.
+      Its key is the locus and the <strong>trimmed allele</strong>: the reference and alternate alleles, without the last bases they share.
+      <code>ACG → TCG</code> trims to <code>A → T</code>.
+      The reference allele and symbolic ones such as <code>*</code> stand for themselves.
+    </p>
+    <p>
+      The trimmed allele does not depend on which other alleles are at the site, or on which other samples are in the dataset.
+      Trimming only the end also leaves the locus alone, which <code>min_rep</code> does not.
+    </p>
+    <pre><code>X                    = read([…paths…])                       # over d: samples, u: input rows, k: alleles
+V, Ua                = group(X.rows, locus)                  # over v: one row per locus, with to_v
+A, Ka                = group(X.alleles, (locus, allele))     # over a: one per distinct allele, with to_a
+A1                   = lookup(A, A.locus, V)                 # A, and an index field v_of
+
+alleles[A1.v_of[a]] += site_alleles(A1.allele[a])            # padded to the longest reference
+LA[Ua.to_v[u], d]    = X.LA[u, d], each element k read as Ka.to_a[k]
+DP[Ua.to_v[u], d]    = X.DP[u, d]                            # and the other call fields
+Ref[p, d]            = X.Ref[p, d]                           # and the other reference fields</code></pre>
+    <p>
+      A <a href="../modules/frames.html#coordinates-are-opaque">coordinate is opaque</a>, and its stored form is ours to choose.
+      Two choices here make most of the statements do nothing:
+    </p>
+    <ul>
+      <li><strong><code>LA</code> stores each allele’s key, as a 64-bit id.</strong>
+      Then <code>to_a</code> takes an id to itself.</li>
+      <li><strong>Calls are stored by locus.</strong>
+      Then <code>to_v</code> takes a locus to itself.</li>
+    </ul>
+    <p>
+      So calls and reference blocks are concatenated as they are, and <code>alleles</code> is the only thing computed.
+      The same happens when a <a href="continuous-dimensions.html#filtering">genome is filtered</a>, where a point keeps its old locus.
+    </p>
+    <p>
+      The result is Hail&nbsp;2’s: numbering the ids by their place in <code>alleles</code> gave the same alleles and the same <code>LA</code> as a Python copy of Hail&nbsp;2’s merge, on 200,000 random sites of one to five inputs.
+      The test used the trimmed alleles themselves as ids, so it did not cover hashing.
+    </p>
+
+    <h3 id="allele-ids">What an id is, and who needs the number</h3>
+    <ul>
+      <li><strong>A short allele is written into its id, and a long one is hashed.</strong>
+      Two long alleles could get one id.
+      The aggregate that makes the rows sees the full strings, so it raises when two alleles at one locus share an id.</li>
+      <li><strong>The rows keep the ids next to <code>alleles</code>,</strong> in the same order.
+      The number Hail&nbsp;2 stores in <code>LA</code> is the place of the id in that list.</li>
+      <li><strong>Few queries need the number.</strong>
+      <code>local_to_global</code> does, and so does showing <code>LA</code> to a user.
+      It is a gather from the rows, which is a join on the locus inside a strip.
+      <code>LGT</code>, <code>LAD</code> and <code>LPL</code> are places in <code>LA</code> itself, so they never change.</li>
+    </ul>
+
+    <h2 id="many-inputs">Many inputs are one read</h2>
+    <p>
+      Written out, the statements above have one <a href="../modules/frames.html#branches">branch</a> per input, and there may be 100,000 of them.
+      They are alike except for the file they read.
+      So a list of datasets with the same fields is <a href="../modules/frames.html#many-reads">one read</a>, and the list is data, like a <a href="../modules/schedule.html#how-boxes-reach-the-plan">list of boxes</a>.
+      The plan has one scan, whatever the number of files.
+    </p>
+    <p>
+      Branches remain for inputs of different kinds.
+      Adding 5,000 gVCFs to a VDS takes two: one for the VDS, and one for the gVCFs.
+    </p>
+
+    <h2 id="strip-edges">Strips are cut on the genome</h2>
+    <p>
+      Blocks can be put side by side only if they are cut at the same loci.
+      The strips of a VDS are therefore stretches of the genome, and not numbers of rows, which would move as samples are added.
+    </p>
+    <ul>
+      <li><strong>A VDS stores its list of strip edges.</strong>
+      Nothing assumes a particular grid.</li>
+      <li><strong>A new VDS uses the default grid of its reference genome,</strong> for example every 32&nbsp;kb.
+      The default can change later, and datasets that have another one stay valid.</li>
+      <li><strong>A combined VDS keeps the edges of its largest input.</strong>
+      Inputs with the same edges are used as they are.
+      The others are cut again, which rewrites them but needs no exchange, because a reference block <a href="continuous-dimensions.html#two-kinds-of-dimension">can be split anywhere</a>.</li>
+      <li><strong>A write does not join small strips of a VDS,</strong> as it does <a href="../modules/schedule.html#small-strips">for other datasets</a>.
+      The edges would no longer match.</li>
+    </ul>
+
+    <h3 id="strip-skew">How uneven the strips are</h3>
+    <p>
+      Stretches of equal length do not hold equal amounts of data.
+      This was measured from the tabix indexes of public files, which give the compressed bytes of each 16&nbsp;kb: 16 whole-genome and 16 exome gVCFs (reblocked, from the GATK test data), and the sites of gnomAD 4.1 genomes on chromosomes 1, 6, 22 and X.
+      Strips are 32&nbsp;kb, and sizes are relative to the mean:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Data</th>
+            <th>Median</th>
+            <th>99th percentile</th>
+            <th>Largest</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Whole genomes</td>
+            <td>0.9</td>
+            <td>2.8</td>
+            <td>36, on chrY; 22 elsewhere</td>
+          </tr>
+          <tr>
+            <td>Exomes</td>
+            <td>0.03</td>
+            <td>9.8</td>
+            <td>43</td>
+          </tr>
+          <tr>
+            <td>Variant sites of a large cohort</td>
+            <td>0.9</td>
+            <td>2.3</td>
+            <td>7</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>Tasks can still be even.</strong>
+      A task takes many strips, and <a href="../modules/schedule.html#cut-by-bytes"><code>schedule</code> cuts by bytes</a>.
+      With about 40 strips to a task, the largest is 1.02 times the mean for genomes and 1.17 times for exomes.
+      With equal numbers of strips it would be 5.3 and 8.7 times.</li>
+      <li><strong>The largest strip is about one ordinary task.</strong>
+      The number of its rows is bounded too, because there is one row per locus: at most 32,768.</li>
+      <li><strong>Small blocks have to be cheap to read.</strong>
+      An exome block is about 2&nbsp;MB for 4,096 samples, and the median is about 60&nbsp;KB.
+      So neighbouring blocks have to lie together in one file and be read in one request.</li>
+    </ul>
+    <p>
+      These are bytes of compressed gVCF text, not of our format, and the split within a compressed block is estimated.
+    </p>
+
+    <h2 id="combining-vdss">Combining VDSs</h2>
+    <p>
+      An output block is an input block with its column block number shifted.
+      With matching edges the task has nothing to do but copy it, and with a format in which two datasets can share a file, not even that.
+      Then adding samples writes only the new blocks and a new rows frame.
+    </p>
+    <p>
+      As for <a href="../modules/schedule.html#concatenated">any concatenation</a>, column blocks are not filled up, so 10 cohorts of 1,000 samples leave short blocks.
+      A write puts neighbours together while they fit in 4,096 samples.
+    </p>
+
+    <h2 id="combining-gvcfs">Combining gVCFs</h2>
+    <p>
+      A task reads one stretch of the genome from the 4,096 files of a column block, and writes finished blocks.
+      The data is written once.
+      For 100,000 whole genomes, with stretches of 1.2&nbsp;Mb (Hail&nbsp;2’s default):
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Quantity</th>
+            <th>Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>One file</td>
+            <td>About 1&nbsp;GB, and an index of 3.8&nbsp;MB (measured on the 16 genomes)</td>
+          </tr>
+          <tr>
+            <td>One request</td>
+            <td>About 400&nbsp;KB</td>
+          </tr>
+          <tr>
+            <td>One task</td>
+            <td>4,096 requests, 1.6&nbsp;GB of compressed text</td>
+          </tr>
+          <tr>
+            <td>In total</td>
+            <td>About 65,000 tasks and 260M requests</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Hail&nbsp;2 makes about twice as many requests, because it reads every range once for the calls and once for the reference blocks <em>(checked: variant_dataset_combiner.py, <code>_step_gvcfs</code>)</em>.
+      The steps are:
+    </p>
+    <ol>
+      <li><strong>Read the headers,</strong> for the sample ids.
+      They are a small frame, and it is materialized.</li>
+      <li><strong>Read each index once,</strong> and write down the byte range of every file in every box.
+      A task that read the indexes itself would load over 15&nbsp;GB of them.
+      The indexes also give the bytes of each stretch, which is what boxes are cut by.</li>
+      <li><strong>Read, sort and write.</strong>
+      Files arrive one sample at a time, and blocks are ordered by strip, then sample, then locus.
+      As in <a href="reordering.html#inside-a-task">a reordering</a>, DataFusion sorts the box, on disk if it does not fit in memory.</li>
+      <li><strong>Aggregate the alleles in the same pass.</strong>
+      A task reduces its rows to the distinct alleles of its box, and an exchange by strip merges those of all column blocks.</li>
+    </ol>
+    <p>
+      The change from a gVCF record to a call is an ordinary map over the entries: it drops <code>&lt;NON_REF&gt;</code> and the values that belong to it, and turns the alleles into ids.
+      A reference block that is not homozygous reference raises, as in Hail&nbsp;2.
+    </p>
+    <p>
+      If a task with 4,096 files turns out too slow, an intermediate dataset solves it, as in the <a href="reordering.html#two-rounds">two rounds</a> of a reordering.
+      Tasks of the first round read few files over long stretches, and those of the second read few pieces.
+      The price is one more write.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>Reading 4,096 files in a task has not been tried.</strong>
+      It is one of the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.
+      The fallback is the intermediate dataset above.</li>
+      <li><strong>One parse has three readers.</strong>
+      Calls, reference blocks and alleles all come from the same text, and a DataFusion plan is a tree.
+      The candidate is one stream with both kinds of record, which the sink splits into its files, and a <a href="../modules/df_ext.html"><code>WriteThrough</code></a> that hands the rows on to the aggregate.
+      No plan has been built.
+      The fallback is to read the files again for each, which costs more requests and more parsing.</li>
+      <li><strong>Ids make <code>LA</code> larger.</strong>
+      In the storage design’s test on 50 samples of chr22 the column took 34&nbsp;KB with ids and 5&nbsp;KB with numbers, both in Parquet.
+      Its share of a whole VDS is not measured.
+      If it matters, a block can number its own alleles and store their ids once, which changes the format and no statement.</li>
+      <li><strong>A strip of a VDS can have more rows than a dense one.</strong>
+      In a large cohort 32&nbsp;kb hold several thousand loci.
+      A write of dense entries has to cut such a strip into pieces of at most 4,096 rows, and a task that makes them holds the whole strip.</li>
+      <li><strong>How many blocks go in a file is not chosen.</strong>
+      The format has to allow <a href="../../issues/write-the-format-pages.md">stored edges, shared files, and neighbouring blocks in one request</a>.</li>
+      <li><strong>Resuming after a failure is not designed.</strong>
+      Hail&nbsp;2 saves its plan after every merge.
+      Here there is one long stage, so a restart should skip the boxes that are already written.</li>
+      <li><strong>An input must have one row per locus.</strong>
+      A VDS after <code>split_multi</code> does not, and cannot be combined.
+      The reader has to check it, because the statement’s <code>=</code> relies on it.</li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+
+    <div class="decision" id="la-stores-ids">
+      <div class="decision-title"><code>LA</code> stores allele ids, not places in the row’s list</div>
+      <p>
+        An id is the same in every dataset, so combining and adding samples never rewrites a call.
+        <code>LA</code> is an array of coordinates of an allele dimension, and the id is the stored form of one.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Numbers, as in Hail&nbsp;2: smaller, and ready for the queries that need them, but every merge has to renumber every call.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        <code>LA</code> taking a large share of a VDS even when each block numbers its own alleles, or most queries needing the numbers.
+      </p>
+    </div>
+
+    <div class="decision" id="edges-are-stored">
+      <div class="decision-title">A VDS stores its strip edges, which are loci</div>
+      <p>
+        Blocks with the same edges can be combined without being rewritten.
+        Storing the edges keeps a default grid from becoming permanent: a poor choice costs a rewrite when datasets with different grids meet, and nothing else.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One fixed grid for each reference genome, which could never be changed.
+        Strips of equal numbers of rows, whose edges move with every sample added.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Strips so uneven in our own format that a single one is too much for a task.
+      </p>
+    </div>
+
+    <div class="decision" id="combiner-is-a-method">
+      <div class="decision-title">The combiner is a method of the Hail 2 layer, and gVCF is a reader</div>
+      <p>
+        Combining is a few ordinary statements, so <a href="../modules/hail2.html"><code>hail2</code></a> emits them like those of any other method, and the passes treat them no differently.
+        What is particular to the files stays behind <a href="../modules/storage.html"><code>storage</code></a>’s interface.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A module of its own with its own plan, as in Hail&nbsp;2.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Reading thousands of files at once needing a plan that <code>schedule</code> cannot state.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>
