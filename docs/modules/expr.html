@@ -19,7 +19,7 @@
     <h2 id="holds">What it holds</h2>
     <p>
       Our own expression tree, the type checker, the analyses, and the translation to a DataFusion expression.
-      The tree is about a dozen node kinds and holds what has no DataFusion meaning until lowering: Hail types, field references by dimension, and aggregation scopes.
+      The tree is about a dozen node kinds and holds what has no DataFusion meaning until lowering: Hail types, field references by dimension, and aggregations over an array.
       Function bodies are not here; an <code>Apply</code> node names an entry of <code>functions</code>.
     </p>
 
@@ -28,7 +28,7 @@
       <strong>Tier 1</strong> (pure planning: no plans, no execution).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>, <a href="functions.html"><code>functions</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>, <a href="functions.html"><code>functions</code></a>, <a href="aggregators.html"><code>aggregators</code></a>.</li>
       <li><strong>Used by:</strong> <a href="frames.html"><code>frames</code></a>, <a href="hail2.html"><code>hail2</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="model.html"><code>model</code></a>, <a href="primitives.html"><code>primitives</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
     </ul>
 
@@ -36,7 +36,7 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub enum Expr { /* literals, references, Apply, If, Let, lambdas, struct and array forms, aggregations */ }
+    <pre><code>pub enum Expr { /* literals, references, Apply, If, Let, lambdas, struct and array forms, a local aggregation over an array */ }
 
 pub struct Env { /* each bound name: its type, and the dimensions it varies along */ }
 pub struct TypedExpr { /* opaque: an Expr with a type and dimensions on every node */ }
@@ -168,9 +168,9 @@ ht.filter(ht.y != 0).annotate(z=ht.x // ht.y)      # may raise where y is 0</cod
 
     <h2 id="risks">Risks and remaining work</h2>
     <p>
-      <strong>Where aggregations sit is not settled.</strong>
-      A Hail&nbsp;2 expression may contain aggregations, and the <a href="hail2.html#interface">Hail 2 layer</a> splits it into statements whose bodies contain none.
-      Whether the aggregation forms stay in this tree or move to <code>hail2</code> depends on whether any other front end wants them.
+      <strong>How a local aggregation reaches DataFusion is not worked out.</strong>
+      It becomes the list form of an aggregator, which <a href="df_ext.html"><code>df_ext</code></a> registers, a tier above this one.
+      <code>translate</code> would have to be handed it through its <code>Scope</code>.
     </p>
     <p>
       <strong>The guarantee about branches rests on DataFusion’s source and a few queries.</strong>
@@ -182,7 +182,7 @@ ht.filter(ht.y != 0).annotate(z=ht.x // ht.y)      # may raise where y is 0</cod
     <div class="decision" id="own-expression-tree">
       <div class="decision-title">Keep our own expression tree</div>
       <p>
-        The tree holds what has no DataFusion meaning until lowering: Hail types, field references by dimension, and aggregation scopes.
+        The tree holds what has no DataFusion meaning until lowering: Hail types, field references by dimension, and aggregations over an array.
         We keep it, and let DataFusion define and evaluate the functions.
         There are three reasons: the analyses are total matches over a dozen kinds, not DataFusion’s 37; only one module is exposed to changes in DataFusion’s enum; and scope-dependent constructs are nodes the compiler checks, not marker functions.
       </p>
@@ -194,6 +194,24 @@ ht.filter(ht.y != 0).annotate(z=ht.x // ht.y)      # may raise where y is 0</cod
       <p>
         <strong>Would reverse it.</strong>
         The tree ending up mirroring DataFusion’s nodes one for one.
+      </p>
+    </div>
+
+    <div class="decision" id="local-aggregation">
+      <div class="decision-title">An expression may aggregate over an array, and over nothing else</div>
+      <p>
+        An aggregation over rows, columns or entries is always a <a href="frames.html#the-index-statement">statement</a>, and a front end takes it out of the expression.
+        Hail&nbsp;2’s <code>xs.aggregate(f)</code> can stand anywhere: in a sort key, in a lambda, in a branch of a conditional.
+        Taking it out of a branch would evaluate what <a href="#errors">the conditional guards</a>, so it stays, as one node: a statement whose only variables range over the array and its elements.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        An Unnest and a reduction for every one, which is right only outside a conditional.
+        Keeping every aggregation in the tree, as Hail&nbsp;2 does, so that each pass has to find them.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
       </p>
     </div>
 

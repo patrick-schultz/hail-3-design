@@ -32,7 +32,7 @@
       Rewrites and cost-based choices are legitimate additions (<a href="optimizations.html#opt-8">Opt&nbsp;8</a>, <a href="optimizations.html#opt-9">Opt&nbsp;9</a>).
       The risk is adding them one at a time without a measured gain or a stated scope, until the layer is a second query optimizer nobody designed, making decisions <a href="datafusion-delegation.html#the-principle">DataFusion could have made</a>.</li>
       <li><strong>Large values in row-oriented operators:</strong> joins copy columns via Arrow <code>take</code>.
-      Strips stay small when batches are sized by <em>element count</em>; tiles must always travel as lightweight references until loaded.</li>
+      Strips stay small when batches are sized by <em>element count</em>; tiles must be matched by name and <a href="../modules/tiles.html#loading">loaded one product at a time</a>.</li>
       <li><strong>Lambda evaluation overhead:</strong> <code>zip_map</code> is the entry hot path; it must slice inputs to cache size and avoid copying captured columns (mitigated incrementally by <a href="optimizations.html#opt-3">Opt&nbsp;3</a>).</li>
       <li><strong>Pipelines that rely on a filter to prevent an error.</strong>
       Only <a href="../modules/expr.html#errors">conditionals are guards</a>, so such a pipeline can work on a small dataset and raise on a large one.

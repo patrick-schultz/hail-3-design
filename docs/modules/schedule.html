@@ -40,13 +40,12 @@
     </p>
     <pre><code>pub struct Schedule {
     pub split: Vec&lt;Split&gt;,        // an index variable cut into a block variable and a within-block variable
-    pub loops: Vec&lt;Var&gt;,          // every variable, outer to inner
+    pub loops: Vec&lt;Var&gt;,          // the top-level variables, outer to inner: these become DataFusion columns
     pub cuts: Vec&lt;(Var, Cuts)&gt;,  // where each block variable is cut; a task is one box
-    pub subscripted: Vec&lt;Var&gt;,    // these become DataFusion rows; the rest travel inside values
-    pub body: Body,               // a kernel on fibers or tiles, or a nested statement
+    pub nested: Vec&lt;Vec&lt;(Var, Place)&gt;&gt;,   // for each output, the variables inside values, outer to inner
     pub inputs: Vec&lt;InputKind&gt;,   // per input: Required, or Optional with a fill
 }
-pub enum Body { Kernel(KernelName), Nested(Box&lt;ScheduledStatement&gt;) }
+pub enum Place { Position, Key }  // Key: the value holds only the keys that occur
 pub enum Sharing { Recompute, Materialize, OnePass }   // on every frame with more than one reader, on the inputs of a product, and on the rows of a sort
 
 pub enum Cuts { Whole, At(Vec&lt;Cut&gt;) }
@@ -89,14 +88,13 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
     <h3 id="what-is-chosen">What is chosen</h3>
     <p>
       Every stored dimension is cut into blocks by the <a href="tiles.html">tile grid</a>, so each index variable is really a pair: a block, and a place within the block.
-      The scheduled form makes that split visible and states five things about a statement, which together are its <strong>schedule</strong>:
+      The scheduled form makes that split visible and states four things about a statement, which together are its <strong>schedule</strong>:
     </p>
     <ol>
       <li>the split of each dimension variable into a block variable and a within-block variable;</li>
       <li>the full loop order;</li>
       <li>how the block variables are cut into tasks;</li>
-      <li>which variables are subscripted;</li>
-      <li>the kernel or nested statement that handles the rest.</li>
+      <li>which variables are DataFusion columns, and which are <a href="#two-brackets">inside values</a>.</li>
     </ol>
 
     <h3 id="tasks-are-boxes">Tasks are boxes</h3>
@@ -125,7 +123,8 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
           </tr>
           <tr>
             <td>Held</td>
-            <td>The face over the kept variables, times the aggregator’s state</td>
+            <td>The face over the kept variables, times the aggregator’s state.
+            For stored tiles, also the inputs of two strips: the one being multiplied, and the next one <a href="tiles.html#loading">being loaded</a></td>
           </tr>
           <tr>
             <td>Sent</td>
@@ -163,28 +162,28 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
           <tr>
             <td>1 × 1 × all 245 strips</td>
             <td>11 min, and grows with the variants</td>
-            <td>0.13&nbsp;GB</td>
+            <td>0.7&nbsp;GB</td>
             <td>21&nbsp;TB</td>
             <td>None</td>
           </tr>
           <tr>
             <td>1 × 1 × 64</td>
             <td>3 min</td>
-            <td>0.13&nbsp;GB</td>
+            <td>0.7&nbsp;GB</td>
             <td>21&nbsp;TB</td>
             <td>0.2&nbsp;TB</td>
           </tr>
           <tr>
             <td>2 × 2 × 16</td>
             <td>3 min</td>
-            <td>0.5&nbsp;GB</td>
+            <td>1.6&nbsp;GB</td>
             <td>11&nbsp;TB</td>
             <td>0.7&nbsp;TB</td>
           </tr>
           <tr>
             <td>4 × 4 × 4</td>
             <td>3 min</td>
-            <td>2.1&nbsp;GB</td>
+            <td>4.3&nbsp;GB</td>
             <td>5&nbsp;TB</td>
             <td>2.7&nbsp;TB</td>
           </tr>
@@ -237,11 +236,11 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
       For a product of tiles, the pass writes the boxes down as a small frame.
       It has one row per product of two tiles, and says where the two are stored:
     </p>
-    <pre><code>B[b, i]     = boxes over (cb, cb2, st), cb ≤ cb2, with x: tile X[st, cb],  x2: tile X[st, cb2]
-K[cb, cb2] += gram(B.x[b, i], B.x2[b, i])            inputs B         # one task per b</code></pre>
+    <pre><code>B[b, i]              = boxes over (cb, cb2, st), cb ≤ cb2, with x: tile X[st, cb],  x2: tile X[st, cb2]
+K[cb, cb2][c, c2]   += dot(B.x[b, i][r, c], B.x2[b, i][r, c2])            inputs B         # one task per b</code></pre>
     <p>
       The inputs of a product <a href="#product-inputs">are stored</a> before it is planned, so their tiles are known when the list is made.
-      The plan is a scan of the list and an aggregate.
+      The plan is a scan of the list, which <a href="tiles.html#loading">loads the tiles</a>, and an aggregate.
       Joining the list to the tables of tiles would name the same tiles, but the join shuffles the list by <code>(st, cb)</code>, and the boxes are lost <em>(run on 56.0.0)</em>.
       The example above has about 80,000 products.
     </p>
@@ -392,15 +391,40 @@ K[cb, cb2] += gram(B.x[b, i], B.x2[b, i])            inputs B         # one task
       The pass does not place exchanges; DataFusion does, from what the scans declare (<a href="../topics/datafusion-delegation.html">what we leave to DataFusion</a>).
     </p>
 
-    <h3 id="placement-is-the-subscripts">Placement is the subscripts</h3>
+    <h3 id="two-brackets">Two brackets</h3>
     <p>
-      Subscripting only some of a frame’s roles yields the value over the rest (<a href="frames.html#arrays-are-values">arrays are values</a>).
-      So a scheduled statement has two parts: an outer statement over the subscripted variables, which become DataFusion rows, and a body that works on fibers and tiles.
+      A subscript in a scheduled statement has two brackets.
+      The first holds the <strong>top-level</strong> variables, which are columns of the relation.
+      The second holds the <strong>nested</strong> ones, which are positions inside the value on each row:
     </p>
-    <pre><code>K[cb, cb2] += matmul(transpose(X[strip, cb]), X[strip, cb2])     # the body is a kernel on tiles
-af[r]       = merge over cb of over(mean)(n_alt(GT[r, cb]))        # the body is a kernel on fibers</code></pre>
+    <pre><code>sqc[][c]            += stats(DP[r][c])                          weight exists[r][c]     # a statistic per column
+af[r]               += mean(n_alt(GT[r, cb][c]))                weight keep[cb][c]      # a statistic per row
+K[cb, cb2][c, c2]   += dot(X[st, cb][r, c], X[st, cb2][r, c2])                          # a product of tiles</code></pre>
     <p>
-      The value is an ndarray when the remaining dimensions are stored densely, and otherwise whatever the layout holds there, such as a sparse fiber.
+      An empty second bracket is left out.
+      These are the two <a href="layout.html#levels-format-placement-and-presence">placements</a> a layout has.
+    </p>
+    <ul>
+      <li><strong>Nothing else is new.</strong>
+      Merge the two brackets, and each block with the place inside it, and the unscheduled statement is back.
+      The aggregator is always a leaf, and no kernel is named: which one runs <a href="lower.html#from-brackets">follows from the brackets</a>.</li>
+      <li><strong>The second bracket of an output is the shape of the aggregator’s state.</strong>
+      So a reader can see what a task holds: <code>sqc</code> holds one <code>stats</code> per column, and <code>K</code> one tile for each output block.</li>
+      <li><strong>The outputs of a statement share the first bracket and differ in the second.</strong>
+      A <a href="aggregators.html#nests">nested Hail&nbsp;2 aggregation</a> needs this, because it counts the entries of a group while it aggregates over the elements of their arrays.</li>
+      <li><strong><code>{k}</code> is a nested variable whose keys are not known in advance:</strong>
+      <code>n[r]{GQ[r][c]} += count()</code>.
+      The value holds only the keys that occur, and any other reads as the aggregator’s empty result.
+      The groups of a small materialized frame, such as the cohorts of the samples, have positions and need no braces.
+      If there are too many keys to hold, this pass makes <code>k</code> top-level and packs the result afterwards.</li>
+      <li><strong>The elements of an array start out nested,</strong> because they are inside a value already.
+      <code>AD[r][c, i]</code> is one of them.</li>
+    </ul>
+    <p>
+      The pass writes a sum of products of two inputs as <a href="aggregators.html#tiles-as-state"><code>dot</code></a>, an ordinary aggregator of two arguments.
+    </p>
+    <p>
+      The value is an ndarray when the nested dimensions are stored densely, and otherwise whatever the layout holds there, such as a sparse fiber.
     </p>
     <p>
       The order within a block is stated like the rest.
@@ -412,15 +436,15 @@ af[r]       = merge over cb of over(mean)(n_alt(GT[r, cb]))        # the body is
     <p>
       In <code>x[r, c] = DP[r, c] * qc[r]</code>, <code>qc</code> was computed from the same entries.
       Unscheduled, the two are in different frames, because they span different dimensions, and reading both would join the entries to themselves.
-      Once only <code>r</code> is subscripted, each is one value per row, and they can be in one frame.
+      Once only <code>r</code> is top-level, each is one value per row, and they can be in one frame.
       The pass puts them there by one rule:
     </p>
     <p>
       <strong>A statement that makes exactly one output row for each input row adds its outputs to its input’s frame.</strong>
     </p>
     <p>
-      That covers maps, and reductions over a variable held inside values.
-      A reduction over a subscripted variable makes a new frame, and using its result with the original is a join one can see.
+      That covers maps, and reductions over a nested variable.
+      A reduction over a top-level variable makes a new frame, and using its result with the original is a join one can see.
       So the loop order decides what is free:
     </p>
     <div class="table-wrap">
@@ -465,8 +489,8 @@ F2     = compact(F1, qc['A'].AN &gt; 100)       # GT, DP and qc come along: one 
       <a href="restrict.html#moving-a-gather"><code>restrict</code></a> often leaves a gather directly on a read.
       When the gathered dimension is held in lists, this pass writes it as part of the read:
     </p>
-    <pre><code>K[]   = collect over c1 of (C1.up_c, C1.pop, …)       # the kept columns as lists
-F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code></pre>
+    <pre><code>K[][c1]     = C1.{up_c, pop, …}[c1]                      # the kept columns as lists
+F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over col1</code></pre>
     <p>
       The read returns lists over the new dimension, so nothing after it filters columns again.
       Positions are always positions in the dimension the index field points into, here the stored columns.
@@ -481,7 +505,7 @@ F0[r] = read E.{GT, DP} at K.up_c                      # lists over col1</code><
     <h3 id="several-readers">Frames with several readers</h3>
     <p>
       A DataFusion plan is a tree, so a frame with two readers has to be handled on purpose.
-      The pass marks each one, after joining reductions over the same frame with the same loops into one statement:
+      The pass marks each one, after joining reductions over the same frame into one statement where their outputs have the same first bracket:
     </p>
     <div class="table-wrap">
       <table>
@@ -535,7 +559,8 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
       A computed input is marked Materialize, and written as tiles on the grid.</li>
       <li><strong>Unless a box takes in all of what is made at a time.</strong>
       When both sides come from the same strip and the whole output fits the memory limit, the box spans every column.
-      Each strip is then multiplied in the pass that makes it, with no file.
+      Each strip is then multiplied in the pass that makes it, with no file: <code>K[][s, s2] += dot(z[v][s], z[v][s2])</code>.
+      A batch of these rows is a matrix already, so it is one BLAS call.
       At a limit of 4&nbsp;GB that covers about 20,000 samples.</li>
     </ul>
     <p>
@@ -596,8 +621,8 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
-      <li><strong>The scheduled notation is not worked through.</strong>
-      The claim that it needs nothing beyond the index statement (a block is a group by an arithmetic index, a tile is a Collect over the within-block variables) is a lead, not a result.</li>
+      <li><strong>The two brackets were tried on paper only.</strong>
+      Every scheduled statement of the <a href="../topics/walkthroughs.html">canaries</a> is written with them, and no program has lowered one.</li>
       <li><strong>The box rule is worked out on paper.</strong>
       It was tried in a small simulation on products and on statistics per row and per column, and nothing was run.
       The default limits are not chosen, and need the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>
@@ -606,16 +631,16 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
       The merge is itself a sum over boxes, so the same rule could cut it into a tree.
       Hail&nbsp;2’s <code>tree_matmul</code> does one level of this, with the user giving the number of splits.</li>
       <li><strong>Tiles of 128&nbsp;MB as values in a batch.</strong>
-      How DataFusion’s batches, partial aggregates and exchanges handle them has not been looked at.
-      A task also has to keep the tiles of one strip in the tile cache, or it reads them once per product and the read costs above are wrong.</li>
+      How DataFusion’s partial aggregates and exchanges handle them has not been looked at.
+      An array of 128 of them passes what 32-bit list offsets can address, so a tile column needs 64-bit ones.</li>
       <li><strong>More than two dimensions.</strong>
       Boxes work for any number of them, but the two orders inside a box are written for two.</li>
       <li><strong>Merging is a restructuring, not an annotation.</strong>
       It is a small part of the regrouping that the <a href="frames.html#the-field-graph">field graph</a> would need, worked through for <a href="../topics/walkthroughs.html#canary-1-chained-multi-dimension-qc">Canary 1</a> only.
       A missed case is an extra join, never a wrong answer, and the fallback is to merge nothing.</li>
-      <li><strong>Multiplying in the pass that makes the input needs a kernel we have not described.</strong>
-      It has to gather the rows of a strip into a tile and add their product to the state.
-      If it does not work out, small products are materialized like large ones.</li>
+      <li><strong>Multiplying in the pass that makes the input is not measured.</strong>
+      It gives BLAS a few hundred rows at a time.
+      If that is too slow, the aggregator can copy rows until it has a larger piece, and if that is too, small products are materialized like large ones.</li>
       <li><strong>An expensive frame marked recompute is computed twice.</strong>
       The mark shows it in the printout, and writing the frame and reading it back is the way out.</li>
     </ul>
@@ -738,11 +763,20 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
       </p>
     </div>
 
-    <div class="decision open" id="kernel-vocabulary">
-      <div class="decision-title">Open: the kernels a scheduled statement may name</div>
+    <div class="decision" id="two-brackets-decision">
+      <div class="decision-title">Placement is a second bracket, and no kernel is named</div>
       <p>
-        The bodies on these pages use <code>matmul</code>, <code>over(mean)</code> and <code>zip_map</code>.
-        Which kernels exist on fibers and on tiles, and how they relate to the <a href="primitives.html">ten layout primitives</a> and to the aggregator combinators, is not written down.
+        A scheduled statement has to say which variables are columns and which are inside values, and from that alone a person should know the plan.
+        With both written as subscripts, a scheduled statement is the unscheduled one with a division between brackets, and packing, unpacking, nested aggregates and tiles need no forms of their own.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A kernel named in the body, such as <code>over(by(call_stats))</code> or <code>matmul</code>: a second vocabulary, which this pass would have to match shapes against and the reader would have to translate back.
+        A whole statement as the body of another.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Two plans we need to choose between that have the same brackets and the same aggregator.
       </p>
     </div>
 

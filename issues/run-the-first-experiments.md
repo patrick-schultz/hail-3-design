@@ -12,8 +12,9 @@ Cheapest and highest signal first:
    Measures the gap that determines whether `docs/topics/optimizations.html#opt-6` is worth building early.
 3. **Order and box comparison:** the same Canary 1 plan in the full-width and the blocked order at large *N*, and a per-column statistic with boxes of different heights.
    Tests the L2 cache-locality hypothesis of `docs/topics/optimizations.html#opt-5`, and what cutting a dimension costs.
-4. **Tile-reference join and `nd_matmul` for XᵀX**, with Vortex lazy loading into BLAS panels.
-   Validates zero-copy linear algebra and the tile cache of `docs/topics/optimizations.html#opt-4`.
+4. **`dot` over a list of tiles for XᵀX**, with the scan loading them (`docs/modules/tiles.html#loading`).
+   Tests one-row batches of 128 MB tiles, reading ahead on separate threads, and the exchange of partial tiles.
+   On a small number of samples, compare it with `dot` over rows of lists, a batch at a time (`docs/modules/aggregators.html#tiles-as-state`).
    Run it with several boxes of equal volume, from one output block by many strips to a cube, to check the costs on `docs/modules/schedule.html#tasks-are-boxes` and to choose the default limits.
 5. **Top-level against nested placement for a VDS's calls and reference blocks:** the same chr22 data stored as one DataFusion row per call or block, and as one row per sample per strip with list columns, on per-sample QC and on conversion to dense tiles.
    Settles the placement decision.

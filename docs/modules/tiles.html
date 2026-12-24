@@ -18,7 +18,7 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The tile value, the <code>nd_*</code> kernels over BLAS and LAPACK, tile references, and the tile cache.
+      The tile value, the <code>nd_*</code> kernels over BLAS and LAPACK, tile references, and the loader that reads the tiles a list names.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -27,7 +27,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="df_ext.html"><code>df_ext</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="aggregators.html"><code>aggregators</code></a>, <a href="df_ext.html"><code>df_ext</code></a>, <a href="storage.html"><code>storage</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -35,17 +35,14 @@
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
     <pre><code>pub struct Tile { pub rows: usize, pub cols: usize, pub data: Buffer }   // row-major f64
-pub enum TileRef { Loaded(Arc&lt;Tile&gt;), Stored { path: Path, range: Range&lt;u64&gt; } }
+pub struct TileRef { pub path: Path, pub range: Range&lt;u64&gt; }
 
 pub fn matmul(a: &amp;Tile, b: &amp;Tile) -&gt; Tile;
 pub fn gram(a: &amp;Tile, b: &amp;Tile) -&gt; Tile;             // aᵀ b
 pub fn add(a: &amp;Tile, b: &amp;Tile) -&gt; Tile;              // and the other element-wise operators
 
-pub struct TileCache { /* … */ }
-impl TileCache {
-    pub fn new(store: Arc&lt;dyn ObjectStore&gt;, capacity_bytes: usize) -&gt; Self;
-    pub async fn load(&amp;self, tile: &amp;TileRef) -&gt; Result&lt;Arc&lt;Tile&gt;&gt;;
-}</code></pre>
+/// The tiles each row names, row by row. Reads up to `ahead_bytes` early, and drops a tile after the last row that names it.
+pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&gt;, ahead_bytes: usize) -&gt; impl Stream&lt;Item = Result&lt;Vec&lt;Arc&lt;Tile&gt;&gt;&gt;&gt;;</code></pre>
     <p>
       <strong>Seam.</strong>
       The object store.
@@ -55,13 +52,14 @@ impl TileCache {
     <h2 id="contract">Contract</h2>
     <p>
       Each kernel agrees with a naive loop within a stated tolerance.
-      <code>load</code> returns the bytes that were written and never holds more than <code>capacity_bytes</code>.
+      <code>load</code> returns the bytes that were written, in the order of the rows, and reads a tile once however many rows name it.
+      It holds the tiles of the current row, those a later row names again, and at most <code>ahead_bytes</code> more.
     </p>
 
     <h2 id="suite">Suite</h2>
     <p>
       Kernels against naive loops on generated tiles, including shapes that are not multiples of the BLAS panel size.
-      The cache against the in-memory store, with a capacity smaller than the data.
+      The loader against the in-memory store: every tile is read once, and what is held stays within the bound.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
@@ -73,22 +71,21 @@ impl TileCache {
     </p>
 
     <ul>
-      <li><strong>Matrix multiplication is a join + aggregate over tiles.</strong>
-      Viewing a <code>BlockMatrix</code> as <code>T(rb, cb; x)</code> (packing a strip batch into a tensor value, or unpacking with <code>Unnest</code>), distributed GEMM is simply:
-        <pre><code>A @ B  =  γ[rb, cb'; nd_sum(nd_matmul(a.x, b.x))]( A ⋈ B  ON a.cb = b.rb )</code></pre>
-        where <code>nd_matmul</code> calls BLAS directly on contiguous Arrow buffers.
-        The join only finds which tiles to multiply, and <a href="schedule.html#how-boxes-reach-the-plan"><code>schedule</code></a> does that when it lists the boxes.
+      <li><strong>Matrix multiplication is an aggregate over pairs of tiles.</strong>
+      <a href="schedule.html#how-boxes-reach-the-plan"><code>schedule</code></a> lists the pairs, a scan loads them, and one aggregate, <a href="aggregators.html#tiles-as-state"><code>dot</code></a>, multiplies each pair and adds the product to its output tile:
+        <pre><code>A @ B  =  γ[rb, cb'; each(each(over(dot)))(a, b)]( Scan(pairs (A[rb, k], B[k, cb'])) )</code></pre>
       </li>
-      <li><strong>Join references, then load!</strong>
-      Copying 128&nbsp;MiB <code>float64</code> tiles through a hash or merge join would waste gigabytes of RAM bandwidth.
-      Instead, scanning a stored <code>BlockMatrix</code> yields tiny <code>(rb, cb, tile_ref)</code> rows straight from the manifest’s file table.
-      Filters, joins, and partitioning run over those tiny descriptors, and <code>nd_load(tile_ref)</code> runs <em>above</em> the join, backed by a per-task tile cache: in a projection, or inside the aggregator for a product (<a href="../topics/walkthroughs.html#canary-2-products">Canary 2</a>).
-      The fused lazy <code>GT → standardized float64</code> path is the exact same plan with <code>nd_standardize(nd_load(ref), mean, sd)</code>.</li>
+      <li><strong>Pairs are found before the tiles are read.</strong>
+      A join of tiles would collect thousands of 128&nbsp;MB values into one batch.
+      The names of the stored tiles are in the manifest, so <code>schedule</code> does the matching there, and tiles are never joined.</li>
       <li><strong>Block sparsity is just row absence (zero extra metadata).</strong>
       The block level is top-level and sparse, and the group is total with fill <code>0.0</code>, so a tile with no row in <code>T(rb, cb; x)</code> is all zeros.
       Every sparsity rule is then the combining rule of <a href="combine.html#design-detail">fills and combining</a> applied at the block level:</li>
     </ul>
 
+    <p>
+      The joins in this table are between the names of tiles, when the list is made.
+    </p>
     <div class="table-wrap">
       <table>
         <thead>
@@ -129,15 +126,43 @@ impl TileCache {
       </table>
     </div>
 
+    <h3 id="loading">Loading tiles</h3>
+    <p>
+      An aggregator cannot load a tile: in DataFusion 56.0.0 its update is an ordinary function, and a wait for the network inside it would block a worker thread <em>(checked: groups_accumulator.rs:208)</em>.
+      So the scan of the list does it, which is a table provider in <a href="storage.html"><code>storage</code></a>.
+      Its partitions are the <a href="schedule.html#tasks-are-boxes">boxes</a>, with the products of a box in order of strip:
+    </p>
+    <ol>
+      <li>The scan reads the tiles of the next products ahead of time.</li>
+      <li>It emits a batch of <strong>one row</strong>, <code>(cb, cb2, z, z2)</code>, whose values are the loaded buffers and not copies.</li>
+      <li>The aggregate multiplies that pair, adds to its state, and asks for the next batch.</li>
+    </ol>
+    <ul>
+      <li><strong>The batch stays one row.</strong>
+      In 56.0.0 only filters, joins, exchanges and async functions merge small batches, and none of them is between this scan and its aggregate.
+      In a small query every one-row batch reached the aggregate by itself, and the next was made only after it was used <em>(run)</em>.
+      That is also why DataFusion’s own async functions do not fit: they collect a full batch of rows first <em>(checked: async_func.rs)</em>.</li>
+      <li><strong>A batch of one row costs nothing that matters.</strong>
+      A full product is 1.4 × 10<sup>11</sup> operations, about 3 seconds at 50 GFLOP/s.</li>
+      <li><strong>There is no cache to tune.</strong>
+      The scan knows the whole list, so it drops a tile after the last product that uses it.
+      A box of 4 × 4 output blocks holds at most 8 tiles of a strip, 1&nbsp;GB, and as much again for the strip being read ahead.</li>
+      <li><strong>Reads need threads of their own.</strong>
+      On a thread shared with BLAS they would stop for the length of a product.</li>
+    </ul>
+
 
     <div class="opt-note">
       <a class="opt-ref" href="../topics/optimizations.html#opt-4">Opt 4 →</a>
-      <span>Because tiles travel as references and load inside our own tile cache, Vortex-encoded strips stay compressed in RAM across <em>P<sub>b</sub></em> multi-phenotype chunks and decode directly into BLAS panels—see <strong>Opt&nbsp;4</strong>.</span>
+      <span>Because tiles are read inside our own scan, Vortex-encoded strips stay compressed in RAM across <em>P<sub>b</sub></em> multi-phenotype chunks and decode directly into BLAS panels—see <strong>Opt&nbsp;4</strong>.</span>
     </div>
 
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
+      <li><strong>A stored tile combined with a computed one is not worked out.</strong>
+      The list can name stored tiles only.
+      The fallback is to store the computed input first, as <a href="schedule.html#product-inputs">a product does</a>.</li>
       <li><strong>Sparsity inside a tile is not built.</strong>
       The baseline is sparse at the block level and dense within a tile, which is what today’s BlockMatrix offers.
       A matrix that is sparse within tiles would use the sparse-fiber layout (<a href="layout.html#levels-format-placement-and-presence">levels</a>) with fill <code>0.0</code>; that needs sparse BLAS-style kernels (sparse × dense product at least), which are not in the inventory.</li>
@@ -149,9 +174,23 @@ impl TileCache {
 
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+
+    <div class="decision" id="scan-loads-tiles">
+      <div class="decision-title">The scan of a list of tiles loads them</div>
+      <p>
+        Tiles have to be read ahead of the arithmetic, and only a few fit in memory.
+        A scan can do both, because it is asynchronous, knows the list in advance and chooses its own batch size, and the plan is then a stock aggregate over a scan.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Loading inside the aggregator, which blocks a thread for each read and cannot read ahead.
+        An operator of our own between the list and the aggregate: the same code, and the way to go if a list ever comes from a plan and not from <code>schedule</code>.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        DataFusion merging the one-row batches before the aggregate.
+      </p>
+    </div>
 
   </article>
 </body>

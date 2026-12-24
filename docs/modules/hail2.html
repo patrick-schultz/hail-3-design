@@ -54,7 +54,7 @@ impl MatrixTable {
 }</code></pre>
     <p>
       An <code>Expr</code> here is a Hail&nbsp;2 expression and may contain aggregations.
-      The layer splits it into statements: one reduction per aggregation scope, and a map over the results.
+      The layer splits it into statements: one reduction for each leaf aggregator, however deeply <a href="aggregators.html#nests">nested</a>, and a map over the results.
     </p>
 
     <h2 id="contract">Contract</h2>

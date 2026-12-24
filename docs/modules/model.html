@@ -152,14 +152,21 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;Mod
       </p>
     </div>
 
-    <div class="decision open" id="one-model-or-two">
-      <div class="decision-title">Open: does the scheduled form get its own evaluator</div>
+    <div class="decision" id="one-model-or-two">
+      <div class="decision-title">A scheduled action is evaluated by erasing its schedule</div>
       <p>
-        The cheap option evaluates a scheduled action by erasing the schedule and evaluating the unscheduled statement.
-        A scheduled frame that holds fields with different spans is erased by splitting it into one frame per span.
-        That checks the conversions and splits <code>schedule</code> inserts, but not that a kernel on fibers or tiles means what its statement says.
-        The other option is a second evaluator that runs the loops as written, which is a second thing every suite trusts.
-        The lean is to start with erasure and give each kernel its own contract against the unscheduled statement it stands for.
+        <a href="schedule.html#two-brackets">Merging the two brackets</a> of every subscript, and each block with the place inside it, turns a scheduled statement into an unscheduled one, which this module already evaluates.
+        A frame that holds fields with different nested variables is split into one frame for each.
+        The model then stays the one thing every suite trusts.
+        It does not check the functions that run on fibers and tiles: each aggregator’s <a href="aggregators.html#contract">contract</a> does, by comparing them with the leaf on expanded input.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A second evaluator that runs the loops as written, which every suite would also have to trust.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Mistakes in <code>schedule</code> that erasing hides.
       </p>
     </div>
 

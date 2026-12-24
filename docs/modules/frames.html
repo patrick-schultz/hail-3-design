@@ -67,7 +67,8 @@ pub struct Branch {
 pub enum Clause { Reduce, Scan }
 pub enum Subscript { Var(Var), Through(FieldRef), Lookup(Lookup) }   // Through: an index field of one of the inputs
 
-// Dimension constructors. Each takes and returns frames over one dimension; the index fields it makes are fields of a returned frame.
+// Dimension constructors. Each takes and returns frames over one dimension, except that `group` may be given a frame over several.
+// The index fields it makes are fields of a returned frame.
 pub fn compact(frame: &amp;Frame, keep: &amp;TypedExpr) -&gt; Frame;        // the frame’s fields where `keep` holds, and an index field into the old dimension
 pub fn group(frame: &amp;Frame, by: &amp;[TypedExpr]) -&gt; (Frame, Frame);  // the groups, and the given frame with an index field into them
 pub fn join(left: &amp;Frame, right: &amp;Frame, on: Match, kind: JoinKind) -&gt; Frame;   // an index field into each side
@@ -457,7 +458,7 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       The same idea reads the other way.
       Subscripting only some of a frame’s roles yields the value over the rest: a <a href="../glossary.html#fiber">fiber</a> when one dimension remains, a <a href="../glossary.html#tile">tile</a> when two do.
       <code>E[r, cb]</code> is one row’s entries across a column block.
-      Which variables a scheduled statement subscripts is therefore its placement (<a href="schedule.html#design-detail"><code>schedule</code></a>).
+      A scheduled statement writes the remaining dimensions in <a href="schedule.html#two-brackets">a second bracket</a>, so <code>E[r, cb][c]</code> is one entry, inside the value on row <code>(r, cb)</code>.
     </p>
 
     <h3 id="lookup-and-join">Lookup, Join and the other dimension constructors</h3>
@@ -481,7 +482,9 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
             <td>Group</td>
             <td>A frame with one coordinate per distinct value of some fields, and the given frame with an index field into it</td>
             <td>A reduction by a dimension’s own key needs no constructor: it is a reduction over the ties.
-            A Group by it gives an index field into the keys.</td>
+            A Group by it gives an index field into the keys.
+            <code>NA</code> is a value like any other here, with a coordinate of its own, as in Hail&nbsp;2’s <code>agg.group_by</code> <em>(checked: GroupedAggregator.scala:75)</em>.
+            The fields may span several dimensions, as when entries are grouped by <code>GQ</code>.</td>
           </tr>
           <tr>
             <td>Lookup</td>
@@ -572,8 +575,8 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
     <p>
       The two forms differ in what a frame may hold.
       An unscheduled frame’s fields all span exactly its dimensions.
-      A scheduled frame is one relation over the <em>subscripted</em> variables, and every field is a value on each of its rows.
-      When only <code>r</code> is subscripted, <code>GT[r]</code> is a list over the columns and <code>qc[r]</code> a struct, and one frame holds both.
+      A scheduled frame is one relation over the <em>top-level</em> variables, those in <a href="schedule.html#two-brackets">the first bracket</a>, and every field is a value on each of its rows.
+      When only <code>r</code> is top-level, <code>GT[r]</code> is a list over the columns and <code>qc[r]</code> a struct, and one frame holds both.
       Each field keeps the dimensions it was declared to span (<a href="schedule.html#what-shares-a-relation">what shares a relation</a>).
     </p>
 
@@ -775,7 +778,7 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       <div class="decision-title">Arrays are values; Unnest and Collect are the bridges</div>
       <p>
         Arrays stay a value type, with two bridges to dimensions built from what the IR already has.
-        The aggregator combinators <code>over</code>, <code>each</code>, <code>by</code> and <code>runs</code> are then reductions over a dimension and leave what a front end writes.
+        The aggregator combinators <code>over</code>, <code>each</code>, <code>by</code> and <code>runs</code> are then reductions over a dimension, and the IR has none of them.
       </p>
       <p>
         <strong>Alternatives.</strong>

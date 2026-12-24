@@ -81,32 +81,42 @@ out[c1]            = (C1[c1], sqc[c1])                            # cols()</code
     <h3 id="canary-1-scheduled">After <code>schedule</code></h3>
     <p>
       <code>qc</code> is a row aggregate that feeds a row filter, which selects the <a href="../modules/schedule.html#order-inside-a-box">full-width order</a>.
-      A box is a few strips across every column, and only the row variable is subscripted, so a fiber such as <code>GT[r]</code> holds a row’s entries for every column.
+      A box is a few strips across every column, and only the row variable is <a href="../modules/schedule.html#two-brackets">top-level</a>, so <code>GT[r]</code> is a list of the row’s entries for every column, and <code>GT[r][c1]</code> one of them.
       No step on the entries makes more than one row from a row, so they are <a href="../modules/schedule.html#what-shares-a-relation">one frame that grows</a>, and each filter carries all of it.
     </p>
-<pre><code>loops for every statement over the entries:  strips (box), r, column blocks, columns in each
+<pre><code>loops for every statement over the entries:  strips (box), r;  nested: column blocks, columns in each
 
-K[]        = collect over c1 of C1.{up_c, s, pop, cohort, mean_dp}      # materialize: small, three readers
-F0[r]      = read R.{AF, alleles}, E.{GT, DP} at K.up_c                 # lists over col1
-F1         = compact(F0, AF &gt; 0.01)
-F2[r1]     = F1 + exists: zip_map(d -&gt; coalesce(d &gt;= 10, False))(DP)
-F3[r1]     = F2 + qc: over(by(call_stats))(K.cohort, GT, alleles)       weight exists;  inputs F2, K
-F4         = compact(F3, qc['A'].AN &gt; 100)
-S[]        = sqc: merge over r2 of each(stats)(F4.DP[r2])               weight F4.exists[r2]
-out[c1]    = unnest(K, S)</code></pre>
+K[][c1]        = C2.{up_c, s, pop, cohort, mean_dp, to_g}[c1]                  # materialize: small, three readers
+Q[][g]         = G.cohort[g]                                                   # materialize: small
+F0[r]          = read R.{AF, alleles}[r], E.{GT, DP}[r][K.up_c[][c1]]          # GT and DP: lists over col1
+F1             = compact(F0, AF &gt; 0.01)                                        # over r1
+F2 = F1 + exists[r1][c1]            = coalesce(DP[r1][c1] &gt;= 10, False)
+F3 = F2 + cs[r1][K.to_g[][c1]]     += call_stats(GT[r1][c1], alleles[r1])      weight exists[r1][c1]
+        + seen[r1][K.to_g[][c1]]   += count()                                  weight exists[r1][c1]
+        + qc[r1]                   += dict(Q.cohort[][g], cs[r1][g])           weight seen[r1][g] &gt; 0
+F4             = compact(F3, qc['A'].AN &gt; 100)                                 # over r2
+S.sqc[][c1]   += stats(F4.DP[r2][c1])                                          weight F4.exists[r2][c1]
+out[c1]        = (K[][c1], S[][c1])</code></pre>
+    <p>
+      <code>K</code> packs one row per column into lists, and <code>out</code> unpacks them: <code>c1</code> moves between the brackets.
+      <code>cs</code> and <code>seen</code> stay on the row, because <code>r1</code> stays in the first bracket.
+      There are few cohorts, so each has a position, and the dictionary is made at the end from the ones that were seen.
+    </p>
 
     <h3 id="canary-1-plan">The DataFusion plan</h3>
-<pre><code>K   = γ[; up_c, s, cohort, … = array_agg(… ORDER BY up_c)](σ[pop = 'EUR'](C))    -- one row; runs first, held by the driver
+<pre><code>Q   = γ[; cohort = array_agg(DISTINCT cohort ORDER BY cohort)](σ[pop = 'EUR'](C))    -- Q and K: one row each; run first, held by the driver
+K   = γ[; up_c, s, to_g, … = array_agg(… ORDER BY up_c)](π[…, to_g = position(Q.cohort, cohort)](σ[pop = 'EUR'](C)))
 
 F1  = ZippedScan(R, E; row_filter = [AF &gt; 0.01], columns = K.up_c, order = FullWidth)
 F2  = π[…, exists = zip_map(DP, d -&gt; coalesce(d &gt;= 10, false))](F1)
-F3  = π[…, qc = over(by(call_stats))(K.cohort, GT, alleles, exists)](F2)         -- a scalar call per row
+F3  = π[…, qc = dict(Q.cohort, cs, seen)](
+        π[…, cs = over(each(call_stats))(K.to_g, GT, alleles, exists), seen = over(each(count))(K.to_g, exists)](F2))
 F4  = σ[qc['A'].AN &gt; 100](F3)
 S   = γ[; sqc = each(stats)(DP, exists)](F4)                                     -- the only exchange over entries
 out = unnest(π[K.s, K.cohort, …, sqc](S))</code></pre>
     <p>
       The entries are scanned once, joined to nothing, and never sorted.
-      <code>K</code> is <a href="../modules/lower.html#small-frames-are-values">a value in the plan</a>.
+      <code>K</code> and <code>Q</code> are <a href="../modules/lower.html#small-frames-are-values">values in the plan</a>.
       The one exchange merges a <code>stats</code> state per column from each task, because <code>sqc</code> reduces over the split dimension.
     </p>
     <p>
@@ -213,17 +223,18 @@ g[v1, s] += first(0)                              where Ref.covered[R1.at_locus[
     </p>
 <pre><code>loops:  column block, strips (box), strip, sample, pieces of genome
 
-X1[]             = collect over x of X.{lo, hi, size}                       # materialize: small
-F0[cb, j, p1]    = read Ref.{DP, GQ} at G1.up_p                             # the runs that meet an exon
-F1[cb, j, p1]    = F0 + x: G1.x_of, by search in X1                         # one row per run and exon it meets
-F2[cb, st, x, j] = (sum_dp, over_20) over p1 in strip st of F1              weight bp(p1)
-F3[cb, x]        = lists over j of (merge over st of F2)                    fill 0
-out              = F3 + mean_dp: zip_map(d -&gt; d / size[x])(sum_dp)</code></pre>
+X1[][x]                  = X.{lo, hi, size}[x]                                  # materialize: small
+F0[cb, j, p1]            = read Ref.{DP, GQ} at G1.up_p                         # the runs that meet an exon
+F1[cb, j, p1]            = F0 + x: G1.x_of, by search in X1                     # one row per run and exon it meets
+F2.sum_dp[cb, st, x, j]   += sum(F1.DP[cb, j, p1])     weight bp(p1)            # st: the strip of p1
+F2.over_20[cb, st, x, j]  += count()                   weight bp(p1) * (F1.GQ[cb, j, p1] &gt;= 20)
+F3.sum_dp[cb, x][j]       += sum(F2.sum_dp[cb, st, x, j])                       # and over_20
+out = F3 + mean_dp[cb, x][j] = sum_dp[cb, x][j] / X1.size[][x]</code></pre>
 <pre><code>X1  = γ[; lo, hi, size = array_agg(… ORDER BY lo)](X)                       -- one row; runs first, held by the driver
 F0  = Scan(Ref; columns = DP, GQ, loci = X1)           -- one partition per box, sorted by (cb, strip, j, lo)
 F1  = Unnest[x](π[…, x = range(searchsorted(X1.hi, lo, right), searchsorted(X1.lo, hi, left))](F0))
 F2  = γ[cb, strip, x, j; sum(DP × bp), sum(bp) FILTER (GQ ≥ 20)](F1)        -- bp = least(hi, X1.hi[x]) − greatest(lo, X1.lo[x])
-F3  = γ[cb, x; dense(j, merge(…); fill = 0)]((blocks × X1) ⟕ F2)
+F3  = γ[cb, x; each(sum)(j, sum_dp), each(sum)(j, over_20)]((blocks × X1) ⟕ F2)
 out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
     <ul>
       <li><strong>The filtered genome is never built.</strong>
@@ -248,21 +259,22 @@ out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
       <code>q</code> is a row aggregate that is used with the entries again, so the order is full-width and a box is a few strips across every sample, as in Canary&nbsp;1.
       The only new step is at the front, where two sparse inputs become one dense field.
     </p>
-<pre><code>loops:  strips (box), strip, v1 in the strip, column blocks, columns in each
+<pre><code>loops:  strips (box), strip, v1 in the strip;  nested: column blocks, columns in each
 
-S[st]     = collect over v1 in st of R1.{up_v, at_locus}
-T[st]    += tile over v1, s of first(n_alt(V.LGT[S.up_v, s]))   where V.present                    # one row per stored call
-T[st]    += tile over v1, s of first(0)                         where Ref.covered[S.at_locus, s]   # one row per stored run
-            in order of st, calls before runs
-F0[v1]    = g: the rows of T
-F1[v1]    = F0 + q: over(count, sum, sumsq)(g) + mean, len
-F2        = compact(F1, len &gt; 0.1)
-F3[v2]    = F2 + z: zip_map(d -&gt; coalesce((d - mean) / len, 0.0))(g)
-Z[st, cb] = tile of F3.z                             # materialize: the input of a product</code></pre>
+S[st][v1]        = R1.{up_v, at_locus}[v1]
+T[st][v1, s]    += first(n_alt(V.LGT[st, s, S.up_v[st][v1]]))   where V.present[…]                              # a row is one call
+T[st][v1, s]    += first(0)                                     where Ref.covered[st, s, p][S.at_locus[st][v1]]   # a row is one run p
+                   in order of st, calls before runs
+F0.g[v1][s]      = T[st][v1, s]
+F1 = F0 + q[v1] += (count, sum, sumsq)(g[v1][s])                weight defined(g[v1][s])
+        + mean[v1], len[v1]
+F2               = compact(F1, len &gt; 0.1)                                       # over v2
+F3 = F2 + z[v2][s] = coalesce((g[v2][s] - mean[v2]) / len[v2], 0.0)
+Z[st, cb][v2, c] = F3.z[v2][cb, c]                                              # materialize: the input of a product</code></pre>
 <pre><code>S   = γ[strip; up_v, at_locus = array_agg(… ORDER BY locus, alleles)](σ[in_intervals(locus, X1)](R))
 A   = π[strip, b = 1, lo = pos, hi = pos + 1, s, g = n_alt(LGT)](V ⋈[strip] S)            -- pos = position of v in S.up_v; none: dropped
 B   = π[strip, b = 2, lo, hi = searchsorted(S.at_locus, lo | hi), s, g = 0](Covered ⋈[strip] S)     -- lo = hi: dropped
-T   = γ[strip; tile(first(g) at [lo, hi), s)](OrderedUnion[strip, b](A, B))
+T   = γ[strip; each(each(first))(lo .. hi, s, g)](OrderedUnion[strip, b](A, B))
 F0  = Unnest[v1](S ⟕[strip] T)                                                            -- no call and no run in the strip: all NA
 F2  = σ[len &gt; 0.1](π[…, q = over(…)(g), mean, len](F0))
 Z   = Write(π[z = zip_map(…)](F2); tiles by (strip, cb))</code></pre>
@@ -270,9 +282,8 @@ Z   = Write(π[z = zip_map(…)](F2); tiles by (strip, cb))</code></pre>
       <li><strong>Each branch reads only what is stored.</strong>
       A cell where <code>present</code> or <code>covered</code> is false sends nothing, so neither branch needs an outer join, and the two sparse inputs are never aligned with each other.</li>
       <li><strong>One aggregate writes the tile.</strong>
-      The rows arrive a strip at a time, calls first, and a run writes only the cells no call has written.
-      The state is one tile of one byte per cell: a count, <code>NA</code>, or “not written”.
-      The last two differ, because a stored call that is <code>NA</code> must not be replaced by the reference.</li>
+      Its output has <code>v1</code> and <code>s</code> in the second bracket, so <a href="../modules/aggregators.html#tiles-as-state">its state is a tile</a>, one byte per cell.
+      The rows arrive a strip at a time, calls first, and a run writes only the cells no call has written, so a call that is <code>NA</code> stays <code>NA</code>.</li>
       <li><strong>The order is there already.</strong>
       Both scans are sorted by strip, and <a href="../modules/df_ext.html#ordered-union"><code>OrderedUnion</code></a> keeps the two inputs of a box in one partition.
       Without the order the aggregate would hold every strip of the box at once.</li>
@@ -283,7 +294,8 @@ Z   = Write(π[z = zip_map(…)](F2); tiles by (strip, cb))</code></pre>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>
       <li><code>Z</code> is <a href="../modules/schedule.html#product-inputs">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
-      For (b) with up to about 20,000 samples a box spans every sample, and each strip is multiplied in this pass with no file.</li>
+      For (b) with up to about 20,000 samples a box spans every sample, and each strip is multiplied in this pass with no file:
+      <code>rrm[][s, s2] += dot(F3.z[v2][s], F3.z[v2][s2])</code>, which is <code>γ[; each(each(dot))(z, z)]</code>.</li>
       <li>A task holds one strip at full width.
       For 4,096 variants and 100,000 samples <code>T</code> is 0.4&nbsp;GB.
       The sink needs more: it collects the tiles of <code>Z</code>, which at 8 bytes per cell are 3.3&nbsp;GB until <a href="../modules/schedule.html#product-inputs">counts are stored in their place</a>.
@@ -293,17 +305,17 @@ Z   = Write(π[z = zip_map(…)](F2); tiles by (strip, cb))</code></pre>
 
     <h3 id="canary-2-products">(b) and (c) The matrix products</h3>
     <p>
-      Both products read the stored <code>Z</code> as <a href="../modules/tiles.html#design-detail">tile references</a>, which a list of <a href="../modules/schedule.html#how-boxes-reach-the-plan">boxes</a> names in pairs, so nothing is joined.
+      Both products read the tiles of the stored <code>Z</code>, which a list of <a href="../modules/schedule.html#how-boxes-reach-the-plan">boxes</a> names in pairs, so nothing is joined.
     </p>
 <pre><code>B1[b, i]      = boxes over (cb, cb2, st), cb ≤ cb2,           with z: tile Z[st, cb],  z2: tile Z[st, cb2]
 B2[b, i]      = boxes over (st, st2, cb), st and st2 near,    with z: tile Z[st, cb],  z2: tile Z[st2, cb]
 
-rrm[cb, cb2] += gram(B1.z[b, i], B1.z2[b, i])                 inputs B1
-ld[st, st2]  += matmul(B2.z[b, i], transpose(B2.z2[b, i]))    inputs B2,  then band(ld)</code></pre>
-<pre><code>rrm = γ[cb, cb2; sum_gram(z, z2)](Scan(B1))
+rrm[cb, cb2][s, s2] += dot(B1.z[b, i][v, s], B1.z2[b, i][v, s2])    inputs B1
+ld[st, st2][v, w]   += dot(B2.z[b, i][v, s], B2.z2[b, i][w, s])     inputs B2,  then band(ld)</code></pre>
+<pre><code>rrm = γ[cb, cb2; each(each(over(dot)))(z, z2)](Scan(B1))
 m   = γ[; sum(rows)](σ[cb = 0](Scan(Z)))                                    -- variants kept; rrm is then scaled by samples / m
 
-ld  = π[band(…)](γ[strip, strip2; sum_matmul(z, z2)](Scan(B2)))</code></pre>
+ld  = π[band(…)](γ[strip, strip2; each(each(over(dot)))(z, z2)](Scan(B2)))</code></pre>
     <ul>
       <li><strong>Both are driven by a list of <a href="../modules/schedule.html#tasks-are-boxes">boxes</a>.</strong>
       <code>B1</code> and <code>B2</code> have one row per product of two tiles, and are scanned one box per task.
@@ -314,8 +326,7 @@ ld  = π[band(…)](γ[strip, strip2; sum_matmul(z, z2)](Scan(B2)))</code></pre>
       The LD weight <code>near</code> does not vary over <code>s</code>, so it decides which cells are computed at all: <code>B2</code> holds the pairs of strips with any variants in range, and <code>band</code> sets the remaining cells out of range to 0.0.</li>
       <li><strong>The only exchange is DataFusion’s,</strong> between the two phases of the aggregate.
       It carries partial output blocks, at most one per box and output block.</li>
-      <li><strong>The aggregator loads the tiles.</strong>
-      A projection below it would compute the products of a whole batch before the first was added.
+      <li><strong>The scan loads the tiles,</strong> <a href="../modules/tiles.html#loading">one product to a batch</a>.
       Rows in a box are sorted by <code>(strip, cb, cb2)</code>, so that a loaded tile is used for all its products and then dropped.</li>
     </ul>
 
@@ -365,7 +376,7 @@ X[w, s]    = split_entry(E[W.to_v[w], s], W.i[w])                 # GT, AD, DP, 
 W            = sort(unnest(R1.alts), key: locus, alleles)         # materialize: these are the rows of the result
 
 # entries, one round.  loops: strips of the result (box), column blocks (box), w
-X[w, cb]     = zip_map(split_entry)(E[W.to_v[w], cb], W.i[w])     inputs W, E</code></pre>
+X[w, cb][c]  = split_entry(E[W.to_v[w], cb][c], W.i[w])           inputs W, E</code></pre>
 <pre><code>W = Write(Sort[locus, alleles, v, i](Unnest[alts](π[v, alts = …](R))))
 X = Write(Sort[w](π[w, cb, split_entry(e, i)](Scan(W) ⋈[box, v] Scan(E))))   -- each task scans the strips of E that its part of W names</code></pre>
     <ul>
@@ -407,17 +418,17 @@ by_person[Q1.to_g[m]]     += sum(per_trio[Q1.to_t[m]][Q1.role[m]])</code></pre>
       The frames over samples and trios are small, and are computed before the entries are read.
       What is left is three gathers from <code>GT</code>, by three lists of columns.
     </p>
-<pre><code>loops:  strips (box), v, trios
+<pre><code>loops:  strips (box), v;  nested: trios
 
-K[]      = collect over t of T3.{id, fam_id, is_female, kid_c, dad_c, mom_c}         # materialize: small
-U[]      = the distinct columns in K.{kid_c, dad_c, mom_c}, and where each trio’s are among them
-F0[v]    = read R.{locus, alleles}, E.GT at U
-F1       = F0 + code: zip_map(mendel_error_code)(locus, K.is_female, take(GT, U.dad), take(GT, U.mom), take(GT, U.kid))
+K[][t]     = T3.{id, fam_id, is_female, kid_c, dad_c, mom_c}[t]                      # materialize: small
+U[][u]     = the distinct columns in K.{kid_c, dad_c, mom_c}, and in K where each trio’s are among them: kid, dad, mom
+F0[v]      = read R.{locus, alleles}[v], E.GT[v][U.c[][u]]
+F1 = F0 + code[v][t] = mendel_error_code(locus[v], K.is_female[][t], GT[v][K.dad[][t]], GT[v][K.mom[][t]], GT[v][K.kid[][t]])
 
-errors     = unnest(F1.code where defined, with K.{id, fam_id})
-by_variant = F1 + n: over(count)(defined(code))
-per_trio   = merge over v of each(sum)(implicated[code])</code></pre>
-<pre><code>F1         = π[…, code = zip_map(…)](ZippedScan(R, E; columns = U, order = FullWidth))        -- K is a value
+errors[v, t]            = (K.{id, fam_id}[][t], F1.code[v][t])       where defined(F1.code[v][t])
+by_variant = F1 + n[v] += count()                                    weight defined(code[v][t])
+per_trio[][t]          += sum(implicated[F1.code[v][t]])             weight defined(F1.code[v][t])</code></pre>
+<pre><code>F1         = π[…, code = zip_map(…, take(GT, K.dad), …)](ZippedScan(R, E; columns = U, order = FullWidth))   -- K is a value
 errors     = Unnest[hits](π[locus, alleles, hits = filter(zip(K.id, K.fam_id, code), defined(code))](F1))
 by_variant = π[locus, alleles, n = count_defined(code)](F1)
 per_trio   = γ[; each(sum)(…)](F1)                                                   -- the only exchange over entries</code></pre>
@@ -446,18 +457,22 @@ r[w, j]     = if defined(V.to_u[w]) then coalesce(2 + n_alt(Et.GT[V.to_u[w], J.u
 summary[]      = count over w, j, by (l, r)
 by_sample[j]   = count over w,    by (l, r)
 by_variant[w]  = count over j,    by (l, r)</code></pre>
-<pre><code>loops:  strips (box), w, shared samples
+<pre><code>loops:  strips (box), w;  nested: shared samples
 
-K2[]     = collect over j of J.{s, up_c, up_t}                    # materialize: small
-FL[v]    = read R.{locus, alleles}, E.GT at K2.up_c               # lists over j
-FR[u]    = read Rt.{locus, alleles}, Et.GT at K2.up_t             # lists over j, in the same order
-F[w]     = join(FL, FR, (locus, alleles), outer)                  # carries both lists
-F1       = F + l, r: zip_map(state)(GT, side present)</code></pre>
+K2[][j]    = J.{s, up_c, up_t}[j]                                 # materialize: small
+FL[v]      = read R.{locus, alleles}[v], E.GT[v][K2.up_c[][j]]
+FR[u]      = read Rt.{locus, alleles}[u], Et.GT[u][K2.up_t[][j]]     # over the same j, in the same order
+F[w]       = join(FL, FR, (locus, alleles), outer)                # carries both lists
+F1 = F + l[w][j] = state(GT[w][j], side present)                  # and r, from the other side
+
+by_variant = F1 + n[w][l[w][j], r[w][j]]   += count()             # l and r are 0 to 4, so they are positions
+by_sample[][j, F1.l[w][j], F1.r[w][j]]     += count()
+summary[][F1.l[w][j], F1.r[w][j]]          += count()</code></pre>
 <pre><code>F          = ZippedScan(R, E; columns = K2.up_c) ⟗[locus, alleles] ZippedScan(Rt, Et; columns = K2.up_t)      -- merge join
 F1         = π[coalesce(locus), coalesce(alleles), l = state(GT, matched), r = state(GT_t, matched_t)](F)
-by_variant = π[locus, alleles, over(by(count))(l, r)](F1)
-by_sample  = γ[; each(by(count))(l, r)](F1)                       -- one exchange
-summary    = γ[; over(by(count))(l, r)](F1)                       -- one exchange</code></pre>
+by_variant = π[locus, alleles, over(each(each(count)))(l, r)](F1)
+by_sample  = γ[; each(each(each(count)))(l, r)](F1)                       -- one exchange
+summary    = γ[; over(each(each(count)))(l, r)](F1)                       -- one exchange</code></pre>
     <ul>
       <li><strong>One join, on rows.</strong>
       Samples are matched beforehand, so both reads return lists over the same samples in the same order.

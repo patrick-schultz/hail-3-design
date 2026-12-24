@@ -26,7 +26,7 @@
       <strong>Tier 2</strong> (plan building).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="layout.html"><code>layout</code></a>, <a href="types.html"><code>types</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="layout.html"><code>layout</code></a>, <a href="types.html"><code>types</code></a>, <a href="tiles.html"><code>tiles</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
@@ -46,6 +46,8 @@ pub struct ScanRequest {
     pub boxes: Vec&lt;BlockBox&gt;,       // one partition each
     pub order: BoxOrder,
 }
+/// One partition per box and one row per batch, with <a href="tiles.html#loading">the tiles it names</a> loaded.
+pub fn scan_tiles(store: Arc&lt;dyn ObjectStore&gt;, boxes: Vec&lt;Vec&lt;TileRow&gt;&gt;, ahead_bytes: usize) -&gt; Arc&lt;dyn TableProvider&gt;;
 pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;[FrameType],
                    frames: BTreeMap&lt;FrameName, SendableRecordBatchStream&gt;,
                    options: WriteOptions) -&gt; Result&lt;()&gt;;</code></pre>

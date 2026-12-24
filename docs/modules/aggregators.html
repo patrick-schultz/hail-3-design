@@ -19,7 +19,7 @@
     <h2 id="holds">What it holds</h2>
     <p>
       The ~30 leaf aggregators, their declared properties, scaling with the doubling default, and the four combinators.
-      The combinators are kernels: no front end writes one, and <a href="schedule.html"><code>schedule</code></a> names one when a reduction runs over a variable held inside values.
+      The combinators are Rust functions and no form of the IR names one: <a href="lower.html#from-brackets"><code>lower</code></a> puts one around a leaf for each variable that is inside values.
       The interface mirrors DataFusion’s <code>GroupsAccumulator</code> so that the adapter in <code>df_ext</code> is thin, with one addition: a weight.
     </p>
 
@@ -28,8 +28,8 @@
       <strong>Tier 0</strong> (leaves: no plans, no execution).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="model.html"><code>model</code></a>, <a href="df_ext.html"><code>df_ext</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>, <a href="tiles.html"><code>tiles</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="expr.html"><code>expr</code></a>, <a href="model.html"><code>model</code></a>, <a href="df_ext.html"><code>df_ext</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -40,6 +40,8 @@
     fn signature(&amp;self) -&gt; AggSignature;             // argument types, state types, result type
     fn properties(&amp;self) -&gt; AggProperties;
     fn state(&amp;self) -&gt; Box&lt;dyn GroupedState&gt;;
+    /// A faster state for this leaf under one stack of combinators, such as BLAS for `dot`.
+    fn fused(&amp;self, stack: &amp;[Combinator]) -&gt; Option&lt;Box&lt;dyn GroupedState&gt;&gt; { None }
 }
 pub struct AggProperties { pub commutative: bool, pub scalars: Scalars }
 pub struct Scalars { pub natural_o1: bool, pub boolean: bool, pub integer: bool, pub real: bool }
@@ -57,9 +59,12 @@ pub trait GroupedState {
 
 pub fn registry() -&gt; &amp;'static [(&amp;'static str, fn(&amp;[HailType]) -&gt; Option&lt;Arc&lt;dyn Aggregator&gt;&gt;)];
 pub fn over(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Arc&lt;dyn Aggregator&gt;;                 // along a list argument
-pub fn each(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Arc&lt;dyn Aggregator&gt;;                 // one result per list position
+pub fn each(inner: Arc&lt;dyn Aggregator&gt;, at: Places, len: Len) -&gt; Arc&lt;dyn Aggregator&gt;;   // one result per position
 pub fn by(inner: Arc&lt;dyn Aggregator&gt;, key: HailType) -&gt; Arc&lt;dyn Aggregator&gt;;    // one result per key
-pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggregator&gt;, AggError&gt;; // error unless integer scalars</code></pre>
+pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggregator&gt;, AggError&gt;; // error unless integer scalars
+
+pub enum Places { List, One, Range }   // what a row covers: every position of its list, one position, or lo..hi
+pub enum Len { Given, FromData }       // FromData: the state grows to the longest list</code></pre>
 
     <h2 id="contract">Contract</h2>
     <ul>
@@ -69,7 +74,9 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
       If <code>commutative</code> is declared, input order does not matter.</li>
       <li><em>Scaling laws,</em> for each weight type <code>scalars</code> accepts: weight <code>n</code> equals <code>n</code> unweighted updates; <code>(a + b)·m = a·m ⊕ b·m</code>; <code>(a × b)·m = a·(b·m)</code>; weight 0 is no update.</li>
       <li><em>Combinators.</em>
-      Each equals the inner aggregator applied to the expanded input: <code>over(A)</code> on a list equals <code>A</code> on its elements, <code>each(A)</code> equals one <code>A</code> per position, <code>runs(A)</code> equals <code>A</code> at every position each run covers.</li>
+      Each equals the inner aggregator applied to the expanded input: <code>over(A)</code> on a list equals <code>A</code> on its elements, <code>each(A)</code> equals one <code>A</code> per position, whichever way a row gives its positions, <code>runs(A)</code> equals <code>A</code> at every position each run covers.</li>
+      <li><em>Fused states.</em>
+      A state from <code>fused</code> equals the stack of combinators it replaces, up to rounding.</li>
     </ul>
 
     <h2 id="suite">Suite</h2>
@@ -178,16 +185,16 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
 
     <h3 id="four-combinators-and-a-weight-one-trick">Four combinators and a weight, one trick: group-index rewriting</h3>
     <p>
-      In the <a href="frames.html#the-index-statement">frame IR</a> a reduction is a clause of a statement, and Hail&nbsp;2’s aggregator combinators are forms of it.
-      A combinator appears only at the scheduled form, as the kernel of a statement whose reduced or kept variable is not subscripted:
+      In the <a href="frames.html#the-index-statement">frame IR</a> a reduction is part of a statement, and Hail&nbsp;2’s aggregator combinators are ways of writing one.
+      One of them adds a weight, and each of the others adds a variable:
     </p>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>Hail 2</th>
-            <th>Unscheduled statement</th>
-            <th>Kernel when the variable is inside values</th>
+            <th>In the statement</th>
+            <th>In Rust, when the variable is <a href="schedule.html#two-brackets">nested</a></th>
           </tr>
         </thead>
         <tbody>
@@ -197,28 +204,55 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
             <td>None needed</td>
           </tr>
           <tr>
-            <td><code>agg.explode(f, a)</code>, a row’s aggregate over its entries</td>
-            <td>Reduce over the variable (after an Unnest, for an array)</td>
+            <td><code>agg.explode(f, xs)</code>, and a row’s aggregate over its entries</td>
+            <td>A variable that is reduced</td>
             <td><code>over(A)</code></td>
           </tr>
           <tr>
-            <td><code>agg.array_agg(f, a)</code>, a column’s aggregate over rows</td>
-            <td>Reduce over the other variable, keeping this one</td>
+            <td><code>agg.array_agg(f, xs)</code>, and a column’s aggregate over rows</td>
+            <td>A variable that is kept, <code>[i]</code></td>
             <td><code>each(A)</code></td>
           </tr>
           <tr>
             <td><code>agg.group_by(k, A)</code></td>
-            <td>Group, then reduce-by through its index field</td>
-            <td><code>by(A)</code></td>
+            <td>A Group, and its variable kept, <code>[g]</code> or <code>{k}</code></td>
+            <td><code>each(A)</code> by the group’s position, or <code>by(A)</code></td>
           </tr>
           <tr>
             <td>A per-locus aggregate over reference blocks</td>
-            <td>Reduce over another variable, keeping a <a href="../topics/continuous-dimensions.html">continuous</a> one</td>
-            <td><code>runs(A)</code></td>
+            <td>A <a href="../topics/continuous-dimensions.html">continuous</a> variable that is kept</td>
+            <td><code>each(A)</code> with ranges, or <code>runs(A)</code></td>
           </tr>
         </tbody>
       </table>
     </div>
+
+    <h4 id="nests">Nested aggregations</h4>
+    <p>
+      So a nest of any depth is a leaf aggregator with a list of variables:
+    </p>
+    <pre><code># annotate_rows(x = agg.group_by(k, agg.array_agg(lambda a: agg.sum(a), mt.AD)))
+sums[r]{k[r][c]}[i] += sum(AD[r][c, i])         weight exists[r][c]
+seen[r]{k[r][c]}    += count()                  weight exists[r][c]      # which keys the dictionary has
+lens[r]{k[r][c]}    += min_max(len(AD[r][c]))   weight exists[r][c]      # how long each array is
+x[r]                 = a dictionary over the keys seen, of arrays of that length</code></pre>
+    <ul>
+      <li><strong>A key exists if an entry reached it,</strong> even when nothing below it did: every element may be filtered out, or every array empty.
+      So <code>seen</code> counts entries and not elements, with the weights that stand outside the <code>group_by</code> only.</li>
+      <li><strong><code>array_agg</code> takes its length from the data.</strong>
+      It raises if two lengths differ, and is <code>NA</code> if there was no array, so the <a href="hail2.html">Hail 2 layer</a> also asks for the least and greatest length.</li>
+      <li><strong>The three are one pass.</strong>
+      They have different nested variables and the same first bracket.</li>
+      <li><strong><code>hl.scan</code></strong> is the same with the row variable scanned, and <strong><code>agg.fold</code></strong> is a leaf whose arguments include lambdas.</li>
+      <li><strong>An aggregation over an array inside a larger expression</strong> is not lifted out into a statement (<a href="expr.html#local-aggregation"><code>expr</code></a>).</li>
+    </ul>
+    <p>
+      The translation was compared with direct evaluation in Python on 100,000 random nests of <code>filter</code>, <code>explode</code>, <code>array_agg</code>, <code>group_by</code> and tuples, up to five deep.
+      They ended in <code>sum</code>, <code>count</code> or <code>collect</code>, had missing keys and arrays, and were reduced in three parts whose states were merged.
+      All results were equal, including which ones raise.
+    </p>
+
+    <h4 id="group-index-rewriting">How the combinators work</h4>
     <p>
       A combinator wraps an aggregator value in Rust and returns a new aggregator value.
       Every combinator works by the exact same mechanism: <strong>rewrite the group index and delegate directly to the inner <code>GroupsAccumulator</code></strong>.
@@ -257,14 +291,16 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
           <tr>
             <td><code>each(A)</code></td>
             <td><code>agg.array_agg</code>; entry aggregates <em>across</em> a nested level (per column on the dense layout)</td>
-            <td>Maps <code>(group_id, pos) → group_id × len + pos</code></td>
+            <td>Maps <code>(group_id, pos) → group_id × len + pos</code>.
+            The positions of a row are those of its list, a single one, or a range</td>
             <td><code>List&lt;Inner&gt;</code></td>
           </tr>
           <tr>
             <td><code>runs(A)</code></td>
             <td>Per-row reductions over a sampled run group (<a href="../topics/run-groups.html#three-consequences">run groups: three consequences</a>)</td>
             <td>Two weighted updates per run, <code>+w</code> at <code>site_lo</code> and <code>−w</code> at <code>site_hi</code>, then one prefix merge.
-            Needs integer scalars</td>
+            Needs integer scalars.
+            A cheaper <code>each(A)</code> for ranges when they are long</td>
             <td>Per-row result</td>
           </tr>
         </tbody>
@@ -375,6 +411,26 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
       </div>
     </div>
 
+    <h3 id="tiles-as-state">Aggregates whose state is a tile</h3>
+    <p>
+      Two nested variables that are kept make the state a tile, with one state of the leaf in each cell.
+      It takes no new aggregator, only <code>each</code> twice:
+    </p>
+    <pre><code>T[st][v, s]         += first(call)                 each(each(first))        a row is one call, or one run: a range of v
+K[][s, s2]          += dot(z[v][s], z[v][s2])      each(each(dot))          a row is one variant
+K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))    a row is two tiles</code></pre>
+    <ul>
+      <li><strong><code>first</code> keeps the first value sent to it,</strong> which may be <code>NA</code>.
+      So its state tells “nothing yet” from “<code>NA</code>”, and in a tile that is what keeps a missing call from being replaced by the reference.
+      For allele counts one byte per cell holds all of it.</li>
+      <li><strong><code>dot(x, y)</code> is the sum of <code>x * y</code>.</strong>
+      It is an ordinary leaf with a <code>fused</code> state for both stacks above, which calls BLAS through <a href="tiles.html"><code>tiles</code></a>.
+      In the second line a batch of rows is a matrix already: the lists of one column lie end to end in one buffer.
+      Hail&nbsp;2 has the same aggregator for its tiles, <code>NDArrayMultiplyAdd</code>.</li>
+      <li><strong>The generic path is slow here.</strong>
+      It writes an 8-byte group index for each one-byte cell of <code>T</code>, so <code>first</code> needs a fused state for ranges soon after the first version.</li>
+    </ul>
+
     <h3 id="entry-aggregates-on-any-layout">Entry aggregates on any layout</h3>
     <p>
       Which combinator an entry aggregate uses depends on two things: whether it reduces <em>along</em> the inner level (one result per outer coordinate) or <em>across</em> it (one result per inner coordinate), and where that level is placed.
@@ -437,7 +493,7 @@ pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggrega
       This suite is where it gets checked.
     </p>
     <p>
-      The mapping from statements to combinators is new and has not been checked case by case (<a href="schedule.html#kernel-vocabulary">open: the kernel vocabulary</a>).
+      None of the fused states is written or measured.
     </p>
 
     <h2 id="decisions">Decisions</h2>

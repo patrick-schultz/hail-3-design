@@ -79,7 +79,7 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       <li><strong><code>n</code> input frames make <code>n − 1</code> joins,</strong> in the order written.
       DataFusion may swap the two sides of one, and may <a href="../topics/datafusion-delegation.html#what-datafusion-decides">rebuild nested inner joins in another order</a>.
       The count stays the same.</li>
-      <li><strong>The join keys are the subscript variables two inputs share.</strong>
+      <li><strong>The join keys are the top-level variables two inputs share.</strong>
       Inputs that share none are cross joined.</li>
       <li><strong>A small materialized frame makes no join.</strong>
       It is <a href="#small-frames-are-values">a value in the plan</a>.</li>
@@ -94,24 +94,88 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       <li><strong>Branches make a union and not a join.</strong>
       Each branch is lowered by itself, and its joins are counted by the rules above.
       Writing through an index field takes no join where the new coordinate can be computed from the branch’s own row: through a Concat, or to a key the row carries.</li>
-      <li><strong>A variable that is not subscripted never joins.</strong>
-      It lives inside values, and the statement’s kernel coiterates it.</li>
+      <li><strong>A nested variable never joins.</strong>
+      It lives inside values, and our kernels coiterate it.</li>
       <li><strong>A frame that carries a mark is lowered as it is marked:</strong> once per reader, once before the action, or once with a <code>WriteThrough</code> (<a href="schedule.html#several-readers">frames with several readers</a>).</li>
     </ol>
-    <pre><code>af[r] = merge over cb of over(mean)(n_alt(GT[r, cb]), weight = keep[cb])
+    <pre><code>af[r] += mean(n_alt(GT[r, cb][c]))   weight keep[cb][c]
 
-inputs:  GT   required, subscripts (r, cb)
-         keep required, subscripts (cb); materialized, small
+inputs:  GT   required, top-level (r, cb)
+         keep required, top-level (cb); materialized, small
 
-plan:    γ[r; merge]( π[over(mean)(GT, keep[cb])]( GT ) )      no join</code></pre>
+plan:    γ[r; over(mean)(n_alt(GT), keep[cb])]( GT )      no join</code></pre>
+
+    <h3 id="from-brackets">From brackets to a plan</h3>
+    <p>
+      A variable is in the <a href="schedule.html#two-brackets">first or the second bracket</a> of the inputs, and in the first, the second or neither of the output.
+      That gives six cases:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>In the input</th>
+            <th>In the output</th>
+            <th>Plan</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Top-level</td>
+            <td>Top-level</td>
+            <td>A column passed along, or a key of the <code>γ</code></td>
+          </tr>
+          <tr>
+            <td>Top-level</td>
+            <td>Gone</td>
+            <td><code>γ</code></td>
+          </tr>
+          <tr>
+            <td>Top-level</td>
+            <td>Nested</td>
+            <td><code>γ</code> that puts each row at its place in an array</td>
+          </tr>
+          <tr>
+            <td>Nested</td>
+            <td>Nested</td>
+            <td>Element by element</td>
+          </tr>
+          <tr>
+            <td>Nested</td>
+            <td>Gone</td>
+            <td>Reduced within the row</td>
+          </tr>
+          <tr>
+            <td>Nested</td>
+            <td>Top-level</td>
+            <td><code>Unnest</code>, below everything else</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ol>
+      <li>If a top-level variable is gone or becomes nested, the plan is one <code>γ</code>, and its keys are the output’s first bracket.
+      Otherwise it is a <code>π</code>.</li>
+      <li>The function in it is the leaf aggregator with one <a href="aggregators.html#four-combinators-and-a-weight-one-trick">wrapper</a> for each nested variable, in order: <code>over</code> if the variable is reduced, <code>each</code> if it is kept, <code>by</code> if it is kept by key.</li>
+    </ol>
+    <pre><code>x[r]{k[r][c]}[i]  += sum(AD[r][c, i])         π[…, x = over(by(each(sum)))(k, AD)]      # r stays
+sqc[][c]          += stats(DP[r][c])          γ[; each(stats)(DP)]                      # r is gone
+F3[cb, x][j]      += sum(F2[cb, st, x, j])    γ[cb, x; each(sum)(j, F2)]                # j moves inside
+K[][c1]            = C1.up_c[c1]              γ[; array_agg(up_c ORDER BY c1)]          # packing
+out[c1]            = S[][c1]                  Unnest(S)                                 # unpacking</code></pre>
+    <p>
+      A row may cover a range of a nested variable, as a reference run does, and <code>each</code> then writes the whole range.
+      A nested variable that becomes top-level and has a <code>where</code> is filtered inside the row, before the <code>Unnest</code>.
+      A scan over a top-level variable is the same function in a window.
+    </p>
 
     <h3 id="small-frames-are-values">Small frames are values</h3>
     <p>
       A frame marked Materialize because <a href="schedule.html#several-readers">it is small</a> has been computed before the plan that reads it.
       It enters that plan as one value, a list for each field, and a subscript picks an element:
     </p>
-    <pre><code>K[]    one row, lists over the columns                   K.cohort
-K[cb]  one row per column block, lists within a block    K.cohort[cb]</code></pre>
+    <pre><code>K[][c]     one row, lists over the columns                   K.cohort[][c]
+K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</code></pre>
     <p>
       In DataFusion this is a scalar subquery.
       It leaves the partitions and the order of the entries as they were, and neither kind of join does <em>(run on 56.0.0)</em>:
@@ -141,7 +205,7 @@ K[cb]  one row per column block, lists within a block    K.cohort[cb]</code></pr
         <tbody>
           <tr>
             <td>No clause; one input</td>
-            <td><code>π</code>; with unsubscripted variables, <code>π</code> with <code>zip_map</code> over the lists.
+            <td><code>π</code>; with nested variables, <code>π</code> with <code>zip_map</code> over the lists.
             The input’s own fields in the output are columns passed along (<a href="schedule.html#what-shares-a-relation">what shares a relation</a>).</td>
           </tr>
           <tr>
@@ -150,24 +214,16 @@ K[cb]  one row per column block, lists within a block    K.cohort[cb]</code></pr
           </tr>
           <tr>
             <td>No clause; several inputs on the same dimensions</td>
-            <td>Joins on the shared subscripts, then <code>π</code>.
+            <td>Joins on the shared top-level variables, then <code>π</code>.
             Frames read from one source in one statement come from one zipped scan, with no join.</td>
           </tr>
           <tr>
-            <td>Reduce over an unsubscripted variable</td>
-            <td><code>π</code> with the scalar kernel <code>over(A)(…)</code>: one value per row, no aggregate</td>
+            <td>A reduction, or a Collect or Unnest between brackets</td>
+            <td><a href="#from-brackets">By the brackets</a></td>
           </tr>
           <tr>
-            <td>Reduce over a subscripted variable, keeping an unsubscripted one</td>
-            <td><code>γ[cb; each(A)(…)]</code>: one accumulator per column in the block</td>
-          </tr>
-          <tr>
-            <td>Reduce over both</td>
-            <td><code>γ[; over(A)(…)]</code>, or <code>γ[r; over(A)(…)]</code> when a row’s blocks arrive separately</td>
-          </tr>
-          <tr>
-            <td>Reduce-by through a Group’s index field</td>
-            <td><code>γ[k; …]</code> when the grouped variable is subscripted; a grouped list aggregate keyed by each position’s group index when it is not</td>
+            <td>Reduce-by through an index field</td>
+            <td>The same, with the index field as a key of the <code>γ</code> when it is top-level, and as the position in the array when it is nested</td>
           </tr>
           <tr>
             <td>Scan</td>
@@ -188,12 +244,12 @@ K[cb]  one row per column block, lists within a block    K.cohort[cb]</code></pr
             It carries every field of the frame.</td>
           </tr>
           <tr>
-            <td>Gather through an index field, of a subscripted dimension</td>
+            <td>Gather through an index field, of a top-level dimension</td>
             <td>Join with the frame the index field is on.
             If a sink needs the rows in the new order, DataFusion adds a sort on the new coordinate (<a href="../topics/reordering.html#inside-a-task">inside a task</a>).</td>
           </tr>
           <tr>
-            <td>Scatter through an index field, of a subscripted dimension</td>
+            <td>Scatter through an index field, of a top-level dimension</td>
             <td><code>π</code>: the index field’s column becomes the coordinate.
             No aggregate, and the same sort if a sink needs one.</td>
           </tr>
@@ -218,11 +274,11 @@ K[cb]  one row per column block, lists within a block    K.cohort[cb]</code></pr
             <td><code>γ[parent; collect]</code>; nothing when it undoes an Unnest that the statement between them maps over</td>
           </tr>
           <tr>
-            <td>Gather along an unsubscripted dimension, within a block</td>
+            <td>Gather along a nested dimension, within a block</td>
             <td>Join with the frame the index field is on, then <code>take</code> on the lists</td>
           </tr>
           <tr>
-            <td>Gather along an unsubscripted dimension, across blocks</td>
+            <td>Gather along a nested dimension, across blocks</td>
             <td><code>γ[r; gather(…)]</code>, then <code>Unnest</code> into the new blocks</td>
           </tr>
           <tr>
@@ -236,13 +292,12 @@ K[cb]  one row per column block, lists within a block    K.cohort[cb]</code></pr
             <td>For each branch its own plan, up to a <code>π</code> that makes the new coordinates, then <code>Union</code>, or <code>OrderedUnion</code> where order is needed.
             With an aggregator, one <code>γ[coordinates; …]</code> on top.
             If the aggregator depends on order, the branch’s number is a column and a sort key.
-            Where the output is held in a tile, the aggregator writes into it, and a run is one row that writes a range (<a href="../topics/walkthroughs.html#canary-2-standardize">Canary&nbsp;2</a>).
+            The branches may place a variable differently: for dense calls a call is one row, and a run is one row that covers a range (<a href="../topics/walkthroughs.html#canary-2-standardize">Canary&nbsp;2</a>).
             Along concatenated columns held in lists, the <code>π</code> shifts the block number and the lists stay as they are.</td>
           </tr>
           <tr>
-            <td>Statement with a tile kernel as its body</td>
-            <td>For a product over <a href="schedule.html#how-boxes-reach-the-plan">a list of boxes</a>, a scan of the list and one <code>γ</code> by the output’s block variables, whose aggregator loads the tiles and applies the kernel.
-            Where the tiles are made in the same pass, strips are packed into tiles below the <code>γ</code></td>
+            <td>A product over <a href="schedule.html#how-boxes-reach-the-plan">a list of boxes</a></td>
+            <td>A scan of the list, which <a href="tiles.html#loading">loads the tiles</a>, and one <code>γ</code> by the output’s block variables</td>
           </tr>
         </tbody>
       </table>
@@ -260,7 +315,7 @@ K[cb]  one row per column block, lists within a block    K.cohort[cb]</code></pr
     </p>
     <p>
       Which plan a shape gets must still be readable from the scheduled statement.
-      That is why <a href="schedule.html#placement-is-the-subscripts">placement is the subscripts</a> and the kernel is named in the body: the cheap plans are selected by what is written, not by matching.
+      That is why <a href="schedule.html#two-brackets">placement is written as brackets</a>: the cheap plans are selected by what is written, not by matching.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>

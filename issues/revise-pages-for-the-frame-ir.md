@@ -14,12 +14,11 @@ This is the one list of them: what on each page still stands, how to read it unt
 
 - Stands: the ten primitives. `lower` still reaches stored fields only through them (`docs/modules/lower.html#forms-and-plans`).
 - Read a group as a stored frame and a presence marker as a fill.
-- To do: re-check which statement form calls which primitive, primitive by primitive.
-- Waits on: `docs/modules/schedule.html#kernel-vocabulary`.
+- To do: re-check which statement form calls which primitive, primitive by primitive. The forms are now told apart by their brackets (`docs/modules/lower.html#from-brackets`).
 
 ## `docs/modules/aggregators.html`
 
-- Partly revised. The combinator mechanics and the per-layout table in the design detail still speak of entry field groups and of `V`, `Ref` and `Called`; read those as frames stored in the named layouts.
+- Partly revised. The table of how each combinator rewrites the group index, its figure, and the per-layout table still speak of entry field groups and of `V`, `Ref` and `Called`; read those as frames stored in the named layouts.
 
 ## `docs/topics/run-groups.html`
 

@@ -138,7 +138,7 @@
       </dd>
       <dt id="schedule">Schedule</dt>
       <dd>
-        What a statement states beyond what to compute: its loop order, how it is cut into tasks, which variables are subscripted, and a kernel.
+        What a statement states beyond what to compute: its loop order, how it is cut into tasks, and which variables are top-level and which nested.
         The pass that writes it is <a href="modules/schedule.html"><code>schedule</code></a>.
         The cluster’s scheduler is a different thing.
         <div class="avoid"><em>Avoid:</em> ordered, which elsewhere means sorted.</div>
@@ -146,12 +146,13 @@
       <dt id="scheduled">Scheduled frames</dt>
       <dd>
         Frames whose statements carry a schedule.
-        Each is one relation over the subscripted variables, and holds every field that shares its rows.
+        Each is one relation over the top-level variables, and holds every field that shares its rows.
         Front ends write unscheduled frames.
       </dd>
       <dt id="kernel">Kernel</dt>
       <dd>
-        The body of a scheduled statement: a function over fibers or tiles that handles the variables held inside values.
+        A function of ours over fibers or tiles, such as <code>zip_map</code>, that handles the nested variables of a statement.
+        No form of the IR names one.
       </dd>
       <dt id="keep-mask">Keep mask</dt>
       <dd>
@@ -201,7 +202,7 @@
       <dt id="placement">Placement</dt>
       <dd>
         Where a level lives in the plan: top-level, as rows of a relation, or nested, inside list columns.
-        In a scheduled statement it is whether the dimension’s variable is subscripted.
+        A scheduled statement writes the top-level variables in the first bracket of a subscript and the nested ones in the second (<a href="modules/schedule.html#two-brackets"><code>schedule</code></a>).
       </dd>
       <dt id="fill">Fill</dt>
       <dd>
@@ -241,7 +242,7 @@
       <dt id="combinator">Combinator</dt>
       <dd>
         Something that wraps an aggregator and returns a new aggregator: <code>over</code>, <code>by</code>, <code>each</code>, <code>runs</code>.
-        Combinators are kernels; a front end writes a reduction, not a combinator.
+        They are Rust functions; no form of the IR has them.
         See <a href="modules/aggregators.html"><code>aggregators</code></a>.
       </dd>
       <dt id="weight">Weight</dt>

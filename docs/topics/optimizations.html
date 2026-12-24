@@ -137,13 +137,13 @@
         <span><strong>Cost:</strong> Scan config → Arrow encodings → Vortex refs → fused scan+kernel</span>
       </div>
       <p>
-        <strong>What already stays compressed in the baseline (no extra work):</strong> DataFusion requires Arrow only at operator boundaries—anything inside scans, kernels, accumulators, and tile caches can stay Vortex-encoded.
+        <strong>What already stays compressed in the baseline (no extra work):</strong> DataFusion requires Arrow only at operator boundaries—anything inside scans, kernels and accumulators can stay Vortex-encoded.
         Specifically:
       </p>
       <ul>
         <li><strong>Entry tiles decode lazily one window at a time:</strong> stock <code>vortex-datafusion</code> converts each scan split to Arrow only as batches are pulled <em>(checked: <code>vortex-datafusion/src/persistent/opener.rs:448</code>)</em>.
         Our provider only needs to expose Vortex’s existing <code>SplitBy::RowCount</code> (256-row windows instead of the 100k default, <em>checked: <code>vortex-layout/src/scan/split_by.rs</code></em>) so compressed tiles sit in RAM while only the active window decodes—provided downstream operators stream.</li>
-        <li><strong>Linear algebra tiles &amp; wide GWAS strips:</strong> tiles travel as references and load via our tile cache, keeping Vortex-encoded strips compressed in RAM across <em>P<sub>b</sub></em> phenotype chunks and decoding straight into BLAS panels.</li>
+        <li><strong>Linear algebra tiles &amp; wide GWAS strips:</strong> tiles are read by <a href="../modules/tiles.html#loading">a scan of our own</a>, which can keep Vortex-encoded strips compressed in RAM across <em>P<sub>b</sub></em> phenotype chunks and decoding straight into BLAS panels.</li>
         <li><strong>Pushed scan predicates:</strong> <code>vortex-datafusion</code> evaluates pushed filters in Vortex before any Arrow conversion <em>(checked: <code>opener.rs:412</code>)</em>.</li>
       </ul>
       <p>
