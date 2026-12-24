@@ -34,6 +34,34 @@
       </p>
     </div>
 
+    <h2 id="what-we-take">What we take from each</h2>
+    <p>
+      Five lines of work shaped the design.
+      You do not need to read them to understand it, but each contributes an organizing principle:
+    </p>
+    <ul>
+      <li><strong>xarray (<a href="https://docs.xarray.dev/en/stable/user-guide/data-structures.html">data structures</a>):</strong> A dataset is named dimensions plus variables that each declare the dimensions they span.
+      The <a href="../modules/frames.html#dimensions-and-fields">frame IR</a> takes that model, which removes rows, columns, entries and globals as separate concepts.
+      It departs in one place: a dimension has an identity of its own, so fields are aligned by the dimension they refer to and never by a name or a label.
+      Rush’s <em>Tensor Considered Harmful</em> gives the other rule we keep: nothing depends on the position of a dimension.</li>
+      <li><strong>Tensor index notation, and Insum (<a href="https://arxiv.org/abs/2510.17505">arXiv:2510.17505</a>):</strong> <code>K[c, c2] = sum over r of X[r, c] * X[r, c2]</code> says what to compute and nothing about how.
+      Map, reduce, broadcast and the matrix product are one statement form, and the loop order is a separate decision, as in TACO’s concrete index notation.
+      Insum adds index arrays as subscripts: a gather when read, a reduction when written.
+      That is our <a href="../modules/frames.html#index-fields">index field</a>, and it is how joins, filters and groupings enter the same notation.</li>
+      <li><strong>SDQL (Semi-Ring Dictionary Query Language, <a href="https://arxiv.org/abs/2103.06376">arXiv:2103.06376</a>):</strong> A table, matrix, or tensor is just a nested dictionary, and nesting <code>{r → {c → v}}</code> is mathematically identical to a compound key <code>{(r, c) → v}</code>.
+      Furthermore, every aggregator is a monoid, so arbitrarily nested reductions (like <code>agg.array_agg(agg.group_by(..., agg.call_stats(...)))</code>) flatten into <em>one single-pass sum under a compound group key</em>.
+      (SDQL assumes commutative monoids; Hail’s are only associative, which <a href="../modules/aggregators.html#design-detail">the aggregator framework</a> accounts for.
+      SDQL’s semi-module laws are the scaling laws of <a href="../modules/aggregators.html#design-detail">the aggregator framework</a>.)</li>
+      <li><strong>TACO (the Tensor Algebra Compiler, <a href="http://tensor-compiler.org/publications.html">publication list</a>):</strong> A stored tensor is a tree of <em>levels</em>, one per dimension, each in its own format (dense, sparse, run-length), and an operation is written once against what a level can do, not once per format.
+      A coordinate with no stored value means a <em>fill value</em>, and the fill’s algebra decides whether combining two operands needs the intersection or the union of their stored coordinates.
+      Converting between formats is one generic recipe: remap coordinates, count, build.
+      The <a href="../modules/layout.html#design-detail">layout design</a> adopts all three ideas; it does not adopt TACO’s code generator, because DataFusion joins and a fixed set of kernels do the co-iteration.
+      Finch (<a href="https://arxiv.org/abs/2404.16730">arXiv:2404.16730</a>) develops the same model further.</li>
+      <li><strong>Continuous Tensors (<a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>):</strong> The VDS locus dimension is not a 3-billion-row table; it is a <em>piecewise-constant function over a continuous domain</em>.
+      Reductions along it name a measure (base pairs, centimorgans), sampling at discrete sites is a gather through an index field, and no legal query may observe where storage happened to cut adjacent equal reference blocks.
+      The IR has this as a second kind of dimension (<a href="continuous-dimensions.html">continuous dimensions</a>).</li>
+    </ul>
+
     <h2 id="labeled-arrays">Labeled arrays</h2>
     <div class="table-wrap">
       <table>
@@ -47,13 +75,14 @@
         </thead>
         <tbody>
           <tr>
-            <td>xarray: <a href="https://docs.xarray.dev/en/stable/user-guide/terminology.html">terminology</a> and <a href="https://docs.xarray.dev/en/stable/user-guide/data-structures.html">data structures</a></td>
+            <td>xarray: <a href="https://docs.xarray.dev/en/stable/user-guide/terminology.html">terminology</a> and <a href="https://docs.xarray.dev/en/stable/user-guide/data-structures.html">data structures</a>;
+            S. Hoyer, J. Hamman, <em>xarray: N-D labeled Arrays and Datasets in Python</em>, 2017</td>
             <td>Labeled N-dimensional arrays in Python.
             A Dataset is “a dict-like collection of DataArray objects with aligned dimensions”.</td>
             <td>The dataset model, and the surface of a Python library not bound to Hail&nbsp;2.
             Its dimension is a name; “dimensions provide names that xarray uses instead of the axis argument found in many numpy functions”.
             Its Index is “a data structure optimized for efficient data selection and alignment within a discrete or continuous space”.</td>
-            <td>Read</td>
+            <td>Read; the 2017 paper from memory</td>
           </tr>
           <tr>
             <td><a href="https://cfconventions.org/Data/cf-conventions/cf-conventions-1.11/cf-conventions.html">CF conventions 1.11</a></td>
@@ -119,16 +148,25 @@
             <td>TACO (<a href="http://tensor-compiler.org/publications.html">publications</a>)</td>
             <td>The sparse tensor algebra compiler.</td>
             <td>Index notation, concrete index notation and the scheduling language.
-            Formats as one level per dimension, with level properties.</td>
+            Formats as one level per dimension, with level properties.
+            The papers, by topic:
+            levels and capabilities (S. Chou et al., <em>Format Abstraction for Sparse Tensor Algebra Compilers</em>, OOPSLA 2018);
+            fills (R. Henry, O. Hsu et al., <em>Compilation of Sparse Array Programming Models</em>, OOPSLA 2021);
+            run-length levels (D. Donenfeld et al., <em>Unified Compilation for Lossless Compression and Sparse Computing</em>, CGO 2022);
+            conversions (S. Chou et al., <em>Automatic Generation of Efficient Sparse Tensor Format Conversion Routines</em>, PLDI 2020);
+            coordinate against position space (R. Senanayake et al., <em>A Sparse Iteration Space Transformation Framework for Sparse Tensor Algebra</em>, OOPSLA 2020);
+            when a dense temporary is needed (F. Kjolstad et al., <em>Tensor Algebra Compilation with Workspaces</em>, CGO 2019);
+            task shape (R. Yadav et al., <em>DISTAL: The Distributed Tensor Algebra Compiler</em>, PLDI 2022).</td>
             <td>From memory; its documentation site did not load</td>
           </tr>
           <tr>
-            <td><a href="https://finch-tensor.org/Finch.jl/stable/">Finch</a></td>
+            <td><a href="https://finch-tensor.org/Finch.jl/stable/">Finch</a>;
+            W. Ahrens et al., <em>Finch: Sparse and Structured Array Programming with Control Flow</em>, <a href="https://arxiv.org/abs/2404.16730">arXiv:2404.16730</a></td>
             <td>A sparse and structured array compiler with control flow.</td>
             <td>Level formats (Dense, SparseList, SparseRunList, SparseBlockList, RunList and others).
             The fill value, also called the background value.
             Finch “makes no semantic distinction between values which are stored explicitly or not”, which is our rule that fields are total.</td>
-            <td>Read</td>
+            <td>Read; the paper from memory</td>
           </tr>
           <tr>
             <td><a href="https://mlir.llvm.org/docs/Dialects/SparseTensorOps/">MLIR <code>sparse_tensor</code> dialect</a></td>
@@ -152,6 +190,32 @@
             <td>Read, in part</td>
           </tr>
           <tr>
+            <td>A. Shaikhha et al., <em>Functional Collection Programming with Semi-ring Dictionaries</em> (SDQL), <a href="https://arxiv.org/abs/2103.06376">arXiv:2103.06376</a></td>
+            <td>A language in which tables, matrices and tensors are nested dictionaries.</td>
+            <td>Aggregators as monoids, and nested reductions as one sum under a compound key.</td>
+            <td>From memory</td>
+          </tr>
+          <tr>
+            <td>K. Deeds, W. Ahrens, M. Balazinska, D. Suciu, <em>Galley: Modern Query Optimization for Sparse Tensor Programs</em>, <a href="https://arxiv.org/abs/2408.14706">arXiv:2408.14706</a></td>
+            <td>A query optimizer for sparse tensor programs.</td>
+            <td>Declared algebraic properties, walk-and-look-up alignment, and the two optimizations in <a href="optimizations.html#opt-8">Opt&nbsp;8</a> and <a href="optimizations.html#opt-9">Opt&nbsp;9</a>.</td>
+            <td>From memory</td>
+          </tr>
+          <tr>
+            <td>B. Yuan et al., <em>Tensor Relational Algebra for Distributed Machine Learning System Design</em>, VLDB 2021, <a href="https://arxiv.org/abs/2009.00524">arXiv:2009.00524</a></td>
+            <td>Tensors as relations of tiles.
+            Dense only.</td>
+            <td>Relations of tiles keyed by block index.</td>
+            <td>From memory</td>
+          </tr>
+          <tr>
+            <td>D. Bourgeois et al., <em>EinDecomp</em>, <a href="https://arxiv.org/abs/2410.02682">arXiv:2410.02682</a></td>
+            <td>Choosing how to split a tensor computation into tasks.
+            Dense only.</td>
+            <td>The cost-based task shapes in <a href="optimizations.html#opt-7">Opt&nbsp;7</a>.</td>
+            <td>From memory</td>
+          </tr>
+          <tr>
             <td>Halide</td>
             <td>An image-processing language.</td>
             <td>The split between the algorithm and its schedule.</td>
@@ -160,9 +224,6 @@
         </tbody>
       </table>
     </div>
-    <p>
-      SDQL, Galley and the papers on relations of tiles are cited in the <a href="../index.html">overview</a>’s references, with what the design takes from each.
-    </p>
 
     <h2 id="algebra-of-fields">The algebra of fields</h2>
     <div class="table-wrap">

@@ -38,7 +38,7 @@ This is the one list of them: what on each page still stands, how to read it unt
 ## `docs/topics/build-inventory.html`
 
 - Stands: tiers 0, 2 and 3.
-- Superseded: the tier 1 rows, which describe the previous design's dataset nodes and demand pass. The current tier 1 modules are at `docs/index.html#modules`.
+- Superseded: the tier 1 rows, which describe the previous design's dataset nodes and demand pass. The current tier 1 modules are at `docs/topics/code-structure.html#modules`.
 - The alternatives considered predate the frame IR; the alternative it replaced is at `docs/modules/frames.html#frames-first`.
 
 ## `docs/topics/optimizations.html`

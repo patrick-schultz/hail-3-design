@@ -15,9 +15,9 @@ Clone the repo and open `docs/index.html` in a browser.
 
 | Path | What it is |
 | --- | --- |
-| `docs/index.html` | The overview: the core idea, how the code is divided, and links to everything else. |
+| `docs/index.html` | The overview: what changes, the core idea, how a query runs, what could sink it, and where to read next. |
 | `docs/modules/` | One page per module: what it holds, its interface, contract and suite, the design detail, risks and decisions. |
-| `docs/topics/` | Content that spans modules: continuous dimensions, what we leave to DataFusion, walkthroughs, physical planning, optimizations, risks. |
+| `docs/topics/` | Content that spans modules: the code structure, continuous dimensions, what we leave to DataFusion, walkthroughs, physical planning, optimizations, risks. |
 | `docs/glossary.html` | The design's terms. |
 | `docs/background/` | The storage design and the requirements the design is checked against. |
 

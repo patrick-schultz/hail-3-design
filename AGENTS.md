@@ -22,10 +22,10 @@ Everything a reader opens is under `docs/`.
 
 | Path | Holds |
 | --- | --- |
-| `docs/index.html` | The overview. Conceptual; it links to the pages below for detail. |
+| `docs/index.html` | The overview, for a Hail developer’s first visit. Keep it to about 1,000 words; detail goes on the pages below. |
 | `docs/modules/<name>.html` | One page per module, even when the page is short. |
 | `docs/format/<name>.html` | The dataset format: what is on disk and why. |
-| `docs/topics/<name>.html` | Content that spans modules: walkthroughs, optimizations, cross-cutting risks. |
+| `docs/topics/<name>.html` | Content that spans modules: the code structure and list of modules, walkthroughs, optimizations, cross-cutting risks. |
 | `docs/glossary.html` | The glossary. |
 | `docs/background/` | Inputs not yet converted into pages. Do not edit them. |
 | `docs/assets/` | The shared stylesheet and script. |

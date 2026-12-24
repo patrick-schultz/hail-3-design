@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Code structure · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Code structure</h1>
+      <p class="subtitle">
+        Every module, what it holds and what it depends on, and the ideas behind the division.
+      </p>
+    </header>
+
+    <p>
+      Each module has a page with its interface, its <a href="../glossary.html#contract">contract</a>, and how its <a href="../glossary.html#suite">suite</a> tests that contract through the interface alone.
+      The types and signatures there are sketches, concrete enough to argue about; the names are not fixed.
+    </p>
+
+    <h2 id="goals">Goals</h2>
+    <ol>
+      <li><strong>Push behavior toward leaves.</strong>
+      A leaf depends on little or nothing of ours, so its suite needs no setup and runs fast.</li>
+      <li><strong>Keep each contract short.</strong>
+      Where possible it is an algebraic law or “agrees with a naive reference”, so one property test covers it.</li>
+      <li><strong>Separate deciding from building plans.</strong>
+      The logic most likely to be subtly wrong is small and pure: <code>frames</code> decides what type-checks, <code>combine</code> which inputs a statement requires, <code>restrict</code> what to read, and <code>schedule</code> the loop order.
+      Each pass returns frames, so its decisions can be printed, and evaluated on the model.
+      The modules that build DataFusion plans only assemble what was decided.</li>
+      <li><strong>Do not reimplement DataFusion.</strong>
+      Where a Hail function is a DataFusion function, DataFusion defines and evaluates it.
+      Tiers 0 and 1 therefore use DataFusion’s expression crates, but never its plans, execution, or IO.</li>
+    </ol>
+
+    <h2 id="how-it-is-tested">How it is tested</h2>
+    <p>
+      <strong>One executable specification.</strong>
+      The <a href="../modules/model.html"><code>model</code></a> module evaluates every frame by definition, with naive loops over in-memory fields.
+      <code>fibers::denote</code> maps any stored layout to the form the model uses.
+      The contract of every planning module is then the same sentence: <em>it commutes with the model</em>.
+    </p>
+    <pre><code>model::eval(restrict(a)) == model::eval(a)               and the same for schedule
+denote(execute(lower(o))) == model::eval(o)              for every scheduled action and every input layout</code></pre>
+    <p>
+      <strong>Registries with law suites.</strong>
+      Scalar functions, aggregators, and layout primitives are each registered once, with their declared properties.
+      One generic suite runs over the whole registry.
+      A new entry is tested without new test code, and a wrong declaration (strictness, scalars, annihilator) fails there, before it can silently drop entries in a plan.
+    </p>
+
+    <h2 id="modules">Modules</h2>
+    <p>
+      A module may depend on anything in its own tier or a lower one, but only on what is listed.
+    </p>
+    <h3 id="tier-0">Tier 0: leaves</h3>
+    <p>
+      No plans and no execution.
+      These depend on nothing of ours but each other.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Module</th>
+            <th>What it holds</th>
+            <th>Depends on</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="../modules/types.html"><code>types</code></a></td>
+            <td>Hail’s types, the Arrow type each is stored as, the encoding of values (call, locus, interval), and reference genomes.</td>
+            <td>nothing of ours</td>
+          </tr>
+          <tr>
+            <td><a href="../modules/layout.html"><code>layout</code></a></td>
+            <td>What is stored where: the layout descriptor, and how a frame with a layout becomes an Arrow schema.</td>
+            <td><a href="../modules/types.html"><code>types</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/functions.html"><code>functions</code></a></td>
+            <td>Every scalar function, defined once, as the DataFusion expression it becomes.</td>
+            <td><a href="../modules/types.html"><code>types</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/aggregators.html"><code>aggregators</code></a></td>
+            <td>The leaf aggregators, about 30, with their declared properties, and the four combinators that nest them.</td>
+            <td><a href="../modules/types.html"><code>types</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/fibers.html"><code>fibers</code></a></td>
+            <td>The fiber formats, their meaning, and every kernel that moves data between them.</td>
+            <td><a href="../modules/types.html"><code>types</code></a>, <a href="../modules/layout.html"><code>layout</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/tiles.html"><code>tiles</code></a></td>
+            <td>The tile value, the <code>nd_*</code> kernels over BLAS and LAPACK, tile references, and the tile cache.</td>
+            <td><a href="../modules/types.html"><code>types</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/interval_merge.html"><code>interval_merge</code></a></td>
+            <td>The ordered interval join, as a streaming algorithm over sorted batches.</td>
+            <td>nothing of ours</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <h3 id="tier-1">Tier 1: pure planning</h3>
+    <p>
+      No plans and no execution.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Module</th>
+            <th>What it holds</th>
+            <th>Depends on</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="../modules/expr.html"><code>expr</code></a></td>
+            <td>Our expression tree, its type checker and analyses, and the translation to a DataFusion expression.</td>
+            <td><a href="../modules/types.html"><code>types</code></a>, <a href="../modules/functions.html"><code>functions</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/frames.html"><code>frames</code></a></td>
+            <td>The frame IR: dimensions, frames, the index statement, the dimension constructors, and their typing rules.</td>
+            <td><a href="../modules/expr.html"><code>expr</code></a>, <a href="../modules/layout.html"><code>layout</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/hail2.html"><code>hail2</code></a></td>
+            <td>Table, MatrixTable, BlockMatrix and VDS as Hail&nbsp;2 defines them, each method emitting frames.
+            Hail&nbsp;2’s conventions, such as filtered entries, live here and not in the IR.</td>
+            <td><a href="../modules/frames.html"><code>frames</code></a>, <a href="../modules/expr.html"><code>expr</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/combine.html"><code>combine</code></a></td>
+            <td>The fill rule: which inputs of a statement are required, and what its result reads as where nothing is stored.</td>
+            <td><a href="../modules/expr.html"><code>expr</code></a>, <a href="../modules/layout.html"><code>layout</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/restrict.html"><code>restrict</code></a></td>
+            <td>The pass that drops unused fields and moves filters toward the reads.</td>
+            <td><a href="../modules/frames.html"><code>frames</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/schedule.html"><code>schedule</code></a></td>
+            <td>The pass that chooses the loop order, the split across tasks, and which fields share a relation.</td>
+            <td><a href="../modules/frames.html"><code>frames</code></a>, <a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/combine.html"><code>combine</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/model.html"><code>model</code></a></td>
+            <td>A naive evaluator for the frame IR, which defines the right answer.</td>
+            <td><a href="../modules/frames.html"><code>frames</code></a>, <a href="../modules/expr.html"><code>expr</code></a>, <a href="../modules/aggregators.html"><code>aggregators</code></a>, <a href="../modules/fibers.html"><code>fibers</code></a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <h3 id="tier-2">Tier 2: plan building</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Module</th>
+            <th>What it holds</th>
+            <th>Depends on</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="../modules/df_ext.html"><code>df_ext</code></a></td>
+            <td>Everything that presents a tier 0 module to a DataFusion session, and the few custom plan nodes.</td>
+            <td><a href="../modules/functions.html"><code>functions</code></a>, <a href="../modules/aggregators.html"><code>aggregators</code></a>, <a href="../modules/fibers.html"><code>fibers</code></a>, <a href="../modules/tiles.html"><code>tiles</code></a>, <a href="../modules/interval_merge.html"><code>interval_merge</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/storage.html"><code>storage</code></a></td>
+            <td>The code that reads and writes the dataset format: table providers, zipped scans, pruning, partitions and sinks.</td>
+            <td><a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/types.html"><code>types</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/primitives.html"><code>primitives</code></a></td>
+            <td>The ten layout primitives, each implemented once per kind of level.</td>
+            <td><a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/combine.html"><code>combine</code></a>, <a href="../modules/df_ext.html"><code>df_ext</code></a>, <a href="../modules/expr.html"><code>expr</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/lower.html"><code>lower</code></a></td>
+            <td>The translation from scheduled frames to a DataFusion logical plan.
+            It makes no choices.</td>
+            <td><a href="../modules/frames.html"><code>frames</code></a>, <a href="../modules/primitives.html"><code>primitives</code></a>, <a href="../modules/df_ext.html"><code>df_ext</code></a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <h3 id="tier-3">Tier 3: execution and bridge</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Module</th>
+            <th>What it holds</th>
+            <th>Depends on</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="../modules/distributed.html"><code>distributed</code></a></td>
+            <td>Stage cutting, object-store exchanges, and the scheduler.
+            It takes a DataFusion physical plan and knows nothing about Hail.</td>
+            <td>nothing of ours</td>
+          </tr>
+          <tr>
+            <td><a href="../modules/engine.html"><code>engine</code></a></td>
+            <td>The session: it takes an action and runs the passes, DataFusion’s planning, and execution.</td>
+            <td><a href="../modules/restrict.html"><code>restrict</code></a>, <a href="../modules/schedule.html"><code>schedule</code></a>, <a href="../modules/lower.html"><code>lower</code></a>, <a href="../modules/storage.html"><code>storage</code></a>, <a href="../modules/df_ext.html"><code>df_ext</code></a>, <a href="../modules/distributed.html"><code>distributed</code></a>, <a href="../modules/model.html"><code>model</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/bridge.html"><code>bridge</code></a></td>
+            <td>The <code>pyo3</code> crate.
+            Python builds a pipeline by calling the methods of <code>hail2</code> through it, so a type error surfaces on the line that caused it.</td>
+            <td><a href="../modules/engine.html"><code>engine</code></a>, <a href="../modules/hail2.html"><code>hail2</code></a></td>
+          </tr>
+          <tr>
+            <td><a href="../modules/hail-python.html"><code>hail (Python)</code></a></td>
+            <td>Expression builders, dataset classes, and the library methods written with them (<code>hl.vds.*</code>, <code>variant_qc</code>, <code>sample_qc</code>).</td>
+            <td><a href="../modules/bridge.html"><code>bridge</code></a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <h3 id="test-support">Test support</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Module</th>
+            <th>What it holds</th>
+            <th>Depends on</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="../modules/testing.html"><code>testing</code></a></td>
+            <td>Generators for property tests, and storing a model frame in any layout and reading it back.</td>
+            <td><a href="../modules/model.html"><code>model</code></a>, <a href="../modules/fibers.html"><code>fibers</code></a>, <a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/expr.html"><code>expr</code></a>, <a href="../modules/frames.html"><code>frames</code></a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>The module interfaces are not checked against existing code.</strong>
+      The <code>datafusion-sandbox</code> code (<code>stored</code>, <code>sink</code>, <code>write</code>, <code>ordering_assertion</code>, <code>ordered_frame</code>) already implements parts of <code>storage</code> and <code>df_ext</code>.</li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+    <div class="decision open" id="crates-or-modules">
+      <div class="decision-title">Open: one crate per module</div>
+      <p>
+        We lean toward making every module its own crate, so that “no plans, no execution” in tiers 0 and 1 is checked by the compiler: those crates would depend on DataFusion’s expression crates and not on the <code>datafusion</code> facade.
+        That is not decided, and the compile time those crates add to each suite is not measured.
+      </p>
+    </div>
+    <div class="decision open" id="not-placed">
+      <div class="decision-title">Open: where the combiner, import and export, and the flagship methods go</div>
+      <p>
+        The VDS combiner, import and export formats, and the flagship statistical methods are not placed in a module.
+        Each is either a library method over the bridge or a new source and sink behind <code>storage</code>’s interface; which, is undecided.
+      </p>
+    </div>
+  </article>
+</body>
+</html>
