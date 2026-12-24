@@ -74,7 +74,7 @@
       <p>
         <strong>Open question:</strong> condition 3 is a property of VDS storage that we have not confirmed.
         If overlaps can occur, the fix needs a correction term (subtract the block’s contribution at each covered call), which costs one extra lookup join.
-        Aggregators that read a row field per site, such as <code>call_stats(GT, alleles)</code>, fail condition 1 as written and need a kernel that handles the hom-ref run case specially.
+        <code>call_stats</code> meets condition 1, because its alleles are used only <a href="../modules/aggregators.html#group-arguments">after the reduction</a>.
       </p>
     </div>
 
@@ -259,7 +259,7 @@
       <p>
         <strong>Baseline trade-off:</strong> In the baseline a result keeps the layout its inputs imply, and a conversion is inserted only for a capability, a level order, or a sink option (<a href="../modules/layout.html#converting-between-layouts">converting between layouts</a>).
         Two cases lose.
-        A <code>filter_entries</code> that keeps 0.1% of a dense group leaves a bitmap level: every row still carries 4,096 slots and flags per block for about four stored entries.
+        A <code>filter_entries</code> that keeps 0.1% of a dense group leaves dense lists and an <code>exists</code> field: every row still carries 4,096 slots and flags per block for about four entries.
         In the other direction, a union of sparse groups that comes out nearly full keeps paying for <code>idx</code> lists and gets no SIMD or BLAS.
       </p>
       <p>
@@ -267,7 +267,7 @@
       </p>
       <ol>
         <li><strong>Where counts are exact.</strong>
-        A writer counts stored entries per tile as it writes, so a sink or an exchange can choose dense, bitmap, or sparse for what it writes, and the manifest carries the counts to the next stage’s scan.
+        A writer counts stored entries per tile as it writes, so a sink or an exchange can choose dense or sparse for what it writes, and the manifest carries the counts to the next stage’s scan.
         Nothing is estimated.</li>
         <li><strong>Mid-plan, from estimates.</strong>
         For a top-level level the number of stored entries is a row count, so DataFusion’s cardinality estimates are sparsity estimates: an intersection is a join size, a union is a union, and an aggregate is a distinct projection (the correspondence the Galley optimizer is built on).

@@ -83,14 +83,15 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       Inputs that share none are cross joined.</li>
       <li><strong>A small materialized frame makes no join.</strong>
       It is <a href="#small-frames-are-values">a value in the plan</a>.</li>
-      <li><strong>Each input states its kind:</strong> required, or optional with a fill.
-      Two required inputs make an inner join; an optional one makes the join outer on its side and its fields read as the fill where it has no row.
-      The kind is chosen by a pass and written down, never by <code>lower</code>.</li>
+      <li><strong>An <a href="schedule.html#missing-rows"><code>else</code> on a read</a> makes the join outer on that side,</strong> and gives the value to use where there is no row.
+      Two inputs without one make an inner join.</li>
+      <li><strong>A <code>for every</code> is one more input,</strong> the frame that lists the coordinates.
+      On a map it is joined first, and on a reduction <a href="#group-join">after the aggregate</a>.</li>
       <li><strong>An index field in a subscript belongs to one of the inputs,</strong> so its join is already counted.
       The join is on what the field holds: a unique key or a row id.
       A Lookup in a subscript is a left join on the key.</li>
       <li><strong>A Join constructor is one DataFusion join,</strong> and its two index fields are the two sides’ columns in the output.
-      A reduce-by is an aggregate grouped by the index field, joined back to the pointed-to dimension on the left when that dimension must keep coordinates nothing points to.</li>
+      A reduce-by is an aggregate grouped by the index field, over the rows where it is not <code>NA</code>.</li>
       <li><strong>Branches make a union and not a join.</strong>
       Each branch is lowered by itself, and its joins are counted by the rules above.
       Writing through an index field takes no join where the new coordinate can be computed from the branch’s own row: through a Concat, or to a key the row carries.</li>
@@ -98,7 +99,7 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       It lives inside values, and our kernels coiterate it.</li>
       <li><strong>A frame that carries a mark is lowered as it is marked:</strong> once per reader, once before the action, or once with a <code>WriteThrough</code> (<a href="schedule.html#several-readers">frames with several readers</a>).</li>
     </ol>
-    <pre><code>af[r] += mean(n_alt(GT[r, cb][c]))   weight keep[cb][c]
+    <pre><code>af[r] += mean(n_alt(GT[r, cb][c]))   weight keep[cb][c]      else NaN
 
 inputs:  GT   required, top-level (r, cb)
          keep required, top-level (cb); materialized, small
@@ -160,7 +161,7 @@ plan:    γ[r; over(mean)(n_alt(GT), keep[cb])]( GT )      no join</code></pre>
     </ol>
     <pre><code>x[r]{k[r][c]}[i]  += sum(AD[r][c, i])         π[…, x = over(by(each(sum)))(k, AD)]      # r stays
 sqc[][c]          += stats(DP[r][c])          γ[; each(stats)(DP)]                      # r is gone
-F3[cb, x][j]      += sum(F2[cb, st, x, j])    γ[cb, x; each(sum)(j, F2)]                # j moves inside
+F3[cb, x][j]      += sum(F2[cb, st, x, j])    γ[cb, x; each(sum)(j, F2)]    else 0      # j moves inside
 K[][c1]            = C1.up_c[c1]              γ[; array_agg(up_c ORDER BY c1)]          # packing
 out[c1]            = S[][c1]                  Unnest(S)                                 # unpacking</code></pre>
     <p>
@@ -168,6 +169,42 @@ out[c1]            = S[][c1]                  Unnest(S)                         
       A nested variable that becomes top-level and has a <code>where</code> is filtered inside the row, before the <code>Unnest</code>.
       A scan over a top-level variable is the same function in a window.
     </p>
+
+    <h3 id="missing-rows">Missing rows</h3>
+    <p>
+      After an outer join three things look alike, because all are null: a value that is <code>NA</code>, a row that is not there, and an index field that is <code>NA</code>.
+      Only the second reads as the fill.
+      So the side that may be missing gets a constant column, <code>matched</code>, which is null exactly where the join found no row:
+    </p>
+    <pre><code>y[c] = f(C.w[c], (S.x[c] else 0))
+
+y    = π[c, f(w, if matched is null then 0 else x)](C ⟕[c] π[c, x, matched = true](S))</code></pre>
+    <ul>
+      <li><strong>A fill of <code>NA</code> needs no flag,</strong> since all three then read the same.</li>
+      <li><strong>Where the read goes through an index field,</strong> an <code>NA</code> index gives <code>NA</code> and not the fill, so the test asks for that first.</li>
+      <li><strong>A missing row has no list either.</strong>
+      A nested field then reads as a list of its fill, as long as the block.
+      The length comes from the grid, never from the row.</li>
+    </ul>
+
+    <h4 id="group-join">A reduction with <code>for every</code></h4>
+    <p>
+      It is a <a href="../glossary.html#group-join">group-join</a>: one result for each coordinate, whether or not a row reached it.
+      It is always lowered the same way, as an aggregate, a left join, and the aggregator’s empty result where nothing matched:
+    </p>
+    <pre><code>n[k]  += count()                      for every k
+
+A      = γ[k; n = count(), matched = true](F)
+n      = π[k, if matched is null then 0 else n](K ⟕[k] A)</code></pre>
+    <ul>
+      <li><strong>The join comes after the aggregate,</strong> so both sides have at most one row per group.</li>
+      <li><strong>With an empty first bracket there is no join.</strong>
+      <code>dp[][s] += …</code> always gives one row.
+      But if no row reaches the aggregate, it has seen no list and cannot know how many samples there are.
+      So <code>lower</code> pads the result with empty results, to the length of the dimension.</li>
+      <li><strong>A group-join operator would replace all of this,</strong> with no change to the IR.
+      Writing one is <a href="df_ext.html#group-join">a planned improvement</a>.</li>
+    </ul>
 
     <h3 id="small-frames-are-values">Small frames are values</h3>
     <p>
@@ -224,6 +261,10 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
           <tr>
             <td>Reduce-by through an index field</td>
             <td>The same, with the index field as a key of the <code>γ</code> when it is top-level, and as the position in the array when it is nested</td>
+          </tr>
+          <tr>
+            <td>A reduction with <code>for every</code></td>
+            <td><code>γ</code>, then a left join from the frame that lists the coordinates (<a href="#group-join">group-join</a>)</td>
           </tr>
           <tr>
             <td>Scan</td>
@@ -340,6 +381,15 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
       In an expression a scalar subquery does this.
       Whether a scan can take its list of columns from one is not checked, nor is how the value reaches tasks in other processes.
       The fallback is not to fold: a join and a <code>take</code>.</li>
+      <li><strong>DataFusion may stop running our small frames as values.</strong>
+      A small frame is a scalar subquery with no reference to the outer query, which 56.0.0 runs once and holds, by default <em>(read: config.rs:1683)</em>.
+      The work on <a href="https://github.com/apache/datafusion/issues/5492">decorrelating all subqueries</a> plans to turn subqueries in expressions into joins, and does not say whether these are included.
+      If they are, the entries lose their order and are sorted again.
+      The fallback is to run the small frame first and let <code>engine</code> put its result into the plan as a constant.</li>
+      <li><strong>Missing rows were tried on single columns only.</strong>
+      On 150 small random tables, 56.0.0 gave the same results for the aggregate, left join and flag as for a correlated subquery and a direct count <em>(run)</em>.
+      It lowers the subquery the same way.
+      Lists, the padding of an empty result, and whether the left join keeps the order of the entries were not tried.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
@@ -380,12 +430,30 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
       <div class="decision-title">A frame is one relation, so joins can be counted from the IR</div>
       <p>
         A subscript that goes through an index field is a join, which could be missed.
-        The rules above fix it: the index field’s frame is an input, and the inputs of a statement, their shared variables and their stated kinds determine every join.
+        The rules above fix it: the index field’s frame is an input, and the inputs of a statement, their shared variables and their marks determine every join.
         A join that is not wanted is removed before this module, by <a href="schedule.html#merge-frames">merging frames</a>, and never skipped here.
       </p>
       <p>
         <strong>Would reverse it.</strong>
         Plans that need a join order or kind which cannot be written as inputs of a statement.
+      </p>
+    </div>
+
+    <div class="decision" id="group-join-encoding">
+      <div class="decision-title">A group-join is written in the IR, and lowered to an aggregate and a left join</div>
+      <p>
+        DataFusion has no group-join operator.
+        The IR says <code>for every</code>, and the flag, the join and the empty results that stand in for the operator appear only in the plan.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Write those three steps as statements, so that the IR shows them.
+        Emit a correlated subquery, for which DataFusion writes the same join.
+        Join first and aggregate after, which carries every input row through the join.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A group-join operator, <a href="df_ext.html#group-join">ours</a> or DataFusion’s.
       </p>
     </div>
 

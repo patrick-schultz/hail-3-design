@@ -45,10 +45,10 @@
     pub split: Vec&lt;Split&gt;,        // index variables cut into a block and a place in it
     pub loops: Vec&lt;Var&gt;,          // the top-level variables, outer to inner
     pub cuts: Vec&lt;(Var, Cuts)&gt;,  // one set of boxes for all statements of a relation
-    pub nested: Vec&lt;Vec&lt;(Var, Place)&gt;&gt;,   // for each output, the variables inside values, outer to inner
-    pub inputs: Vec&lt;InputKind&gt;,   // per input: Required, or Optional with a fill
+    pub inputs: Vec&lt;InputKind&gt;,   // per input: Required, or Optional, which is written `else` on the read
+    pub every: Vec&lt;Frame&gt;,        // `for every`: the output has a row for each coordinate of these frames
+    pub output: Layout,           // brackets, grids, missing rows and fills
 }
-pub enum Place { Position, Key }  // Key: the value holds only the keys that occur
 /// On a frame with several readers, the inputs of a product, and the rows of a sort.
 pub enum Sharing { Recompute, Materialize, OnePass }
 
@@ -77,7 +77,7 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
       Where they are cut changes only the list of boxes.
       DataFusion may then need fewer exchanges, as when boxes are cut <a href="#cut-between-groups">between groups</a>.</li>
       <li>The limits change no result, except in the last digits of floating-point sums.</li>
-      <li>The output needs nothing more to be lowered.
+      <li>The output needs nothing more to be lowered: brackets, missing rows, fills and input kinds are all written in it.
       <a href="lower.html"><code>lower</code></a> reads no sizes and no catalog.</li>
     </ul>
 
@@ -100,6 +100,9 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
       More data gives more boxes and not larger ones.
       A requested number of tasks is met or passed.
       A full-width box over the memory limit is cut inside the strip, and any other box over it is a single block.</li>
+      <li><strong>Missing rows.</strong>
+      An exon that no read covers and a sample whose rows were all filtered both have a value in the result.
+      A sum of partial sums brings no rows back before the last one.</li>
       <li><strong>Merging.</strong>
       A row aggregate used by an entry map makes no join in the full-width order, and one in the blocked order.
       An average over rows never reads a row field from a frame with several rows per variant.</li>
@@ -140,9 +143,12 @@ dp[][s]         += mean(F2.DP[v1][s])                      # the only exchange</
       With the samples read in blocks, the same statements need an aggregate, a join, and a second read of the entries:
     </p>
     <pre><code>F[v, cb]         = read E.{GT, DP}[v, cb]                  # two readers: recompute
-cr[v]           += mean(defined(F.GT[v, cb][s]))
+cr[v]           += mean(defined(F.GT[v, cb][s]))           else NaN
 R1               = compact(cr, cr &gt; 0.95)
-dp[cb][s]       += mean(F.DP[R1.up_v[v1], cb][s])          # a join</code></pre>
+dp[cb][s]       += mean(F.DP[R1.up_v[v1], cb][s])          for every cb     # two joins</code></pre>
+    <p>
+      The marks at the end of a line say <a href="#missing-rows">which rows may be missing</a>.
+    </p>
     <p>
       The <a href="../topics/walkthroughs.html">canaries</a> show larger examples, down to their DataFusion plans.
     </p>
@@ -154,11 +160,11 @@ dp[cb][s]       += mean(F.DP[R1.up_v[v1], cb][s])          # a join</code></pre>
       The first holds the <strong>top-level</strong> variables, which are columns of the relation.
       The second holds the <strong>nested</strong> ones, which are positions inside the value on each row:
     </p>
-    <pre><code>K[cb, cb2][c, c2]   += dot(X[st, cb][r, c], X[st, cb2][r, c2])      # a product of tiles: one row per tile
+    <pre><code>K[cb, cb2][c, c2]   += dot(X[st, cb][r, c], X[st, cb2][r, c2])  else 0.0   # a product of tiles: one row per tile
 n[r]{GQ[r][c]}      += count()                                      # a dictionary on each row</code></pre>
     <p>
       An empty second bracket is left out.
-      These are the two <a href="layout.html#levels-format-placement-and-presence">placements</a> a layout has.
+      A <a href="layout.html#what-a-layout-says">layout</a> is written the same way.
     </p>
     <ul>
       <li><strong>Nothing else is new.</strong>
@@ -170,7 +176,8 @@ n[r]{GQ[r][c]}      += count()                                      # a dictiona
       A <a href="aggregators.html#nests">nested Hail&nbsp;2 aggregation</a> needs this, because it counts the entries of a group while it aggregates over the elements of their arrays.</li>
       <li><strong><code>{k}</code> is a nested variable whose keys are not known in advance.</strong>
       The value holds only the keys that occur, and any other reads as the aggregator’s empty result.
-      A group <a href="#small-frames">gets one of these only if its key differs in each entry</a>.</li>
+      A group <a href="#small-frames">gets one of these only if its key differs in each entry</a>.
+      Any other nested variable has a value at every place.</li>
       <li><strong>The elements of an array start out nested,</strong> because they are inside a value already, as in <code>AD[r][c, i]</code>.</li>
       <li><strong>The order within a block is stated too.</strong>
       A layout often leaves no choice, since entries stored as a list per row are read row by row.
@@ -181,11 +188,59 @@ n[r]{GQ[r][c]}      += count()                                      # a dictiona
       The value is an ndarray when the nested dimensions are stored densely, and otherwise whatever the layout holds there, such as a sparse fiber.
     </p>
 
+    <h3 id="missing-rows">Which rows may be missing</h3>
+    <p>
+      Fields are total, but a relation need not have a row for every coordinate.
+      A scheduled statement says so with two marks:
+    </p>
+    <pre><code>F2.sum_dp[cb, st, x, j]  += sum(F1.DP[cb, j, p])  weight bp(p)          else 0
+F3.sum_dp[cb, x][j]      += sum(F2.sum_dp[cb, st, x, j])                for every cb, x
+out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
+    <ul>
+      <li><strong><code>else 0</code> after a definition:</strong> rows may be missing, and a missing one reads as 0.
+      It is like the last equation of a function defined by cases.
+      Here <code>F2</code> has rows only for the exons that some run meets.</li>
+      <li><strong><code>else</code> on a read,</strong> as in <code>(A[rb, cb] else 0.0) + 1</code>: this input is optional, so the statement also visits coordinates where it has no row.
+      An input without it is required.</li>
+      <li><strong><code>for every cb, x</code>:</strong> the output has exactly one row for each column block and exon.</li>
+      <li><strong>No mark:</strong> every row is there, because every row of the inputs is.
+      <code>out</code> needs none, since <code>F3</code> brought the exons back.</li>
+    </ul>
+    <p>
+      What the fills are, and which inputs are optional, is worked out by <a href="combine.html"><code>combine</code></a>.
+    </p>
+
+    <h4 id="for-every"><code>for every</code></h4>
+    <ul>
+      <li><strong>On a reduction it makes a group-join.</strong>
+      Each coordinate starts with an empty state, the rows that match update it, and each gives one result.
+      A reduction is that already in the unscheduled form; <code>else</code> marks the cheaper one, which skips the groups nothing reached.</li>
+      <li><strong>On a map,</strong> the body is evaluated once at each coordinate, and the reads that can have missing rows are optional.</li>
+      <li><strong>It is one more input,</strong> the frame that lists the coordinates, so it counts as <a href="lower.html#reading-a-statement-as-a-plan">a join</a>.
+      That is the dimension’s own frame, or a cross product for two dimensions.
+      Another frame is named: <code>for every st in S</code>.</li>
+    </ul>
+    <p>
+      The pass writes <code>for every</code> only where the rows are needed:
+    </p>
+    <ol>
+      <li>A statement whose result has no constant fill, as <code>0 / size[x]</code> has none, unless a required input has every row.</li>
+      <li>A sink that has to hold every coordinate, as the fields of a dimension do.
+      Entries can be written with rows missing, since the <a href="layout.html#what-a-layout-says">stored layout</a> says what they read as.</li>
+    </ol>
+    <p>
+      It goes on the reduction that made the frame, if one did, and otherwise on the statement that needs it.
+      <code>F2</code> shows why this is not done everywhere.
+      With every row it would have a cell for each strip, exon and sample, and the next sum would add mostly zeros.
+    </p>
+
     <h3 id="order-of-decisions">The order of decisions</h3>
     <p>
       The choices depend on each other, so the pass makes them in a fixed order:
     </p>
     <ol>
+      <li><strong>Work out the <a href="#missing-rows">missing rows and fills</a>,</strong> in one walk from the reads to the sinks.
+      They depend on the expressions and the stored layouts, and on nothing chosen below.</li>
       <li><strong>Mark the <a href="#small-frames">small frames</a>.</strong>
       This needs stored sizes and nothing else.</li>
       <li><strong>Choose what each <a href="#products">product</a> stores.</strong>
@@ -194,14 +249,15 @@ n[r]{GQ[r][c]}      += count()                                      # a dictiona
       <li><strong>Merge the fields that <a href="#what-shares-a-relation">share a relation</a></strong> under that order, and <a href="#folding-a-gather">fold gathers</a> into reads.
       Reductions over the same frame become one statement where their outputs have the same first bracket.</li>
       <li><strong>Grow the <a href="#tasks-are-boxes">box</a></strong> for the statements that were merged.
-      If a full-width box <a href="#full-width-boxes">cannot be made to fit</a>, go back to step 3 and take the blocked order.</li>
+      If a full-width box <a href="#full-width-boxes">cannot be made to fit</a>, go back to step 4 and take the blocked order.</li>
       <li><strong><a href="#cut-by-bytes">Place the cuts</a>.</strong></li>
       <li><strong>Mark the other frames with <a href="#several-readers">several readers</a>.</strong>
       Merging has removed many of them by now.</li>
     </ol>
     <p>
       <strong>These are heuristics.</strong>
-      Each step takes the best choice it can see and, apart from step 5, does not reconsider an earlier one.
+      The first step has one right answer, up to what is declared about each function.
+      Each of the others takes the best choice it can see and, apart from step 6, does not reconsider an earlier one.
       A poor choice makes a plan slow, never wrong.
       We expect to change the rules, their limits and perhaps their order as we gain experience with the system.
       Since every choice is written in the IR, that changes this pass and nothing after it.
@@ -216,7 +272,7 @@ n[r]{GQ[r][c]}      += count()                                      # a dictiona
       <li>For each index field, whether it <a href="frames.html#facts">keeps order</a>.</li>
     </ul>
     <p>
-      Level formats, fills and the tile size do not affect the choice across blocks; they govern how a level is coiterated inside one.
+      Fills, and whether a level is dense or sparse, do not affect the choice across blocks; they govern how a level is coiterated inside one.
     </p>
 
     <h3 id="order-inside-a-box">Full-width or blocked</h3>
@@ -600,8 +656,8 @@ F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over c1</code><
       So DataFusion cannot tell when an exon is complete, and would hold every exon of the box until the end.
       The pass reduces within each strip first:
     </p>
-    <pre><code>F2[cb, st, x, j]  += sum(DP[cb, j, p])  weight bp(p)        # finished when the strip ends
-F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the exons that cross a strip</code></pre>
+    <pre><code>F2[cb, st, x, j]  += sum(DP[cb, j, p])  weight bp(p)        else 0           # finished when the strip ends
+F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # merges exons that cross a strip</code></pre>
     <ul>
       <li><strong>When.</strong>
       The index field that groups the rows <a href="frames.html#facts">keeps order</a>, and the rows are not already sorted by group.
@@ -852,6 +908,25 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the 
       <p>
         <strong>Would reverse it.</strong>
         Solvers that are often run directly on a VDS, where each task reads the whole strip.
+      </p>
+    </div>
+
+    <div class="decision" id="missing-rows-decision">
+      <div class="decision-title">Missing rows are written in the statement, with <code>else</code> and <code>for every</code></div>
+      <p>
+        An aggregate drops the groups nothing reached, and a join drops the rows without a match.
+        Whether that is harmless depends on what the readers do, so it cannot be seen from one statement.
+        The two marks put the answer in the printout, where <a href="lower.html"><code>lower</code></a> and a person can read it.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Bring every row back after each reduction, which is always correct and makes sparse intermediate results dense.
+        Emit correlated subqueries and let DataFusion write the joins: it would do the same for every reduction, since it does not know that a 0 has no effect on the next sum.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+        How a <code>for every</code> is run is <a href="lower.html#group-join">a choice of <code>lower</code></a>.
       </p>
     </div>
 

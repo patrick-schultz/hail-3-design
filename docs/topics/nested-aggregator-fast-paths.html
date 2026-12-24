@@ -903,13 +903,13 @@ pub trait HailAgg: Send {
 
     <h3>Planned extension: sparse fibers</h3>
     <p>
-      The four shapes describe dense and bitmap lists, where element <em>p</em> of a strip belongs to column <em>p</em>.
-      The design also allows sparse fibers (<a href="../modules/layout.html#levels-format-placement-and-presence">levels</a>): an <code>idx</code> list plus value lists that hold only the stored entries.
+      The four shapes describe dense lists, where element <em>p</em> of a strip belongs to column <em>p</em>.
+      The design also allows sparse fibers (<a href="../modules/layout.html#levels">levels</a>): an <code>idx</code> list plus value lists that hold only the stored entries.
     </p>
     <ul>
       <li><strong>Reducing along a sparse fiber needs nothing new.</strong>
       The value list is just a shorter slice, so <code>Runs</code> applies.
-      If the group is total, one weighted update adds its fill for the unstored coordinates (<a href="../modules/aggregators.html#entry-aggregates-on-any-layout">entry aggregates on any layout</a>).</li>
+      If the fill has an effect on the aggregator, one weighted update adds it for the unstored coordinates (<a href="../modules/aggregators.html#entry-aggregates-on-any-layout">entry aggregates on any layout</a>).</li>
       <li><strong>Reducing across sparse fibers needs a fifth shape,</strong> <code>Gather { base, idx }</code>, where element <em>p</em> of a strip belongs to group <code>base[strip] + idx[p]</code>.
       Its loop scatters through <code>idx</code>, so it does not vectorize the way <code>Ramp</code> does, but it still avoids building the <code>usize</code> index array.</li>
     </ul>

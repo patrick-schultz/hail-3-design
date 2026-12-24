@@ -19,7 +19,7 @@
     <h2 id="holds">What it holds</h2>
     <p>
       The fill rule, as one function.
-      Given a statement’s body and what each input reads as where it stores nothing, it says which inputs are required, which are optional, and what the result reads as where nothing is stored.
+      Given a statement and what each input reads as where a row is missing, it says which inputs are required, which are optional, and what the outputs read as where they have no row.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -35,66 +35,66 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub struct Operand {
-    pub input: InputId,
-    pub fill: Option&lt;Vec&lt;Value&gt;&gt;,      // None: every coordinate is stored. Some: unstored ones read as this
-}
-pub enum InputKind { Required, Optional { fill: Vec&lt;Value&gt; } }
+    <pre><code>pub struct Operand { pub input: InputId, pub rows: Rows, pub fills: Vec&lt;Option&lt;Value&gt;&gt; }   // from its layout
+pub enum InputKind { Required, Optional }     // Optional is written `else` on the read
 pub struct Decision {
-    pub kinds: Vec&lt;InputKind&gt;,             // one per operand
-    pub result_fill: Option&lt;Vec&lt;Value&gt;&gt;,   // what the result reads as where no input is stored
-    pub convert_to_dense: bool,            // the unstored result is not one constant, or not one the layout can carry
+    pub kinds: Vec&lt;InputKind&gt;,                // one per operand
+    pub rows: Rows,                           // whether the output has every row
+    pub fills: Vec&lt;Option&lt;Value&gt;&gt;,            // one per output; None: it is not one constant
 }
 
-pub fn decide(body: &amp;TypedExpr, weight: Option&lt;&amp;TypedExpr&gt;, operands: &amp;[Operand]) -&gt; Decision;</code></pre>
+pub fn decide(statement: &amp;Statement, operands: &amp;[Operand]) -&gt; Decision;</code></pre>
 
     <h2 id="contract">Contract</h2>
-    <p>
-      Acting out the decision on the model gives the same field as evaluating the body at every coordinate with unstored values read as their fills.
-      No input is marked optional when marking it required leaves that true.
-    </p>
+    <ul>
+      <li>Acting out the decision on the model gives the same field as evaluating the statement at every coordinate, with missing rows read as their fills.</li>
+      <li>No input is marked optional when marking it required leaves that true, as far as the declarations below can tell.</li>
+      <li>An output with <code>rows</code> <code>Some</code> and a fill of <code>None</code> cannot be lowered as it is.
+      The caller has to <a href="schedule.html#for-every">bring its rows back</a>.</li>
+    </ul>
 
     <h2 id="suite">Suite</h2>
     <p>
-      The first property over generated expressions and small generated frames.
+      The first property over generated statements and small generated frames.
       Named cases for the second: <code>mean(LAD[0] / MIN_DP)</code> makes both inputs required; <code>A + B</code> on block-sparse matrices makes both optional.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
-    <h3 id="fills-and-the-one-rule-for-combining">Fills, and the one rule for combining inputs</h3>
+    <h3 id="fills-and-the-one-rule-for-combining">The question</h3>
     <p>
-      <a href="frames.html#fields-are-total">Fields are total</a>: a field has a value at every combination of coordinates.
-      A layout may store only some coordinates, and then it says what the others read as, its <a href="../glossary.html#fill">fill</a>.
-      The fill is <code>NA</code> for the variant-level fields of a VDS and <code>0.0</code> for a block-sparse matrix.
-      A dense layout stores everything and has no fill.
-    </p>
-    <p>
-      So a statement over sparse inputs has one question to answer: which coordinates does it have to visit?
-      In relational terms that is the kind of join between its inputs (<a href="lower.html#reading-a-statement-as-a-plan">reading a statement as a plan</a>):
+      A <a href="layout.html#what-a-layout-says">layout</a> may leave rows out, and then says what they read as.
+      So a statement has to know which coordinates to visit, which in a plan is the kind of join between its inputs.
     </p>
     <ul>
-      <li>If the result differs from its own fill only where an input is stored, that input is <strong>required</strong>.
+      <li>If skipping the coordinates where an input has no row changes nothing, the input is <strong>required</strong>.
       Two required inputs are an inner join.</li>
-      <li>Otherwise the input is <strong>optional</strong>: the statement also visits coordinates where it stores nothing, and reads its fill there.
+      <li>Otherwise it is <strong>optional</strong>: the statement visits those coordinates too, and reads the fill there.
       Two optional inputs are a full outer join.</li>
     </ul>
     <p>
-      Take <code>z = LAD[0] / MIN_DP</code> on a VDS, where <code>LAD</code> is stored at called variants and <code>MIN_DP</code> is read from the reference blocks, both with fill <code>NA</code>.
-      Division is strict, so <code>z</code> is <code>NA</code> unless both are stored: both inputs are required, the plan is an inner join, and <code>z</code> is a sparse field with fill <code>NA</code>.
-      <code>hl.is_missing(LAD)</code> is not strict: where <code>LAD</code> is unstored the result is <code>True</code>.
-      The result is still sparse, stored where <code>LAD</code> is and with fill <code>True</code>.
+      The answer is written in the statement, with <code>else</code>.
+      On a read it marks an optional input, and after a definition it says what a missing row of the output reads as:
+    </p>
+    <pre><code>z[…]          = LAD[…][0] / MIN_DP[…]                            else NA    # both required: an inner join
+C[rb, cb]     = A[rb, cb] * B[rb, cb]                            else 0.0   # the same
+C[rb, cb]     = (A[rb, cb] else 0.0) + (B[rb, cb] else 0.0)      else 0.0   # both optional: full outer join
+out[c]        = (C.pop[c], (n[c] else 0))                                   # C has every row, so out has</code></pre>
+    <p>
+      An output has every row if every required input has.
+      The fill is always the one in the input’s layout, and is repeated on the read so that a person need not look it up.
     </p>
 
+    <h3 id="maps">Maps</h3>
     <p>
-      To apply this, <code>decide</code> answers two questions about the body.
+      For a statement with no reduction, <code>decide</code> answers two questions about the body.
       Only the second needs to know anything about individual functions.
     </p>
     <ol>
       <li><strong>What does the result read as where nothing is stored?</strong>
       Evaluate the body at plan time on each operand’s fill.
-      This is ordinary constant folding, and the answer is the result’s fill: <code>0.0 + 0.0</code> gives <code>0.0</code>, <code>NA / NA</code> gives <code>NA</code>, <code>is_missing(NA)</code> gives <code>True</code>.
-      The operands are converted to a dense layout first in two cases: the answer is not a single constant, because the body is impure (<code>hl.rand_*</code>), combines a fill with a field that varies along the unstored dimension, or raises on the fill; or it is a constant the layout cannot carry, such as <code>log(0.0)</code> for a <code>BlockMatrix</code>.</li>
-      <li><strong>Can a coordinate be skipped when one operand has nothing stored there?</strong>
+      This is ordinary constant folding: <code>0.0 + 0.0</code> gives <code>0.0</code>, <code>NA / NA</code> gives <code>NA</code>, and <code>is_missing(NA)</code> gives <code>True</code>.
+      There is no constant if the body calls a random function, raises on the fill, or combines the fill with a field that varies there, as <code>0 / size[x]</code> does.</li>
+      <li><strong>Can a coordinate be skipped when one operand has no row there?</strong>
       That depends on what the operand reads as:</li>
     </ol>
     <div class="table-wrap">
@@ -114,82 +114,103 @@ pub fn decide(body: &amp;TypedExpr, weight: Option&lt;&amp;TypedExpr&gt;, operan
             Almost every Hail function is strict; the exceptions are a short list (<code>coalesce</code>, <code>is_missing</code>, <code>is_defined</code>, <code>if_else</code>, Kleene <code>&amp;</code> and <code>|</code>).</td>
           </tr>
           <tr>
-            <td>A constant fill</td>
+            <td>A constant</td>
             <td>The constant annihilates the function in that argument</td>
             <td>A handful of entries for <code>BlockMatrix</code>’s element-wise operators, such as “<code>0.0</code> annihilates <code>*</code>”.</td>
           </tr>
           <tr>
-            <td>A weight of <code>0</code>, <code>False</code> or <code>NA</code></td>
-            <td>Always: the aggregator is not updated there</td>
-            <td>Nothing.
-            This is why a sparse <code>exists</code> field costs a Hail&nbsp;2 aggregation nothing (<a href="hail2.html#entry-filtering">entry filtering</a>).</td>
+            <td>Anything</td>
+            <td>It is the only input that can have missing rows, and the result has a constant fill</td>
+            <td>Nothing: the output has a row where the input has one</td>
           </tr>
         </tbody>
       </table>
     </div>
     <p>
-      Where nothing is declared, <code>decide</code> assumes the coordinate cannot be skipped: the input is optional and its fill is substituted.
-      That is always correct, only less sparse.
-      So the declarations are an optimization with a safe default, not something every user-visible function must carry.
+      Where nothing is declared, <code>decide</code> assumes the coordinate cannot be skipped.
+      That is always correct, only less sparse, so a declaration is an optimization and not something every function must carry.
       The one flag every function does need is purity, which DataFusion requires anyway.
+    </p>
+    <p>
       One semantic choice is buried here: <code>0.0 × NaN</code> is <code>NaN</code> in IEEE arithmetic, so treating <code>0.0</code> as annihilating <code>*</code> ignores NaN and infinity in the stored operand.
       Block-sparse multiplication depends on that choice.
       We adopt it as <code>BlockMatrix</code> semantics and have not checked how Hail&nbsp;2 documents it.
     </p>
+
+    <h3 id="reductions">Reductions</h3>
     <p>
-      A reduction over a field with a fill has to account for the coordinates it skipped.
-      When the fill is <code>NA</code> or the weight’s fill is zero they contribute nothing.
-      Otherwise the aggregator is updated once with the fill, scaled by the number of skipped coordinates (<a href="aggregators.html#design-detail">scaling an update</a>).
+      A missing row of the input matters to a reduction only if its fill would change the aggregator’s state.
+      It does not when:
+    </p>
+    <ul>
+      <li>the weight there is 0, <code>False</code> or <code>NA</code>, which needs no declaration, and is why a sparse <code>exists</code> costs a Hail&nbsp;2 aggregation nothing (<a href="hail2.html#entry-filtering">entry filtering</a>);</li>
+      <li>the value there is <code>NA</code> and the aggregator skips <code>NA</code>;</li>
+      <li>the value there is one the aggregator declares to have no effect, such as 0 for <code>sum</code>.</li>
+    </ul>
+    <p>
+      Otherwise the aggregator is updated once with the fill, scaled by the number of coordinates that were skipped (<a href="aggregators.html#entry-aggregates-on-any-layout">entry aggregates on any layout</a>).
+    </p>
+    <p>
+      <strong>The fill of a reduction is the aggregator’s empty result:</strong> 0 for <code>count</code> and <code>sum</code>, <code>NA</code> for <code>max</code>, <code>[]</code> for <code>collect</code>.
+      A reduction over a top-level variable makes a row only for the groups something reached, so its output can always have missing rows, even over dense data:
+    </p>
+    <pre><code>cr[v]     += mean(defined(GT[v, cb][s]))           else NaN      # no row if no column block reached v</code></pre>
+    <p>
+      The empty result is always a constant, because <a href="aggregators.html#group-arguments">no aggregator takes an argument that belongs to its group</a>.
     </p>
 
-    <div class="callout">
-      <div class="callout-title">Three examples of the same rule</div>
-      <p>
-        <strong>Block-sparse product.</strong>
-        <code>A * B</code> element-wise: <code>0.0</code> annihilates multiplication, so both inputs are required: an inner join on the block keys <code>(rb, cb)</code> and a tile kernel on the matched blocks.
-        <code>A + B</code> makes both optional: a full outer join.<br />
-        <strong>Dense entries with column fields.</strong>
-        <code>mt.DP / mt.mean_dp</code>: nothing is unstored, so both are required; the two inputs join on <code>cb</code>, then <code>zip_map</code> runs over the two lists.<br />
-        <strong>Densifying a VDS.</strong>
-        Written as one map, <code>hl.if_else(present, V.DP, Ref.DP)</code> is strict in neither input, so both are optional and have to be aligned.
-        Written as two <a href="frames.html#branches">branches</a>, one that sends stored calls and one that sends reference blocks, each input is required in its own branch and nothing is aligned.
-        So the <a href="hail2.html">Hail 2 layer</a> writes <code>to_dense_mt</code> the second way.
-      </p>
-    </div>
+    <h3 id="same-rule-three-times">Three examples</h3>
+    <ul>
+      <li><strong>Block-sparse arithmetic.</strong>
+      <code>A * B</code> joins the tiles that both have, and <code>A + B</code> those that either has.</li>
+      <li><strong>Dense entries with column fields.</strong>
+      In <code>mt.DP / mt.mean_dp</code> no row is missing, so both inputs are required, and <code>zip_map</code> runs over the two lists.</li>
+      <li><strong>Densifying a VDS.</strong>
+      Written as one map, <code>hl.if_else(present, V.DP, Ref.DP)</code> is strict in neither input, so both are optional and have to be aligned.
+      Written as two <a href="frames.html#branches">branches</a>, one that sends stored calls and one that sends reference blocks, each input is required in its own branch and nothing is aligned.
+      So the <a href="hail2.html">Hail 2 layer</a> writes <code>to_dense_mt</code> the second way.</li>
+    </ul>
 
+    <h3 id="aligning-nested">Nested variables</h3>
     <p>
-      <strong>Aligning two nested operands.</strong>
-      When the result needs only the intersection, the kernel walks the operand with fewer stored entries and looks each coordinate up in the other: an index into a dense list, or <code>searchsorted</code> into a sparse fiber’s <code>idx</code>.
-      That costs <em>O</em>(<em>n</em><sub>small</sub> log <em>n</em><sub>large</sub>) and uses only kernels <a href="fibers.html"><code>fibers</code></a> already has.
-      When the result needs the union, both operands must be walked in full, and the baseline uses the fallback below.
-      A two-way merge kernel, <em>O</em>(<em>n</em> + <em>m</em>), would serve unions directly and would also beat look-up for intersections when the two lengths are comparable.
-      It is the first kernel to add if the measurement in <a href="../topics/risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> shows the need.
+      The same decision holds inside a value, where a <a href="layout.html#levels">sparse fiber</a> is an index list and value lists.
     </p>
-
-    <p>
-      <strong>Fallback for nested levels.</strong>
-      A nested combination with no dedicated kernel is unnested to the top level, joined by DataFusion, and packed back into lists.
+    <ul>
+      <li><strong>When both operands are required,</strong> the kernel walks the one with fewer stored entries and looks each coordinate up in the other: an index into a dense list, or <code>searchsorted</code> into a sparse one.
+      That costs <em>O</em>(<em>n</em><sub>small</sub> log <em>n</em><sub>large</sub>) and uses only kernels <a href="fibers.html"><code>fibers</code></a> already has.</li>
+      <li><strong>When either is optional,</strong> the baseline uses the fallback below.
+      A two-way merge, <em>O</em>(<em>n</em> + <em>m</em>), would serve this case, and would also beat look-up when the two lengths are comparable.
+      It is the first kernel to add if <a href="../topics/risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> show the need.</li>
+      <li><strong>The fallback</strong> for a combination with no kernel is to unnest it, let DataFusion join, and pack the result back into lists.
       Stock <code>Unnest</code> expands several list columns together, row by row <em>(checked: <code>datafusion-physical-plan/src/unnest.rs:918</code>)</em>.
       It keeps the order of the outer keys but does not know the unnested index is sorted within a fiber <em>(checked: <code>unnest.rs:164</code>)</em>, so a merge join after it needs our <code>AssertOrdered</code> node.
-      This fallback makes every combination of layouts correct from the start; dedicated kernels are added only where it is too slow.
-    </p>
+      Every combination of layouts is therefore correct from the start.</li>
+    </ul>
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong>Constant fills other than <code>NA</code> and <code>0.0</code> are new.</strong>
       A result with fill <code>True</code> is correct by the rule above, but no layout, kernel or aggregator path has been checked with one.
-      The local fallback is the <code>convert_to_dense</code> answer: store the result everywhere.</li>
+      The local fallback is to answer that there is no constant, and store the result everywhere.</li>
       <li><strong>The scaled update is unverified for aggregators that are not sums.</strong>
       See <a href="aggregators.html#risks"><code>aggregators</code></a>.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
-    <div class="decision open" id="where-input-kinds-are-chosen">
-      <div class="decision-title">Open: which pass writes the input kinds, and whether this stays a module</div>
+    <div class="decision" id="where-input-kinds-are-chosen">
+      <div class="decision-title"><code>schedule</code> writes the input kinds and fills, and asks this module for each statement</div>
       <p>
-        <a href="lower.html#reading-a-statement-as-a-plan"><code>lower</code></a> requires each input of a scheduled statement to state its kind, so some pass before it calls <code>decide</code>.
-        The lean is <a href="schedule.html"><code>schedule</code></a>, because fills are layout facts and it is the only pass that reads layouts.
-        If it is the only caller, this module may become part of it.
+        <a href="lower.html#reading-a-statement-as-a-plan"><code>lower</code></a> needs both to be written down, and they depend on layouts, which only <a href="schedule.html"><code>schedule</code></a> reads.
+        It is the only caller.
+        The rule still stays a module of its own, because it can be tested against the model one statement at a time, with no boxes, sizes or loop orders.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Make it part of <code>schedule</code>.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The decision for one statement coming to depend on another choice <code>schedule</code> makes.
       </p>
     </div>
 

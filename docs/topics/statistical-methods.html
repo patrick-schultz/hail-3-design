@@ -123,8 +123,10 @@ T[gene, c]      = collect over the gene’s rows of x[r, c]                  # x
 M[gene][i, j]   = sum over c of T[gene, c][i] * T[gene, c][j]              # i, j: places in the arrays
 q[gene]         = sum over the gene’s rows of weight[r] * t[r]²         # t, b: sums per variant, as above
 res[gene]       = pgenchisq(q[gene], eigenvalues(M[gene], b, weight))</code></pre>
-<pre><code>T[gene, cb][c]  += collect(x[r, cb][c])
-M[gene][i, j]   += dot(T[gene, cb][c][i], T[gene, cb][c][j])        γ[gene; over(each(each(dot)))(T, T)]</code></pre>
+<pre><code>T[gene, cb][c]  += collect(x[r, cb][c])                               else []
+M[gene][i, j]   += dot(T[gene, cb][c][i], T[gene, cb][c][j])          else 0.0
+
+M = γ[gene; over(each(each(dot)))(T, T)](T)</code></pre>
     <ul>
       <li><strong>A task never holds a whole gene’s genotypes.</strong>
       For 1,000 variants and 100,000 samples, Hail&nbsp;2 collects 800&nbsp;MB into one row.
@@ -172,8 +174,8 @@ H[][s, l]   += dot(z[v][s], Y[v][l])              # then G = qr(H).q, for the ne
 <pre><code>beta[v, k]           = sum over s of P[s, k] * g[v, s]                  # g: with the mean filled in
 mu, var, dom, …      = maps of g[v, s], beta[v, k] and V[s, k]        # 0 where an entry does not count
 
-kin_n[cb, cb2][s, s2]  += dot(g - 2 * mu,  g2 - 2 * mu2)                # one pass, over one list of boxes
-kin_d[cb, cb2][s, s2]  += dot(sqrt(var),   sqrt(var2))
+kin_n[cb, cb2][s, s2]  += dot(g - 2 * mu,  g2 - 2 * mu2)    else 0.0    # one pass, over one list of boxes
+kin_d[cb, cb2][s, s2]  += dot(sqrt(var),   sqrt(var2))      else 0.0
 dd, vv, dv, vd, …                                                       # for IBD2 and IBD0
 
 kin = kin_n / (4 * kin_d);   F[s] = 2 * kin[s, s]

@@ -178,7 +178,8 @@ impl MatrixTable {
     <ul>
       <li><code>filter_entries(p)</code> sets <code>exists = exists &amp; coalesce(p, False)</code> (with <code>~p</code> when <code>keep=False</code>).</li>
       <li><code>unfilter_entries()</code> sets every entry field to <code>NA</code> where <code>exists</code> is false, then drops <code>exists</code>.</li>
-      <li>An aggregation over entries gives every aggregator the weight <code>exists</code>.</li>
+      <li>An aggregation over entries gives every aggregator the weight <code>exists</code>.
+      An argument that belongs to the group, such as the alleles for <code>call_stats</code>, goes into <a href="aggregators.html#group-arguments">a map after it</a>.</li>
       <li>The value of an entry expression where <code>exists</code> is false is never observed.</li>
     </ul>
     <p>
@@ -514,11 +515,21 @@ Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
       </p>
     </div>
 
-    <div class="decision open" id="exists-encoding">
-      <div class="decision-title">Open: how <code>exists</code> is stored and kept cheap</div>
+    <div class="decision" id="exists-encoding">
+      <div class="decision-title"><code>exists</code> takes no column where only existing entries are stored</div>
       <p>
-        Logically <code>exists</code> is one more Boolean entry field.
-        Not decided: whether a sparse layout’s stored coordinates can serve as <code>exists</code> with no extra column, and how a dataset written by Hail&nbsp;3 records it so a later read gets it back.
+        <code>exists</code> is one more Boolean entry field.
+        In a sparse frame that stores only the entries that exist, it is <code>True</code> on every row and reads as <code>False</code> elsewhere, so the layout holds it as <a href="layout.html#stored-constants">a constant</a>.
+        In a dense frame it is a column of Booleans.
+        Either way the stored dataset lists it as a field, so a later read gets it back.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Leave the field out of a sparse dataset and have the reader infer it, which cannot tell a filtered entry from one whose fields are all <code>NA</code> and were not stored.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
       </p>
     </div>
 

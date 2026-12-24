@@ -352,6 +352,20 @@
             <td>The words our users already know: field, key, entry, missing.</td>
             <td>From memory</td>
           </tr>
+          <tr>
+            <td>G. Moerkotte, T. Neumann, <em>Accelerating Queries with Group-By and Join by Groupjoin</em>, <a href="https://www.vldb.org/pvldb/vol4/p843-moerkotte.pdf">PVLDB 2011</a></td>
+            <td>One operator for a join followed by an aggregate on the same key.</td>
+            <td>Our reductions with <a href="../modules/schedule.html#for-every"><code>for every</code></a>.</td>
+            <td>Not read; from the description of a DataFusion pull request</td>
+          </tr>
+          <tr>
+            <td>T. Neumann, A. Kemper, <em>Unnesting Arbitrary Queries</em>, BTW 2015</td>
+            <td>Turning any correlated subquery into joins.</td>
+            <td>The “count bug”: a subquery written as a join loses the outer rows whose group is empty, which should have a count of 0.
+            It is the same problem as <a href="../modules/schedule.html#missing-rows">missing rows</a> after a reduction.
+            The set of outer values, which their algorithm has to find, is a dimension here.</td>
+            <td>Not read; from DataFusion’s issue on it and its source</td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -414,6 +428,10 @@
             <td>Fill value, background (Finch); fill value (Vortex Sparse, Zarr); implicit value (MLIR)</td>
           </tr>
           <tr>
+            <td>Group-join</td>
+            <td>Groupjoin (Moerkotte and Neumann)</td>
+          </tr>
+          <tr>
             <td>Frame</td>
             <td>No established word.
             Nearest: an array with several attributes (SciDB, TileDB); a fact table at one grain (Kimball).</td>
@@ -451,7 +469,7 @@
             <td>Table format (Iceberg, Lance); lakehouse format (Delta Lake); the Zarr format</td>
           </tr>
           <tr>
-            <td>Layout, level, level format</td>
+            <td>Layout, level</td>
             <td>Format, level, level format (TACO, Finch); level, level type (MLIR).
             Vortex’s layout is a different thing.</td>
           </tr>
@@ -497,7 +515,7 @@
       Levels are affine expressions over dimensions, which covers blocked and linearized storage in one description.
       It is a model for describing layouts declaratively.</li>
       <li><strong>Finch’s level formats.</strong>
-      A menu of formats beyond our four: blocks of contiguous coordinates, a single band, a single interval.</li>
+      A menu of formats beyond our three: blocks of contiguous coordinates, a single band, a single interval.</li>
       <li><strong>Vortex’s Sparse encoding.</strong>
       A fill value plus patches is the in-memory form closest to a sparse fiber, which bears on running kernels over Vortex arrays without copying.</li>
       <li><strong>Private dimensions (Rush).</strong>

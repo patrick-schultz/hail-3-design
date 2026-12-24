@@ -38,7 +38,7 @@ K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
     <pre><code>G[st, cb][v, s]    = g[v][cb, s]                                  # materialize: 1 byte per entry
 B[b, i]            = boxes over (cb, cb2, st), cb ≤ cb2, with g: tile G[st, cb],  g2: tile G[st, cb2]
 K[cb, cb2][s, s2] += dot((B.g[b, i][v, s]   - B.mean[b, i][v]) / B.len[b, i][v],
-                         (B.g2[b, i][v, s2] - B.mean[b, i][v]) / B.len[b, i][v])   inputs B</code></pre>
+                         (B.g2[b, i][v, s2] - B.mean[b, i][v]) / B.len[b, i][v])   inputs B   else 0.0</code></pre>
     <p>
       The plan for the last two is a scan, a projection and an aggregate:
     </p>

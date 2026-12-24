@@ -1,19 +1,13 @@
 # Revise the remaining pages for the frame IR
 
-Seven pages were written when a dataset was a Table or a MatrixTable with entry field groups, and the passes were dataset nodes with a demand pass.
+Six pages were written when a dataset was a Table or a MatrixTable with entry field groups, and the passes were dataset nodes with a demand pass.
 This is the one list of them: what on each page still stands, how to read it until it is revised, and what the revision waits on.
-
-## `docs/modules/layout.html`
-
-- Stands: the layout descriptor, levels, formats, placements, conversions and schema conventions.
-- Read "entry field group" as a stored frame (`docs/modules/frames.html#dimensions-and-fields`).
-- Superseded: presence, the presence group, and total groups. Fields are total (`docs/modules/frames.html#fields-are-total`), so a layout either stores every coordinate or has a fill (`docs/modules/combine.html#design-detail`).
-- Waits on: `docs/modules/layout.html#layouts-on-frame-types`.
 
 ## `docs/modules/primitives.html`
 
 - Stands: the ten primitives. `lower` still reaches stored fields only through them (`docs/modules/lower.html#forms-and-plans`).
-- Read a group as a stored frame and a presence marker as a fill.
+- Read a group as a stored frame, and a presence marker as the flag for a missing row (`docs/modules/lower.html#missing-rows`).
+- Superseded: "declare total" and `declare_total`, because every field is total and its fill is in its layout; and the bitmap column, because filtered entries are a Boolean field (`docs/modules/layout.html#levels`).
 - To do: re-check which statement form calls which primitive, primitive by primitive. The forms are now told apart by their brackets (`docs/modules/lower.html#from-brackets`).
 
 ## `docs/modules/aggregators.html`

@@ -40,10 +40,15 @@
     fn signature(&amp;self) -&gt; AggSignature;             // argument types, state types, result type
     fn properties(&amp;self) -&gt; AggProperties;
     fn state(&amp;self) -&gt; Box&lt;dyn GroupedState&gt;;
+    fn empty(&amp;self) -&gt; Value;                        // `finish` of a state that was never updated
     /// A faster state for this leaf under one stack of combinators, such as BLAS for `dot`.
     fn fused(&amp;self, stack: &amp;[Combinator]) -&gt; Option&lt;Box&lt;dyn GroupedState&gt;&gt; { None }
 }
-pub struct AggProperties { pub commutative: bool, pub scalars: Scalars }
+pub struct AggProperties {
+    pub commutative: bool,
+    pub scalars: Scalars,
+    pub skips: Vec&lt;Value&gt;,   // values that change no state, as 0 for `sum`
+}
 pub struct Scalars { pub natural_o1: bool, pub boolean: bool, pub integer: bool, pub real: bool }
 impl Scalars { pub fn accepts(&amp;self, weight: WeightType) -&gt; bool; }
 pub enum WeightType { Bool, Natural, Integer, Real }
@@ -73,6 +78,9 @@ pub enum Len { Given, FromData }       // FromData: the state grows to the longe
       Feeding rows one at a time, in batches, or as merged partial states gives the same result.
       If <code>commutative</code> is declared, input order does not matter.</li>
       <li><em>Scaling laws,</em> for each weight type <code>scalars</code> accepts: weight <code>n</code> equals <code>n</code> unweighted updates; <code>(a + b)·m = a·m ⊕ b·m</code>; <code>(a × b)·m = a·(b·m)</code>; weight 0 is no update.</li>
+      <li><em>Empty results.</em>
+      <code>empty</code> equals <code>finish</code> on a fresh state, and it is what DataFusion gets as the function’s <code>default_value</code>.
+      An update with a value in <code>skips</code> leaves every state as it was.</li>
       <li><em>Combinators.</em>
       Each equals the inner aggregator applied to the expanded input: <code>over(A)</code> on a list equals <code>A</code> on its elements, <code>each(A)</code> equals one <code>A</code> per position, whichever way a row gives its positions, <code>runs(A)</code> equals <code>A</code> at every position each run covers.</li>
       <li><em>Fused states.</em>
@@ -82,7 +90,7 @@ pub enum Len { Given, FromData }       // FromData: the state grows to the longe
     <h2 id="suite">Suite</h2>
     <p>
       One generic law suite over the registry and one over the combinators applied to every registered aggregator.
-      Per aggregator, one check of <code>finish</code> against a direct formula.
+      Per aggregator, one check of <code>finish</code> against a direct formula, and one of <code>empty</code>.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
@@ -182,6 +190,32 @@ pub enum Len { Given, FromData }       // FromData: the state grows to the longe
       <strong>Risk:</strong> the table is our own classification and has not been checked aggregator by aggregator.
       A wrong declaration gives wrong answers on run and sparse data only, so each one needs a property test against the expanded input.
     </p>
+
+    <h3 id="group-arguments">No argument belongs to the group</h3>
+    <p>
+      The alleles of a variant are the same for all of its samples.
+      Such an argument belongs to the group, and no aggregator takes one.
+      It goes into a map after the reduction:
+    </p>
+    <pre><code>ac[r]  += allele_counts(GT[r, c])                  # as long as the largest allele seen
+cs[r]   = call_stats(ac[r], len(alleles[r]))       # pads them, and computes the frequencies</code></pre>
+    <ul>
+      <li><strong>The empty result is then a constant,</strong> which can be <a href="combine.html#reductions">a fill</a>.</li>
+      <li><strong>A field of the group need not be on every input row,</strong> which would take a join.</li>
+      <li><strong>An argument that is a plain number is part of the aggregator,</strong> such as the <code>n</code> of <code>take</code>.</li>
+      <li><strong>An argument used at each update is part of the body,</strong> even if it does not vary within a group, such as the prior of <code>inbreeding</code> or the range of <code>hist</code>.
+      Its frame is then an ordinary input.</li>
+    </ul>
+    <p>
+      Hail&nbsp;2’s aggregators were checked against this <em>(read: aggregators.py, and CallStatsAggregator.scala for its state)</em>.
+      Of those that take an argument when their state is made, only two of the public ones let it vary by group:
+    </p>
+    <ul>
+      <li><code>call_stats</code> takes the number of alleles, and is split as above.
+      A call with an allele out of range then raises in the map and not in the update.</li>
+      <li><code>fold</code> takes an initial value.
+      If it varies, the state starts as “nothing yet”, the first update begins from the initial value, which is then part of the body, and a group with no rows gets it in the map.</li>
+    </ul>
 
     <h3 id="four-combinators-and-a-weight-one-trick">Four combinators and a weight, one trick: group-index rewriting</h3>
     <p>
@@ -499,6 +533,7 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
     </p>
     <p>
       None of the fused states is written or measured.
+      The split of <code>fold</code> with an initial value that varies was not tested.
     </p>
 
     <h2 id="decisions">Decisions</h2>
@@ -518,6 +553,22 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
         <strong>Would reverse it.</strong>
         Deciding that the order-sensitive aggregators, such as <code>collect</code>, are documented as returning their results in no particular order.
         The engine would then be free to treat every aggregator as commutative.
+      </p>
+    </div>
+
+    <div class="decision" id="no-group-arguments">
+      <div class="decision-title">No aggregator takes an argument that belongs to its group</div>
+      <p>
+        An aggregate runs before its groups meet the frame that describes them, so an argument from that frame would have to be joined to every input row first, and the empty result would differ from group to group.
+        A function of the group is a map after the reduction.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Pass such arguments at the start of the state, as Hail&nbsp;2 does.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        An aggregator whose state is much larger without the argument.
       </p>
     </div>
 

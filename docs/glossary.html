@@ -78,7 +78,7 @@
         The one kind of missing value.
         A field is <code>NA</code> at a coordinate; a coordinate is never absent from a field.
         <code>NA</code> is the value the model and a user see.
-        It is stored as a null, but a null in a lowered plan may also be an unstored coordinate that reads as the fill.
+        It is stored as a null, but a null in a lowered plan may also be a missing row, which reads as the fill.
         <div class="avoid"><em>Avoid:</em> null, for the logical value; filtered or absent entry, which is a convention of the <a href="modules/hail2.html#entry-filtering">Hail 2 layer</a>.</div>
       </dd>
       <dt id="frame">Frame</dt>
@@ -184,30 +184,32 @@
       </dd>
       <dt id="layout">Layout</dt>
       <dd>
-        How one frame is stored: a level for each dimension, the order of the levels, a tile grid, and a fill.
+        What a stored or <a href="#scheduled">scheduled</a> frame says about its storage: which variables are top-level and which nested, how each dimension is cut into blocks, which rows may be missing, and the fill of each field.
         See <a href="modules/layout.html"><code>layout</code></a>.
         <div class="avoid"><em>Avoid:</em> format, for this.
         Vortex’s layout, the arrangement of one file, is always written “Vortex layout”.</div>
       </dd>
       <dt id="level">Level</dt>
       <dd>
-        A layout’s description of one dimension: its level format and its placement.
+        How a nested dimension is held inside a value: dense, with a value at every place, or sparse, with only some.
         A word for storage only; a dimension’s keys and ties are not levels.
-      </dd>
-      <dt id="level-format">Level format</dt>
-      <dd>
-        What a level stores along its dimension: dense, bitmap, sparse, or run.
-        <div class="avoid"><em>Avoid:</em> format on its own.</div>
       </dd>
       <dt id="placement">Placement</dt>
       <dd>
-        Where a level lives in the plan: top-level, as rows of a relation, or nested, inside list columns.
+        Where a dimension lives in the plan: top-level, as a column of the relation, or nested, inside its values.
         A scheduled statement writes the top-level variables in the first bracket of a subscript and the nested ones in the second (<a href="modules/schedule.html#two-brackets"><code>schedule</code></a>).
       </dd>
       <dt id="fill">Fill</dt>
       <dd>
-        The value a stored field reads as at coordinates the layout does not store: <code>NA</code> or a constant.
+        The value a field reads as at coordinates its frame does not store: <code>NA</code> or a constant.
+        It is written after <code>else</code>.
         See <a href="modules/combine.html"><code>combine</code></a>.
+      </dd>
+      <dt id="grid">Grid</dt>
+      <dd>
+        How a dimension is cut into blocks.
+        Frames can be combined block by block only if they use the same one.
+        See <a href="modules/layout.html#grids"><code>layout</code></a>.
       </dd>
       <dt id="fiber">Fiber</dt>
       <dd>
@@ -254,6 +256,12 @@
         Something that wraps an aggregator and returns a new aggregator: <code>over</code>, <code>by</code>, <code>each</code>, <code>runs</code>.
         They are Rust functions; no form of the IR has them.
         See <a href="modules/aggregators.html"><code>aggregators</code></a>.
+      </dd>
+      <dt id="group-join">Group-join</dt>
+      <dd>
+        A reduction with a result for each coordinate of a dimension, including those no row reached.
+        A scheduled statement asks for one with <code>for every</code>.
+        See <a href="modules/schedule.html#for-every"><code>schedule</code></a>.
       </dd>
       <dt id="weight">Weight</dt>
       <dd>

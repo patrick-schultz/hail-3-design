@@ -101,6 +101,30 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       It must tell DataFusion that it uses every column it writes, that it keeps order, and that no filter may be pushed below it.
     </p>
 
+    <h3 id="group-join">Planned: a group-join operator</h3>
+    <p>
+      A reduction with <code>for every</code> is lowered to <a href="lower.html#group-join">an aggregate and a left join</a>.
+      One operator could do the final step of both:
+    </p>
+    <pre><code>now:   F, partial aggregate, exchange, final aggregate, left join with K, empty results filled in
+then:  F, partial aggregate, exchange, GroupJoin with K</code></pre>
+    <ul>
+      <li><strong>It needs little code of its own.</strong>
+      <code>GroupsAccumulator</code> takes a group number for each row, and a group no row updated finishes to its empty result.
+      So the place of a row in <code>K</code> is its group number, and nothing has to be flagged or filled in.
+      The functions that make the accumulators are public in 56.0.0 <em>(read: aggregate.rs:931)</em>.</li>
+      <li><strong>Only the sorted form is worth building.</strong>
+      Both sides arrive in key order with the same split points, as for <a href="#ordered-union"><code>OrderedUnion</code></a>, and a few batches are in memory.
+      A hash table would need memory accounting and spilling as well.</li>
+      <li><strong>It hides an aggregate from DataFusion,</strong> so we would have to plan the partial one ourselves.</li>
+      <li><strong>It would save little.</strong>
+      The join it removes has at most one row per group on each side, which for most of our work is small next to reading the entries.</li>
+    </ul>
+    <p>
+      The time to build it is when a profile shows that join, most likely for a row aggregate with a large result per row, whose lists the join copies.
+      A group-join in DataFusion would do as well; <a href="https://github.com/apache/datafusion/pull/21995">the latest attempt</a> was closed without being merged.
+    </p>
+
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong><code>WriteThrough</code> has a side effect inside a plan.</strong>

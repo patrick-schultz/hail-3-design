@@ -18,7 +18,9 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The vocabulary every other module shares for "what is stored where": the layout descriptor, dataset types, and the schema conventions that turn a field group with a layout into an Arrow schema.
+      The vocabulary for what is stored where: the layout of a frame, the type of a stored dataset, and the rules that turn a layout into an Arrow schema.
+      Stored frames have a layout, and so does every frame <a href="schedule.html"><code>schedule</code></a> writes.
+      No other frame has one.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -35,281 +37,234 @@
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
     <pre><code>pub struct Layout {
-    pub order:  Vec&lt;Dimension&gt;,   // outer to inner. Two dimensions today: [Row, Col] (row-major) or [Col, Row] (column-major)
-    pub levels: Vec&lt;Level&gt;,  // one per dimension, in that order
-    pub tile:   TileGrid,    // strip height (or, for a VDS, the loci strips are cut at) and column-block width; blocks may be smaller
-    // None: an unstored coordinate is not in the group (the usual case).
-    // Some: the group is total, with one fill per field (NA or a constant).
-    pub fill:   Option&lt;Vec&lt;Value&gt;&gt;,
+    pub top:    Vec&lt;(Name, Coord)&gt;,   // the first bracket: columns of the relation, outer to inner
+    pub grids:  Vec&lt;(Name, Grid)&gt;,    // for each role, the blocks its dimension is cut into
+    pub rows:   Rows,                 // whether every combination of the top-level coordinates has a row
+    pub fields: Vec&lt;StoredField&gt;,
 }
-pub struct Level {
-    pub format: Format,      // Dense | Bitmap | Sparse | Run
-    pub place:  Place,       // TopLevel | Nested
-    pub coord:  Coord,       // Position (rid, j) or Key (e.g. locus); searchsorted converts Key to Position
+pub struct StoredField {
+    pub name: Name,
+    pub value: HailType,
+    pub nested: Vec&lt;(Name, Level)&gt;,   // the second bracket, outer to inner; fields of one frame can differ in it
+    pub fill: Option&lt;Value&gt;,          // what it reads as where nothing is stored; None if everything is
+    pub stored: Stored,
 }
-pub enum Format { Dense, Bitmap, Sparse, Run }
-pub enum Place  { TopLevel, Nested }
-pub enum Coord  { Position, Key }
+pub enum Rows   { Every, Some }
+pub enum Coord  { Position, Key, Run }        // a number; the key itself, as a locus; or `lo` and `hi`
+pub enum Level  { Dense, Sparse(Coord) }      // `[c]`: a value at every place; `{c}`: only at some
+pub enum Stored { Column, Constant(Value) }   // Constant: the same value on every row, so no column
+pub struct Grid(/* … */);                     // compared by how it was made, like a dimension
 
-pub struct GroupType  { pub name: Name, pub fields: Vec&lt;(Name, HailType)&gt;, pub layout: Layout }
-pub struct MatrixType { pub globals: HailType, pub row_key: Vec&lt;Name&gt;, pub row: HailType,
-                        pub col_key: Vec&lt;Name&gt;, pub col: HailType, pub groups: Vec&lt;GroupType&gt;,
-                        pub presence_group: Option&lt;Name&gt; }
-pub struct TableType  { pub globals: HailType, pub key: Vec&lt;Name&gt;, pub row: HailType }
-pub enum DatasetType  { Table(TableType), Matrix(MatrixType) }
+pub struct DatasetType { pub dimensions: Vec&lt;StoredDimension&gt;, pub frames: Vec&lt;(Name, Layout)&gt; }
+pub struct StoredDimension { pub name: Name, pub key: Vec&lt;Name&gt;, pub continuous: bool, pub grid: Grid }
 
 pub enum DimensionRestriction { Intervals(Vec&lt;(Value, Value)&gt;), Kept(Vec&lt;u32&gt;) }
 pub struct Cut { pub block: BlockId, pub within: u32 }   // `within` is 0 unless a block is split
-pub struct BlockBox { pub ranges: Vec&lt;(Dimension, Vec&lt;Range&lt;Cut&gt;&gt;)&gt; }   // the blocks one task reads; several ranges after a gather
+pub struct BlockBox { pub ranges: Vec&lt;(Name, Vec&lt;Range&lt;Cut&gt;&gt;)&gt; }   // what one task reads
 pub enum BoxOrder { Blocked, FullWidth }
 
 pub fn validate(layout: &amp;Layout) -&gt; Result&lt;(), LayoutError&gt;;
-pub fn group_schema(group: &amp;GroupType) -&gt; arrow::datatypes::Schema;   // the group's relation
-pub fn bundle_schemas(ty: &amp;DatasetType) -&gt; BTreeMap&lt;RelationName, Schema&gt;;  // G, R, C, and one per group</code></pre>
+pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the frame’s relation</code></pre>
 
     <h2 id="contract">Contract</h2>
-    <p>
-      <code>validate</code> accepts exactly the layouts the design allows (block levels are top-level and sparse; nested levels are bounded by the tile grid; a run group’s coordinate is a leading part of the row key).
-      <code>group_schema</code> is deterministic, and two different valid layouts of the same fields give different schemas.
-    </p>
+    <ul>
+      <li><code>validate</code> accepts exactly the layouts the design allows: a block index is always top-level, a nested variable stays within one block unless the frame is full-width, and every field has a fill if anything can be missing.</li>
+      <li><code>schema</code> is deterministic.
+      It does not hold the fills, the grids or whether rows are missing; those stay in the layout.</li>
+      <li>A field reads the same in every layout.
+      A layout changes cost, never a value.</li>
+    </ul>
 
     <h2 id="suite">Suite</h2>
     <p>
-      Accepted and rejected layouts; schema cases for each layout in <a href="#levels-format-placement-and-presence">the table of layouts</a>.
+      Accepted and rejected layouts, and the schema of each layout in <a href="#layouts-in-use">the table of layouts</a>.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      Presence, fills, and the rule for combining fields from different groups are on <a href="combine.html#design-detail"><code>combine</code></a>.
+      How values are stored varies a lot.
+      Joint-called genotypes are dense, the calls of a VDS exist only where a sample differs from the reference, and reference depth is constant over long runs of loci.
+      A <a href="frames.html#fields-are-total">field is total</a> all the same: it has a value at every combination of coordinates.
+      The layout says which of those values are stored, where, and what the others read as.
     </p>
 
+    <h3 id="what-a-layout-says">What a layout says</h3>
     <p>
-      Every Hail dataset is a function from coordinates to a struct of field values.
-      A <code>MatrixTable</code> maps <code>(row, column) → {GT, DP, GQ, …}</code>.
-      How those values are stored varies a lot: joint-called genotypes are dense, the calls in a sparse variant dataset exist only where a sample differs from the reference, and reference-block depth is constant over long runs of loci.
+      A layout is written in the notation of <a href="schedule.html#two-brackets">scheduled statements</a>.
+      These are the frames of three stored datasets:
     </p>
+    <pre><code>E.{GT, DP}[r, cb][c]                                  # dense: lists over the columns of a block
+V.{LGT, LAD}[st, cb, j, v]                 else NA    # one row per stored call
+V.present[st, cb, j, v]       = True       else False # takes no column
+Ref.{DP, GQ}[st, cb, j, p]                 else NA    # one row per run of loci
+A.x[rb, cb][r, c]                          else 0.0   # a block-sparse matrix: one row per stored tile</code></pre>
     <p>
-      The planner treats these differences as storage details.
-      Entry fields are stored in <strong>entry field groups</strong>: sets of fields that are stored together and share coordinates.
-      Each group carries a <strong>layout</strong>, and every lowering in <a href="lower.html#design-detail">the lowering table</a> is written against the layout interface, not against one fixed schema.
-      There is one 2D dataset type, <code>MatrixTable</code>.
-      A <code>BlockMatrix</code> and a VDS are MatrixTables with particular layouts.
+      It says four things:
+    </p>
+    <ul>
+      <li><strong>What is a column and what is inside a value.</strong>
+      The first bracket is <strong>top-level</strong>: DataFusion sees its variables as columns and can join and group by them.
+      The second is <strong>nested</strong>: its variables are places inside the value on a row, and our kernels go through them.
+      The order in each bracket is the order of storage, outer to inner.</li>
+      <li><strong>Which rows may be missing.</strong>
+      With no <code>else</code>, every combination of the top-level coordinates has a row.
+      With one, some may be missing.</li>
+      <li><strong>What a missing row reads as.</strong>
+      The value after <code>else</code> is the <a href="../glossary.html#fill">fill</a>: <code>NA</code> or a constant.
+      A nested variable in braces, <code>{c}</code>, holds only some places, and the others read as the fill too.</li>
+      <li><strong>How each dimension is cut into blocks,</strong> its <a href="#grids">grid</a>.</li>
+    </ul>
+
+    <h4 id="fill-per-field">Rows belong to the frame, fills to the field</h4>
+    <p>
+      The fields of one frame are columns of one relation, so where a row is missing they are all unstored.
+      They need not read the same there:
+    </p>
+    <pre><code>F1 = V + m[st, cb, j, v] = is_missing(LAD[st, cb, j, v])      else True      # LAD still reads as NA</code></pre>
+    <p>
+      How a computed field gets its fill is on <a href="combine.html#design-detail"><code>combine</code></a>.
     </p>
 
-    <h3 id="levels-format-placement-and-presence">Levels: format, placement and presence</h3>
+    <h4 id="stored-constants">A field that takes no column</h4>
     <p>
-      A layout describes each of the two dimensions as a <em>level</em>.
-      A level has a <strong>level format</strong>, which says what is stored along the dimension:
+      <code>V.present</code> is <code>True</code> at every stored call and <code>False</code> elsewhere.
+      Its value is the same on every row, so the layout holds it and the relation has no column for it.
+      The same goes for <code>Ref.covered</code>, and for <a href="hail2.html#exists-encoding">the <code>exists</code> field</a> of a dataset that is stored sparsely.
     </p>
 
+    <h3 id="levels">Dense, sparse and runs</h3>
+    <p>Here is one row of eight genotypes, and one sample’s depth along the genome:</p>
+
+<pre><code>dense,  nested       GT = [0/0, 0/0, 0/1, 0/0, 0/0, 0/0, 1/1, 0/0]
+sparse, nested       idx = [2, 6]    GT = [0/1, 1/1]                              else 0/0
+sparse, top-level    (r, cb, c; GT) = (10, 0, 2; 0/1), (10, 0, 6; 1/1)            else 0/0
+
+runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 14000; 24)    else NA</code></pre>
+    <ul>
+      <li><strong>Top-level, each stored entry is one DataFusion row.</strong>
+      Nested, a row holds a whole list.</li>
+      <li><strong>Runs are how a <a href="../topics/continuous-dimensions.html">continuous dimension</a> is stored,</strong> so they need no mark of their own.
+      The variable <code>p</code> over a genome stands for two columns, <code>lo</code> and <code>hi</code>.</li>
+      <li><strong>Reference data is stored sample by sample,</strong> because runs are only long along one sample’s genome.
+      Dense entries are stored row by row.</li>
+      <li><strong>Filtered entries are a Boolean field,</strong> <code>exists</code>, next to the others.
+      A field has no other kind of missing than <code>NA</code>, which is the Arrow null on its value.</li>
+    </ul>
+
+    <h4 id="layouts-in-use">The layouts in use</h4>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Format</th>
-            <th>What is stored along the dimension</th>
-            <th>Typical use</th>
+            <th>Frame</th>
+            <th>First bracket</th>
+            <th>Second bracket</th>
+            <th>Missing rows read as</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><span class="pill pill-e">Dense</span></td>
-            <td>A value at every position</td>
-            <td><code>GT</code> for the 4,096 samples of a column block</td>
-          </tr>
-          <tr>
-            <td><span class="pill pill-c">Bitmap</span></td>
-            <td>A value at every position, plus a <code>present</code> flag</td>
-            <td>The same entries after <code>filter_entries(DP &gt;= 10)</code></td>
-          </tr>
-          <tr>
-            <td><span class="pill pill-r">Sparse</span></td>
-            <td>The coordinates and values of the stored entries only</td>
-            <td>Non-reference calls; block-sparse matrices</td>
-          </tr>
-          <tr>
-            <td><span class="pill pill-v">Run</span></td>
-            <td>Boundaries <code>[lo, hi)</code> and one value per constant piece</td>
-            <td>Reference-block <code>DP</code> and <code>GQ</code> along the genome</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <p>
-      and a <strong>placement</strong>, which says where the level lives in the DataFusion plan:
-    </p>
-
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Placement</th>
-            <th>How it appears in Arrow</th>
-            <th>Who combines two fields along it</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong>Top-level</strong></td>
-            <td>Key columns of a sorted relation: one DataFusion row per stored coordinate, or per run with <code>lo, hi</code> columns</td>
-            <td>DataFusion joins and <code>GROUP BY</code></td>
-          </tr>
-          <tr>
-            <td><strong>Nested</strong></td>
-            <td>Positions inside list columns of one row.
-            We call one such list a <em>fiber</em>: the entries of one row across a column block, or of one sample across a strip</td>
-            <td>Our <code>zip_map</code> and aggregator kernels (<a href="functions.html#design-detail"><code>functions</code></a> and <a href="aggregators.html#design-detail"><code>aggregators</code></a>)</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <p>
-      Each group also records <strong>presence</strong>: for every entry, whether the group stores it.
-      A bitmap level records it as the <code>present</code> flag; a sparse or run level records it by storing the coordinate or not.
-      Presence is one bit per entry per group, never per field.
-      Where a group stores an entry it has a value for every one of its fields, and a field’s <code>NA</code> is the ordinary Arrow null on that value.
-      A group can instead be declared <strong>total</strong>: it has a value at every coordinate, and each field has a <strong>fill</strong>, the value at coordinates that are not physically stored.
-      A fill is <code>NA</code> or a constant such as <code>0.0</code>.
-      Fills are constants only; a fill that varies by row or column is not supported.
-    </p>
-
-    <p>Here is one row of eight genotypes, and one sample’s depth along the genome, in each form:</p>
-
-<pre><code>dense,  nested      GT = [0/0, 0/0, 0/1, 0/0, 0/0, 0/0, 1/1, 0/0]
-bitmap, nested      GT = [0/0, 0/0, 0/1, 0/0, 0/0, 0/0, 1/1, 0/0]    present = [T, T, T, F, T, T, T, T]
-sparse, nested      idx = [2, 6]    GT = [0/1, 1/1]                   total, fill = 0/0
-sparse, top-level   (rid, cb, j; GT) = (10, 0, 2; 0/1), (10, 0, 6; 1/1)   total, fill = 0/0    -- one DataFusion row each
-
-run,    top-level   (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 14000; 24)   not total: no entry in [5000, 6500)</code></pre>
-
-    <p>
-      The last ingredient is <strong>level order</strong>: which dimension is outer.
-      Dense MatrixTable entries are row-major (rows outer, columns inside each fiber).
-      The call and reference-block groups of a VDS are column-major (samples outer, loci inner), because reference blocks only compress well along one sample’s genome.
-      The whole descriptor is small: the <code>Layout</code> and <code>Level</code> structs under <a href="#interface">Interface</a>.
-    </p>
-
-    <p>These are the layouts the design uses:</p>
-
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Entry group</th>
-            <th>Order</th>
-            <th>Outer level</th>
-            <th>Inner level</th>
-            <th>Unstored coordinates</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>MatrixTable entries <code>E</code></td>
-            <td>row, column</td>
-            <td>rows: sparse, top-level (<code>rid</code>)</td>
-            <td>columns: dense or bitmap, nested</td>
-            <td>not in the group</td>
+            <td>Dense entries <code>E</code></td>
+            <td><code>[r, cb]</code>, or <code>[r]</code> at full width</td>
+            <td><code>[c]</code></td>
+            <td>None are missing</td>
           </tr>
           <tr>
             <td>Variant calls <code>V</code></td>
-            <td>column, row</td>
-            <td>samples: sparse, top-level (<code>cb, j</code>)</td>
-            <td>rows: sparse, top-level (<code>locus</code>)</td>
-            <td>not in the group</td>
+            <td><code>[st, cb, j, v]</code></td>
+            <td>None</td>
+            <td><code>NA</code></td>
           </tr>
           <tr>
-            <td>Reference blocks <code>Ref</code>, called regions <code>Called</code></td>
-            <td>column, row</td>
-            <td>samples: sparse, top-level (<code>cb, j</code>)</td>
-            <td>row keys: run, top-level (locus interval <code>lo, hi</code>)</td>
-            <td>not in the group</td>
+            <td>Reference data <code>Ref</code></td>
+            <td><code>[st, cb, j, p]</code></td>
+            <td>None</td>
+            <td><code>NA</code></td>
           </tr>
           <tr>
-            <td><code>BlockMatrix</code> tile <span class="pill pill-s">Tile</span></td>
-            <td>row, column</td>
-            <td>dense, nested</td>
-            <td>dense, nested (one tensor value)</td>
-            <td>total, fill <code>0.0</code></td>
+            <td>A BlockMatrix, or any frame stored as tiles</td>
+            <td><code>[rb, cb]</code></td>
+            <td><code>[r, c]</code>, one ndarray</td>
+            <td><code>0.0</code>, or none are missing</td>
           </tr>
           <tr>
             <td>Sparse fibers (new capability)</td>
-            <td>either</td>
-            <td>sparse, top-level</td>
-            <td>sparse, nested (<code>idx</code> list plus value lists)</td>
-            <td>not in the group, or total with a constant fill</td>
+            <td><code>[r, cb]</code> or <code>[cb, j]</code></td>
+            <td><code>{c}</code> or <code>{r}</code>: an index list and value lists</td>
+            <td><code>NA</code> or a constant</td>
+          </tr>
+          <tr>
+            <td>A small frame <code>K</code></td>
+            <td>None, or <code>[cb]</code></td>
+            <td><code>[c]</code></td>
+            <td>None are missing</td>
           </tr>
         </tbody>
       </table>
     </div>
+    <p>
+      In a VDS, <code>st</code> is a strip and <code>j</code> a sample’s place in its column block.
+      Which bracket the last variable of <code>V</code> and <code>Ref</code> belongs in is <a href="#vds-placement">open</a>.
+    </p>
 
-    <p>Two rules keep the space small:</p>
+    <h3 id="grids">Grids</h3>
+    <p>
+      A stored dimension is cut into blocks: 4,096 coordinates each, or for the variants of a VDS a stretch of the genome.
+      Blocks of rows are strips and blocks of columns are column blocks.
+    </p>
     <ul>
-      <li><strong>Block levels are always top-level and sparse.</strong>
-      Above both dimensions sits the tile grid: a row strip index and a column block index <code>cb</code>.
-      A block with no row in the relation stores nothing: in a total group it is entirely fill, and otherwise it holds no entries.
+      <li><strong>Work is cut only along top-level variables.</strong>
+      A list cannot span batches or tasks, so a nested variable stays within one block, or within the box of a full-width row.</li>
+      <li><strong>A block with no row stores nothing.</strong>
       That is how block-sparse matrices and empty strips work, with no extra metadata.</li>
-      <li><strong>Work is cut only along top-level levels.</strong>
-      A fiber cannot span batches or tasks, so nested levels are always bounded by the tile grid (at most one strip tall or one column block wide).</li>
+      <li><strong>Two frames meet block by block only if their grids are the same,</strong> because block 3 of one has to hold the coordinates of block 3 of the other.
+      A grid is compared <a href="frames.html#same-dimension">like a dimension</a>, by how it was made: it is a stored dataset’s, or it comes from another grid through an index field.
+      So the columns that a filter keeps are in uneven blocks, and every frame gathered through that filter has the same ones.
+      Where grids differ, <code>schedule</code> puts a conversion in front of one of them.</li>
     </ul>
 
-    <h3 id="dataset-bundles">Dataset bundles</h3>
+    <h3 id="dataset-bundles">A stored dataset is a list of frames</h3>
     <p>
-      Each dataset lowers to a <strong>bundle of named DataFusion relations</strong>.
-      A <code>MatrixTable</code> is a star schema: two skinny dimension tables (<code>R</code> for rows, <code>C</code> for columns) and one relation per entry field group.
-      In the standard dense group <code>E</code>, <code>rid</code> is a hidden stable row ID, <code>cb</code> is the column-block index (4,096 samples per block), and <code>j</code> is a sample’s offset within its block.
+      The type of a stored dataset is its dimensions and its frames, each with a layout.
+      Reading it gives one relation per frame:
     </p>
+<pre><code>MatrixTable:   G                                     one row: the globals
+               R.{rid, locus, alleles, …}[r]         which rows exist, sorted by key
+               C.{cb, j, s, pop, …}[c]               which columns exist
+               E.{GT, DP, …}[r, cb][c]
 
-<pre><code>Table       = { G: 1 row,  T(key…; fields…) }
+VDS:           G, C
+               R.{locus, alleles, allele_ids, …}[v]  one row per variant
+               V.{LA, LGT, LAD, …}[st, cb, j, v]     else NA        LA holds allele ids
+               Ref.{DP, GQ, MIN_DP}[st, cb, j, p]    else NA        runs over the genome
 
-MatrixTable = { G: 1 row,
-                R(rid; row_key, entry-independent row fields…)         sorted by (row_key, rid)
-                C(cb, j; col_key, col fields…)                         small: N rows
-                one relation per entry field group, shaped by its layout }
+BlockMatrix:   A.x[rb, cb][r, c]                     else 0.0
 
-  dense group:  E(rid, cb; entry-derived row fields…,
-                           GT: list, DP: list, …, present?: list&lt;bool&gt;) sorted by (rid, cb)
-
-BlockMatrix = MatrixTable with no row/col fields and one total float64 entry field, fill 0.0.
-              For matrix products, viewed as T(rb, cb; x: tile).
-
-A stored VDS is one MatrixTable with three entry field groups:
-
-VDS = { G, C,
-        R = A(locus, alleles, allele_ids, …)             the rows: one per variant
-        V(strip, cb, j, locus; LA, LGT, LAD, …)          sparse calls, stored at rows of R; LA holds allele ids
-        Ref(strip, cb, j, lo, hi; DP, GQ, MIN_DP)          reference blocks: runs over locus (run groups)
-        Called(strip, cb, j, lo, hi; state?) }             where the sample has an entry at all (sidecar or derived)</code></pre>
-
-    <p>
-      The planner has no VDS type, and a VDS is not two datasets.
-      Its row dimension is the ordered key space of <code>(locus, alleles)</code>, and <code>R</code> lists the rows that exist: the variants.
-      <code>V</code> stores calls at those rows.
-      (It is shown keyed by <code>locus</code>; a dataset with several rows per locus, as after <code>split_multi</code>, needs the full row key or <code>rid</code>.)
-      <code>LA</code> names a call’s alleles <a href="../topics/combiner.html#allele-ids">by id</a>, and the strips are <a href="../topics/combiner.html#strip-edges">stretches of the genome</a>, so datasets can be combined without rewriting calls.
-      <code>Ref</code> and <code>Called</code> are <strong>run groups</strong>: each run covers a locus interval for one sample, and so covers every row whose locus falls inside it.
-      Being continuous along the genome is a property of those two groups, not of the dataset.
-      <code>Called</code> has its own, much coarser, run structure and serves as the presence group of <a href="combine.html#design-detail">fills and combining</a>.
-      <code>hl.vds.*</code> methods are compositions of MatrixTable operations on this one dataset (<a href="../topics/run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a> lists them).
-    </p>
-
-    <p>
-      <strong>Where <code>K</code> comes from (not part of the bundle):</strong> <code>C</code> has one row per sample (top-level, keyed by <code>(cb, j)</code>), while the dense group <code>E</code> packs up to 4,096 samples per row (nested per <code>cb</code>).
-      Whenever an entry expression references column fields—or <code>filter_cols</code> needs a <code>keep</code> index list—lowering synthesizes a <strong>derived view</strong> <code>K = γ[cb; keep = array_agg(j ORDER BY j), f = array_agg(f ORDER BY j), …](C)</code> inline in the DataFusion plan, for only the live column fields (at most <em>N</em>/4,096 rows).
-      Because <code>K</code> is optimized together with <code>E</code> and keyed by <code>cb</code>, it is passed <a href="lower.html#small-frames-are-values">as a value</a> only when it is small in bytes; for wide phenotype sets, <code>E ⋈<sub>cb</sub> K</code> stays co-partitioned on <code>cb</code> so each task reads only its own block.
-      Keeping <code>K</code> derived keeps <code>C</code> as the single source of truth and avoids building <code>K</code> at all when entries do not touch column fields.
-      <a class="opt-ref" href="../topics/optimizations.html#opt-4">Opt 4 →</a>
-    </p>
+Table:         G
+               T.{key…, fields…}[r]</code></pre>
+    <ul>
+      <li><strong>There is no planner type for any of them.</strong>
+      A VDS is one dataset whose dimensions include a genome, and a BlockMatrix is one frame.</li>
+      <li><strong>The frame over one dimension lists its coordinates,</strong> so it always has every row.
+      A row exists because <code>R</code> has it, whether or not any entry is stored there.</li>
+      <li><strong>Each entry field is its own column,</strong> a list and never a list of structs.
+      DataFusion then reads only the fields that are used, and each list is a flat buffer.
+      Where 256 rows of a 4,096-wide block have no nulls, their list buffers are one matrix that BLAS can take as it is.</li>
+      <li><strong>Row fields are not repeated on the entries.</strong>
+      <code>mt.rows()</code> never opens an entry, and <code>annotate_rows(f(locus))</code> is computed once per row.</li>
+      <li><strong><code>V</code> names its row by locus,</strong> which is enough while no two rows share one.
+      After <code>split_multi</code> it needs the full row key or <code>rid</code>.</li>
+      <li>In a VDS the strips are <a href="../topics/combiner.html#strip-edges">stretches of the genome</a> and alleles are named <a href="../topics/combiner.html#allele-ids">by id</a>, so that datasets can be combined without rewriting calls.</li>
+    </ul>
 
     <div class="figure">
-      <div class="figure-title">Concrete Example: A <code>MatrixTable</code> Bundle (<code>R</code>, <code>C</code>, <code>E</code>) &amp; On-Demand Derived View <code>K</code></div>
+      <div class="figure-title">A dense dataset: the relations <code>R</code>, <code>C</code> and <code>E</code>, and the small frame <code>K</code> made from <code>C</code></div>
       <div class="svg-wrap">
-        <svg viewBox="0 0 780 330" width="780" height="330" role="img" aria-label="Concrete example showing R dimension table, C dimension table, on-demand derived view K, and E entry fact table with separate list columns for GT, DP, and present mask">
+        <svg viewBox="0 0 780 330" width="780" height="330" role="img" aria-label="Concrete example showing R dimension table, C dimension table, on-demand derived view K, and E entry fact table with separate list columns for GT, DP, and the exists field">
           <!-- R table -->
           <rect x="14" y="16" width="232" height="132" rx="8" fill="rgba(13,148,136,0.07)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
-          <text x="26" y="36" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">R — Row Dimension (top-level)</text>
-          <text x="26" y="51" font-size="9.5" fill="var(--muted-foreground, #475569)">Row membership &amp; entry-free fields</text>
+          <text x="26" y="36" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">R — over the rows</text>
+          <text x="26" y="51" font-size="9.5" fill="var(--muted-foreground, #475569)">Which rows exist, and their fields</text>
           <rect x="24" y="60" width="212" height="78" rx="4" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
           <text x="32" y="76" class="mono" font-size="10" font-weight="700" fill="var(--foreground, #0f172a)">rid | locus   | alleles | AF</text>
           <line x1="24" y1="82" x2="236" y2="82" stroke="var(--border, #e2e8f0)" />
@@ -319,8 +274,8 @@ VDS = { G, C,
 
           <!-- C table -->
           <rect x="268" y="16" width="248" height="132" rx="8" fill="rgba(217,119,6,0.08)" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
-          <text x="280" y="36" font-size="12" font-weight="700" fill="var(--warning, #b45309)">C — Col Dimension (Small: N rows)</text>
-          <text x="280" y="51" font-size="10" fill="var(--muted-foreground, #475569)">Single source of truth for columns</text>
+          <text x="280" y="36" font-size="12" font-weight="700" fill="var(--warning, #b45309)">C — over the columns</text>
+          <text x="280" y="51" font-size="10" fill="var(--muted-foreground, #475569)">Which columns exist, and their fields</text>
           <rect x="278" y="60" width="228" height="78" rx="4" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
           <text x="286" y="76" class="mono" font-size="10" font-weight="700" fill="var(--foreground, #0f172a)">cb | j | sample | pop | mean_dp</text>
           <line x1="278" y1="82" x2="506" y2="82" stroke="var(--border, #e2e8f0)" />
@@ -330,14 +285,14 @@ VDS = { G, C,
 
           <!-- K broadcast (derived view, not in bundle) -->
           <rect x="538" y="16" width="228" height="132" rx="8" fill="rgba(124,58,237,0.06)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" stroke-dasharray="5,3" />
-          <text x="550" y="36" font-size="11.5" font-weight="700" fill="var(--chart-4, #7c3aed)">K — Derived View (Not in Bundle)</text>
-          <text x="550" y="51" font-size="9.5" fill="var(--muted-foreground, #475569)">Synthesized from C by cb on demand</text>
+          <text x="550" y="36" font-size="11.5" font-weight="700" fill="var(--chart-4, #7c3aed)">K — made from C, not stored</text>
+          <text x="550" y="51" font-size="9.5" fill="var(--muted-foreground, #475569)">C’s fields as lists</text>
           <rect x="548" y="60" width="208" height="78" rx="4" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
           <text x="556" y="76" class="mono" font-size="10" font-weight="700" fill="var(--foreground, #0f172a)">cb | keep  | mean_dp_list</text>
           <line x1="548" y1="82" x2="756" y2="82" stroke="var(--border, #e2e8f0)" />
           <text x="556" y="98" class="mono" font-size="10" fill="var(--foreground, #1e293b)"> 0 | [0,1] | [31.2, 28.5]</text>
           <text x="556" y="116" class="mono" font-size="10" fill="var(--foreground, #1e293b)"> 1 | [0]   | [35.0]</text>
-          <text x="556" y="131" font-size="9.5" fill="var(--chart-4, #7c3aed)">1 row/block (live fields; by cb)</text>
+          <text x="556" y="131" font-size="9.5" fill="var(--chart-4, #7c3aed)">only the fields that are read</text>
 
           <!-- Arrows down to E -->
           <line x1="130" y1="148" x2="130" y2="176" stroke="var(--chart-2, #0d9488)" stroke-width="1.6" stroke-dasharray="4,2" />
@@ -349,25 +304,25 @@ VDS = { G, C,
 
           <line x1="652" y1="148" x2="652" y2="176" stroke="var(--chart-4, #7c3aed)" stroke-width="1.6" stroke-dasharray="4,2" />
           <polygon points="652,180 647,172 657,172" fill="var(--chart-4, #7c3aed)" />
-          <text x="550" y="169" font-size="9.5" font-weight="600" fill="var(--chart-4, #7c3aed)">join / lookup on cb</text>
+          <text x="550" y="169" font-size="9.5" font-weight="600" fill="var(--chart-4, #7c3aed)">a value in the plan</text>
 
           <!-- E table -->
           <rect x="14" y="182" width="752" height="136" rx="8" fill="rgba(37,99,235,0.07)" stroke="var(--chart-1, #2563eb)" stroke-width="1.6" />
-          <text x="28" y="203" font-size="12.5" font-weight="700" fill="var(--chart-1, #2563eb)">E — Entry Fact Table (Struct of Lists, sorted by rid, cb)</text>
+          <text x="28" y="203" font-size="12.5" font-weight="700" fill="var(--chart-1, #2563eb)">E — over both, sorted by (rid, cb)</text>
           <text x="410" y="203" font-size="10.5" fill="var(--muted-foreground, #475569)">Each list’s child buffer is a flat contiguous Arrow array</text>
 
           <rect x="26" y="213" width="728" height="94" rx="5" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
-          <text x="36" y="230" class="mono" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">rid | cb | GT: List&lt;i32&gt;  | DP: List&lt;i32&gt;  | present: List&lt;bool&gt; | qc (entry-derived row field)</text>
+          <text x="36" y="230" class="mono" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">rid | cb | GT: List&lt;i32&gt;  | DP: List&lt;i32&gt;  | exists: List&lt;bool&gt;</text>
           <line x1="26" y1="237" x2="754" y2="237" stroke="var(--border, #e2e8f0)" />
-          <text x="36" y="254" class="mono" font-size="10.5" fill="var(--foreground, #1e293b)"> 10 |  0 | [0/0, 0/1]     | [30, 18]       | [true,  true ]      | {AN: 4, AC: 1}</text>
-          <text x="36" y="272" class="mono" font-size="10.5" fill="var(--foreground, #1e293b)"> 11 |  0 | [0/0, NA ]     | [25,  4]       | [true,  false]      | {AN: 2, AC: 0}</text>
-          <text x="36" y="290" class="mono" font-size="10.5" fill="var(--muted-foreground, #64748b)"> 12 |  0 | (absent strip: row 12 still survives in R with 0 present entries!)</text>
+          <text x="36" y="254" class="mono" font-size="10.5" fill="var(--foreground, #1e293b)"> 10 |  0 | [0/0, 0/1]     | [30, 18]       | [true,  true ]</text>
+          <text x="36" y="272" class="mono" font-size="10.5" fill="var(--foreground, #1e293b)"> 11 |  0 | [0/0, NA ]     | [25,  4]       | [true,  false]</text>
+          <text x="36" y="290" class="mono" font-size="10.5" fill="var(--foreground, #1e293b)"> 12 |  0 | [0/0, 0/1]     | [41, 22]       | [true,  true ]</text>
         </svg>
       </div>
       <div class="figure-caption">
-        Solid boxes (<code>R</code>, <code>C</code>, <code>E</code>) are the relations in the <code>MatrixTable</code> bundle (along with 1-row global <code>G</code>); the dashed box <code>K</code> is derived on demand from <code>C</code> only when <code>E</code> needs column fields or a <code>keep</code> index list.
-        Notice two-level missingness on row <code>rid=11</code>: entry <code>j=1</code> has <code>present=false</code> (filtered out by <code>DP ≥ 10</code>, so <code>agg.count()</code> skips it), while a present entry can independently hold <code>GT = NA</code> via Arrow’s own validity bitmap.
-        Meanwhile, <code>rid=12</code> has no strip in <code>E</code> at all, yet survives in <code>R</code> as an empty row.
+        Column fields that are used with the entries are packed into lists, <code>K</code>, which enters the plan as <a href="lower.html#small-frames-are-values">a value</a>.
+        At <code>rid = 11</code> the second entry was filtered, so its <code>exists</code> is false.
+        Its <code>GT</code> also happens to be <code>NA</code>, which is a separate matter.
       </div>
     </div>
 
@@ -421,74 +376,28 @@ VDS = { G, C,
     </div>
 
     <p>
-      In the baseline, lowering inserts a conversion in exactly three situations, none of which is a cost estimate (choosing a layout by density is a later option, <a class="opt-ref" href="../topics/optimizations.html#opt-8">Opt 8 →</a>):
+      <code>schedule</code> inserts a conversion in four situations, and none of them is a cost estimate.
+      Choosing a layout by density is a later option (<a class="opt-ref" href="../topics/optimizations.html#opt-8">Opt 8 →</a>).
     </p>
     <ol>
-      <li><strong>A consumer needs a capability the layout lacks.</strong>
-      BLAS needs a dense tile.
-      A row-wise export needs row-major order.
-      An operation that produces one result per row needs discrete rows.</li>
-      <li><strong>Two operands disagree on level order.</strong>
-      A column-major group cannot be combined with a row-major one without converting one of them.</li>
-      <li><strong>A sink asks for a target layout.</strong>
+      <li><strong>A consumer needs something the layout lacks.</strong>
+      BLAS needs a dense tile, and a row-wise export needs entries in row order.</li>
+      <li><strong>Two inputs disagree on the order of their brackets.</strong>
+      A frame stored by column cannot be combined with one stored by row unless one of them is converted.</li>
+      <li><strong>Two inputs are cut by different <a href="#grids">grids</a>.</strong></li>
+      <li><strong>A sink asks for a layout.</strong>
       The layout of a written dataset is a write option.</li>
     </ol>
     <p>
-      Each dataset node declares the layouts it handles natively.
-      Anything else is converted first, so supporting a new layout in a node is an optimization, never a correctness requirement.
+      Supporting a new layout in a kernel is therefore an optimization, never needed for a correct answer.
     </p>
-
-    <h3 id="four-invariants-that-carry-2d-semantics">Four invariants that carry 2D semantics</h3>
-    <ol>
-      <li><strong><code>R</code> and <code>C</code> are the source of truth for dimension membership.</strong>
-      <code>filter_rows</code> and <code>filter_cols</code> update <code>R</code> or <code>C</code>; empty rows and empty columns survive even if no group stores an entry in them.
-      (A run group has values at loci between rows; that does not add rows.)</li>
-      <li><strong>Entry fields are separate columns (struct-of-lists, never list-of-structs).</strong>
-      DataFusion’s projection pushdown prunes unused entry fields and entire storage Field Groups automatically.
-      In the dense layout each list’s child buffer is a flat primitive Arrow array ready for SIMD, and 256 rows of a 4,096-wide block form a contiguous <code>256 × 4096</code> row-major buffer usable directly by BLAS when null-free.</li>
-      <li><strong>No entry is not <code>NA</code>.</strong>
-      An entry exists where some group stores it: <code>present = true</code> in a bitmap level, a stored coordinate in a sparse or run level.
-      Each field’s own Arrow null bitmap carries <code>NA</code>.
-      So an entry has one presence bit per group, a field has one kind of missingness, and the two never mix (<a href="combine.html#design-detail">fills and combining</a>).</li>
-      <li><strong>Entry-independent row fields live on <code>R</code>; entry-derived row fields ride on the entry relation.</strong>
-      Calling <code>mt.rows()</code> on an entry-independent pipeline never touches entries, and <code>annotate_rows(f(locus))</code> is computed once per row instead of <em>N</em> times.
-      Conversely, <code>annotate_rows(qc = agg...)</code> rides on <code>E</code> (functionally dependent on <code>rid</code>) so downstream entry expressions read it without a self-join.</li>
-    </ol>
-
-    <div class="two-col">
-      <div class="card-box">
-        <h4>Why the dense layout is <em>not</em> Hail 2’s lowered MatrixTable</h4>
-        <p>Hail&nbsp;2 also lowered a <code>MatrixTable</code> to a table with one entry array per row, but four flaws made it slow:</p>
-        <ul>
-          <li>Array-of-structs defeated column pruning and SIMD.</li>
-          <li>One monolithic array of all <em>N</em> samples broke L2/L3 cache locality and column parallelism.</li>
-          <li>Columns lived in a global array, not a relation.</li>
-          <li>The memory shape fought 2D tiled storage.</li>
-        </ul>
-      </div>
-      <div class="card-box">
-        <h4>What the dense layout fixes</h4>
-        <ul>
-          <li><strong>Struct-of-lists:</strong> free projection pushdown &amp; flat SIMD buffers.</li>
-          <li><strong>Blocked by <code>cb</code>:</strong> block pruning, sparsity, and 4,096-wide L2 working sets are plain relational keys.</li>
-          <li><strong><code>C</code> is a relation:</strong> column joins, filters, and scans reuse DataFusion’s 1D machinery.</li>
-          <li><strong>1:1 storage match:</strong> scans read <code>4096 × 4096</code> tiles without reshaping.</li>
-        </ul>
-      </div>
-    </div>
 
     <h3 id="more-than-two-dimensions">More than two dimensions</h3>
     <p>
-      Nothing above depends on there being exactly two dimensions.
-      The planner describes a bundle as <strong>a set of named dimensions, each with a dimension table, plus field groups that each span a subset of those dimensions</strong>.
-      A MatrixTable is the two-dimension case: <code>G</code> spans no dimension, <code>R</code> spans <code>{row}</code>, <code>C</code> spans <code>{col}</code>, and entry groups span <code>{row, col}</code>.
-      A VDS is still that case: its run groups differ from <code>V</code> only in the level format along the row dimension.
-      So that neither is tied to two dimensions, <code>Layout</code> holds a list of levels and <code>Demand</code> holds a restriction per dimension (<a href="restrict.html#design-detail">the demand pass</a>).
-    </p>
-    <p>
-      That is as far as the first version goes.
-      Its type checker, lowerings, tile grid, and Python API are all written for two dimensions.
-      The first extension we plan is one more dimension, chosen because it needs no storage change:
+      Nothing above depends on there being two dimensions.
+      A dataset is a set of dimensions and frames that each span some of them, and a <code>Layout</code> holds lists.
+      That is as far as the first version goes: its lowerings, grid and Python API are written for two.
+      The first extension we plan is one more dimension, chosen because it needs no change to storage:
     </p>
     <div class="callout">
       <div class="callout-title">Planned first extension: a named allele dimension</div>
@@ -497,7 +406,7 @@ VDS = { G, C,
         Making it a dimension of the dataset says the arrays are aligned, and three things follow:
       </p>
       <ul>
-        <li><code>filter_alleles</code> and <code>split_multi</code> become the ordinary restrict and reindex primitives along a dimension (<a href="primitives.html#the-layout-interface-ten-primitives">the ten primitives</a>), in place of bespoke array rewriting.</li>
+        <li><code>filter_alleles</code> and <code>split_multi</code> become the ordinary restrict and reindex primitives along a dimension (<a href="primitives.html#the-layout-interface-ten-primitives">the primitives</a>), in place of bespoke array rewriting.</li>
         <li>Per-allele aggregates use <code>each(A)</code> along a named level, with lengths known to match.</li>
         <li><strong>Local alleles are a sparse fiber.</strong>
         In a VDS, <code>LA</code> lists which of a row’s alleles a sample carries, and <code>LAD</code> holds one depth per listed allele.
@@ -524,54 +433,86 @@ VDS = { G, C,
     <div class="opt-note">
       <a class="opt-ref" href="../topics/optimizations.html#opt-3">Opt 3 →</a>
       <a class="opt-ref" href="../topics/optimizations.html#opt-4">Opt 4 →</a>
-      <span>In the baseline, <code>tcall</code> is <code>int32</code>, deriving <code>K</code> goes through a grouped aggregate, and joining <code>E ⋈<sub>cb</sub> K</code> copies column lists onto each strip.
+      <span>In the baseline <code>tcall</code> is <code>int32</code>, and packing <code>K</code> goes through a grouped aggregate.
       See <strong>Opt&nbsp;3</strong> for narrow types and <strong>Opt&nbsp;4</strong> for zero-copy <code>K</code> packing, dictionary-encoded <code>K</code>, and Vortex-compressed context.</span>
     </div>
 
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
-      <li><strong>The layout interface has to be right before lowerings are written.</strong>
-      Every entry-touching lowering goes through it (<a href="lower.html#design-detail">the lowering table</a>), so a mistake here is expensive to fix later.
-      Step one of the build is the descriptor and conversion insertion alone, with every node supporting only the dense layout it would have used anyway.</li>
-      <li><strong>Presence and fill tracking is new logic.</strong>
-      It needs a plan-time evaluator for expressions on constant operands and the small declaration table of <a href="combine.html#design-detail">fills and combining</a>.
-      A wrong declaration silently drops entries, so the table needs property tests against the dense layout.</li>
-      <li><strong>Entry presence across groups can cost a read.</strong>
-      In a dataset whose groups have different coordinates, every operation that can tell <code>NA</code> from no entry needs the union of all groups’ coordinates (<a href="combine.html#design-detail">fills and combining</a>).
-      A presence group makes that cheap, and for a VDS it is <code>Called</code>, whose exact definition is still open (<a href="../topics/run-groups.html">run groups</a>).
-      Without one, <code>hl.agg.count()</code> on a VDS reads every reference block.
-      The “needs entry presence” demand fact is new and unmeasured.</li>
-      <li><strong>Top-level versus nested for VDS data is undecided.</strong>
-      The two placements mean the same thing.
-      Top-level is the baseline because DataFusion joins it for free; nested fibers (one row per sample per strip) may be faster.
-      Top-level also keeps sparsity visible to DataFusion: the number of stored entries is the relation’s row count, so its cardinality estimates are our sparsity estimates, while nested fibers hide that inside list lengths.
-      This needs a benchmark, not a design change.</li>
-      <li><strong>Sparse fibers ship with a small kernel set.</strong>
-      Intersections use walk-and-look-up and unions use the unnest-join-pack fallback.
+      <li><strong>Missing rows and fills are new logic.</strong>
+      They need an evaluator for expressions on constants at plan time, and the small table of declarations on <a href="combine.html#design-detail"><code>combine</code></a>.
+      A wrong declaration silently drops values, so the table needs property tests against the dense layout.</li>
+      <li><strong>Counting the stored entries of a VDS may read every run.</strong>
+      <code>hl.agg.count()</code> on one asks where <code>present</code> or <code>covered</code> is true.
+      A coarser frame of covered regions would make that cheap, and its exact definition is still open (<a href="../topics/run-groups.html">run groups</a>).</li>
+      <li><strong>Sparse fibers ship with a small set of kernels.</strong>
+      Intersections walk one list and look up in the other, and unions use the fallback.
       Neither is measured, and a two-way merge kernel is the likely next addition.</li>
       <li><strong>More than two dimensions is planned, not built.</strong>
-      Only the planner’s data structures are written for any number of dimensions.
-      Dependent dimensions and genotype-indexed fields (<a href="#more-than-two-dimensions">more than two dimensions</a>) are undesigned, and the Python surface for a third dimension is an open API question, like the one for VDS.</li>
+      Dependent dimensions and genotype-indexed fields (<a href="#more-than-two-dimensions">above</a>) are undesigned, and the Python surface for a third dimension is an open API question.</li>
     </ul>
 
 
     <h2 id="decisions">Decisions</h2>
-    <div class="decision" id="one-2d-type">
-      <div class="decision-title">One 2D type: a VDS and a BlockMatrix are MatrixTables with particular layouts</div>
+    <div class="decision" id="layouts-on-frame-types">
+      <div class="decision-title">Only stored and scheduled frames have a layout, and both have the same one</div>
       <p>
-        The planner knows two dataset types, Table and MatrixTable.
-        Whether entries are stored dense, sparse or as runs is a layout per entry field group, which lowering abstracts over.
-        A VDS is one MatrixTable with three groups, and a BlockMatrix is a MatrixTable with one total group.
-        Every operation then works on every mix of layouts, and the <code>hl.vds.*</code> methods are compositions of MatrixTable operations.
+        A fill describes what is not stored, so it belongs to a frame that is stored or whose storage has been chosen.
+        <a href="schedule.html"><code>schedule</code></a> reads the layouts of the stored frames and works out the rest, and <a href="hail2.html"><code>hail2</code></a> and <a href="restrict.html"><code>restrict</code></a> never see one.
+        One type serves both, so <a href="lower.html"><code>lower</code></a> treats a frame that was read and one that was computed alike.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        Separate planner types for a sparse variant dataset and a block matrix, each with its own operations, as in Hail&nbsp;2.
+        Fills on every frame from the front end on.
+        <code>restrict</code> could then use sparsity, but it would have to keep the fills right through each rewrite, and we have found no rewrite that needs them.
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        The run-group rules needing so many special cases, operation by operation, that they amount to a separate type.
+        A rewrite before <code>schedule</code> that saves a lot and is only correct, or only worth doing, on a sparse input.
+      </p>
+    </div>
+    <div class="decision" id="fills-per-field-decision">
+      <div class="decision-title">Rows are missing from a frame, and each field has its own fill</div>
+      <p>
+        Fields that share a relation share its rows, but <code>LAD</code> and <code>is_missing(LAD)</code> read differently where a row is missing.
+        One fill for the whole frame would force them into two relations and a join.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+    <div class="decision" id="layouts-as-statements">
+      <div class="decision-title">A layout is written in the notation of statements, and is not one</div>
+      <p>
+        Brackets and <code>else</code> say everything a layout holds, so a person reads one notation.
+        The kernels that read a layout are still <a href="primitives.html">a fixed set</a>, chosen by its form.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        State each layout as a statement that defines the field from its stored arrays, as in Insum’s <code>X[row_of[p], col_of[p]] = V[p]</code>, substitute it, and lower the result.
+        Runs and tiles need subscripts we do not have, and substitution gives a gather and a scatter that then have to be recognized as the cheap plan.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        So many layouts that writing the kernels for each becomes the main cost.
+      </p>
+    </div>
+    <div class="decision" id="one-2d-type">
+      <div class="decision-title">A VDS and a BlockMatrix are ordinary frames with particular layouts</div>
+      <p>
+        The planner has no type for a MatrixTable, a VDS or a BlockMatrix.
+        Whether entries are dense, sparse or runs is a layout, which <code>lower</code> reaches through <a href="primitives.html"><code>primitives</code></a>.
+        Every operation then works on every mix of layouts, and the <code>hl.vds.*</code> methods are compositions of ordinary statements.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A planner type for each, with its own operations, as in Hail&nbsp;2.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Runs needing so many special cases, operation by operation, that they amount to a separate type.
       </p>
     </div>
     <div class="decision" id="dense-entries-as-lists">
@@ -594,9 +535,9 @@ VDS = { G, C,
     <div class="decision" id="constant-fills-only">
       <div class="decision-title">Fills are constants only</div>
       <p>
-        A total group’s fill is <code>NA</code> or one constant per field.
         A fill that varied by row or column would have to be understood by every kernel and by the combining rule.
-        The main case that wants one, mean-centring a sparse matrix, is better handled by rewriting the matrix algebra (<a href="../topics/optimizations.html#opt-9">Opt&nbsp;9</a>).
+        Where a result varies there, <a href="schedule.html#for-every"><code>for every</code></a> brings the rows back and it is stored in full.
+        The main case that would suffer, mean-centring a sparse matrix, is better handled by rewriting the matrix algebra (<a href="../topics/optimizations.html#opt-9">Opt&nbsp;9</a>).
       </p>
       <p>
         <strong>Alternatives.</strong>
@@ -604,7 +545,7 @@ VDS = { G, C,
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        A workload where a varying fill cannot be expressed as algebra over a constant-fill matrix, and where densifying costs too much.
+        A workload where a varying fill cannot be expressed as algebra over a constant-fill matrix, and where storing every value costs too much.
       </p>
     </div>
     <div class="decision open" id="vds-placement">
@@ -614,24 +555,6 @@ VDS = { G, C,
         Top-level is the baseline because DataFusion joins it for free and its row count is our sparsity estimate.
         Nested fibers, one row per sample per strip, may be faster.
         The placement comparison among <a href="../../issues/run-the-first-experiments.md">the first experiments</a> settles it.
-      </p>
-    </div>
-
-    <div class="decision open" id="layouts-on-frame-types">
-      <div class="decision-title">Open: how a layout and its fill appear on a frame’s type</div>
-      <p>
-        <a href="schedule.html#what-the-choice-needs"><code>schedule</code></a> reads layouts from read nodes, and <a href="combine.html"><code>combine</code></a> reads fills.
-        Not decided: whether a computed frame’s type carries a layout before <code>schedule</code> runs, whether the fill is per frame or per field, and what replaces the dataset types on this page.
-      </p>
-    </div>
-
-    <div class="decision open" id="layouts-as-statements">
-      <div class="decision-title">Open: whether a layout is described as an index statement</div>
-      <p>
-        A layout could be stated in the IR’s own notation, as a statement that defines the logical field from the stored arrays: <code>X[row_of[p], col_of[p]] = V[p]</code> for a sparse layout by coordinate.
-        Lowering over a sparse input would then be “substitute the definition, then lower”, and layouts would stop being a separate vocabulary.
-        Not known: whether run, bitmap and tile layouts fit, and whether substitution reaches the fast paths or only a correct slow one.
-        The candidates and what is known so far are in the issue <a href="../../issues/layouts-as-index-statements.md">layouts as index statements</a>.
       </p>
     </div>
 

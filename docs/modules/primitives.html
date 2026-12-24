@@ -34,7 +34,7 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub struct Relation { pub plan: LogicalPlan, pub group: GroupType }   // one group, in its layout
+    <pre><code>pub struct Relation { pub plan: LogicalPlan, pub layout: Layout }   // one frame, in its layout
 
 pub fn map_within(r: &amp;Relation, fields: &amp;[(Name, TypedExpr)], ctx: &amp;MapContext) -&gt; Result&lt;Relation&gt;;
 pub fn map_across(inputs: &amp;[Relation], fields: &amp;[(Name, TypedExpr)], decision: &amp;Decision) -&gt; Result&lt;Relation&gt;;
@@ -64,7 +64,7 @@ pub fn convert(r: &amp;Relation, to: &amp;Layout) -&gt; Result&lt;Relation&gt;;<
     <h2 id="design-detail">Design detail</h2>
 
     <p>
-      Notation used below: <code>σ</code> filter, <code>π</code> projection, <code>γ[keys; aggs]</code> aggregate, <code>ω[part; aggs]</code> window, <code>⋈</code> join, and <code>K = γ[cb; f = array_agg(f ORDER BY j), …](C)</code> (the derived per-block column view from <a href="layout.html#dataset-bundles">dataset bundles</a>; broadcast when small in bytes, or co-partitioned on <code>cb</code>).
+      Notation used below: <code>σ</code> filter, <code>π</code> projection, <code>γ[keys; aggs]</code> aggregate, <code>ω[part; aggs]</code> window, <code>⋈</code> join, and <code>K = γ[cb; f = array_agg(f ORDER BY j), …](C)</code> (the derived per-block column view from <a href="lower.html#small-frames-are-values">small frames</a>; a value in the plan when small in bytes, or co-partitioned on <code>cb</code>).
     </p>
 
     <h3 id="the-layout-interface-ten-primitives">The layout interface: ten primitives</h3>

@@ -37,16 +37,14 @@
     </p>
     <pre><code>pub enum Fiber {
     Dense  { values: Vec&lt;ArrayRef&gt; },
-    Bitmap { values: Vec&lt;ArrayRef&gt;, present: BooleanArray },
     Sparse { extent: usize, idx: UInt32Array, values: Vec&lt;ArrayRef&gt; },
     Run    { extent: usize, lo: UInt32Array, hi: UInt32Array, values: Vec&lt;ArrayRef&gt; },
 }
-pub enum Cell { NoEntry, Stored(Vec&lt;Value&gt;) }        // one Value per field; a field may be NA
 
-/// The meaning of a fiber: one cell per position. `fill` is the group's fill, if it is total.
-pub fn denote(fiber: &amp;Fiber, fill: Option&lt;&amp;[Value]&gt;) -&gt; Vec&lt;Cell&gt;;
+/// The meaning of a fiber: for each position, one value per field. `fill` has one value per field.
+pub fn denote(fiber: &amp;Fiber, fill: &amp;[Value]) -&gt; Vec&lt;Vec&lt;Value&gt;&gt;;
 
-pub fn convert(fiber: &amp;Fiber, to: Format, fill: Option&lt;&amp;[Value]&gt;) -&gt; Fiber;
+pub fn convert(fiber: &amp;Fiber, to: FiberKind, fill: &amp;[Value]) -&gt; Fiber;
 pub fn searchsorted(sorted: &amp;dyn Array, probes: &amp;dyn Array, side: Side) -&gt; UInt32Array;
 pub fn intersect(a: &amp;Fiber, b: &amp;Fiber) -&gt; (UInt32Array, UInt32Array);  // matching stored positions in a and in b
 pub fn restrict(fiber: &amp;Fiber, keep: &amp;UInt32Array) -&gt; Fiber;           // keep[i] = old position of new position i
@@ -58,19 +56,19 @@ pub fn transpose(fibers: &amp;[Fiber]) -&gt; Vec&lt;Fiber&gt;;                  
     </p>
     <ul>
       <li><code>denote(convert(f, to)) == denote(f)</code>.</li>
-      <li><code>intersect</code> returns exactly the positions where both cells are stored.</li>
+      <li><code>intersect</code> returns exactly the positions that both fibers store.</li>
       <li><code>denote(restrict(f, keep))[i] == denote(f)[keep[i]]</code>.</li>
       <li><code>denote(transpose(fs))[j][i] == denote(fs)[i][j]</code>.</li>
     </ul>
 
     <h2 id="suite">Suite</h2>
     <p>
-      Those properties over generated fibers in every format, including empty fibers and fibers that are entirely stored.
+      Those properties over generated fibers of every kind, including empty fibers and fibers that are entirely stored.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      The formats are described under <a href="layout.html#levels-format-placement-and-presence">levels</a> and the conversions under <a href="layout.html#converting-between-layouts">converting between layouts</a>, both on <code>layout</code>.
+      The kinds of fiber are described under <a href="layout.html#levels">dense, sparse and runs</a> and the conversions under <a href="layout.html#converting-between-layouts">converting between layouts</a>, both on <code>layout</code>.
       Aligning two nested operands is on <a href="combine.html#design-detail"><code>combine</code></a>.
       Sampling a run group with <code>searchsorted</code> is on <a href="../topics/run-groups.html">run groups</a>.
     </p>

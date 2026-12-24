@@ -50,8 +50,9 @@ exists[r1, c1]     = coalesce(E2.DP[r1, c1] &gt;= 10, False)         # filter_en
 z[r1, c1]          = if exists[r1, c1] then E2.DP[r1, c1] / C1.mean_dp[c1] else NA
 
 G, C2              = group(C1, cohort)                            # annotate_rows: C2 is C1 with to_g
-cs[r1, C2.to_g[c1]]   += call_stats(E2.GT[r1, c1], R1.alleles[r1])   weight exists[r1, c1]
+ac[r1, C2.to_g[c1]]   += allele_counts(E2.GT[r1, c1])                weight exists[r1, c1]
 seen[r1, C2.to_g[c1]] += count()                                     weight exists[r1, c1]
+cs[r1, g]          = call_stats(ac[r1, g], len(R1.alleles[r1]))
 qc[r1]             = dict over g of (G.cohort[g], cs[r1, g])      weight seen[r1, g] &gt; 0
 
 R2                 = compact(R1 + qc, qc['A'].AN &gt; 100)           # filter_rows: over row2, with up_r1
@@ -61,6 +62,7 @@ sqc[c1]            = stats over r2 of E3.DP[r2, c1]               weight E3.exis
 out[c1]            = (C1[c1], sqc[c1])                            # cols()</code></pre>
     <p>
       <code>+</code> means “this frame’s fields, and”.
+      <code>call_stats</code> is a map over the counts, because <a href="../modules/aggregators.html#group-arguments">the alleles belong to the row</a>.
       <code>seen</code> is there because fields are total.
       <code>cs</code> has a value for every cohort at every row, but Hail&nbsp;2’s dictionary holds only the cohorts that had an entry to aggregate: the key is created by the first one <em>(checked: GroupedAggregator.scala:185)</em>.
       The difference shows in the next line, since <code>qc['A']</code> raises when the key is absent <em>(checked: DictFunctions.scala:49)</em>.
@@ -84,22 +86,24 @@ out[c1]            = (C1[c1], sqc[c1])                            # cols()</code
       A box is a few strips across every column, and only the row variable is <a href="../modules/schedule.html#two-brackets">top-level</a>, so <code>GT[r]</code> is a list of the row’s entries for every column, and <code>GT[r][c1]</code> one of them.
       No step on the entries makes more than one row from a row, so they are <a href="../modules/schedule.html#what-shares-a-relation">one frame that grows</a>, and each filter carries all of it.
     </p>
-<pre><code>loops for every statement over the entries:  strips (box), r;  nested: column blocks, columns in each
+<pre><code>loops of each statement over the entries:  strips (box), r;  nested: column blocks, columns in each
 
 K[][c1]        = C2.{up_c, s, pop, cohort, mean_dp, to_g}[c1]                  # materialize: small, three readers
 Q[][g]         = G.cohort[g]                                                   # materialize: small
 F0[r]          = read R.{AF, alleles}[r], E.{GT, DP}[r][K.up_c[][c1]]          # GT and DP: lists over col1
 F1             = compact(F0, AF &gt; 0.01)                                        # over r1
 F2 = F1 + exists[r1][c1]            = coalesce(DP[r1][c1] &gt;= 10, False)
-F3 = F2 + cs[r1][K.to_g[][c1]]     += call_stats(GT[r1][c1], alleles[r1])      weight exists[r1][c1]
+F3 = F2 + ac[r1][K.to_g[][c1]]     += allele_counts(GT[r1][c1])                weight exists[r1][c1]
         + seen[r1][K.to_g[][c1]]   += count()                                  weight exists[r1][c1]
+        + cs[r1][g]                 = call_stats(ac[r1][g], len(alleles[r1]))
         + qc[r1]                   += dict(Q.cohort[][g], cs[r1][g])           weight seen[r1][g] &gt; 0
 F4             = compact(F3, qc['A'].AN &gt; 100)                                 # over r2
 S.sqc[][c1]   += stats(F4.DP[r2][c1])                                          weight F4.exists[r2][c1]
 out[c1]        = (K[][c1], S[][c1])</code></pre>
     <p>
       <code>K</code> packs one row per column into lists, and <code>out</code> unpacks them: <code>c1</code> moves between the brackets.
-      <code>cs</code> and <code>seen</code> stay on the row, because <code>r1</code> stays in the first bracket.
+      <code>ac</code>, <code>cs</code> and <code>seen</code> stay on the row, because <code>r1</code> stays in the first bracket.
+      No line has a mark for <a href="../modules/schedule.html#missing-rows">missing rows</a>: a step on the entries makes a row from each row, and <code>S</code> has an empty first bracket, so it is always one row.
       The cohorts are groups of <a href="../modules/schedule.html#small-frames">a small frame</a>, so each has a position, and the dictionary is made at the end from the ones that were seen.
     </p>
 
@@ -109,15 +113,16 @@ K   = γ[; up_c, s, to_g, … = array_agg(… ORDER BY up_c)](π[…, to_g = pos
 
 F1  = ZippedScan(R, E; row_filter = [AF &gt; 0.01], columns = K.up_c, order = FullWidth)
 F2  = π[…, exists = zip_map(DP, d -&gt; coalesce(d &gt;= 10, false))](F1)
-F3  = π[…, qc = dict(Q.cohort, cs, seen)](
-        π[…, cs = over(each(call_stats))(K.to_g, GT, alleles, exists), seen = over(each(count))(K.to_g, exists)](F2))
+F3  = π[…, qc = dict(Q.cohort, zip_map(ac, a -&gt; call_stats(a, len(alleles))), seen)](
+        π[…, ac = over(each(allele_counts))(K.to_g, GT, exists), seen = over(each(count))(K.to_g, exists)](F2))
 F4  = σ[qc['A'].AN &gt; 100](F3)
 S   = γ[; sqc = each(stats)(DP, exists)](F4)                                     -- the only exchange over entries
-out = unnest(π[K.s, K.cohort, …, sqc](S))</code></pre>
+out = unnest(π[K.s, K.cohort, …, pad(sqc, len(K.s))](S))</code></pre>
     <p>
       The entries are scanned once, joined to nothing, and never sorted.
       <code>K</code> and <code>Q</code> are <a href="../modules/lower.html#small-frames-are-values">values in the plan</a>.
       The one exchange merges a <code>stats</code> state per column from each task, because <code>sqc</code> reduces over the split dimension.
+      If no row passes the filters, <code>S</code> has seen no list, and <a href="../modules/lower.html#group-join"><code>pad</code></a> gives each sample its empty <code>stats</code>.
     </p>
     <p>
       Writing <code>mt</code> in place of <code>mt.cols()</code> makes <code>z</code> live, and gives <code>F4</code> two readers.
@@ -224,17 +229,18 @@ g[v1, s] += first(0)                              where Ref.covered[R1.at_locus[
 <pre><code>loops:  column block, strips (box), strip, sample, pieces of genome
 
 X1[][x]                  = X.{lo, hi, size}[x]                                  # materialize: small
-F0[cb, j, p1]            = read Ref.{DP, GQ} at G1.up_p                         # the runs that meet an exon
-F1[cb, j, p1]            = F0 + x: G1.x_of, by search in X1                     # one row per run and exon it meets
-F2.sum_dp[cb, st, x, j]   += sum(F1.DP[cb, j, p1])     weight bp(p1)            # st: the strip of p1
-F2.over_20[cb, st, x, j]  += count()                   weight bp(p1) * (F1.GQ[cb, j, p1] &gt;= 20)
-F3.sum_dp[cb, x][j]       += sum(F2.sum_dp[cb, st, x, j])                       # and over_20
+F0[cb, j, p1]            = read Ref.{DP, GQ} at G1.up_p        else NA        # the runs that meet an exon
+F1[cb, j, p1]            = F0 + x: G1.x_of, by search in X1    else NA        # one row per run and exon
+F2.sum_dp[cb, st, x, j]   += sum(F1.DP[cb, j, p1])   weight bp(p1)            else 0     # st: strip of p1
+F2.over_20[cb, st, x, j]  += count()                 weight bp(p1) * (F1.GQ[cb, j, p1] &gt;= 20)    else 0
+F3.sum_dp[cb, x][j]       += sum(F2.sum_dp[cb, st, x, j])      for every cb, x         # and over_20
 out = F3 + mean_dp[cb, x][j] = sum_dp[cb, x][j] / X1.size[][x]</code></pre>
 <pre><code>X1  = γ[; lo, hi, size = array_agg(… ORDER BY lo)](X)                       -- one row; runs first, held by the driver
 F0  = Scan(Ref; columns = DP, GQ, loci = X1)           -- one partition per box, sorted by (cb, strip, j, lo)
 F1  = Unnest[x](π[…, x = range(searchsorted(X1.hi, lo, right), searchsorted(X1.lo, hi, left))](F0))
 F2  = γ[cb, strip, x, j; sum(DP × bp), sum(bp) FILTER (GQ ≥ 20)](F1)        -- bp = least(hi, X1.hi[x]) − greatest(lo, X1.lo[x])
-F3  = γ[cb, x; each(sum)(j, sum_dp), each(sum)(j, over_20)]((blocks × X1) ⟕ F2)
+A3  = γ[cb, x; each(sum)(j, sum_dp), each(sum)(j, over_20), matched = true](F2)
+F3  = π[cb, x, if matched is null then zeros else …](blocks × X1 ⟕[cb, x] A3)
 out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
     <ul>
       <li><strong>The filtered genome is never built.</strong>
@@ -251,7 +257,8 @@ out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
       Few of them do, yet every partial result goes through the exchange.
       Cutting the boxes between exons would avoid that, and is a later improvement.</li>
       <li><strong>An exon no run meets still has a value.</strong>
-      The left join brings it back, with the aggregators’ empty results as the fill.</li>
+      <code>for every</code> asks for <a href="../modules/lower.html#group-join">a group-join</a>, whose left join brings it back with a list of zeros.
+      It is needed because <code>0 / size[x]</code> differs from exon to exon, so <code>mean_dp</code> has no constant to read as.</li>
     </ul>
 
     <h3 id="canary-2-standardize">(b) The standardized matrix</h3>
@@ -264,7 +271,7 @@ out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
 S[st][v1]        = R1.{up_v, at_locus}[v1]
 T[st][v1, s]    += first(n_alt(V.LGT[st, s, S.up_v[st][v1]]))   where V.present[…]                              # a row is one call
 T[st][v1, s]    += first(0)                                     where Ref.covered[st, s, p][S.at_locus[st][v1]]   # a row is one run p
-                   in order of st, calls before runs
+                   in order of st, calls before runs            for every st in S
 F0.g[v1][s]      = T[st][v1, s]
 F1 = F0 + q[v1] += (count, sum, sumsq)(g[v1][s])                weight defined(g[v1][s])
         + mean[v1], len[v1]
@@ -273,13 +280,16 @@ G[st, cb][v2, c] = F2.g[v2][cb, c]                                              
 <pre><code>S   = γ[strip; up_v, at_locus = array_agg(… ORDER BY locus, alleles)](σ[in_intervals(locus, X1)](R))
 A   = π[strip, b = 1, lo = pos, hi = pos + 1, s, g = n_alt(LGT)](V ⋈[strip] S)            -- pos = position of v in S.up_v; none: dropped
 B   = π[strip, b = 2, lo, hi = searchsorted(S.at_locus, lo | hi), s, g = 0](Covered ⋈[strip] S)     -- lo = hi: dropped
-T   = γ[strip; each(each(first))(lo .. hi, s, g)](OrderedUnion[strip, b](A, B))
-F0  = Unnest[v1](S ⟕[strip] T)                                                            -- no call and no run in the strip: all NA
+T   = S ⟕[strip] γ[strip; each(each(first))(lo .. hi, s, g)](OrderedUnion[strip, b](A, B))
+F0  = Unnest[v1](T)                                               -- no call and no run in the strip: all NA
 F2  = σ[len &gt; 0.1](π[…, q = over(…)(g), mean, len](F0))
 G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code></pre>
     <ul>
       <li><strong>Each branch reads only what is stored.</strong>
-      A cell where <code>present</code> or <code>covered</code> is false sends nothing, so neither branch needs an outer join, and the two sparse inputs are never aligned with each other.</li>
+      A cell where <code>present</code> or <code>covered</code> is false sends nothing, so neither branch needs an outer join, and the two sparse inputs are never aligned with each other.
+      Both fields are true on every stored row, so <a href="../modules/layout.html#stored-constants">they take no column</a>.</li>
+      <li><strong>Every strip of <code>S</code> is in <code>T</code>.</strong>
+      A strip can have variants and no data for any sample, and those variants still belong in the matrix.</li>
       <li><strong>One aggregate writes the tile.</strong>
       Its output has <code>v1</code> and <code>s</code> in the second bracket, so <a href="../modules/aggregators.html#tiles-as-state">its state is a tile</a>, one byte per cell.
       The rows arrive a strip at a time, calls first, and a run writes only the cells no call has written, so a call that is <code>NA</code> stays <code>NA</code>.</li>
@@ -312,8 +322,9 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
 B2[b, i]      = boxes over (st, st2, cb), st and st2 near,    with g: tile G[st, cb],  g2: tile G[st2, cb]
                                                               # both with mean and len, lists of each strip
 
-rrm[cb, cb2][s, s2] += dot(std(B1.g[b, i][v, s], …), std(B1.g2[b, i][v, s2], …))    inputs B1
-ld[st, st2][v, w]   += dot(std(B2.g[b, i][v, s], …), std(B2.g2[b, i][w, s], …))     inputs B2,  then band(ld)</code></pre>
+rrm[cb, cb2][s, s2] += dot(std(B1.g[b, i][v, s], …), std(B1.g2[b, i][v, s2], …))    inputs B1   else 0.0
+ld[st, st2][v, w]   += dot(std(B2.g[b, i][v, s], …), std(B2.g2[b, i][w, s], …))     inputs B2   else 0.0
+out = band(ld)</code></pre>
 <pre><code>rrm = γ[cb, cb2; each(each(over(dot)))(z, z2)](π[z = std(g, …), z2 = std(g2, …)](Scan(B1)))
 m   = γ[; sum(rows)](σ[cb = 0](Scan(G)))                                    -- variants kept; rrm is then scaled by samples / m
 
@@ -481,7 +492,7 @@ summary    = γ[; over(each(each(count)))(l, r)](F1)                       -- on
       Samples are matched beforehand, so both reads return lists over the same samples in the same order.
       Each side’s entries <a href="../modules/schedule.html#what-shares-a-relation">come along</a> through the join of its rows.</li>
       <li><strong>A side with no match has no list.</strong>
-      The outer join gives <code>NA</code> in place of the whole list, and it has to read as a list of “no such variant”.
+      The outer join gives <code>NA</code> in place of the whole list, which <a href="../modules/lower.html#missing-rows">reads as a list</a>, here of “no such variant”.
       Treating it as an empty or strict input would drop the variant from the counts.</li>
       <li><strong>The order has to be asserted.</strong>
       Both inputs are sorted by variant, and a merge join returns them in that order, but DataFusion 56.0.0 declares none for a full outer join <em>(run)</em>.
@@ -534,7 +545,7 @@ summary    = γ[; over(each(each(count)))(l, r)](F1)                       -- on
                 <td>2</td>
                 <td>Entry filtering &amp; empty dimensions</td>
                 <td><span class="badge-grade grade-a">a</span></td>
-                <td>Per-group entry presence in every layout (a <code>present</code> flag in a bitmap level, an unstored coordinate in a sparse or run one), separate from each field’s <code>NA</code>; <code>R</code> and <code>C</code> preserve empty rows &amp; columns independently.</td>
+                <td>An <code>exists</code> field, separate from each field’s <code>NA</code>; <code>R</code> and <code>C</code> list the rows and columns, whether or not any entry is stored.</td>
               </tr>
               <tr>
                 <td>3</td>

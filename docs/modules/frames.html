@@ -146,7 +146,8 @@ fields:  rsid, qual         span {row}
     </p>
     <p>
       Sparsity is therefore a matter of storage and cost.
-      A sparse or run layout says that coordinates it does not store read as a <a href="../glossary.html#fill">fill</a>, and <a href="combine.html"><code>combine</code></a> works out from the fills which coordinates a statement has to visit.
+      A stored frame has a <a href="layout.html#what-a-layout-says">layout</a>, which may leave coordinates out and say what they read as, their <a href="../glossary.html#fill">fill</a>.
+      The frames of an unscheduled program have neither; <a href="schedule.html#missing-rows"><code>schedule</code></a> works out which rows can be missing.
       Hail&nbsp;2’s filtered entries are a convention of the <a href="hail2.html#entry-filtering">Hail 2 layer</a>, not of the IR.
     </p>
 

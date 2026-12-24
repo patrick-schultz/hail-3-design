@@ -176,6 +176,13 @@
             <td>Nothing expected</td>
           </tr>
           <tr>
+            <td>Which aggregates bring back their empty groups, and how</td>
+            <td><a href="../modules/schedule.html#for-every"><code>schedule</code></a>, <a href="../modules/lower.html#group-join"><code>lower</code></a></td>
+            <td>DataFusion writes the same left join for a correlated subquery <em>(read in 56.0.0)</em>, but would do it for every aggregate.
+            It does not know that an empty group adds nothing to the next sum.</td>
+            <td>A group-join operator would replace how, but not which</td>
+          </tr>
+          <tr>
             <td>Which fields share a relation</td>
             <td><a href="../modules/schedule.html#merge-frames"><code>schedule</code></a></td>
             <td>Otherwise an aggregate used with its own input is a self-join.

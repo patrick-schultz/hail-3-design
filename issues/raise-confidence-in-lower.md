@@ -38,13 +38,10 @@ Forms with no row in the tables on `docs/modules/lower.html`:
 2. **A weight over two kept dimensions.**
    `near(v, w)` has to become a list of block pairs and a mask on the tiles.
    `schedule` can only do that if it knows `near` is a band in the dimension's order.
-3. **The fill of a reduction.**
-   Cells that no input reaches read as the aggregator's empty result.
-   `docs/modules/combine.html` gives the fill of a map only.
 
 Questions for the notation and the passes before `lower`:
 
-4. **The grid of a result.**
+3. **The grid of a result.**
    Strips have different heights after a filter (`docs/modules/storage.html#small-strips`).
    How a result is numbered and cut to the regular grid of a Hail 2 BlockMatrix is not decided.
 
@@ -54,17 +51,21 @@ Canary 3 is written out at `docs/topics/walkthroughs.html#canary-3-structural-2d
 It needed one new dimension constructor, Sort (`docs/modules/frames.html#sort-is-a-constructor`), and no other new node.
 The page takes the first choice named in each.
 
-Forms with no row in the tables on `docs/modules/lower.html`:
+A question for the passes before `lower`:
 
-1. **The unmatched side of an outer join.**
-   The join gives `NA` for a whole list, where the frame says that each element is `NA`.
-   Kernels need to read one as the other, with the length taken from elsewhere.
-
-Questions for the passes before `lower`:
-
-2. **Repeated sample ids.**
+1. **Repeated sample ids.**
    In Hail 2 `trio_matrix` silently uses the last sample with an id, and `concordance` refuses repeated ids.
    A Lookup points at all of them.
+
+## Found while writing down missing rows
+
+The left join after an aggregate, the flag for a missing row, and padding a result that no row reached are on `docs/modules/lower.html#missing-rows`.
+Only the first two were run, on single columns.
+
+1. **Lists and padding.**
+   Build the end of Canary 2 (a), and Canary 1 on a dataset where every row is filtered.
+2. **Order through the left join.**
+   Check that a left join from a sorted frame keeps its order and adds no exchange when both sides have the same split points.
 
 ## Found while writing the statistical methods
 
