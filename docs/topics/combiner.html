@@ -91,7 +91,7 @@ Ref[p, d]            = X.Ref[p, d]                           # and the other ref
     <p>
       Written out, the statements above have one <a href="../modules/frames.html#branches">branch</a> per input, and there may be 100,000 of them.
       They are alike except for the file they read.
-      So a list of datasets with the same fields is <a href="../modules/frames.html#many-reads">one read</a>, and the list is data, like a <a href="../modules/schedule.html#how-boxes-reach-the-plan">list of boxes</a>.
+      So a list of datasets with the same fields is <a href="../modules/frames.html#many-reads">one read</a>, and the list is data, like a <a href="matrix-products.html#list-of-boxes">list of boxes</a>.
       The plan has one scan, whatever the number of files.
     </p>
     <p>
@@ -112,7 +112,7 @@ Ref[p, d]            = X.Ref[p, d]                           # and the other ref
       <li><strong>A combined VDS keeps the edges of its largest input.</strong>
       Inputs with the same edges are used as they are.
       The others are cut again, which rewrites them but needs no exchange, because a reference block <a href="continuous-dimensions.html#two-kinds-of-dimension">can be split anywhere</a>.</li>
-      <li><strong>A write does not join small strips of a VDS,</strong> as it does <a href="../modules/schedule.html#small-strips">for other datasets</a>.
+      <li><strong>A write does not join small strips of a VDS,</strong> as it does <a href="../modules/storage.html#small-strips">for other datasets</a>.
       The edges would no longer match.</li>
     </ul>
 

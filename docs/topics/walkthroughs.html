@@ -292,7 +292,7 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       <li><code>S</code> has three readers and is recomputed for each, from the row fields only.</li>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>
-      <li><code>G</code> is <a href="../modules/schedule.html#product-inputs">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
+      <li><code>G</code> is <a href="matrix-products.html#what-is-stored">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
       It holds the counts and not <code>z</code>, because they are the smallest form <code>z</code> can be computed from entry by entry.
       For (b) with up to about 20,000 samples a box spans every sample, and each strip is multiplied in this pass with no file:
       <code>rrm[][s, s2] += dot(z[v2][s], z[v2][s2])</code>, which is <code>γ[; each(each(dot))(z, z)]</code>.</li>
@@ -305,7 +305,7 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
 
     <h3 id="canary-2-products">(b) and (c) The matrix products</h3>
     <p>
-      Both products read the tiles of the stored <code>G</code>, which a list of <a href="../modules/schedule.html#how-boxes-reach-the-plan">boxes</a> names in pairs, so nothing is joined.
+      Both products read the tiles of the stored <code>G</code>, which a list of <a href="matrix-products.html#list-of-boxes">boxes</a> names in pairs, so nothing is joined.
       The genotypes are standardized once a pair is loaded: <code>std(g, mean, len) = coalesce((g - mean) / len, 0.0)</code>.
     </p>
 <pre><code>B1[b, i]      = boxes over (cb, cb2, st), cb ≤ cb2,           with g: tile G[st, cb],  g2: tile G[st, cb2]

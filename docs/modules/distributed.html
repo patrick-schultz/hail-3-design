@@ -211,7 +211,7 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
       No operator state has to be saved, and with a <a href="df_ext.html#write-through"><code>WriteThrough</code></a> a commit holds both the files and the partial state of its ranges.
       An exchange, <code>persist</code> and a checkpoint are then one primitive, a write that commits.</li>
       <li><strong>A queue along one dimension.</strong>
-      Workers take ranges of the <a href="schedule.html#one-dynamic-dimension">dynamic dimension</a> from a queue on the driver, so a new worker can join at any time.
+      Workers take ranges of the <a href="#one-dynamic-dimension">dynamic dimension</a> from a queue on the driver, so a new worker can join at any time.
       A worker stays with its fixed piece while that has ranges left.
       It then moves to the piece with the most work left per worker, if that work outweighs loading the inputs and sending one more partial result.
       Only ranges nobody has started are handed out, so nothing is taken from a running worker.</li>
@@ -229,7 +229,7 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
     </p>
     <ul>
       <li><strong>More partial results.</strong>
-      A relatedness task that holds 2&nbsp;GB takes about 4&nbsp;seconds to commit it at 0.5&nbsp;GB/s (an assumed rate).
+      A task that holds 2&nbsp;GB of partial results takes about 4&nbsp;seconds to commit it at 0.5&nbsp;GB/s (an assumed rate).
       So ranges are taken often and commits are made rarely.</li>
       <li><strong>A driver that matters more.</strong>
       It hands out ranges, and has to recover from the commits if it fails.</li>
@@ -242,11 +242,79 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
     <p>
       Ranges have to be handed out in ascending order, so that a worker’s scan stays sorted.
       Every input of a statement is cut by the same range, so rows that belong together stay together.
+      Where a plan has no exchange because its boxes are cut <a href="schedule.html#cut-between-groups">between groups</a>, a range has to end between groups as well.
       One row that takes very long still cannot be split.
     </p>
     <p>
       DataFusion 56.0.0 has the same idea between the threads of one process: an idle partition takes unopened files from a shared queue, and it stops doing so when a scan has to keep its order or its partitioning <em>(read, not run: file_scan_config/mod.rs:1247)</em>.
       Its configuration says that engines which run partitions as isolated tasks should turn it off, so we do.
+    </p>
+
+    <h4 id="one-dynamic-dimension">Which dimension is dynamic</h4>
+    <p>
+      <a href="schedule.html#tasks-are-boxes"><code>schedule</code></a> cuts one block variable of a statement, the <strong>dynamic</strong> one, at run time and the others as now.
+      A worker keeps its range of the others, its fixed piece, while it takes one range after another of the dynamic variable.
+      The plan stays the same: its scan takes ranges from a queue and not from a list.
+    </p>
+    <p>
+      The choice of variable decides what a worker keeps in memory.
+      An input without the dynamic variable is loaded once, and an output without it accumulates in place.
+      Everything else streams through:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Statement</th>
+            <th>Fixed</th>
+            <th>Dynamic</th>
+            <th>Stays in memory</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>A statistic per sample</td>
+            <td>Column blocks</td>
+            <td>Strips</td>
+            <td>Column fields, and the state per sample</td>
+          </tr>
+          <tr>
+            <td>A statistic per variant</td>
+            <td>All columns</td>
+            <td>Strips</td>
+            <td>Column fields</td>
+          </tr>
+          <tr>
+            <td>Relatedness, <code>K[c, c2]</code></td>
+            <td>Pairs of column blocks</td>
+            <td>Strips</td>
+            <td>The output tiles</td>
+          </tr>
+          <tr>
+            <td>LD between all variants</td>
+            <td>Strips of the first variant, column blocks</td>
+            <td>Strips of the second variant</td>
+            <td>The genotypes of the first variants</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>The dynamic variable is usually the one with the most blocks.</strong>
+      What stays in memory spans the others, so this keeps it small and spreads its cost over the most work.</li>
+      <li><strong>The fixed piece follows the box rule, up to the memory limit.</strong>
+      One step of one block along the dynamic variable also has to take much less time than a task should.</li>
+      <li><strong>One dynamic variable is enough.</strong>
+      If a fixed piece is slow, more workers can join it along the dynamic variable.
+      A second one would leave less in memory to reuse.</li>
+      <li><strong>Each worker that joins holds its own copy of what stays in memory.</strong>
+      So the best fixed piece depends on the number of workers, and the pass will need a rough count of them.</li>
+    </ul>
+    <p>
+      It helps less in three cases.
+      A window along the dynamic variable, such as LD within 1&nbsp;Mb, needs consecutive ranges, because each jump loads the window again.
+      After an exchange the work may be divided only by hash, and one large group cannot be split.
+      And a dynamic variable with few blocks leaves little to adapt.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
@@ -285,7 +353,8 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
       <p>
         A list of small tasks taken by idle workers already adapts to uneven work, and it needs nothing beyond the static planner.
         <a href="#work-at-run-time">Handing out work at run time</a> is a planned improvement, added in steps when measurements call for it.
-        Two rules keep it cheap to add: a commit names the boxes it covers, and the plan does not depend on where the boxes are cut.
+        Two rules keep it cheap to add: a commit names the boxes it covers, and the logical plan does not depend on where the boxes are cut.
+        DataFusion may still leave out an exchange because of where they are, and the queue then has to keep to those places.
       </p>
       <p>
         <strong>Alternatives.</strong>

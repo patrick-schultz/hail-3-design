@@ -65,7 +65,7 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
     <h2 id="contract">Contract</h2>
     <p>
       <code>scan</code> after <code>write</code> returns what was written.
-      <code>write</code> puts <a href="schedule.html#small-strips">neighbouring strips</a> of a task together for as long as whole ones fit, and splits one only if it has more than 4,096 rows.
+      <code>write</code> puts <a href="#small-strips">neighbouring strips</a> of a task together for as long as whole ones fit, and splits one only if it has more than 4,096 rows.
       It keeps the <a href="../topics/combiner.html#strip-edges">strip edges of a VDS</a> as they are.
       <code>open_many</code> presents the <a href="frames.html#many-reads">Concat</a> of its datasets, and raises if their fields differ.
       A scan with a request equals the full scan filtered and projected by that request.
@@ -92,8 +92,32 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
       The format on disk is described in <a href="../background/mt-vds-memory-hierarchy-storage.html">the storage design</a> and <a href="../background/columnar-format-evolution-proposal.md">the format evolution proposal</a>, which are not yet reconciled with this design.
     </p>
 
+    <h3 id="small-strips">Small strips after a filter</h3>
+    <p>
+      A filter leaves its rows in the strips they came from, and an exon filter may leave 100 of 4,096.
+      <strong>A write puts neighbouring strips together for as long as whole ones fit in 4,096 rows.</strong>
+    </p>
+    <ul>
+      <li><strong>Any two neighbours in the result hold more than 4,096 rows between them,</strong> so strips are at least half full on average, except perhaps the last one of a task.
+      64 strips of 100 rows become two, of 4,000 and 2,400.</li>
+      <li><strong>Without a filter nothing changes.</strong>
+      A strip is split only if it has more than 4,096 rows, which happens when dense entries are made from a VDS.</li>
+      <li><strong>The strips of a VDS are left alone,</strong> because <a href="../topics/combiner.html#strip-edges">their edges are loci</a> that other datasets share.</li>
+      <li><strong>The sink decides as the rows arrive.</strong>
+      It needs no estimate of what a filter keeps.
+      Tasks that write the same rows for different column blocks see the same counts, so they agree.
+      For columns <a href="schedule.html#short-column-blocks"><code>schedule</code></a> decides instead.</li>
+    </ul>
+    <p>
+      Strips are put together within a task only, so a task that reads few strips can still write a small one.
+      Strips of different heights are something the <a href="../../issues/write-the-format-pages.md">format</a> has to allow.
+    </p>
+
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
+      <li><strong>Joining strips was tested for its result only.</strong>
+      On 20,000 random cases, in Python, it kept to its bound.
+      No plan was built with it.</li>
       <li><strong>Reading thousands of files in one task has not been tried.</strong>
       What it would take, and the fallback, are on <a href="../topics/combiner.html#combining-gvcfs">combining gVCFs</a>.</li>
     </ul>

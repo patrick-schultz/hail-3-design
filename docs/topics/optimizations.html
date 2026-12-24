@@ -226,7 +226,7 @@
       </div>
       <p>
         <strong>Baseline trade-off:</strong> Writing every exchange to object storage pays encode, upload, download, and decode latency.
-        And <a href="../modules/schedule.html#tasks-are-boxes"><code>schedule</code></a> sizes the boxes of each statement alone, so two statements in a row can cut the same data differently and need a repartition between them.
+        And <a href="../modules/schedule.html#tasks-are-boxes"><code>schedule</code></a> sizes the boxes of each pass over the data alone, so two passes in a row can cut the same data differently and need a repartition between them.
       </p>
       <p>
         <strong>Incremental fix:</strong>

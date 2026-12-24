@@ -15,7 +15,7 @@ Cheapest and highest signal first:
 4. **`dot` over a list of tiles for XᵀX**, with the scan loading them (`docs/modules/tiles.html#loading`).
    Tests one-row batches of 128 MB tiles, reading ahead on separate threads, and the exchange of partial tiles.
    On a small number of samples, compare it with `dot` over rows of lists, a batch at a time (`docs/modules/aggregators.html#tiles-as-state`).
-   Store one-byte counts and standardize them after loading, against storing the standardized values (`docs/modules/schedule.html#product-inputs`).
+   Store one-byte counts and standardize them after loading, against storing the standardized values (`docs/topics/matrix-products.html#what-is-stored`).
    Run it with several boxes of equal volume, from one output block by many strips to a cube, to check the costs on `docs/modules/schedule.html#tasks-are-boxes` and to choose the default limits.
 5. **Top-level against nested placement for a VDS's calls and reference blocks:** the same chr22 data stored as one DataFusion row per call or block, and as one row per sample per strip with list columns, on per-sample QC and on conversion to dense tiles.
    Settles the placement decision.

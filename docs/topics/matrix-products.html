@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Matrix products · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Matrix products</h1>
+      <p class="subtitle">
+        How a product such as a relatedness matrix is computed: what is stored, how the work is cut into tasks, and where the parts are added up.
+      </p>
+    </header>
+
+    <p>
+      A matrix product is a sum over a shared dimension, so in the frame IR it is an ordinary statement.
+      What sets it apart is that one tile of its input goes into many products.
+      Relatedness, LD and <a href="statistical-methods.html#pc-relate">PC-Relate</a> take this path.
+    </p>
+
+    <h2 id="example">An example</h2>
+    <p>
+      Relatedness multiplies the standardized genotypes by themselves.
+      <code>g</code> holds allele counts, and is computed a <a href="../glossary.html#strip">strip</a> at a time by the statements before it:
+    </p>
+    <pre><code>z[v, s]   = (g[v, s] - mean[v]) / len[v]
+K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
+    <p>
+      <a href="../modules/schedule.html"><code>schedule</code></a> turns this into three statements:
+    </p>
+    <pre><code>G[st, cb][v, s]    = g[v][cb, s]                                  # materialize: 1 byte per entry
+B[b, i]            = boxes over (cb, cb2, st), cb ≤ cb2, with g: tile G[st, cb],  g2: tile G[st, cb2]
+K[cb, cb2][s, s2] += dot((B.g[b, i][v, s]   - B.mean[b, i][v]) / B.len[b, i][v],
+                         (B.g2[b, i][v, s2] - B.mean[b, i][v]) / B.len[b, i][v])   inputs B</code></pre>
+    <p>
+      The plan for the last two is a scan, a projection and an aggregate:
+    </p>
+    <pre><code>K = γ[cb, cb2; each(each(over(dot)))(z, z2)](π[z = (g - mean) / len, z2 = (g2 - mean) / len](Scan(B)))</code></pre>
+    <ol>
+      <li><a href="#what-is-stored">The input is stored as tiles</a>, in a small form.</li>
+      <li><a href="#list-of-boxes">The products are listed</a>, one row for each pair of tiles, and the list is cut into tasks.</li>
+      <li><a href="#multiplying">Each task loads its tiles, multiplies them</a>, and adds up its own part of the result.</li>
+      <li><a href="#merging">DataFusion merges the parts</a>.</li>
+    </ol>
+    <p>
+      The numbers below are for 100,000 samples and 1M variants, which is 25 column blocks and 245 strips.
+      They are computed, not measured.
+    </p>
+
+    <h2 id="what-is-stored">What is stored</h2>
+    <p>
+      The <a href="../modules/schedule.html#tasks-are-boxes">box rule</a> gives this example boxes of 2 × 1 × 32 blocks, and they use each tile about 19 times.
+      Without a stored copy every task would compute whole strips to get at a few of their tiles.
+    </p>
+    <p>
+      So a product reads stored tiles, and the question is which values to store.
+      <strong>The pass stores the smallest form the input can be computed from entry by entry:</strong>
+    </p>
+    <ol>
+      <li>Start at the product’s input and go back through the statements that are maps, where each result needs its own entry and fields of its row and column.</li>
+      <li>Stop at anything else, such as a filter, a reduction or a densify.</li>
+      <li>Of the forms passed on the way, mark the one with the fewest bytes per entry Materialize, and write it as tiles on the grid.
+      The maps after it move into the product.</li>
+    </ol>
+    <p>
+      In practice:
+    </p>
+    <ul>
+      <li><strong>Far fewer bytes move.</strong>
+      In the example 0.1&nbsp;TB is stored, and the product then moves 2.6&nbsp;TB, counting what it sends twice.
+      Storing <code>z</code> would take 0.8&nbsp;TB, and the product would move 10.8&nbsp;TB.</li>
+      <li><strong>The maps run again for every product, which costs little.</strong>
+      A map does a few operations for each entry, and the product does 8,192.
+      Row and column fields such as <code>mean</code> are short lists that come with a tile.</li>
+      <li><strong>It is decided from field types,</strong> so nothing is estimated.
+      The mark shows in the printout.</li>
+      <li><strong>A dense stored dataset may already be the smallest form.</strong>
+      If its blocks are on the same grid, nothing is written.</li>
+    </ul>
+    <p>
+      A first version can store the product’s input as it is: the result is the same, and more bytes move.
+    </p>
+
+    <h2 id="list-of-boxes">The list of boxes</h2>
+    <p>
+      The inputs are stored before the product is planned, so their tiles are known.
+      <code>schedule</code> therefore writes the boxes down as a small frame, <code>B</code> above, with one row per product of two tiles, saying where the two are stored.
+      The example has about 80,000 rows.
+    </p>
+    <ul>
+      <li><strong>A box is a partition of the list,</strong> and one task.
+      Joining the list to the tables of tiles would name the same tiles, but the join shuffles the list by <code>(st, cb)</code>, and the boxes are lost <em>(run on 56.0.0)</em>.</li>
+      <li><strong>The list leaves out what is not needed:</strong> half of a symmetric result, blocks outside a band, or tiles that are not stored because they are all zero.</li>
+    </ul>
+
+    <h2 id="multiplying">Loading and multiplying</h2>
+    <p>
+      The scan of the list <a href="../modules/tiles.html#loading">loads the tiles</a>, ahead of time, and hands on one product at a time.
+      The projection computes the inputs from the stored form.
+      <a href="../modules/aggregators.html#tiles-as-state"><code>dot</code></a> multiplies the pair with one BLAS call and adds it to the output tile, which is its state.
+    </p>
+    <p>
+      So a task holds the output tiles its box touches, and the input tiles of two strips.
+      A box of 2 × 1 × 32 holds about 0.6&nbsp;GB.
+    </p>
+
+    <h2 id="merging">Merging the parts</h2>
+    <p>
+      The reduction is DataFusion’s ordinary aggregate in two phases.
+      Each task makes a partial result for the output blocks its box touches, and DataFusion places the exchange that merges them.
+      A small product was planned this way, and that exchange was the only one (<a href="physical-planning.html#plans-built">what building the plans showed</a>).
+    </p>
+
+    <h2 id="small-products">Small products need no file</h2>
+    <p>
+      When both sides come from the same strip and the whole output fits the memory limit, the box spans every column.
+      Each strip is then multiplied in the pass that makes it:
+    </p>
+    <pre><code>K[][s, s2] += dot(z[v][s], z[v][s2])                              # one row per variant</code></pre>
+    <p>
+      A batch of these rows is a matrix already, so it is one BLAS call.
+      At a limit of 4&nbsp;GB that covers about 20,000 samples.
+    </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>The merge still grows with the summed dimension.</strong>
+      It grows far more slowly than the boxes would: at 32 strips to a box, an output block of the example merges 8 partial tiles, about 1&nbsp;GB.
+      The merge is itself a sum over boxes, so the same rule could cut it into a tree.
+      Hail&nbsp;2’s <code>tree_matmul</code> does one level of this, with the user giving the number of splits.</li>
+      <li><strong>Tiles of 128&nbsp;MB as values in a batch.</strong>
+      How DataFusion’s partial aggregates and exchanges handle them has not been looked at.
+      An array of 128 of them passes what 32-bit list offsets can address, so a tile column needs 64-bit ones.</li>
+      <li><strong>Multiplying in the pass that makes the input is not measured.</strong>
+      It gives BLAS a few hundred rows at a time.
+      If that is too slow, the aggregator can copy rows until it has a larger piece, and if that is too, small products are materialized like large ones.</li>
+      <li><strong>An expensive map that has moved into a product runs many times.</strong>
+      Writing its result and reading it back is the way out.</li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+    <p>
+      How work is cut into tasks is decided on <a href="../modules/schedule.html#tasks-are-boxes-decision"><code>schedule</code></a>, and that a scan loads the tiles on <a href="../modules/tiles.html#decisions"><code>tiles</code></a>.
+    </p>
+
+    <div class="decision" id="smallest-form">
+      <div class="decision-title">A product’s input is stored in its smallest form, and the rest is computed after loading</div>
+      <p>
+        A tile is read many times, so its size decides what a product costs besides the arithmetic.
+        The maps between the smallest form and the input are cheap next to the product, and running them again needs only the tile and fields of its rows and columns.
+        For <a href="statistical-methods.html#pc-relate">PC-Relate</a> one matrix of counts replaces eight matrices of doubles.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Store what the product reads: simpler, because no computation moves from one statement to another, and a sound first version.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Common maps that are expensive enough to be worth storing, and that users do not <code>persist</code>.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

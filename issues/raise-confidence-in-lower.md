@@ -45,7 +45,7 @@ Forms with no row in the tables on `docs/modules/lower.html`:
 Questions for the notation and the passes before `lower`:
 
 4. **The grid of a result.**
-   Strips have different heights after a filter (`docs/modules/schedule.html#small-strips`).
+   Strips have different heights after a filter (`docs/modules/storage.html#small-strips`).
    How a result is numbered and cut to the regular grid of a Hail 2 BlockMatrix is not decided.
 
 ## Found while lowering Canary 3

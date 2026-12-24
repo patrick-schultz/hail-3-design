@@ -10,7 +10,7 @@ To do:
 2. Write the format pages, one per file under a new `format` directory in the docs: what is on disk and why, in the layout page's vocabulary.
 3. Cut `docs/modules/storage.html` back to the code that reads and writes the format, and give it its risks.
 4. Say where a dataset stores the extent of a filtered genome dimension (`docs/topics/continuous-dimensions.html#filtering`).
-5. Allow strips of different heights, or reads of part of a block; the intermediate dataset of a reordering needs one of them (`docs/topics/reordering.html#the-intermediate-dataset`). Writing after a filter needs the first (`docs/modules/schedule.html#small-strips`).
+5. Allow strips of different heights, or reads of part of a block; the intermediate dataset of a reordering needs one of them (`docs/topics/reordering.html#the-intermediate-dataset`). Writing after a filter needs the first (`docs/modules/storage.html#small-strips`).
 6. Allow column blocks of different widths; concatenating columns leaves short ones (`docs/modules/schedule.html#concatenated`).
 7. Say what identifies a version of a stored dataset, since two reads of one version share their dimensions (`docs/modules/frames.html#same-dimension`).
 8. Say whether a VDS records which part of the genome it covers (`docs/topics/continuous-dimensions.html#joining-genomes`).

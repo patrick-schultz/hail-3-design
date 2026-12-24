@@ -72,7 +72,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
 
     <ul>
       <li><strong>Matrix multiplication is an aggregate over pairs of tiles.</strong>
-      <a href="schedule.html#how-boxes-reach-the-plan"><code>schedule</code></a> lists the pairs, a scan loads them, and one aggregate, <a href="aggregators.html#tiles-as-state"><code>dot</code></a>, multiplies each pair and adds the product to its output tile:
+      <a href="../topics/matrix-products.html#list-of-boxes"><code>schedule</code></a> lists the pairs, a scan loads them, and one aggregate, <a href="aggregators.html#tiles-as-state"><code>dot</code></a>, multiplies each pair and adds the product to its output tile:
         <pre><code>A @ B  =  γ[rb, cb'; each(each(over(dot)))(a, b)]( Scan(pairs (A[rb, k], B[k, cb'])) )</code></pre>
       </li>
       <li><strong>Pairs are found before the tiles are read.</strong>
@@ -135,7 +135,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
     <ol>
       <li>The scan reads the tiles of the next products ahead of time.</li>
       <li>It emits a batch of <strong>one row</strong>, <code>(cb, cb2, z, z2)</code>, whose values are the loaded buffers and not copies.</li>
-      <li>If the tiles hold <a href="schedule.html#product-inputs">a smaller form</a> of the product’s inputs, a projection computes the inputs from them.</li>
+      <li>If the tiles hold <a href="../topics/matrix-products.html#what-is-stored">a smaller form</a> of the product’s inputs, a projection computes the inputs from them.</li>
       <li>The aggregate multiplies the pair, adds to its state, and asks for the next batch.</li>
     </ol>
     <ul>
@@ -164,7 +164,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
     <ul>
       <li><strong>A stored tile combined with a computed one is not worked out.</strong>
       The list can name stored tiles only.
-      The fallback is to store the computed input first, as <a href="schedule.html#product-inputs">a product does</a>.</li>
+      The fallback is to store the computed input first, as <a href="../topics/matrix-products.html#what-is-stored">a product does</a>.</li>
       <li><strong>Sparsity inside a tile is not built.</strong>
       The baseline is sparse at the block level and dense within a tile, which is what today’s BlockMatrix offers.
       A matrix that is sparse within tiles would use the sparse-fiber layout (<a href="layout.html#levels-format-placement-and-presence">levels</a>) with fill <code>0.0</code>; that needs sparse BLAS-style kernels (sparse × dense product at least), which are not in the inventory.</li>
