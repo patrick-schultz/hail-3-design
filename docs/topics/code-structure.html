@@ -263,11 +263,13 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
     </p>
     <ul>
       <li><strong>What a frame means:</strong> <code>types</code>, <code>layout</code>, <code>functions</code>, <code>aggregators</code>, <code>expr</code>, <code>frames</code>, <code>model</code> and the generators, in <code>crates/core</code>.</li>
+      <li><strong>From Hail&nbsp;2 methods to scheduled frames:</strong> <code>hail2</code>, <code>restrict</code> and <code>schedule</code>, in <code>crates/core</code>.
+      They take annotations and filters of a matrix table, with aggregations, to one schedule: full-width rows.</li>
       <li><strong>Scheduled frames as plans:</strong> <code>df_ext</code>, <code>primitives</code>, <code>lower</code> and <code>engine</code>, in <code>crates/exec</code>.
-      They run a scheduled frame written by hand, over data in memory and without joins.</li>
+      They run over data in memory and without joins.</li>
     </ul>
     <p>
-      Next are the passes that write the scheduled frame, then storage and Python.
+      Next are storage and Python.
       Each module’s doc comment says what it leaves out.
     </p>
 

@@ -220,8 +220,8 @@
             <td>Keeping a filter above the kernel it reads</td>
             <td><a href="../modules/lower.html#kernels-under-filters"><code>lower</code></a></td>
             <td>It moves a filter below any function that is not volatile, and runs the function again there <em>(run)</em>.
-            It has no notion of an expensive function.</td>
-            <td>A cost for a function, or a filter that shares the result</td>
+            A function can be marked as one to keep in place (<code>ExpressionPlacement::KeepInPlace</code>, the default), but only the merging of projections respects that <em>(read in 56.0.0: push_down_filter.rs:1566)</em>.</td>
+            <td>Filter pushdown that respects the mark</td>
           </tr>
           <tr>
             <td>Merging the sorted inputs of a union, one range of keys at a time</td>

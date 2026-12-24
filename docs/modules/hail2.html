@@ -55,6 +55,7 @@ impl MatrixTable {
     <p>
       An <code>Expr</code> here is a Hail&nbsp;2 expression and may contain aggregations.
       The layer splits it into statements: one reduction for each leaf aggregator, however deeply <a href="aggregators.html#nests">nested</a>, and a map over the results.
+      An aggregation that is written twice in one method is computed once.
     </p>
 
     <h2 id="contract">Contract</h2>
@@ -132,6 +133,14 @@ impl MatrixTable {
           <tr>
             <td><code>explode</code>, <code>explode_rows</code></td>
             <td>Unnest</td>
+          </tr>
+          <tr>
+            <td><code>rows()</code></td>
+            <td>The row frame</td>
+          </tr>
+          <tr>
+            <td><code>cols()</code></td>
+            <td>Sort of the column frame by the column key, as Hail&nbsp;2 documents <em>(read: matrixtable.py:2952)</em>; the frame itself if there is no key</td>
           </tr>
           <tr>
             <td><code>hl.scan.…</code>, <code>add_index</code></td>

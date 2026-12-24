@@ -6,8 +6,11 @@ pub mod aggregators;
 pub mod expr;
 pub mod frames;
 pub mod functions;
+pub mod hail2;
 pub mod layout;
 pub mod model;
+pub mod restrict;
+pub mod schedule;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod types;

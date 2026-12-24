@@ -11,6 +11,7 @@
 //! Not built yet: scans; every constructor but [`Frame::compact`]; continuous
 //! dimensions; asking whether an index field is `NA`.
 
+mod cells;
 mod print;
 mod scheduled;
 mod statement;
@@ -20,6 +21,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+pub(crate) use cells::{Cell, Place, Rewrite, rebuild, rebuild_compact};
 pub use scheduled::{
     Places, ReadPart, Scheduled, ScheduledAction, ScheduledField, ScheduledInput, ScheduledKind,
     ScheduledOutput, ScheduledStatement, TopLevel,
@@ -240,8 +242,10 @@ pub enum FrameError {
          numbers it from 0"
     )]
     TwoNumberings(Name),
-    #[error("a filter of rows needs a field with one value for each row")]
-    NoRowField,
+    #[error("a frame whose rows are filtered needs something over its rows alone")]
+    NoRows,
+    #[error("a frame with no fields cannot be collected")]
+    NoFields,
     #[error("the fields of a collected frame have different nested variables")]
     FieldsDiffer,
 }
@@ -274,10 +278,23 @@ impl Frame {
     /// The coordinates where `keep` is true, in the same order: this frame's fields there, and an
     /// index field called `index` into the dimension it had. `keep` calls this frame [`THIS`].
     pub fn compact(&self, keep: &Expr, index: &str) -> Result<Frame, FrameError> {
-        let mut roles = self.0.roles.iter();
-        let (Some((role, old)), None) = (roles.next(), roles.next()) else {
-            return Err(FrameError::NotOneDimension(self.0.roles.len()));
+        let (_, old) = self.only_role()?;
+        let new = Dimension::new(old.label().clone(), old.kind().clone());
+        self.compact_onto(keep, index, new)
+    }
+
+    /// This Compact, made from another frame over the same dimension. It keeps its own dimension, so
+    /// `keep` has to be true at the same coordinates as before, which only a pass can promise.
+    pub(crate) fn compact_from(&self, of: &Frame, keep: &Expr) -> Result<Frame, FrameError> {
+        let FrameKind::Compact { of: old, index, .. } = self.kind() else {
+            panic!("only a Compact is made from another frame")
         };
+        assert_eq!(old.only_role()?.1, of.only_role()?.1, "the same dimension");
+        of.compact_onto(keep, index, self.only_role()?.1.clone())
+    }
+
+    fn compact_onto(&self, keep: &Expr, index: &str, new: Dimension) -> Result<Frame, FrameError> {
+        let (role, old) = self.only_role()?;
         let mut env = Env::default();
         for (field, ty) in self.fields() {
             if let FieldType::Value(ty) = ty {
@@ -290,7 +307,6 @@ impl Frame {
             return Err(FrameError::BadCondition(keep.ty().clone()));
         }
 
-        let new = Dimension::new(old.label().clone(), old.kind().clone());
         let up = IndexType {
             into: old.clone(),
             one_to_one: true,
@@ -311,6 +327,15 @@ impl Frame {
             index: index.into(),
         };
         Frame::new([(role.clone(), new)].into(), fields, kind)
+    }
+
+    /// The role and dimension of a frame that has one.
+    pub fn only_role(&self) -> Result<(&Name, &Dimension), FrameError> {
+        let mut roles = self.0.roles.iter();
+        match (roles.next(), roles.next()) {
+            (Some(only), None) => Ok(only),
+            _ => Err(FrameError::NotOneDimension(self.0.roles.len())),
+        }
     }
 
     fn new(

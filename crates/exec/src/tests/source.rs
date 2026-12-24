@@ -7,16 +7,18 @@ use datafusion::catalog::MemTable;
 use datafusion::common::DataFusionError;
 use datafusion::datasource::provider_as_source;
 use datafusion::logical_expr::{LogicalPlan, LogicalPlanBuilder};
+use datafusion::physical_plan::displayable;
 use datafusion::prelude::SessionConfig;
 use hail_core::frames::{Action, FieldType, FrameKind, Scheduled, ScheduledAction, ScheduledKind};
 use hail_core::layout::{Layout, Level, Rows, Stored, StoredField, schema};
-use hail_core::model::{ModelField, ModelFrame, OnError, eval};
-use hail_core::testing::frames::Dataset;
+use hail_core::model::{ModelFrame, OnError, eval};
+use hail_core::testing::Choices;
+use hail_core::testing::frames::{Dataset, dataset};
 use hail_core::testing::stored::{denote, materialize};
-use hail_core::types::{Name, Value};
+use hail_core::types::Name;
 
 use crate::engine::Engine;
-use crate::lower::{Source, lower};
+use crate::lower::{Lowered, Source, lower};
 use crate::primitives::column;
 
 /// A dataset, with its rows cut into partitions and those into batches.
@@ -90,7 +92,34 @@ impl Source for Memory<'_> {
     }
 }
 
+pub fn five_by_four() -> Dataset {
+    dataset(&mut Choices::new(vec![5, 4]))
+}
+
+/// A dataset in three partitions, for a test of what a plan looks like.
+pub fn in_threes(dataset: &Dataset) -> Memory<'_> {
+    Memory {
+        dataset,
+        partitions: 3,
+        batch_size: 2,
+    }
+}
+
 impl Memory<'_> {
+    /// The physical plans of an action, as they print.
+    pub fn physical_plans(&self, lowered: &Lowered) -> String {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let plans = runtime
+            .block_on(self.engine().physical_plans(lowered))
+            .unwrap();
+        let printed = plans
+            .iter()
+            .map(|plan| displayable(plan.as_ref()).indent(false).to_string());
+        printed.collect::<Vec<_>>().join("\n")
+    }
+
     fn cut(&self, batch: &RecordBatch) -> Vec<Vec<RecordBatch>> {
         let rows = batch.num_rows();
         let size = rows.div_ceil(self.partitions).max(1);
@@ -113,12 +142,15 @@ impl Memory<'_> {
 
     /// Lower an action, run it, and read the result back.
     pub fn run(&self, action: &ScheduledAction) -> Result<ModelFrame, String> {
-        let lowered = lower(action, self).map_err(|error| error.to_string())?;
+        self.run_lowered(&lower(action, self).map_err(|error| error.to_string())?)
+    }
+
+    pub fn run_lowered(&self, lowered: &Lowered) -> Result<ModelFrame, String> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("a runtime");
         let batches = runtime
-            .block_on(self.engine().run(&lowered))
+            .block_on(self.engine().run(lowered))
             .map_err(|error| format!("{error}\n{}", lowered.action.display_indent()))?;
         denote(&batches, &lowered.layout)
     }
@@ -128,35 +160,4 @@ impl Memory<'_> {
         let read = |source: &_, frame: &Name| self.dataset.read(source, frame);
         eval(&meaning, &read, OnError::Raise).expect("the action does not raise")
     }
-}
-
-/// Whether two results are the same, up to the rounding of a sum that was taken in another order.
-pub fn same(expected: &ModelFrame, found: &ModelFrame) -> Result<(), String> {
-    let cells: usize = expected.extents.values().product();
-    if cells > 0 && expected.extents != found.extents {
-        return Err(format!(
-            "extents {:?}, and not {:?}",
-            found.extents, expected.extents
-        ));
-    }
-    if !expected.fields.keys().eq(found.fields.keys()) {
-        return Err(format!("fields {:?}", found.fields.keys()));
-    }
-    for (name, expected) in &expected.fields {
-        let (ModelField::Values(expected), ModelField::Values(found)) =
-            (expected, &found.fields[name])
-        else {
-            return Err(format!("{name} is an index field"));
-        };
-        let near = |(a, b): (&Value, &Value)| match (a, b) {
-            (Value::Float64(a), Value::Float64(b)) => {
-                a == b || (a.is_nan() && b.is_nan()) || (a - b).abs() <= 1e-9 * a.abs().max(1.0)
-            }
-            _ => a == b,
-        };
-        if expected.len() != found.len() || !expected.iter().zip(found).all(near) {
-            return Err(format!("{name}: {found:?}, and not {expected:?}"));
-        }
-    }
-    Ok(())
 }

@@ -71,6 +71,20 @@ pub struct Term<E = TypedExpr> {
     pub weight: Option<E>,
 }
 
+impl Body {
+    /// Every field the body reads, or the index field it goes through first.
+    pub fn fields_read(&self) -> BTreeSet<FieldRef> {
+        match self {
+            Body::Term(term) => {
+                let exprs = term.args.iter().chain(&term.weight);
+                exprs.flat_map(TypedExpr::fields_read).collect()
+            }
+            Body::Index(Subscript::Through(field)) => [field.clone()].into(),
+            Body::Index(Subscript::Var(_)) => BTreeSet::new(),
+        }
+    }
+}
+
 impl fmt::Display for Subscript {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -81,7 +95,7 @@ impl fmt::Display for Subscript {
 }
 
 impl<E> Branch<E> {
-    fn input(&self, name: &Name) -> Result<&Input, FrameError> {
+    pub(crate) fn input(&self, name: &Name) -> Result<&Input, FrameError> {
         self.inputs
             .iter()
             .find(|input| input.name == *name)
@@ -100,7 +114,7 @@ impl<E> Branch<E> {
     }
 
     /// The dimension a subscript gives a coordinate of.
-    fn dimension(&self, subscript: &Subscript) -> Result<&Dimension, FrameError> {
+    pub(crate) fn dimension(&self, subscript: &Subscript) -> Result<&Dimension, FrameError> {
         match subscript {
             Subscript::Var(name) => self
                 .vars

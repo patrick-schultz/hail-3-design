@@ -1,0 +1,407 @@
+//! What a statement reads, without the names it gives its inputs, and rebuilding a statement that
+//! reads something else. The passes work on these.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use super::{
+    Body, Branch, Dimension, Frame, FrameError, FrameKind, Input, Statement, Subscript, THIS, Term,
+};
+use crate::expr::{Expr, FieldRef, TypedKind};
+use crate::types::Name;
+
+/// One place in a frame, or all of its fields there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Cell {
+    pub frame: Frame,
+    pub at: BTreeMap<Name, Place>,
+}
+
+/// A coordinate: a [`Subscript`] with the frame it goes through written out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    Var(Name),
+    Through(Box<Cell>, Name),
+}
+
+impl Cell {
+    pub fn of(branch: &Branch, input: &Name) -> Cell {
+        let input = branch.input(input).expect("the type checker found it");
+        let at = input.at.iter();
+        Cell {
+            frame: input.frame.clone(),
+            at: at
+                .map(|(role, at)| (role.clone(), Place::of(branch, at)))
+                .collect(),
+        }
+    }
+
+    /// The cell a frame over one dimension has at a place.
+    pub fn alone(frame: &Frame, at: Place) -> Cell {
+        let (role, _) = frame.only_role().expect("a frame over one dimension");
+        Cell {
+            frame: frame.clone(),
+            at: [(role.clone(), at)].into(),
+        }
+    }
+
+    /// This cell, with another place for each of its own, outermost first.
+    pub fn map(&self, place: &dyn Fn(&Place) -> Place) -> Cell {
+        let at = self.at.iter();
+        Cell {
+            frame: self.frame.clone(),
+            at: at.map(|(role, at)| (role.clone(), place(at))).collect(),
+        }
+    }
+
+    pub fn substitute(&self, var: &dyn Fn(&Name) -> Place) -> Cell {
+        self.map(&|place| place.substitute(var))
+    }
+
+    /// A field of this cell, read from the frame a filter was made from if it only carries it.
+    pub fn unfold(self, field: &Name) -> Cell {
+        let mut cell = self;
+        while let FrameKind::Compact { of, index, .. } = cell.frame.kind()
+            && index != field
+        {
+            let of = of.clone();
+            let index = index.clone();
+            cell = Cell::alone(&of, Place::Through(cell.into(), index));
+        }
+        cell
+    }
+
+    /// The branch that computes the frame, and what it has for each of its variables here. `None` if
+    /// it has several, writes through an index field, or this cell may be at `NA`.
+    fn computed(&self) -> Option<(&Statement, BTreeMap<&Name, &Place>)> {
+        let FrameKind::Index(statement) = self.frame.kind() else {
+            return None;
+        };
+        let [branch] = &statement.branches[..] else {
+            return None;
+        };
+        let mut vars = BTreeMap::new();
+        for (role, to) in &branch.to {
+            let (Subscript::Var(var), at) = (to, &self.at[role]) else {
+                return None;
+            };
+            at.filtered()?;
+            vars.insert(var, at);
+        }
+        Some((statement, vars))
+    }
+
+    /// A field of this cell, read from where it was computed if the frames between only copy it.
+    pub fn source(self, field: &Name) -> (Cell, Name) {
+        let cell = self.map(&Place::source).unfold(field);
+        if let Some((statement, vars)) = cell.computed()
+            && let Some(i) = statement.outputs.iter().position(|(name, _)| name == field)
+            && let (None, Body::Term(term)) =
+                (&statement.outputs[i].1, &statement.branches[0].values[i])
+            && let TypedKind::Field(read) = term.args[0].kind()
+        {
+            let from = Cell::of(&statement.branches[0], &read.input);
+            return from
+                .substitute(&|var| vars[var].clone())
+                .source(&read.field);
+        }
+        (cell, field.clone())
+    }
+
+    /// Of the frames this one is computed from, the one over the fewest dimensions that is read at
+    /// every coordinate of a variable. `None` if this one is not either.
+    pub fn lister(&self, var: &Name) -> Option<Cell> {
+        let here = |cell: &&Cell| cell.at.values().any(|at| *at == Place::Var(var.clone()));
+        let below = |cell: &Cell| {
+            let (statement, vars) = cell.computed()?;
+            let branch = &statement.branches[0];
+            let (inner, _) = vars
+                .iter()
+                .find(|(_, at)| ***at == Place::Var(var.clone()))?;
+            let inputs = branch.inputs.iter();
+            let lister = inputs
+                .filter_map(|input| Cell::of(branch, &input.name).lister(inner))
+                .filter(|cell| cell.vars().iter().all(|var| vars.contains_key(var)))
+                .min_by_key(|cell| cell.at.len())?;
+            Some(lister.substitute(&|var| vars[var].clone()))
+        };
+        self.all()
+            .into_iter()
+            .filter(here)
+            .map(|cell| below(cell).unwrap_or_else(|| cell.clone()))
+            .min_by_key(|cell| cell.at.len())
+    }
+
+    fn vars(&self) -> Vec<&Name> {
+        let places = self.all().into_iter().flat_map(|cell| cell.at.values());
+        let vars = places.filter_map(|place| match place {
+            Place::Var(var) => Some(var),
+            Place::Through(..) => None,
+        });
+        vars.collect()
+    }
+
+    /// This cell and those its places go through.
+    pub fn all(&self) -> Vec<&Cell> {
+        let through = self.at.values().flat_map(Place::cells);
+        [self].into_iter().chain(through).collect()
+    }
+}
+
+impl Place {
+    pub fn of(branch: &Branch, subscript: &Subscript) -> Place {
+        match subscript {
+            Subscript::Var(var) => Place::Var(var.clone()),
+            Subscript::Through(field) => {
+                Place::Through(Cell::of(branch, &field.input).into(), field.field.clone())
+            }
+        }
+    }
+
+    pub fn substitute(&self, var: &dyn Fn(&Name) -> Place) -> Place {
+        match self {
+            Place::Var(name) => var(name),
+            Place::Through(cell, field) => {
+                Place::Through(cell.substitute(var).into(), field.clone())
+            }
+        }
+    }
+
+    /// The variable this place comes from, if there is nothing but filters on the way. The place is
+    /// then never `NA`.
+    pub fn filtered(&self) -> Option<&Name> {
+        match self {
+            Place::Var(var) => Some(var),
+            Place::Through(cell, field) => {
+                let mut frame = &cell.frame;
+                while let FrameKind::Compact { of, index, .. } = frame.kind() {
+                    if index == field {
+                        return cell.at.values().next()?.filtered();
+                    }
+                    frame = of;
+                }
+                None
+            }
+        }
+    }
+
+    /// The same place, with copies of index fields taken out.
+    pub fn source(&self) -> Place {
+        let Place::Through(cell, field) = self else {
+            return self.clone();
+        };
+        let cell = cell.map(&Place::source).unfold(field);
+        if let Some((statement, vars)) = cell.computed()
+            && let Some(i) = statement.outputs.iter().position(|(name, _)| name == field)
+            && let Body::Index(at) = &statement.branches[0].values[i]
+        {
+            let from = Place::of(&statement.branches[0], at);
+            return from.substitute(&|var| vars[var].clone()).source();
+        }
+        Place::Through(cell.into(), field.clone())
+    }
+
+    fn cells(&self) -> Vec<&Cell> {
+        match self {
+            Place::Var(_) => vec![],
+            Place::Through(cell, _) => cell.all(),
+        }
+    }
+}
+
+/// How a frame is rebuilt. Everything here is about the frames as they were, but `frame`.
+pub(crate) struct Rewrite<'a> {
+    pub keeps: &'a dyn Fn(&Name) -> bool,
+    pub over: &'a dyn Fn(&Name, &Dimension) -> Dimension,
+    /// Where a field is read.
+    pub read: &'a dyn Fn(Cell, &Name) -> (Cell, Name),
+    /// Where a coordinate is found.
+    pub place: &'a dyn Fn(&Place) -> Place,
+    /// Where a value is written.
+    pub to: &'a dyn Fn(&Place) -> Place,
+    /// What is read for the coordinates of a variable alone, given what was.
+    pub list: &'a dyn Fn(Cell, &Name) -> Cell,
+    /// What a frame has become.
+    pub frame: &'a dyn Fn(&Frame) -> Frame,
+}
+
+/// The inputs of a branch that is being built.
+struct Draft<'a> {
+    by: &'a Rewrite<'a>,
+    inputs: RefCell<Vec<Input>>,
+}
+
+impl Draft<'_> {
+    fn input(&self, cell: &Cell) -> Name {
+        let at = cell.at.iter();
+        let at: BTreeMap<Name, Subscript> = at
+            .map(|(role, at)| (role.clone(), self.subscript(at)))
+            .collect();
+        let frame = (self.by.frame)(&cell.frame);
+        let mut inputs = self.inputs.borrow_mut();
+        let known = inputs
+            .iter()
+            .find(|input| input.frame == frame && input.at == at);
+        if let Some(input) = known {
+            return input.name.clone();
+        }
+        let name = Name::from(format!("i{}", inputs.len()));
+        inputs.push(Input {
+            name: name.clone(),
+            frame,
+            at,
+        });
+        name
+    }
+
+    fn subscript(&self, place: &Place) -> Subscript {
+        match place {
+            Place::Var(var) => Subscript::Var(var.clone()),
+            Place::Through(cell, field) => Subscript::Through(FieldRef {
+                input: self.input(cell),
+                field: field.clone(),
+            }),
+        }
+    }
+
+    /// Whether an input is read at every coordinate of the variable.
+    fn lists(&self, var: &Name) -> bool {
+        let inputs = self.inputs.borrow();
+        let mut at = inputs.iter().flat_map(|input| input.at.values());
+        at.any(|at| *at == Subscript::Var(var.clone()))
+    }
+
+    fn list(&self, branch: &Branch, var: &Name) {
+        let listed = |input: &&Input| {
+            let mut at = input.at.values();
+            at.any(|at| *at == Subscript::Var(var.clone()))
+        };
+        let inputs = branch.inputs.iter().filter(listed);
+        let input = inputs.min_by_key(|input| input.at.len());
+        let input = input.expect("the type checker found an input that lists it");
+        self.input(&(self.by.list)(Cell::of(branch, &input.name), var));
+    }
+}
+
+/// The frame of a statement, rebuilt. An input that nothing is read from is left out, unless no other
+/// lists the coordinates of a variable.
+pub(crate) fn rebuild(statement: &Statement, by: &Rewrite) -> Result<Frame, FrameError> {
+    let branches = statement.branches.iter().map(|branch| {
+        let draft = Draft {
+            by,
+            inputs: RefCell::default(),
+        };
+        let read = |field: &FieldRef| {
+            let (cell, name) = (by.read)(Cell::of(branch, &field.input), &field.field);
+            FieldRef {
+                input: draft.input(&cell),
+                field: name,
+            }
+        };
+        let kept = statement.outputs.iter().zip(&branch.values);
+        let values = kept
+            .filter(|((name, _), _)| (by.keeps)(name))
+            .map(|(_, body)| match body {
+                Body::Term(term) => Body::Term(Term {
+                    args: term.args.iter().map(|arg| arg.rename(&read)).collect(),
+                    weight: term.weight.as_ref().map(|weight| weight.rename(&read)),
+                }),
+                Body::Index(at) => {
+                    Body::Index(draft.subscript(&(by.place)(&Place::of(branch, at))))
+                }
+            })
+            .collect();
+        let to = branch.to.iter();
+        let to = to
+            .map(|(role, at)| {
+                let at = (by.to)(&Place::of(branch, at));
+                (role.clone(), draft.subscript(&at))
+            })
+            .collect();
+        for (var, _) in &branch.vars {
+            if !draft.lists(var) {
+                draft.list(branch, var);
+            }
+        }
+        let vars = branch.vars.iter();
+        Branch {
+            vars: vars
+                .map(|(var, over)| (var.clone(), (by.over)(var, over)))
+                .collect(),
+            inputs: draft.inputs.into_inner(),
+            clauses: branch.clauses.clone(),
+            values,
+            to,
+        }
+    });
+    let branches = branches.collect();
+    let outputs = statement.outputs.iter();
+    let outputs = outputs.filter(|(name, _)| (by.keeps)(name));
+    Frame::index(Statement {
+        branches,
+        outputs: outputs.cloned().collect(),
+    })
+}
+
+/// A Compact, rebuilt on the same dimension. If it `moves`, it is made from the frame its condition
+/// reads, or from one with just those fields if they are in several.
+pub(crate) fn rebuild_compact(
+    frame: &Frame,
+    moves: bool,
+    by: &Rewrite,
+) -> Result<Frame, FrameError> {
+    let FrameKind::Compact { of, keep, index } = frame.kind() else {
+        panic!("only a Compact has a condition")
+    };
+    let same = (by.frame)(of);
+    // A filter below may have moved, and carry a field with this name now. Then nothing reads what
+    // this one carries either.
+    if !moves && same.field(index).is_none() {
+        return frame.compact_from(&same, &keep.rename(&FieldRef::clone));
+    }
+    let (role, over) = of.only_role()?;
+    let at = Cell::alone(of, Place::Var(role.clone()));
+    let reads = keep.fields_read();
+    let source = |field: &FieldRef| (by.read)(at.clone(), &field.field);
+    let from = match reads.first() {
+        Some(field) => source(field).0,
+        None => (by.list)(at.clone(), role),
+    };
+    let new = (by.frame)(&from.frame);
+    let is_whole = from.at == at.at && new.field(index).is_none();
+    if is_whole && reads.iter().all(|field| source(field).0 == from) {
+        let keep = keep.rename(&|field| FieldRef {
+            input: field.input.clone(),
+            field: source(field).1,
+        });
+        return frame.compact_from(&new, &keep);
+    }
+    let copy = |field: &FieldRef| {
+        Body::Term(Term {
+            args: vec![Expr::Field(field.clone())],
+            weight: None,
+        })
+    };
+    let to: BTreeMap<_, _> = [(role.clone(), Subscript::Var(role.clone()))].into();
+    let fields = Frame::index(Statement {
+        branches: vec![Branch {
+            vars: vec![(role.clone(), over.clone())],
+            inputs: vec![Input {
+                name: THIS.into(),
+                frame: of.clone(),
+                at: to.clone(),
+            }],
+            clauses: vec![],
+            values: reads.iter().map(copy).collect(),
+            to,
+        }],
+        outputs: reads
+            .iter()
+            .map(|field| (field.field.clone(), None))
+            .collect(),
+    })?;
+    let FrameKind::Index(statement) = fields.kind() else {
+        unreachable!("it was made from a statement")
+    };
+    frame.compact_from(&rebuild(statement, by)?, &keep.rename(&FieldRef::clone))
+}

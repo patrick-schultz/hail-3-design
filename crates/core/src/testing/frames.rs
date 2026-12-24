@@ -8,6 +8,7 @@ use crate::frames::{
     Statement, Subscript, THIS, Term,
 };
 use crate::model::{ModelField, ModelFrame};
+use crate::schedule::Metadata;
 use crate::types::{HailType, Name, Value};
 
 use super::exprs::{self, Shape};
@@ -116,6 +117,18 @@ impl Dataset {
     /// The values of a stored frame, as [`eval`](crate::model::eval) asks for them.
     pub fn read(&self, _: &SourceId, frame: &Name) -> ModelFrame {
         self.data[frame].clone()
+    }
+}
+
+impl Metadata for Dataset {
+    fn coordinates(&self, dimension: &Dimension) -> usize {
+        let mut roles = self.entries.roles().iter();
+        let role = roles.find(|(_, other)| *other == dimension);
+        self.extent(role.expect("a dimension of the dataset").0)
+    }
+
+    fn is_in_lists(&self, dimension: &Dimension) -> bool {
+        self.entries.roles()["col"] == *dimension
     }
 }
 
@@ -438,4 +451,39 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
         outputs,
     })
     .expect("a well-typed statement")
+}
+
+/// Whether two results are the same, up to the rounding of a sum that was taken in another order.
+///
+/// # Errors
+///
+/// If they are not, saying what differs.
+pub fn same(expected: &ModelFrame, found: &ModelFrame) -> Result<(), String> {
+    let cells: usize = expected.extents.values().product();
+    if cells > 0 && expected.extents != found.extents {
+        return Err(format!(
+            "extents {:?}, and not {:?}",
+            found.extents, expected.extents
+        ));
+    }
+    if !expected.fields.keys().eq(found.fields.keys()) {
+        return Err(format!("fields {:?}", found.fields.keys()));
+    }
+    for (name, expected) in &expected.fields {
+        let (ModelField::Values(expected), ModelField::Values(found)) =
+            (expected, &found.fields[name])
+        else {
+            return Err(format!("{name} is an index field"));
+        };
+        let near = |(a, b): (&Value, &Value)| match (a, b) {
+            (Value::Float64(a), Value::Float64(b)) => {
+                a == b || (a.is_nan() && b.is_nan()) || (a - b).abs() <= 1e-9 * a.abs().max(1.0)
+            }
+            _ => a == b,
+        };
+        if expected.len() != found.len() || !expected.iter().zip(found).all(near) {
+            return Err(format!("{name}: {found:?}, and not {expected:?}"));
+        }
+    }
+    Ok(())
 }

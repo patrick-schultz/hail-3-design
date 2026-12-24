@@ -1,14 +1,14 @@
-//! Scheduled programs over the small dataset: the tracer's pipeline, and generated ones.
+//! Generated scheduled programs over the small dataset, and what they are written with.
 
 use super::exprs::{self, Shape};
-use super::frames::{Dataset, term, weighted};
+use super::frames::{Dataset, term};
 use super::{Choices, values};
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
     Body, Dimension, FieldType, Frame, Places, ReadPart, Scheduled, ScheduledAction,
     ScheduledInput, ScheduledOutput, ScheduledStatement, Subscript, THIS, Term,
 };
-use crate::types::{HailType, Name, Value};
+use crate::types::{HailType, Name};
 
 /// The dimension of a role, in either bracket.
 pub fn dimension(frame: &Scheduled, role: &str) -> Dimension {
@@ -80,149 +80,12 @@ pub fn statement<const V: usize, const T: usize>(
     }
 }
 
-fn part<const N: usize>(frame: &Frame, fields: &[&str], nested: [(&str, Places); N]) -> ReadPart {
-    ReadPart {
-        frame: frame.clone(),
-        fields: fields.iter().map(|&field| field.into()).collect(),
-        nested: nested
-            .into_iter()
-            .map(|(role, places)| (role.into(), places))
-            .collect(),
-    }
-}
-
 /// A copy of a field, or of an index field.
 fn copy(input: &str, frame: &Scheduled, field: &str) -> Body<Expr> {
     match frame.field(field).expect("the frame has the field").ty {
         FieldType::Value(_) => term([Expr::field(input, field)]),
         FieldType::Index(_) => Body::Index(Subscript::Through(FieldRef::new(input, field))),
     }
-}
-
-/// The pipeline the tracer starts from, scheduled by hand:
-///
-/// ```python
-/// mt = mt.filter_cols(mt.pop == 'EUR')
-/// mt = mt.filter_rows(mt.AF > min_af)
-/// mt = mt.annotate_rows(cr = hl.agg.fraction(hl.is_defined(mt.GT)))
-/// mt = mt.filter_rows(mt.cr > min_cr)
-/// mt = mt.annotate_cols(dp = hl.agg.mean(mt.DP))
-/// ```
-///
-/// Returns what collects `mt.rows()` and `mt.cols()`.
-///
-/// # Panics
-///
-/// If the frames do not have the fields this reads.
-pub fn tracer(
-    [rows, cols, entries]: [&Frame; 3],
-    min_af: f64,
-    min_cr: f64,
-) -> (ScheduledAction, ScheduledAction) {
-    let float = |x| Expr::Literal(HailType::Float64, x);
-    let eur = Expr::Literal(HailType::Str, Value::Str("EUR".into()));
-    let built = |statement| Scheduled::statement(statement).expect("a well-typed statement");
-
-    let c = Scheduled::read(&["col"], vec![part(cols, &["s", "pop"], [])]).expect("stored");
-    let is_eur = Expr::apply("==", [Expr::field(THIS, "pop"), eur]);
-    let c1 = c.compact(&is_eur, "up_c").expect("a filter");
-    let k = built(statement(
-        None,
-        ["c1"],
-        vec![read_at("C1", &c1, [("col", "c1")])],
-        [],
-        ["s", "up_c"]
-            .map(|field| output(field, [("col", "c1")], None, copy("C1", &c1, field)))
-            .into(),
-    ))
-    .materialize();
-    let kept = Places::At {
-        frame: k.clone(),
-        field: "up_c".into(),
-    };
-    let f0 = Scheduled::read(
-        &["row"],
-        vec![
-            part(rows, &["rid", "AF"], []),
-            part(entries, &["GT", "DP"], [("col", kept)]),
-        ],
-    )
-    .expect("stored");
-    let common = Expr::apply(
-        ">",
-        [Expr::field(THIS, "AF"), float(Value::Float64(min_af))],
-    );
-    let f1 = f0.compact(&common, "up_r").expect("a filter");
-
-    // A fraction is two counts and a map.
-    let called = Expr::apply("is_defined", [Expr::field("F", "GT")]);
-    let f2 = built(statement(
-        Some("F"),
-        ["r1", "c1"],
-        vec![read_at("F", &f1, [("row", "r1"), ("col", "c1")])],
-        [("row", "r1")],
-        vec![
-            output("n", [], Some("count"), term([])),
-            output("called", [], Some("count"), weighted([], called)),
-        ],
-    ));
-    let none = Expr::Literal(HailType::Int64, Value::Int64(0));
-    let fraction = Expr::if_else(
-        Expr::apply("==", [Expr::field("F", "n"), none]),
-        float(Value::NA),
-        Expr::apply("/", [Expr::field("F", "called"), Expr::field("F", "n")]),
-    );
-    let f3 = built(statement(
-        Some("F"),
-        ["r1"],
-        vec![read_at("F", &f2, [("row", "r1")])],
-        [("row", "r1")],
-        vec![output("cr", [], None, term([fraction]))],
-    ));
-    let well_called = Expr::apply(
-        ">",
-        [Expr::field(THIS, "cr"), float(Value::Float64(min_cr))],
-    );
-    let f4 = f3.compact(&well_called, "up_r1").expect("a filter");
-
-    let out_rows = built(statement(
-        None,
-        ["r2"],
-        vec![read_at("F", &f4, [("row", "r2")])],
-        [("row", "r2")],
-        ["rid", "cr"]
-            .map(|field| output(field, [], None, copy("F", &f4, field)))
-            .into(),
-    ));
-    let s = built(statement(
-        None,
-        ["r2", "c1"],
-        vec![read_at("F", &f4, [("row", "r2"), ("col", "c1")])],
-        [],
-        vec![output(
-            "dp",
-            [("col", "c1")],
-            Some("mean"),
-            term([Expr::field("F", "DP")]),
-        )],
-    ));
-    let out_cols = built(statement(
-        None,
-        ["c1"],
-        vec![
-            read_at("K", &k, [("col", "c1")]),
-            read_at("S", &s, [("col", "c1")]),
-        ],
-        [("col", "c1")],
-        vec![
-            output("s", [], None, copy("K", &k, "s")),
-            output("dp", [], None, copy("S", &s, "dp")),
-        ],
-    ));
-    (
-        ScheduledAction::Collect(out_rows),
-        ScheduledAction::Collect(out_cols),
-    )
 }
 
 const SHAPE: Shape = Shape {

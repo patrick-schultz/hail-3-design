@@ -26,8 +26,8 @@ Clone the repo and open `docs/index.html` in a browser.
 The design is being tried out in a prototype, one thin pipeline through every module.
 Built so far, for dense data:
 
-- `crates/core`: types, scalar functions, expressions, aggregators, layouts, the frame IR, and the model that defines what a frame means;
-- `crates/exec`: scheduled frames as DataFusion plans, and running them. The scheduled frames are written by hand, and nothing joins yet.
+- `crates/core`: types, scalar functions, expressions, aggregators, layouts, the frame IR, the model that defines what a frame means, and the passes from Hail 2 methods to scheduled frames;
+- `crates/exec`: scheduled frames as DataFusion plans, and running them on data in memory. Nothing joins yet.
 
 The IR is the frame IR: dimensions, fields, frames and one index statement (`docs/modules/frames.html`).
 The design it replaced, about twenty whole-dataset nodes with a demand side table, is kept at the git tag `whole-dataset-nodes` as the fallback.

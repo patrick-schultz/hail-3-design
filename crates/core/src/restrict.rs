@@ -1,0 +1,374 @@
+//! The backward pass: reads name only the fields that are used, and a filter is applied as close to
+//! them as it usefully can be. It takes unscheduled frames and returns unscheduled frames.
+//!
+//! A filter is a Compact, and a gather through its index field for each frame over the dimension. The
+//! pass moves those gathers toward the reads, by computing a frame on the filtered dimension if every
+//! reader has it there.
+//!
+//! Not built yet: pruning inside a column; the rules for a reduce-by, a Lookup and a choice; weights
+//! as filters; where a continuous dimension is sampled.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use crate::frames::{
+    Action, Cell, FieldType, Frame, FrameError, FrameKind, Place, Rewrite, Statement, Subscript,
+    rebuild, rebuild_compact,
+};
+use crate::types::{HailType, Name};
+
+/// # Errors
+///
+/// None, but for a mistake in this pass: it checks the types of every frame it builds.
+pub fn restrict(action: &Action) -> Result<Action, FrameError> {
+    let Action::Collect(result) = action;
+    let sources = Edit {
+        read: &|cell, field| cell.source(field),
+        place: &Place::source,
+        list: &|cell, var| lister(&cell, var).map(&Place::source),
+        // Nothing reads what a filter carries any more, unless the result is one.
+        moves: &|filter, _| !returned(result).contains(&filter),
+        ..Edit::NONE
+    };
+    let mut action = prune(&sources.apply(action)?)?;
+    while let Some(gather) = Gather::find(&action) {
+        action = gather.apply(&action)?;
+    }
+    let Action::Collect(result) = &action;
+    let fold = Edit {
+        read: &|cell, field| {
+            let (cell, field) = cell.source(field);
+            (carried(cell), field)
+        },
+        place: &Place::source,
+        list: &|cell, var| lister(&cell, var).map(&Place::source),
+        // A frame of copies may have become one filter's fields.
+        moves: &|filter, of| !returned(result).contains(&filter) && only_copies(of),
+        ..Edit::NONE
+    };
+    prune(&fold.apply(&action)?)
+}
+
+/// A change to what every frame of an action reads.
+struct Edit<'a> {
+    keeps: &'a dyn Fn(&Frame, &Name) -> bool,
+    read: &'a dyn Fn(Cell, &Name) -> (Cell, Name),
+    place: &'a dyn Fn(&Place) -> Place,
+    list: &'a dyn Fn(Cell, &Name) -> Cell,
+    /// Whether a filter can be made from another frame than the one it has, if nothing reads what it
+    /// carries from that one.
+    moves: &'a dyn Fn(&Frame, &Frame) -> bool,
+}
+
+impl Edit<'_> {
+    const NONE: Edit<'static> = Edit {
+        keeps: &|_, _| true,
+        read: &|cell, field| (cell, field.clone()),
+        place: &Place::clone,
+        list: &|cell, _| cell,
+        moves: &|_, _| false,
+    };
+
+    fn apply(&self, action: &Action) -> Result<Action, FrameError> {
+        let made = RefCell::new(HashMap::new());
+        let Action::Collect(frame) = action;
+        Ok(Action::Collect(self.frame(frame, &made)?))
+    }
+
+    fn frame(
+        &self,
+        frame: &Frame,
+        made: &RefCell<HashMap<Frame, Frame>>,
+    ) -> Result<Frame, FrameError> {
+        if let Some(known) = made.borrow().get(frame) {
+            return Ok(known.clone());
+        }
+        // The first failure, since a frame below is rebuilt where no error can be returned.
+        let failed = RefCell::new(None);
+        let by = Rewrite {
+            keeps: &|field| (self.keeps)(frame, field),
+            over: &|_, dimension| dimension.clone(),
+            read: self.read,
+            place: self.place,
+            to: self.place,
+            list: self.list,
+            frame: &|input| {
+                self.frame(input, made).unwrap_or_else(|error| {
+                    failed.borrow_mut().get_or_insert(error);
+                    input.clone()
+                })
+            },
+        };
+        let new = match frame.kind() {
+            FrameKind::Read { source, name } => {
+                let fields = frame.fields().filter(|(name, _)| (self.keeps)(frame, name));
+                let fields = fields.filter_map(|(name, ty)| match ty {
+                    FieldType::Value(ty) => Some((name.clone(), ty.clone())),
+                    FieldType::Index(_) => None,
+                });
+                let fields: Vec<(Name, HailType)> = fields.collect();
+                Frame::read(source, name, frame.roles().clone(), fields)
+            }
+            FrameKind::Index(statement) => rebuild(statement, &by),
+            FrameKind::Compact { of, .. } => rebuild_compact(frame, (self.moves)(frame, of), &by),
+        };
+        if let Some(error) = failed.into_inner() {
+            return Err(error);
+        }
+        let new = new?;
+        made.borrow_mut().insert(frame.clone(), new.clone());
+        Ok(new)
+    }
+}
+
+/// Take out every field that nothing reads.
+fn prune(action: &Action) -> Result<Action, FrameError> {
+    let Action::Collect(result) = action;
+    let mut used: HashSet<(Frame, Name)> = result
+        .fields()
+        .map(|(name, _)| (result.clone(), name.clone()))
+        .collect();
+    for frame in action.frames().into_iter().rev() {
+        let is_used =
+            |used: &HashSet<_>, name: &Name| used.contains(&(frame.clone(), name.clone()));
+        match frame.kind() {
+            FrameKind::Read { .. } => {}
+            FrameKind::Compact { of, keep, index } => {
+                let carried: Vec<Name> = of
+                    .fields()
+                    .map(|(name, _)| name.clone())
+                    .filter(|name| name != index && is_used(&used, name))
+                    .collect();
+                let read = keep.fields_read().into_iter().map(|field| field.field);
+                used.extend(
+                    carried
+                        .into_iter()
+                        .chain(read)
+                        .map(|name| (of.clone(), name)),
+                );
+            }
+            FrameKind::Index(statement) => {
+                for read in reads(statement, &|name| is_used(&used, name)) {
+                    used.insert(read);
+                }
+            }
+        }
+    }
+    let kept = Edit {
+        keeps: &|frame, name| used.contains(&(frame.clone(), name.clone())),
+        ..Edit::NONE
+    };
+    kept.apply(action)
+}
+
+/// The fields a statement reads for some of its outputs, index fields included.
+fn reads(statement: &Statement, output: &dyn Fn(&Name) -> bool) -> Vec<(Frame, Name)> {
+    let mut reads = Vec::new();
+    for branch in &statement.branches {
+        let frame = |input: &Name| Cell::of(branch, input).frame;
+        for ((name, _), body) in statement.outputs.iter().zip(&branch.values) {
+            if output(name) {
+                let fields = body.fields_read().into_iter();
+                reads.extend(fields.map(|field| (frame(&field.input), field.field)));
+            }
+        }
+        let inputs = branch.inputs.iter().flat_map(|input| input.at.values());
+        for at in inputs.chain(branch.to.values()) {
+            if let Subscript::Through(field) = at {
+                reads.push((frame(&field.input), field.field.clone()));
+            }
+        }
+    }
+    reads
+}
+
+/// Read from a filter what it carries, and not through its index field.
+fn carried(mut cell: Cell) -> Cell {
+    loop {
+        let mut places = cell.at.values();
+        let (Some(Place::Through(filter, field)), None) = (places.next(), places.next()) else {
+            return cell;
+        };
+        match filter.frame.kind() {
+            FrameKind::Compact { of, index, .. } if index == field && *of == cell.frame => {
+                cell = (**filter).clone();
+            }
+            _ => return cell,
+        }
+    }
+}
+
+/// A computed frame that every reader gathers through the index field of one filter.
+struct Gather {
+    frame: Frame,
+    role: Name,
+    filter: Frame,
+}
+
+/// The filter a place goes through last, and where it is read.
+fn last_filter(place: &Place) -> Option<&Cell> {
+    match place {
+        Place::Through(cell, field) => match cell.frame.kind() {
+            FrameKind::Compact { index, .. } if index == field => Some(cell),
+            _ => None,
+        },
+        Place::Var(_) => None,
+    }
+}
+
+impl Gather {
+    fn find(action: &Action) -> Option<Gather> {
+        let Action::Collect(result) = action;
+        let frames = action.frames();
+        let mut readers: HashMap<Frame, Vec<Cell>> = HashMap::new();
+        // Frames that are needed as they are: for the result, or for what a filter keeps.
+        let mut whole: HashSet<&Frame> = [result].into();
+        for frame in &frames {
+            match frame.kind() {
+                FrameKind::Read { .. } => {}
+                FrameKind::Compact { of, .. } => {
+                    whole.insert(of);
+                }
+                FrameKind::Index(statement) => {
+                    for branch in &statement.branches {
+                        for input in &branch.inputs {
+                            let cell = Cell::of(branch, &input.name);
+                            readers.entry(cell.frame.clone()).or_default().push(cell);
+                        }
+                    }
+                }
+            }
+        }
+        // The last one first, since it may then let those it reads move too.
+        frames.into_iter().rev().find_map(|frame| {
+            if whole.contains(frame) || !is_over_its_variables(frame) {
+                return None;
+            }
+            let readers = &readers[frame];
+            frame.roles().keys().find_map(|role| {
+                let filter = &last_filter(&readers[0].at[role])?.frame;
+                let same = |cell: &Cell| {
+                    last_filter(&cell.at[role]).is_some_and(|other| other.frame == *filter)
+                };
+                readers.iter().all(same).then(|| Gather {
+                    frame: frame.clone(),
+                    role: role.clone(),
+                    filter: filter.clone(),
+                })
+            })
+        })
+    }
+
+    fn apply(&self, action: &Action) -> Result<Action, FrameError> {
+        let moved = self.moved()?;
+        Edit {
+            read: &|cell, field| (self.instead(&cell, &moved), field.clone()),
+            place: &|place| self.place_instead(place, &moved),
+            list: &|cell, _| self.instead(&cell, &moved),
+            ..Edit::NONE
+        }
+        .apply(action)
+    }
+
+    /// The frame, computed over the filtered dimension.
+    fn moved(&self) -> Result<Frame, FrameError> {
+        let (FrameKind::Index(statement), FrameKind::Compact { index, .. }) =
+            (self.frame.kind(), self.filter.kind())
+        else {
+            unreachable!("a computed frame moves through a filter")
+        };
+        let Subscript::Var(var) = &statement.branches[0].to[&self.role] else {
+            unreachable!("it writes to its own variables")
+        };
+        let (_, new) = self.filter.only_role()?;
+        // What it read at the old coordinate is now at the one the new coordinate came from.
+        let old = |name: &Name| {
+            let at = Place::Var(name.clone());
+            if name == var {
+                Place::Through(Cell::alone(&self.filter, at).into(), index.clone())
+            } else {
+                at
+            }
+        };
+        rebuild(
+            statement,
+            &Rewrite {
+                keeps: &|_| true,
+                over: &|name, over| {
+                    if name == var {
+                        new.clone()
+                    } else {
+                        over.clone()
+                    }
+                },
+                read: &|cell, field| (cell.substitute(&old), field.clone()),
+                place: &|place| place.substitute(&old),
+                to: &Place::clone,
+                list: &|cell, name| {
+                    if name == var {
+                        Cell::alone(&self.filter, Place::Var(name.clone()))
+                    } else {
+                        cell.substitute(&old)
+                    }
+                },
+                frame: &Frame::clone,
+            },
+        )
+    }
+
+    fn instead(&self, cell: &Cell, moved: &Frame) -> Cell {
+        let mut cell = cell.map(&|place| self.place_instead(place, moved));
+        if cell.frame == self.frame {
+            let filter = last_filter(&cell.at[&self.role]).expect("every reader gathers");
+            let at = filter.at.values().next().expect("one dimension").clone();
+            cell.at.insert(self.role.clone(), at);
+            cell.frame = moved.clone();
+        }
+        cell
+    }
+
+    fn place_instead(&self, place: &Place, moved: &Frame) -> Place {
+        match place {
+            Place::Var(_) => place.clone(),
+            Place::Through(cell, field) => {
+                Place::Through(self.instead(cell, moved).into(), field.clone())
+            }
+        }
+    }
+}
+
+fn lister(cell: &Cell, var: &Name) -> Cell {
+    cell.lister(var).expect("the cell lists it")
+}
+
+/// The filters whose fields are in the result.
+fn returned(result: &Frame) -> Vec<&Frame> {
+    let mut filters = vec![];
+    let mut frame = result;
+    while let FrameKind::Compact { of, .. } = frame.kind() {
+        filters.push(frame);
+        frame = of;
+    }
+    filters
+}
+
+fn only_copies(frame: &Frame) -> bool {
+    let FrameKind::Index(statement) = frame.kind() else {
+        return false;
+    };
+    let mut outputs = statement.outputs.iter();
+    outputs.all(|(name, _)| {
+        let (role, _) = frame.only_role().expect("what a filter is made from");
+        let cell = Cell::alone(frame, Place::Var(role.clone()));
+        cell.source(name).0.frame != *frame
+    })
+}
+
+/// Whether a frame is computed by one branch that writes to its own variables.
+fn is_over_its_variables(frame: &Frame) -> bool {
+    let FrameKind::Index(statement) = frame.kind() else {
+        return false;
+    };
+    let is_var = |at: &Subscript| matches!(at, Subscript::Var(_));
+    matches!(&statement.branches[..], [branch] if branch.to.values().all(is_var))
+}

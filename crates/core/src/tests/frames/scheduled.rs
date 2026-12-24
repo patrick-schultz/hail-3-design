@@ -1,16 +1,15 @@
-//! What a scheduled frame may be made of, and how a scheduled action prints.
+//! What a scheduled frame may be made of.
 
 use proptest::prelude::*;
 
 use crate::expr::{Expr, FieldRef, TypeError};
 use crate::frames::{
-    Body, FrameError, Places, ReadPart, Scheduled, ScheduledAction, ScheduledStatement, Subscript,
-    THIS,
+    Body, FrameError, Places, ReadPart, Scheduled, ScheduledStatement, Subscript, THIS,
 };
 use crate::layout::{Coord, Stored};
 use crate::model::{OnError, eval};
 use crate::testing::frames::{Dataset, dataset, term};
-use crate::testing::scheduled::{output, read_at, scheduled_action, statement, tracer};
+use crate::testing::scheduled::{output, read_at, scheduled_action, statement};
 use crate::testing::{Choices, generated};
 
 /// `C.{s, w, is_case}[col]`, the cases among them, and those as lists.
@@ -209,29 +208,4 @@ proptest! {
         let read = |source: &_, frame: &_| dataset.read(source, frame);
         prop_assert!(eval(&meaning, &read, OnError::Raise).is_ok());
     }
-}
-
-#[test]
-fn a_scheduled_action_prints_with_both_brackets() {
-    let dataset = stored();
-    let (rows, cols) = tracer([&dataset.rows, &dataset.cols, &dataset.entries], 0.01, 0.95);
-    let expected = "\
-F0[col] = read C.{s, pop}[col]
-F1 = compact(F0, (pop == \"EUR\"))    # with up_c
-F2.s[][c1] = F1.s[c1]    # materialize
-F2.up_c[][c1] = F1.up_c[c1]
-F3[row] = read R.{rid, AF}[row], E.{GT, DP}[row][F2.up_c[][col]]
-F4 = compact(F3, (AF > 0.01))    # with up_r
-F5 = F4 + n[r1] += count() over c1
-        + called[r1] += count() over c1  weight is_defined(F4.GT[r1][c1])
-F6 = F5 + cr[r1] = (if (F5.n[r1] == 0) then NA else (F5.called[r1] / F5.n[r1]))
-F7 = compact(F6, (cr > 0.95))    # with up_r1
-F8.dp[][c1] += mean(F7.DP[r2][c1]) over r2
-F9.s[c1] = F2.s[][c1]
-F9.dp[c1] = F8.dp[][c1]
-collect F9
-";
-    assert_eq!(cols.to_string(), expected);
-    let ScheduledAction::Collect(rows) = rows;
-    assert_eq!(rows.to_string(), "rid[row], cr[row]");
 }

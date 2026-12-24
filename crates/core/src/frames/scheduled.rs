@@ -32,6 +32,8 @@ struct Node {
     fields: Vec<ScheduledField>,
     kind: ScheduledKind,
     materialized: bool,
+    /// An unscheduled frame over the top-level dimensions, for when no field is one of its own.
+    rows: Option<Frame>,
 }
 
 /// A top-level variable of a relation, which is a column.
@@ -161,7 +163,9 @@ impl Scheduled {
             }
             fields.extend(read_part(&top, part)?);
         }
-        Scheduled::new(top, fields, ScheduledKind::Read(parts))
+        let over_rows = |part: &&ReadPart| part.nested.is_empty();
+        let rows = parts.iter().find(over_rows).map(|part| part.frame.clone());
+        Scheduled::new(top, fields, rows, ScheduledKind::Read(parts))
     }
 
     /// The rows where `keep` is true, in the same order.
@@ -181,12 +185,10 @@ impl Scheduled {
             }
         }
         let typed = check(keep, &env)?;
-        if on_rows.is_empty() {
-            return Err(FrameError::NoRowField);
-        }
+        let rows = self.rows().ok_or(FrameError::NoRows)?;
 
         let at_rows = [(old.role.clone(), Via::Itself(old.dimension.clone()))];
-        let kept = gather(&on_rows, &at_rows)?.compact(keep, index)?;
+        let kept = gather(rows, &on_rows, &at_rows)?.compact(keep, index)?;
         let dimension = kept.roles()[&old.role].clone();
         let mut fields = Vec::new();
         let mut made: Vec<(&[(Name, Dimension)], Frame)> = vec![(&[], kept.clone())];
@@ -204,7 +206,7 @@ impl Scheduled {
                 );
                 let same = |other: &&ScheduledField| other.nested == field.nested;
                 let together: Vec<_> = self.fields().iter().filter(same).collect();
-                let frame = gather(&together, &via)?;
+                let frame = gather(&together[0].meaning, &together, &via)?;
                 made.push((&field.nested, frame.clone()));
                 frame
             };
@@ -223,7 +225,7 @@ impl Scheduled {
             ty: up.clone(),
             nested: vec![],
             stored: Stored::Coordinate,
-            meaning: kept,
+            meaning: kept.clone(),
         });
         let top = TopLevel {
             role: old.role.clone(),
@@ -235,7 +237,7 @@ impl Scheduled {
             keep: typed,
             index: index.into(),
         };
-        Scheduled::new(vec![top], fields, kind)
+        Scheduled::new(vec![top], fields, Some(kept), kind)
     }
 
     /// The relation a statement computes.
@@ -283,8 +285,11 @@ impl Scheduled {
                 })
             })
             .collect::<Result<_, FrameError>>()?;
+        let base = statement.extends.as_ref();
+        let base = base.map(|base| statement.input(base)).transpose()?;
+        let rows = base.and_then(|base| base.frame.rows().cloned());
         let statement = erased.typed(statement)?;
-        Scheduled::new(top, fields, ScheduledKind::Statement(statement))
+        Scheduled::new(top, fields, rows, ScheduledKind::Statement(statement))
     }
 
     /// The same frame, computed before the frames that read it. With an empty first bracket it is
@@ -300,6 +305,7 @@ impl Scheduled {
     fn new(
         top: Vec<TopLevel>,
         fields: Vec<ScheduledField>,
+        rows: Option<Frame>,
         kind: ScheduledKind,
     ) -> Result<Scheduled, FrameError> {
         // Roles and fields are all columns of one relation.
@@ -315,7 +321,15 @@ impl Scheduled {
             fields,
             kind,
             materialized: false,
+            rows,
         })))
+    }
+
+    /// An unscheduled frame over the first bracket, which lists the rows.
+    pub(crate) fn rows(&self) -> Option<&Frame> {
+        let mut fields = self.fields().iter();
+        let on_rows = fields.find(|field| field.nested.is_empty());
+        on_rows.map(|field| &field.meaning).or(self.0.rows.as_ref())
     }
 
     /// The first bracket, outer to inner.
@@ -472,7 +486,7 @@ fn read_part(top: &[TopLevel], part: &ReadPart) -> Result<Vec<ScheduledField>, F
     if reads_every || stored.is_empty() {
         return Ok(stored);
     }
-    let meaning = gather(&stored.iter().collect::<Vec<_>>(), &via)?;
+    let meaning = gather(&part.frame, &stored.iter().collect::<Vec<_>>(), &via)?;
     let gathered = stored.into_iter().map(|field| ScheduledField {
         meaning: meaning.clone(),
         ..field
@@ -488,8 +502,13 @@ enum Via {
     Index(Frame, Name),
 }
 
-/// One unscheduled frame with these fields, which all have the roles of `via`.
-fn gather(fields: &[&ScheduledField], via: &[(Name, Via)]) -> Result<Frame, FrameError> {
+/// One unscheduled frame with these fields, which all have the roles of `via`. If there are none,
+/// `lists` still has the coordinates.
+fn gather(
+    lists: &Frame,
+    fields: &[&ScheduledField],
+    via: &[(Name, Via)],
+) -> Result<Frame, FrameError> {
     let mut inputs: Vec<Input> = Vec::new();
     let mut vars = Vec::new();
     let mut at = BTreeMap::new();
@@ -510,6 +529,13 @@ fn gather(fields: &[&ScheduledField], via: &[(Name, Via)]) -> Result<Frame, Fram
         };
         vars.push((role.clone(), dimension));
         at.insert(role.clone(), subscript);
+    }
+    if fields.is_empty() {
+        inputs.push(Input {
+            name: "rows".into(),
+            frame: lists.clone(),
+            at: at.clone(),
+        });
     }
     let mut outputs = Vec::new();
     let mut values = Vec::new();
@@ -653,6 +679,19 @@ impl Erased {
                 let varies = varies.map(|(role, _)| input.at[role].clone()).collect();
                 let erased = (field.field_ref(&name), field.ty.clone(), varies);
                 fields.insert(field.field_ref(&input.name), erased);
+            }
+            if inputs.len() == from
+                && let Some(rows) = input.frame.rows()
+            {
+                let at = input.at.iter();
+                inputs.push(Input {
+                    name: input.name.clone(),
+                    frame: rows.clone(),
+                    at: at
+                        .filter(|(role, _)| rows.roles().contains_key(*role))
+                        .map(|(role, var)| (role.clone(), Subscript::Var(var.clone())))
+                        .collect(),
+                });
             }
         }
         Erased { inputs, fields }
@@ -823,7 +862,7 @@ impl ScheduledAction {
         let ScheduledAction::Collect(frame) = self;
         let fields: Vec<&ScheduledField> = frame.fields().iter().collect();
         let Some(first) = fields.first() else {
-            return Err(FrameError::NoRowField);
+            return Err(FrameError::NoFields);
         };
         if fields.iter().any(|field| field.nested != first.nested) {
             return Err(FrameError::FieldsDiffer);
@@ -832,7 +871,7 @@ impl ScheduledAction {
             .roles(frame.top())
             .map(|(role, dimension)| (role.clone(), Via::Itself(dimension.clone())))
             .collect();
-        Ok(Action::Collect(gather(&fields, &via)?))
+        Ok(Action::Collect(gather(&first.meaning, &fields, &via)?))
     }
 }
 

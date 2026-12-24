@@ -6,12 +6,12 @@ use std::collections::{BTreeMap, HashMap};
 use proptest::prelude::*;
 
 use crate::expr::Expr;
-use crate::frames::{Action, Body, FieldType, Frame, FrameError, ScheduledAction, Statement};
+use crate::frames::{Action, Body, FieldType, Frame, FrameError, Statement};
 use crate::model::{ModelError, ModelField, ModelFrame, OnError, eval};
 use crate::testing::frames::{
     Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
 };
-use crate::testing::{generated, scheduled};
+use crate::testing::generated;
 use crate::types::{HailType, Name, Value};
 
 fn index(statement: Statement<Expr>) -> Frame {
@@ -222,25 +222,6 @@ proptest! {
         let expected: Vec<Value> = cols.iter().map(|&c| s[c].clone()).collect();
         prop_assert_eq!(values(&columns, "s"), expected);
         prop_assert_eq!(values(&columns, "dp"), mean_dp.collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn the_tracer_pipeline_scheduled_by_hand_means_the_same(dataset in generated(250, dataset)) {
-        let (rows, cols) = tracer(&dataset);
-        let stored = [&dataset.rows, &dataset.cols, &dataset.entries];
-        let (by_hand_rows, by_hand_cols) = scheduled::tracer(stored, 0.5, 0.6);
-        let meaning = |action: &ScheduledAction| {
-            let Action::Collect(frame) = action.meaning().unwrap();
-            evaluate(&dataset, &frame)
-        };
-        for (frame, by_hand, fields) in
-            [(rows, by_hand_rows, ["rid", "cr"]), (cols, by_hand_cols, ["s", "dp"])]
-        {
-            let (expected, scheduled) = (evaluate(&dataset, &frame), meaning(&by_hand));
-            for field in fields {
-                prop_assert_eq!(&expected.fields[field], &scheduled.fields[field]);
-            }
-        }
     }
 
     #[test]

@@ -41,7 +41,7 @@ impl fmt::Display for FieldRef {
 }
 
 /// An expression as a front end writes it. [`check`] gives it types.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
     Literal(HailType, Value),
     Field(FieldRef),
@@ -265,6 +265,35 @@ impl TypedExpr {
     /// The index variables the value varies along.
     pub fn varies(&self) -> &BTreeSet<Name> {
         &self.0.varies
+    }
+
+    /// The expression without its types, and with another name for each field it reads. This is how a
+    /// pass moves an expression into a statement of its own, which checks it again.
+    pub fn rename(&self, name: &dyn Fn(&FieldRef) -> FieldRef) -> Expr {
+        let of = |expr: &TypedExpr| Box::new(expr.rename(name));
+        match self.kind() {
+            TypedKind::Literal(value) => Expr::Literal(self.ty().clone(), value.clone()),
+            TypedKind::Field(field) => Expr::Field(name(field)),
+            TypedKind::Apply(function, args) => {
+                let args = args.iter().map(|arg| arg.rename(name)).collect();
+                Expr::Apply(function.name.into(), args)
+            }
+            TypedKind::If(condition, then, otherwise) => {
+                Expr::If(of(condition), of(then), of(otherwise))
+            }
+            TypedKind::Struct(values) => {
+                let HailType::Struct(fields) = self.ty() else {
+                    unreachable!("a struct expression has a struct type")
+                };
+                let fields = fields.iter().zip(values);
+                Expr::Struct(
+                    fields
+                        .map(|((field, _), value)| (field.clone(), value.rename(name)))
+                        .collect(),
+                )
+            }
+            TypedKind::GetField(base, field) => Expr::GetField(of(base), field.clone()),
+        }
     }
 
     pub fn fields_read(&self) -> BTreeSet<FieldRef> {

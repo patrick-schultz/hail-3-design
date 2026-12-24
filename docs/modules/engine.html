@@ -79,7 +79,7 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
     <p>
       An action that <a href="../topics/reordering.html">puts entries in a new order</a> is scheduled in two steps.
       The sorted rows are computed and stored first.
-      This module then counts them, hands the counts to <code>schedule</code> through its <code>Sizes</code> seam, and schedules what is left.
+      This module then counts them, hands the counts to <code>schedule</code> through its <code>Metadata</code> seam, and schedules what is left.
       Each step is planned in full before it runs.
     </p>
 

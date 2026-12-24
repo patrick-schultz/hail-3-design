@@ -9,13 +9,13 @@ use hail_core::expr::Expr;
 use hail_core::frames::{Body, Frame, Places, ReadPart, Scheduled, ScheduledAction, Subscript};
 use hail_core::functions::lists::{element, zip_map};
 use hail_core::layout::{Layout, Rows};
-use hail_core::testing::frames::{Dataset, dataset, term};
-use hail_core::testing::scheduled::{output, read_at, scheduled_action, statement, tracer};
-use hail_core::testing::{Choices, generated};
+use hail_core::testing::frames::{Dataset, dataset, same, term};
+use hail_core::testing::generated;
+use hail_core::testing::scheduled::{output, read_at, scheduled_action, statement};
 use hail_core::types::{HailType, Value, from_arrow};
 use proptest::prelude::*;
 
-use super::source::{Memory, same};
+use super::source::{Memory, five_by_four, in_threes};
 use crate::engine::Engine;
 use crate::lower::{LowerError, Lowered, lower};
 use crate::primitives::column;
@@ -37,78 +37,11 @@ proptest! {
         let checked = memory.run(&action).and_then(|found| same(&memory.expected(&action), &found));
         prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
     }
-
-    #[test]
-    fn the_tracer_gives_what_the_model_gives(
-        dataset in generated(250, dataset),
-        partitions in 1..4_usize,
-    ) {
-        let memory = Memory { dataset: &dataset, partitions, batch_size: 2 };
-        let stored = [&dataset.rows, &dataset.cols, &dataset.entries];
-        let (rows, cols) = tracer(stored, 0.5, 0.6);
-        for action in [rows, cols] {
-            let found = memory.run(&action);
-            let checked = found.and_then(|found| same(&memory.expected(&action), &found));
-            prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
-        }
-    }
 }
 
-/// The physical plan of an action over 5 rows and 4 columns in 3 partitions, as it prints.
-fn physical_plan(dataset: &Dataset, action: &ScheduledAction) -> String {
-    let memory = Memory {
-        dataset,
-        partitions: 3,
-        batch_size: 2,
-    };
-    let lowered = lower(action, &memory).unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
-    let plan = runtime
-        .block_on(memory.engine().physical_plan(&lowered))
-        .unwrap();
-    displayable(plan.as_ref()).indent(false).to_string()
-}
-
-fn five_by_four() -> Dataset {
-    dataset(&mut Choices::new(vec![5, 4]))
-}
-
-#[test]
-fn the_tracer_reads_the_entries_once_and_joins_nothing() {
-    let dataset = five_by_four();
-    let stored = [&dataset.rows, &dataset.cols, &dataset.entries];
-    let (rows, cols) = tracer(stored, 0.01, 0.95);
-    let (rows, cols) = (
-        physical_plan(&dataset, &rows),
-        physical_plan(&dataset, &cols),
-    );
-    for plan in [&rows, &cols] {
-        assert_eq!(plan.matches("partitions=3").count(), 1, "{plan}");
-        assert!(
-            !plan.contains("Join") && !plan.contains("Repartition"),
-            "{plan}"
-        );
-        // The call rate is computed once, though the filter and the result both use it.
-        assert_eq!(plan.matches("over(count)").count(), 1, "{plan}");
-        assert_eq!(plan.matches("take_places(GT").count(), 1, "{plan}");
-        // The filter on a stored field is directly on the scan.
-        let lines: Vec<&str> = plan.lines().map(str::trim).collect();
-        let scan = lines
-            .iter()
-            .position(|line| line.contains("partitions=3"))
-            .unwrap();
-        assert!(lines[scan - 1].starts_with("FilterExec: AF"), "{plan}");
-    }
-    // `mt.rows()` never reads the depths, and its rows stay in order.
-    assert!(!rows.contains("DP"), "{rows}");
-    assert!(
-        !rows.contains("SortExec") && !rows.contains("Coalesce"),
-        "{rows}"
-    );
-    // `mt.cols()` has one exchange, of the partial means.
-    assert_eq!(cols.matches("CoalescePartitionsExec").count(), 1, "{cols}");
+fn physical_plans(dataset: &Dataset, action: &ScheduledAction) -> String {
+    let memory = in_threes(dataset);
+    memory.physical_plans(&lower(action, &memory).unwrap())
 }
 
 /// `F[row] = read R.{rid}[row], E.{DP}[row][col]`
@@ -152,8 +85,8 @@ fn a_lambda_can_move_onto_a_wider_input() {
         .build()
         .unwrap();
     let engine = Engine::new(SessionConfig::new());
-    let plan = runtime.block_on(engine.physical_plan(&lowered)).unwrap();
-    let plan = displayable(plan.as_ref()).indent(false).to_string();
+    let plans = runtime.block_on(engine.physical_plans(&lowered)).unwrap();
+    let plan = displayable(plans[0].as_ref()).indent(false).to_string();
     assert_eq!(plan.matches("ProjectionExec").count(), 1, "{plan}");
     let batches = runtime.block_on(engine.run(&lowered)).unwrap();
     let expected = vec![Value::Array(vec![Value::Int64(2), Value::Int64(4)])];
@@ -178,7 +111,7 @@ fn an_aggregate_that_nothing_reads_is_not_computed() {
         let outputs = vec![output(field, [], None, term([Expr::field("F", field)]))];
         let inputs = vec![read_at("F", &grown, row)];
         let returned = Scheduled::statement(statement(None, ["r"], inputs, row, outputs));
-        physical_plan(&dataset, &ScheduledAction::Collect(returned.unwrap()))
+        physical_plans(&dataset, &ScheduledAction::Collect(returned.unwrap()))
     };
     assert!(returned("total").contains("over(sum)"));
     let plan = returned("rid");

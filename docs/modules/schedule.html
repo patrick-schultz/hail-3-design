@@ -61,17 +61,18 @@ pub struct TaskLimits {
     pub max_small: u64,             // bytes of a frame that every task may hold a copy of
 }
 
-pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLimits) -&gt; ScheduledAction;</code></pre>
+pub fn schedule(action: &amp;Action, metadata: &amp;dyn Metadata, limits: &amp;TaskLimits) -&gt; ScheduledAction;</code></pre>
     <p>
       <strong>Seam.</strong>
-      <code>Sizes</code>: coordinates per dimension, stored bytes per field and block, and, for a stored index field, how many rows go from each block to each block.
+      <code>Metadata</code>, what is known of the stored inputs: their layouts, coordinates per dimension, stored bytes per field and block, and, for a stored index field, how many rows go from each block to each block.
       Its adapters are stored metadata and fixed values in tests.
     </p>
 
     <h2 id="contract">Contract</h2>
     <ul>
       <li>The scheduled action evaluates to the same result as the unscheduled one under the model.
-      The exception is an order-sensitive aggregator over two dimensions, if that order is left unspecified (<a href="aggregators.html#order-across-two-dimensions">open</a>).</li>
+      One exception is the last digits of a floating-point sum, since the pass chooses the order.
+      The other is an order-sensitive aggregator over two dimensions, if that order is left unspecified (<a href="aggregators.html#order-across-two-dimensions">open</a>).</li>
       <li>Every stored input can be read in the order written, or an explicit layout conversion stands in front of it.</li>
       <li>The boxes of a statement cover each block combination it needs exactly once.</li>
       <li>Which variables are cut can change the logical plan.
@@ -266,8 +267,9 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
 
     <h4 id="what-the-choice-needs">What the pass reads</h4>
     <ul>
-      <li>From the types of the read nodes: which dimensions are blocked, into how many blocks, and whether an input can be read one block at a time.</li>
-      <li>From the metadata of the stored inputs: coordinates per dimension, and the stored bytes of each strip and column block.
+      <li>From the layouts of the stored inputs: which dimensions are blocked, into how many blocks, and whether an input can be read one block at a time.
+      An unscheduled read does not state its layout, so this comes with the metadata.</li>
+      <li>From the rest of their metadata: coordinates per dimension, and the stored bytes of each strip and column block.
       These are sizes after compression, for dense layouts too.</li>
       <li>For each aggregator, the size of its state and whether it is commutative.</li>
       <li>For each index field, whether it <a href="frames.html#facts">keeps order</a>.</li>
@@ -656,7 +658,8 @@ F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over c1</code><
       <li><strong>Several gathers from one frame are one read.</strong>
       It takes every position that any of them needs, once and in stored order, and each gather is then a <code>take</code> from that.
       The <code>take</code> is left out when there is one gather that keeps order and never repeats a position, as above.
-      The <a href="../topics/walkthroughs.html#canary-3-trios">trios</a> read the samples of every child, father and mother this way.</li>
+      The <a href="../topics/walkthroughs.html#canary-3-trios">trios</a> read the samples of every child, father and mother this way.
+      So does a pipeline that computes a statistic per row, filters the columns, and computes another per row.</li>
       <li><strong>A gather along a top-level dimension folds as far as the strips.</strong>
       When rows are <a href="#new-order">put in a new order</a>, a box lists the input strips its rows come from, and only those are read.
       Finding the rows inside them is still a join.
@@ -750,11 +753,13 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
     <ul>
       <li><strong>The heuristics are untried.</strong>
       The order of decisions and the sharing of one box between statements were worked out on paper, and no plan was run with them.
+      Only the full-width order was run, on small generated pipelines of row and column annotations and filters, where there is nothing to choose.
       The box rule was tried in a small simulation on products and on statistics per row and per column.
       For the product above it found the best of all boxes of its volume, at each of the three input sizes.
       The default limits are not chosen, and need the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>
-      <li><strong>The two brackets were tried on paper only.</strong>
-      Every scheduled statement of the <a href="../topics/walkthroughs.html">canaries</a> is written with them, and no program has lowered one.</li>
+      <li><strong>Blocks in the two brackets were tried on paper only.</strong>
+      Every scheduled statement of the <a href="../topics/walkthroughs.html">canaries</a> is written with the brackets.
+      The prototype has scheduled and lowered them for dense full-width rows, where no variable is split into a block and a place.</li>
       <li><strong>More than two dimensions.</strong>
       Boxes work for any number of them, but the two orders inside a box are written for two.</li>
       <li><strong>Merging is a restructuring, not an annotation.</strong>

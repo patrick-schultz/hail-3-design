@@ -42,6 +42,7 @@ pub mod values { pub fn hail_type(…) -&gt; HailType;   pub fn value(…, ty: &
 pub mod exprs  { pub fn expr(…, fields: &amp;[(FieldRef, HailType)], ty: &amp;HailType, shape: Shape) -&gt; Expr; }
 pub mod frames { pub fn dataset(…) -&gt; Dataset;      pub fn action(…, dataset: &amp;Dataset) -&gt; Action; }
 pub mod scheduled { pub fn scheduled_action(…, dataset: &amp;Dataset) -&gt; ScheduledAction; }
+pub mod hail2  { pub struct Reference;              pub fn pipeline(…, dataset: &amp;Dataset) -&gt; Vec&lt;Method&gt;; }
 
 /// Store a model frame as record batches in a layout, and read one back.
 pub fn materialize(frame: &amp;ModelFrame, layout: &amp;Layout) -&gt; Vec&lt;RecordBatch&gt;;
@@ -67,6 +68,7 @@ pub fn denote(batches: &amp;[RecordBatch], layout: &amp;Layout) -&gt; ModelFrame
     <p>
       What a generator produces has to be looked at.
       In a first version only one program in thirteen had five frames or more, and every suite passed.
+      When a form that is not built is an error, a suite also has to count how often it got a result.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>

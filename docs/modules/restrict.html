@@ -106,14 +106,21 @@ mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
     </p>
     <p>
       A gather moves down through maps, and through reductions and scans over <em>other</em> dimensions.
-      It stops at:
+      One rule decides when:
+    </p>
+    <p>
+      <strong>A computed frame moves to the filtered dimension if everything that reads it does so through that filter.</strong>
+    </p>
+    <p>
+      The pass repeats this until nothing moves, starting with the last frame.
+      So a gather stops at:
     </p>
     <ul>
       <li><strong>a read;</strong></li>
-      <li><strong>a frame its mask was computed from.</strong>
+      <li><strong>a frame its mask was computed from,</strong> because the filter itself reads it at every coordinate.
       In <a href="../topics/walkthroughs.html#canary-1-chained-multi-dimension-qc">Canary 1</a> a row filter tests an aggregate of the entries.
       Moving that gather to the read would read the entries again and join them to something computed from them;</li>
-      <li><strong>a computed frame with another reader,</strong> which would otherwise be computed twice;</li>
+      <li><strong>a computed frame that something reads without the filter,</strong> which would otherwise be computed twice;</li>
       <li><strong>a statement it cannot cross:</strong> a scan over the same dimension.</li>
     </ul>
     <p>
@@ -122,6 +129,13 @@ mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
     <p>
       Wherever it stops, the statements below it work on the old dimension and those above it on the new one.
       So stopping early costs work and is never wrong.
+    </p>
+    <h4 id="reading-through-copies">Frames that only copy</h4>
+    <p>
+      A method such as <code>annotate_rows</code> copies every field it does not change, and those copies would count as readers.
+      So the pass first makes each statement read a field where it was computed, through any frame that only copies it and any filter that only carries it.
+      A filter is then made from the frame its condition reads, and keeps its dimension, because it keeps the same coordinates.
+      Afterwards a field gathered through a filter that already carries it is read from the filter: <code>C.pop[C1.up_c[c1]]</code> becomes <code>C1.pop[c1]</code>.
     </p>
     <div class="callout purple">
       <div class="callout-title">Later directions</div>
