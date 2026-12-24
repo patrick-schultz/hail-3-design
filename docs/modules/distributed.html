@@ -69,7 +69,7 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
     <ul>
       <li><strong>Static planner (what we adopt as our blueprint):</strong> takes DataFusion’s already-optimized physical plan and cuts it cleanly at exchange operators (<code>CoalescePartitionsExec</code>, <code>SortPreservingMergeExec</code>, hash <code>RepartitionExec</code>, and <code>CollectLeft</code> broadcast build sides).
       Each cut becomes a writer (computing the input once—e.g., writing a small <code>K</code> to object storage or returning it via the driver) and a reader placeholder in downstream tasks.
-      A plan with no exchanges runs as a single stage—so co-partitioned joins (including <code>E ⋈<sub>cb</sub> K</code> within a box) and streaming aggregates stay inlined and never shuffle!</li>
+      A plan with no exchanges runs as a single stage—so co-partitioned joins (including <code>E ⋈<sub>cb</sub> K</code> when both are cut by <code>cb</code>) and streaming aggregates stay inlined and never shuffle!</li>
       <li><strong>Adaptive planner (the default—avoid!):</strong> replans between stages, but wraps every join in a node that hash-shuffles <em>both sides</em> unless both are already key-partitioned with exactly <code>target_partitions</code> partitions.
       Sorted, range-co-partitioned genomic scans get needlessly shuffled.</li>
     </ul>
@@ -251,10 +251,11 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
-      <li><strong>DataFusion’s exchanges may not fall where we want to cut tasks.</strong>
+      <li><strong>Cutting a plan into stages has not been tried.</strong>
       Stages are cut at the exchanges DataFusion’s physical optimizer inserts.
-      Nothing yet shows that those match the task boundaries we want, which is one task per <a href="schedule.html#tasks-are-boxes">box</a>.
-      If they do not, the fallback is to cut tasks ourselves before physical planning.
+      In small plans for the canaries those fall where we want them, with one partition per <a href="schedule.html#tasks-are-boxes">box</a> (<a href="../topics/physical-planning.html#plans-built">what building the plans showed</a>), but the plans ran in one process.
+      A scalar subquery sits at the root of such a plan, and has to be run before the tasks that read it.
+      If a real pipeline puts an exchange elsewhere, the fallback is to cut tasks ourselves before physical planning.
       That is not a local change, so it is recorded under <a href="../topics/risks.html">cross-cutting risks</a>.</li>
     </ul>
 
@@ -300,7 +301,7 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
       <div class="decision-title">Open: how a large table is sorted across tasks</div>
       <p>
         <a href="../topics/reordering.html">Reordering a dataset</a> sorts only the rows of a MatrixTable, but a table is sorted whole.
-        DataFusion sorts each partition and merges them in one task (from memory, unverified), which is enough until that task is too slow or its disk too small.
+        DataFusion 56.0.0 sorts each partition and merges them in one task <em>(run)</em>, which is enough until that task is too slow or its disk too small.
         The candidate after that is to sample split points, exchange by range, and sort each range.
         DataFusion 56 has an exchange by range; Hail&nbsp;2’s iterative sort is the other model.
       </p>

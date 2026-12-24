@@ -612,7 +612,7 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       The other is the VDS combiner: it has the shape of an outer <code>union_cols</code> with thousands of branches, and nobody has written it out.</li>
       <li><strong>Concat and branches were tested for meaning only.</strong>
       Both unions, a union of up to four datasets on both dimensions, dense calls from reference and variant data, and moving a filter through each were compared with direct evaluation in Python, on 20,000 small random cases.
-      No plan was built.</li>
+      A plan was built for dense calls only (<a href="../topics/physical-planning.html#plans-built">what building the plans showed</a>).</li>
       <li><strong>Filtering a range-keyed dimension keeps its integers.</strong>
       A key survives a filter, so the rows of a filtered matrix keep their original numbers.
       NumPy renumbers from 0; doing so here is a scan the front end adds.

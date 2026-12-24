@@ -296,7 +296,7 @@ VDS = { G, C,
     <p>
       <strong>Where <code>K</code> comes from (not part of the bundle):</strong> <code>C</code> has one row per sample (top-level, keyed by <code>(cb, j)</code>), while the dense group <code>E</code> packs up to 4,096 samples per row (nested per <code>cb</code>).
       Whenever an entry expression references column fields—or <code>filter_cols</code> needs a <code>keep</code> index list—lowering synthesizes a <strong>derived view</strong> <code>K = γ[cb; keep = array_agg(j ORDER BY j), f = array_agg(f ORDER BY j), …](C)</code> inline in the DataFusion plan, for only the live column fields (at most <em>N</em>/4,096 rows).
-      Because <code>K</code> is optimized together with <code>E</code> and keyed by <code>cb</code>, distributed execution broadcasts <code>K</code> only when it is small in bytes; for wide phenotype sets, <code>E ⋈<sub>cb</sub> K</code> stays co-partitioned on <code>cb</code> so each task reads only its own block.
+      Because <code>K</code> is optimized together with <code>E</code> and keyed by <code>cb</code>, it is passed <a href="lower.html#small-frames-are-values">as a value</a> only when it is small in bytes; for wide phenotype sets, <code>E ⋈<sub>cb</sub> K</code> stays co-partitioned on <code>cb</code> so each task reads only its own block.
       Keeping <code>K</code> derived keeps <code>C</code> as the single source of truth and avoids building <code>K</code> at all when entries do not touch column fields.
       <a class="opt-ref" href="../topics/optimizations.html#opt-4">Opt 4 →</a>
     </p>

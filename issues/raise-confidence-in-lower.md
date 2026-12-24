@@ -16,7 +16,7 @@ Nothing is built, so this is a bet.
 
 ## Found while lowering Canary 1
 
-Canary 1 is written out at `docs/topics/walkthroughs.html#canary-1-chained-multi-dimension-qc`, by hand; no plan was built.
+Canary 1 is written out at `docs/topics/walkthroughs.html#canary-1-chained-multi-dimension-qc`, by hand.
 It needed no new node in the IR.
 These are still open.
 
@@ -46,7 +46,7 @@ Questions for the passes before `lower`:
 
 ## Found while lowering Canary 2
 
-Canary 2 is written out at `docs/topics/walkthroughs.html#canary-2-continuous-vds-exon-coverage-gt`, by hand; no plan was built.
+Canary 2 is written out at `docs/topics/walkthroughs.html#canary-2-continuous-vds-exon-coverage-gt`, by hand.
 It needed no new node, and the rules for sharing a relation, stopping a gather and counting joins held.
 These are open, and the page takes the first choice named in each.
 
@@ -73,9 +73,7 @@ Forms with no row in the tables on `docs/modules/lower.html`:
 
 Questions for the notation and the passes before `lower`:
 
-6. **Do boxes survive DataFusion's planning?**
-   Tasks are boxes (`docs/modules/schedule.html#tasks-are-boxes`), and the products are driven by a list of them.
-   To check by building the plan for a product: the list's partitioning and order hold through the two joins, the only exchange is between the two phases of the aggregate, and no repartition is added to raise the number of partitions.
+6. **When to reduce within a strip first.**
    Reducing within a strip first, as coverage does, is right whenever the kept variable follows the order of the reduced one; `schedule` needs that rule written down.
 7. **Which fields a join carries.**
    The merge rule covers a statement that makes one row per input row.
@@ -92,7 +90,7 @@ Questions for the notation and the passes before `lower`:
 
 ## Found while lowering Canary 3
 
-Canary 3 is written out at `docs/topics/walkthroughs.html#canary-3-structural-2d-transforms`, by hand; no plan was built.
+Canary 3 is written out at `docs/topics/walkthroughs.html#canary-3-structural-2d-transforms`, by hand.
 It needed one new dimension constructor, Sort (`docs/modules/frames.html#sort-is-a-constructor`), and no other new node.
 The page takes the first choice named in each.
 
@@ -100,8 +98,7 @@ Forms with no row in the tables on `docs/modules/lower.html`:
 
 1. **A scan that reads the strips another input names.**
    When entries are put in a new order (`docs/topics/reordering.html#one-round`), a task holds a range of the new rows and reads only the strips of `E` those rows come from.
-   The statement shows a plain join, and the list of strips per box has to be written in the scheduled form.
-   That both scans can declare the same partitioning by box is part of question 6 of Canary 2.
+   The statement shows a plain join, and the list of strips per box has to be written in the scheduled form, with the box as a join key (`docs/topics/physical-planning.html#declaring-ranges`).
 2. **The unmatched side of an outer join.**
    The join gives `NA` for a whole list, where the frame says that each element is `NA`.
    Kernels need to read one as the other, with the length taken from elsewhere.

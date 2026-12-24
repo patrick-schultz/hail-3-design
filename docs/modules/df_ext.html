@@ -18,7 +18,7 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      Our DataFusion extensions: everything that presents a tier 0 module to a DataFusion session, the custom plan nodes, and the two physical rules.
+      Our DataFusion extensions: everything that presents a tier 0 module to a DataFusion session, the custom plan nodes, and the physical rule.
       Nothing here is specific to Hail’s data model.
     </p>
 
@@ -42,7 +42,7 @@ pub struct AssertOrdered { /* logical node and operator */ }
 pub struct OrderedUnion { /* logical node and operator: merges sorted inputs, one range of keys per partition */ }
 pub struct WriteThrough { /* logical node and operator: a sink that also returns its input */ }
 
-pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;   // ordered join selection, range co-partition alignment</code></pre>
+pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;   // ordered join selection</code></pre>
 
     <h2 id="contract">Contract</h2>
     <p>
@@ -52,20 +52,20 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       <code>AssertOrdered</code> passes sorted input through and fails on unsorted input.
       <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs, and declares that order and the inputs’ partitioning.
       <code>WriteThrough</code> writes what a plain sink would and returns its input unchanged, in order.
-      A plan with the physical rules applied returns the same rows as the plan without them.
+      A plan with the physical rule applied returns the same rows as the plan without it.
     </p>
 
     <h2 id="suite">Suite</h2>
     <p>
       One generic suite over the aggregator registry, running each entry through a plan over an in-memory table in each of its three forms.
       The declared orderings, checked on output.
-      Each physical rule on generated plans over sorted, range-partitioned in-memory tables, against the same plan without the rule.
+      The physical rule on generated plans over sorted, range-partitioned in-memory tables, against the same plan without it.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
     <p>
       The three entry points of an aggregator are on <a href="aggregators.html#design-detail"><code>aggregators</code></a>.
-      The plan nodes and the physical rules are described under <a href="../topics/physical-planning.html#remaining-physical-pieces">the remaining physical pieces</a>.
+      The plan nodes and the physical rule are described under <a href="../topics/physical-planning.html#remaining-physical-pieces">the remaining physical pieces</a>.
     </p>
 
     <h3 id="ordered-union"><code>OrderedUnion</code></h3>
@@ -87,6 +87,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       So the operator is small: one public <code>StreamingMergeBuilder</code> for each partition.
       By default the builder alternates between inputs on equal keys, and we turn that off to keep ties in the order of the inputs.
       It has to let filters and column pruning through to its inputs, as <code>Union</code> does.
+      A small version of it was run in <a href="../topics/physical-planning.html#plans-built">the plan for dense calls</a>: both pass through, the rows come in order, and no exchange is added.
       Its inputs must have the same split points, as for <a href="../topics/physical-planning.html#range-alignment-rule">a join of two sorted inputs</a>.
     </p>
 

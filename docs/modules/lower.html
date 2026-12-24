@@ -77,9 +77,12 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
     </p>
     <ol>
       <li><strong><code>n</code> input frames make <code>n − 1</code> joins,</strong> in the order written.
-      DataFusion does not reorder joins; it may swap the two sides of one.</li>
+      DataFusion may swap the two sides of one, and may <a href="../topics/datafusion-delegation.html#what-datafusion-decides">rebuild nested inner joins in another order</a>.
+      The count stays the same.</li>
       <li><strong>The join keys are the subscript variables two inputs share.</strong>
       Inputs that share none are cross joined.</li>
+      <li><strong>A small materialized frame makes no join.</strong>
+      It is <a href="#small-frames-are-values">a value in the plan</a>.</li>
       <li><strong>Each input states its kind:</strong> required, or optional with a fill.
       Two required inputs make an inner join; an optional one makes the join outer on its side and its fields read as the fill where it has no row.
       The kind is chosen by a pass and written down, never by <code>lower</code>.</li>
@@ -98,9 +101,29 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
     <pre><code>af[r] = merge over cb of over(mean)(n_alt(GT[r, cb]), weight = keep[cb])
 
 inputs:  GT   required, subscripts (r, cb)
-         keep required, subscripts (cb)
+         keep required, subscripts (cb); materialized, small
 
-plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on cb</code></pre>
+plan:    γ[r; merge]( π[over(mean)(GT, keep[cb])]( GT ) )      no join</code></pre>
+
+    <h3 id="small-frames-are-values">Small frames are values</h3>
+    <p>
+      A frame marked Materialize because <a href="schedule.html#several-readers">it is small</a> has been computed before the plan that reads it.
+      It enters that plan as one value, a list for each field, and a subscript picks an element:
+    </p>
+    <pre><code>K[]    one row, lists over the columns                   K.cohort
+K[cb]  one row per column block, lists within a block    K.cohort[cb]</code></pre>
+    <p>
+      In DataFusion this is a scalar subquery.
+      It leaves the partitions and the order of the entries as they were, and neither kind of join does <em>(run on 56.0.0)</em>:
+    </p>
+    <ul>
+      <li>After a cross join with the one row of <code>K</code>, DataFusion no longer knows the order of the entries, and sorts them again for the sink.</li>
+      <li>A join on <code>cb</code> shuffles the entries of boxes that are cut by strips, under <a href="../topics/physical-planning.html#session-settings">our settings</a>.</li>
+    </ul>
+    <p>
+      Column fields too large for every task to hold are joined.
+      The boxes then have to be cut by <code>cb</code> on both sides, and the join needs no exchange.
+    </p>
 
     <h3 id="forms-and-plans">Forms and their plans</h3>
     <p>
@@ -218,7 +241,8 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
           </tr>
           <tr>
             <td>Statement with a tile kernel as its body</td>
-            <td>Pack strips into tiles, join the two inputs on the shared block variable, apply the kernel, <code>γ</code> over the reduced block variable</td>
+            <td>For a product over <a href="schedule.html#how-boxes-reach-the-plan">a list of boxes</a>, a scan of the list and one <code>γ</code> by the output’s block variables, whose aggregator loads the tiles and applies the kernel.
+            Where the tiles are made in the same pass, strips are packed into tiles below the <code>γ</code></td>
           </tr>
         </tbody>
       </table>
@@ -247,19 +271,37 @@ plan:    γ[r; merge]( π[over(mean)(…)]( GT ⋈[cb] keep ) )     one join, on
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
       <li><strong>Our logical nodes and DataFusion’s optimizer.</strong>
       <code>OrderedIntervalJoin</code> and any other node of ours blocks filter and projection pushdown unless it implements the hooks for them.</li>
-      <li><strong>A filter pushed through a projection can evaluate a function twice.</strong>
-      This is DataFusion’s behaviour as read from its source.
-      It matters for expensive functions.
-      For one that can raise, the <a href="expr.html#error-contract">error contract</a> allows it.</li>
-      <li><strong>The two-phase distributed scan is ours.</strong>
-      That an unpartitioned DataFusion window runs in one partition is from memory and unverified.</li>
+      <li><strong>A filter on a kernel’s result runs the kernel twice.</strong>
+      What to do about it is <a href="#kernels-under-filters">open</a>.
+      For a function that can raise, the <a href="expr.html#error-contract">error contract</a> allows it.</li>
+      <li><strong>Entries joined to a large frame that is not cut the same way are shuffled.</strong>
+      Neither remedy for <a href="#small-frames-are-values">small frames</a> fits, when the other side is too large to be a value and the boxes cannot follow its key.
+      We have not gone through Hail&nbsp;2’s operations for one that needs this.
+      The fallback is to gather the frame’s fields onto the rows or columns first, where the shuffle moves no entries.</li>
       <li><strong>A folded gather needs a value that exists only at run time.</strong>
       The positions come from a materialized frame, so the plan holds a reference that <code>engine</code> fills in after that frame has run.
-      Nothing in DataFusion was checked for this.
+      In an expression a scalar subquery does this.
+      Whether a scan can take its list of columns from one is not checked, nor is how the value reaches tasks in other processes.
       The fallback is not to fold: a join and a <code>take</code>.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
+
+    <div class="decision open" id="kernels-under-filters">
+      <div class="decision-title">Open: how an expensive kernel is kept from running twice</div>
+      <p>
+        <code>σ[qc['A'].AN &gt; 100](π[…, qc = over(…)(…)])</code> computes <code>qc</code> once as written.
+        DataFusion 56.0.0 moves the filter below the projection, so the kernel runs once in the filter on every row, and again in the projection on the rows that are kept.
+        In a small query it saw 284 rows where 200 were read <em>(run)</em>.
+        If <code>qc</code> is read only by the filter, it runs once.
+      </p>
+      <p>
+        Declaring the kernel volatile stops this <em>(run)</em>, and little is lost, because <a href="restrict.html"><code>restrict</code></a> has already moved each filter as far down as it goes.
+        That is the lean.
+        The other candidates are to leave out the rule that moves filters, which would lose the filters it pushes into scans, and to compute the filter inside the kernel.
+        What else DataFusion stops doing for a volatile function is a step of the issue <a href="../../issues/recheck-datafusion-citations.md">re-check DataFusion citations</a>.
+      </p>
+    </div>
 
     <div class="decision" id="function-of-the-ir-alone">
       <div class="decision-title">Lowering is a function of the scheduled IR alone</div>

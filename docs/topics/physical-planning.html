@@ -19,7 +19,7 @@
 
     <h2 id="what-datafusion-55-already-tracks-vs-what">What DataFusion already tracks vs. what we add</h2>
     <p>
-      The DataFusion column was checked against release 55.2.0, except the range row, which is from a reading of 56.0.0.
+      The DataFusion column was checked against release 55.2.0, except the range row, which was checked by <a href="#plans-built">building plans</a> on 56.0.0.
       The full division of decisions is on <a href="datafusion-delegation.html">what we leave to DataFusion</a>.
     </p>
     <div class="table-wrap">
@@ -45,8 +45,8 @@
           <tr>
             <td><strong>Key co-location (range)</strong></td>
             <td><code>Partitioning::Range</code> satisfies <code>Distribution::KeyPartitioned</code> <em>(checked: <code>partitioning.rs</code>)</em></td>
-            <td>Release 56 implements range partitioning: two inputs are co-partitioned when their split points, key count, sort options and partition count are equal, and one range input can be adapted to the other.
-            Whether that replaces our range co-partition alignment rule is <a href="#range-alignment-rule">open</a>.</td>
+            <td>Two inputs are co-partitioned when their split points, key count, sort options and partition count are equal.
+            <a href="#range-alignment-rule"><code>schedule</code> gives both scans the same split points</a>, and the scans <a href="#declaring-ranges">declare them over the whole join key</a>.</td>
           </tr>
           <tr>
             <td><strong>2D grid partitioning</strong></td>
@@ -66,7 +66,6 @@
     <p>
       The same holds for the column-major groups.
       <code>V</code> and <code>Ref</code> are stored one <code>(strip, cb)</code> file at a time, and a box is a set of those files.
-      <strong>Risk:</strong> no plan with boxes has been built, for any layout.
     </p>
 
     <div class="figure">
@@ -150,6 +149,123 @@
       And for multi-step entry chains at <em>N</em> = 1M where full-width rows exceed L2, <strong>Opt&nbsp;5</strong> adds a streaming partitioned window so the blocked order serves them too, and stays in cache.</span>
     </div>
 
+    <h3 id="declaring-ranges">What a scan declares</h3>
+    <p>
+      A scan declares the range of keys that each of its partitions holds, and two inputs with equal ranges are joined with no exchange.
+      For a join, DataFusion 56.0.0 accepts only ranges over <strong>every</strong> join key.
+      Datasets split at locus 250 have all rows with equal <code>(locus, alleles)</code> in matching partitions, and still both are shuffled if they declare ranges of <code>locus</code>.
+      So the split point is written as a whole key, <code>(250, [])</code>.
+      An empty list sorts before every allele list, so the rows are divided as before and only the declaration changes.
+    </p>
+    <p>
+      When two boxes read the same strip, as in <a href="reordering.html#inside-a-task">a reordering</a>, their ranges of the join key overlap and cannot be declared.
+      Both inputs then carry the number of the box as a column, are joined on <code>(box, v)</code>, and declare ranges of that pair.
+    </p>
+
+    <h3 id="session-settings">Settings</h3>
+    <p>
+      DataFusion’s defaults raise the number of partitions to <code>target_partitions</code> wherever a stage has fewer.
+      Our partitions are boxes, so <a href="../modules/engine.html"><code>engine</code></a> sets:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Setting</th>
+            <th>Value</th>
+            <th>Why</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>enable_round_robin_repartition</code></td>
+            <td><code>false</code></td>
+            <td>Otherwise rows are dealt out to more partitions, and a box is spread over several</td>
+          </tr>
+          <tr>
+            <td><code>preserve_file_partitions</code></td>
+            <td>1</td>
+            <td>Otherwise two inputs that already match are both shuffled again to reach <code>target_partitions</code></td>
+          </tr>
+          <tr>
+            <td><code>prefer_hash_join</code></td>
+            <td><code>false</code></td>
+            <td>Inputs sorted by the join key are merged, and neither side is held in memory whole</td>
+          </tr>
+          <tr>
+            <td><code>enable_file_stream_work_stealing</code></td>
+            <td><code>false</code></td>
+            <td>Partitions run in different processes (<a href="../modules/distributed.html#work-at-run-time"><code>distributed</code></a>)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The third has a price: every join on equal keys shuffles both sides, unless both declare matching ranges.
+      The entries must never meet a small table that way, which is why <a href="../modules/lower.html#small-frames-are-values">small frames are values</a> and <a href="../modules/schedule.html#how-boxes-reach-the-plan">a list of boxes names its tiles</a>.
+    </p>
+
+    <h3 id="plans-built">What building the plans showed</h3>
+    <p>
+      The main shapes of the three canaries were planned and run on DataFusion 56.0.0, with the first three settings above.
+      The scans were stubs that declare their boxes, order and row counts, over small integer tables.
+      Every result was equal to that of the same query on one partition with nothing declared.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Plan</th>
+            <th>Exchanges over the entries</th>
+            <th>Sorts of the entries</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Canary 1, a filter and a statistic per column</td>
+            <td>One, for the partial states</td>
+            <td>None</td>
+          </tr>
+          <tr>
+            <td>Coverage per exon, without the join that brings back exons no run meets</td>
+            <td>One, for the partial results</td>
+            <td>None</td>
+          </tr>
+          <tr>
+            <td>Dense calls, with our <code>OrderedUnion</code></td>
+            <td>None</td>
+            <td>None</td>
+          </tr>
+          <tr>
+            <td>A matrix product over a list of boxes</td>
+            <td>One, for the partial output blocks</td>
+            <td>None</td>
+          </tr>
+          <tr>
+            <td>One round of a reordering</td>
+            <td>None</td>
+            <td>One in each box</td>
+          </tr>
+          <tr>
+            <td>A full outer join of two datasets on the row key</td>
+            <td>None</td>
+            <td>One in each box, because DataFusion declares no order for this join</td>
+          </tr>
+          <tr>
+            <td>Entries in the blocked order with column fields, by <code>cb</code></td>
+            <td>None, with the column fields as a value, or as a join when both are cut by <code>cb</code></td>
+            <td>None</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      A join on <code>(struct&lt;contig, pos&gt;, list&lt;string&gt;)</code> with split points as above also needed no exchange.
+    </p>
+    <p>
+      This says nothing about speed, memory, large tiles, or cutting a plan into stages that run in different processes.
+    </p>
+
     <h2 id="remaining-physical-pieces">The remaining physical pieces</h2>
     <ul>
       <li><strong><code>OrderedIntervalJoinExec</code>:</strong> a streaming sweep over two inputs sorted by start coordinate, supporting <code>Clip</code> (for <code>filter_intervals</code> on a run level and <code>interval_coverage</code>) and <code>FirstMatch</code> / <code>AllMatches</code> modes (for <code>ht[mt.locus]</code>, indexing a run level at discrete sites, and LD band joins).
@@ -157,10 +273,7 @@
       A <code>Split</code> mode, which cuts two run groups at each other’s boundaries so they can be combined point-wise, is not built; no existing Hail operation needs it.</li>
       <li><strong>Ordered join selection:</strong> choosing sort-merge join from input orderings, plus an ordered full outer join (already listed in sandbox <code>#318</code>).</li>
       <li><strong>Ordered union:</strong> merging the matching partitions of several sorted inputs, for <code>union_rows</code> (<a href="../modules/df_ext.html#ordered-union"><code>df_ext</code></a>).</li>
-      <li><strong>Range co-partition alignment:</strong> before joining two range-partitioned inputs (e.g., two genomics tables sorted by locus), re-split one scan’s file ranges to match the other’s split points—a pure metadata/file-pruning adjustment with zero shuffle!
-      Insert an exchange only when re-splitting is impossible.
-      DataFusion 56 may do this itself (<a href="datafusion-delegation.html#what-we-decide">what we decide ourselves</a>).</li>
-      <li><strong>Column &amp; site-list context:</strong> small <code>K</code> and per-strip site lists arrive as broadcast/dictionary-encoded values so joining against them does not copy list buffers onto every strip; wide <code>K</code> (e.g., deep phenotypes) stays partitioned by <code>cb</code> so each task reads only its own block slice(s) (<a class="opt-ref" href="optimizations.html#opt-4">Opt 4 →</a>).</li>
+      <li><strong>Column &amp; site-list context:</strong> small <code>K</code> is <a href="../modules/lower.html#small-frames-are-values">a value in the plan</a>, and dictionary-encoded so that using it does not copy list buffers onto every strip; wide <code>K</code> (e.g., deep phenotypes) stays partitioned by <code>cb</code> so each task reads only its own block slice(s) (<a class="opt-ref" href="optimizations.html#opt-4">Opt 4 →</a>).</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
@@ -168,13 +281,21 @@
       How work is cut into tasks is decided on <a href="../modules/schedule.html#tasks-are-boxes-decision"><code>schedule</code></a>.
     </p>
 
-    <div class="decision open" id="range-alignment-rule">
-      <div class="decision-title">Open: whether our range co-partition alignment rule stays</div>
+    <div class="decision" id="range-alignment-rule">
+      <div class="decision-title">Give every input of a join the same split points</div>
       <p>
-        The rule re-splits one scan’s file ranges to match the other’s split points, so a join of two inputs sorted by locus needs no shuffle.
-        DataFusion 56 adapts one range-partitioned input to another itself, as read from its source; no plan was built to confirm it.
-        If that holds for our scans, the rule comes off the list of <a href="datafusion-delegation.html">decisions we make ourselves</a>.
-        The candidates and what is known so far are in the issue <a href="../../issues/range-partitioning.md">range partitioning</a>.
+        Two datasets are stored in strips that end at different variants, and a join needs the same range of keys from both in each task.
+        <a href="../modules/schedule.html"><code>schedule</code></a> already chooses the boxes, so it takes one set of split points and gives it to every scan of the join.
+        A strip that crosses a split point is read by two tasks, and no entry goes through an exchange.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Leave it to DataFusion 56.0.0, which lines up two inputs by shuffling the rows of one or both <em>(run)</em>.
+        A physical rule of ours that changes the split points of a scan after planning, which would make a decision that the scheduled frames do not show.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        DataFusion asking a table provider to read at other split points.
       </p>
     </div>
 

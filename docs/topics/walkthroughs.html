@@ -33,7 +33,8 @@ mt = mt.annotate_cols(sqc = hl.agg.stats(mt.DP))
 mt.cols().write(path)</code></pre>
     <p>
       The stored dataset is dense, and has the frames <code>R</code> over <code>row</code>, <code>C</code> over <code>col</code> and <code>E</code> over both.
-      Everything below was lowered by hand from the tables on <a href="../modules/lower.html#forms-and-plans"><code>lower</code></a>; no plan was built or run.
+      Everything below was lowered by hand from the tables on <a href="../modules/lower.html#forms-and-plans"><code>lower</code></a>.
+      The shape of the plan was <a href="physical-planning.html#plans-built">built and run</a> on small tables, with simple arithmetic in place of our kernels.
       The tables do not cover all of it.
       What they miss is listed in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
     </p>
@@ -99,12 +100,13 @@ out[c1]    = unnest(K, S)</code></pre>
 
 F1  = ZippedScan(R, E; row_filter = [AF &gt; 0.01], columns = K.up_c, order = FullWidth)
 F2  = π[…, exists = zip_map(DP, d -&gt; coalesce(d &gt;= 10, false))](F1)
-F3  = π[…, qc = over(by(call_stats))(cohort, GT, alleles, exists)](F2 × K)       -- a scalar call per row
+F3  = π[…, qc = over(by(call_stats))(K.cohort, GT, alleles, exists)](F2)         -- a scalar call per row
 F4  = σ[qc['A'].AN &gt; 100](F3)
 S   = γ[; sqc = each(stats)(DP, exists)](F4)                                     -- the only exchange over entries
-out = unnest(K × S)</code></pre>
+out = unnest(π[K.s, K.cohort, …, sqc](S))</code></pre>
     <p>
-      The entries are scanned once, joined only to the single row of <code>K</code>, and never sorted.
+      The entries are scanned once, joined to nothing, and never sorted.
+      <code>K</code> is <a href="../modules/lower.html#small-frames-are-values">a value in the plan</a>.
       The one exchange merges a <code>stats</code> state per column from each task, because <code>sqc</code> reduces over the split dimension.
     </p>
     <p>
@@ -113,6 +115,9 @@ out = unnest(K × S)</code></pre>
       <code>schedule</code> marks <code>F4</code> as <a href="../modules/schedule.html#several-readers">one pass</a>, and apart from computing <code>z</code> and writing the columns, one line changes:
     </p>
 <pre><code>S   = γ[; sqc = each(stats)(DP, exists)](WriteThrough(F4))</code></pre>
+    <p>
+      Then <code>qc</code> is both filtered on and kept, and DataFusion would <a href="../modules/lower.html#kernels-under-filters">compute it twice</a>.
+    </p>
 
     <div class="opt-note">
       <a class="opt-ref" href="optimizations.html#opt-5">Opt 5 →</a>
@@ -140,7 +145,8 @@ hl.ld_matrix(mt.LGT.n_alt_alleles(), mt.locus, radius=1e6).write(…)       # (c
       The entries are stored as one file per genomic strip and column block, sorted by sample and then locus, and no run crosses a strip.
     </p>
     <p>
-      Everything below was lowered by hand; no plan was built or run.
+      Everything below was lowered by hand.
+      The shapes of the plans were <a href="physical-planning.html#plans-built">built and run</a> on small tables, except the join that ends (a) and the steps after <code>F0</code> in (b).
       The arithmetic was checked by running each form as small relational steps in Python on about 200,000 small random datasets, against a direct evaluation.
       What the tables on <a href="../modules/lower.html#forms-and-plans"><code>lower</code></a> miss, and the choices below that are not settled, are listed in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
     </p>
@@ -227,7 +233,8 @@ out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
       The ordered interval join would not work as specified: it wants both sides sorted by start, and the runs are sorted within each sample only.</li>
       <li><strong>The reduction stops at each strip.</strong>
       Exons follow the order of the genome, so few are open at once, and the held state is one strip’s exons times 4,096 samples.
-      The input is sorted by <code>(cb, strip)</code>, which lets DataFusion finish a group when its strip ends <em>(read in 56.0.0, not run: ordering.rs:30)</em>.</li>
+      The input is sorted by <code>(cb, strip)</code>, which lets DataFusion finish a group when its strip ends <em>(run on 56.0.0: the plan shows the aggregate as clustered by both)</em>.
+      That needs <code>X1</code> to be <a href="../modules/lower.html#small-frames-are-values">a value</a>, because a cross join with it would lose the order.</li>
       <li><strong>One exchange, over partial results.</strong>
       The strips are cut, so <code>F3</code> merges exons that cross a strip or a box.
       Few of them do, yet every partial result goes through the exchange.
@@ -272,6 +279,7 @@ Z   = Write(π[z = zip_map(…)](F2); tiles by (strip, cb))</code></pre>
       <li>After <code>F0</code> every step is one that Canary&nbsp;1 has.
       <code>g</code> is computed once: its aggregates and the values standardized by them are in <a href="../modules/schedule.html#what-shares-a-relation">one frame</a>.</li>
       <li>A reference run becomes a range of positions and stays one row until the tile is written.</li>
+      <li><code>S</code> has three readers and is recomputed for each, from the row fields only.</li>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>
       <li><code>Z</code> is <a href="../modules/schedule.html#product-inputs">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
@@ -285,21 +293,22 @@ Z   = Write(π[z = zip_map(…)](F2); tiles by (strip, cb))</code></pre>
 
     <h3 id="canary-2-products">(b) and (c) The matrix products</h3>
     <p>
-      Both products read the stored <code>Z</code> as <a href="../modules/tiles.html#design-detail">tile references</a>, so every join below moves references and loads tiles last.
+      Both products read the stored <code>Z</code> as <a href="../modules/tiles.html#design-detail">tile references</a>, which a list of <a href="../modules/schedule.html#how-boxes-reach-the-plan">boxes</a> names in pairs, so nothing is joined.
     </p>
-<pre><code>rrm[cb, cb2] += gram(Z[st, cb], Z[st, cb2])                   inputs B1, Z, Z      # B1: boxes over (cb, cb2, st), cb ≤ cb2
-ld[st, st2]  += matmul(Z[st, cb], transpose(Z[st2, cb]))      inputs B2, Z, Z      # B2: boxes over (st, st2, cb), st and st2 near
-                then band(ld)</code></pre>
-<pre><code>T   = Scan(Z)                                                               -- (strip, cb, rows, ref)
-rrm = γ[cb, cb2; sum_gram(a.ref, b.ref)](T b ⋈[strip, cb2] (T a ⋈[strip, cb] B1))
-m   = γ[; sum(rows)](σ[cb = 0](T))                                          -- variants kept; rrm is then scaled by samples / m
+<pre><code>B1[b, i]      = boxes over (cb, cb2, st), cb ≤ cb2,           with z: tile Z[st, cb],  z2: tile Z[st, cb2]
+B2[b, i]      = boxes over (st, st2, cb), st and st2 near,    with z: tile Z[st, cb],  z2: tile Z[st2, cb]
 
-ld  = π[band(…)](γ[strip, strip2; sum_matmul(a.ref, b.ref)](T b ⋈[strip2, cb] (T a ⋈[strip, cb] B2)))</code></pre>
+rrm[cb, cb2] += gram(B1.z[b, i], B1.z2[b, i])                 inputs B1
+ld[st, st2]  += matmul(B2.z[b, i], transpose(B2.z2[b, i]))    inputs B2,  then band(ld)</code></pre>
+<pre><code>rrm = γ[cb, cb2; sum_gram(z, z2)](Scan(B1))
+m   = γ[; sum(rows)](σ[cb = 0](Scan(Z)))                                    -- variants kept; rrm is then scaled by samples / m
+
+ld  = π[band(…)](γ[strip, strip2; sum_matmul(z, z2)](Scan(B2)))</code></pre>
     <ul>
       <li><strong>Both are driven by a list of <a href="../modules/schedule.html#tasks-are-boxes">boxes</a>.</strong>
       <code>B1</code> and <code>B2</code> have one row per product of two tiles, and are scanned one box per task.
       Every dimension can be cut, so a task does not grow with the samples or with the variants.
-      The list is on the right of each join, the side whose partitioning a collecting hash join keeps.</li>
+      The tiles of <code>Z</code> are stored by then, so the lists can say where each one is.</li>
       <li><strong>The list says what is computed.</strong>
       <code>B1</code> holds half of the symmetric result.
       The LD weight <code>near</code> does not vary over <code>s</code>, so it decides which cells are computed at all: <code>B2</code> holds the pairs of strips with any variants in range, and <code>band</code> sets the remaining cells out of range to 0.0.</li>
@@ -332,7 +341,8 @@ summary, by_sample, by_variant = hl.concordance(mt, truth)                # (c)<
       <code>T</code> is the pedigree, one row per trio, sorted by the child’s id.
     </p>
     <p>
-      Everything below was lowered by hand; no plan was built or run.
+      Everything below was lowered by hand.
+      The shapes of the plan for the entries in (a) and of the join in (c) were <a href="physical-planning.html#plans-built">built and run</a> on small tables.
       The arithmetic of each part was compared with a direct evaluation in Python on 60,000 small random datasets.
       The gaps it found are listed in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
     </p>
@@ -357,14 +367,14 @@ W            = sort(unnest(R1.alts), key: locus, alleles)         # materialize:
 # entries, one round.  loops: strips of the result (box), column blocks (box), w
 X[w, cb]     = zip_map(split_entry)(E[W.to_v[w], cb], W.i[w])     inputs W, E</code></pre>
 <pre><code>W = Write(Sort[locus, alleles, v, i](Unnest[alts](π[v, alts = …](R))))
-X = Write(Sort[w](π[w, cb, split_entry(e, i)](Scan(W) ⋈[v] Scan(E))))        -- each task scans the strips of E that its part of W names</code></pre>
+X = Write(Sort[w](π[w, cb, split_entry(e, i)](Scan(W) ⋈[box, v] Scan(E))))   -- each task scans the strips of E that its part of W names</code></pre>
     <ul>
       <li><strong>Only rows are sorted across the dataset.</strong>
       They hold no entries, so this is a small table.</li>
       <li><strong>Each task sorts its own box,</strong> on the one integer <code>w</code>.
       DataFusion adds that sort because the sink needs the order (<a href="reordering.html#inside-a-task">inside a task</a>).
       A box takes whole strips of the result, so nothing is merged between tasks.
-      An input strip that feeds two boxes is read twice.</li>
+      An input strip that feeds two boxes is read twice, which is why the join is <a href="physical-planning.html#declaring-ranges">on the box as well</a>.</li>
       <li><strong>Data that is really shuffled gets another plan.</strong>
       The same two frames, with a key that has nothing to do with the old order, become <a href="reordering.html#two-rounds">two rounds</a>.</li>
       <li><strong>Ties need an order.</strong>
@@ -407,7 +417,7 @@ F1       = F0 + code: zip_map(mendel_error_code)(locus, K.is_female, take(GT, U.
 errors     = unnest(F1.code where defined, with K.{id, fam_id})
 by_variant = F1 + n: over(count)(defined(code))
 per_trio   = merge over v of each(sum)(implicated[code])</code></pre>
-<pre><code>F1         = π[…, code = zip_map(…)](ZippedScan(R, E; columns = U, order = FullWidth) × K)
+<pre><code>F1         = π[…, code = zip_map(…)](ZippedScan(R, E; columns = U, order = FullWidth))        -- K is a value
 errors     = Unnest[hits](π[locus, alleles, hits = filter(zip(K.id, K.fam_id, code), defined(code))](F1))
 by_variant = π[locus, alleles, n = count_defined(code)](F1)
 per_trio   = γ[; each(sum)(…)](F1)                                                   -- the only exchange over entries</code></pre>
@@ -456,10 +466,11 @@ summary    = γ[; over(by(count))(l, r)](F1)                       -- one exchan
       The outer join gives <code>NA</code> in place of the whole list, and it has to read as a list of “no such variant”.
       Treating it as an empty or strict input would drop the variant from the counts.</li>
       <li><strong>The order has to be asserted.</strong>
-      Both inputs are sorted by variant, and a merge join returns them in that order, but DataFusion 56.0.0 declares none for a full outer join <em>(read, not run: sort_merge_join/exec.rs:244)</em>.
+      Both inputs are sorted by variant, and a merge join returns them in that order, but DataFusion 56.0.0 declares none for a full outer join <em>(run)</em>.
       That is one of <a href="physical-planning.html#remaining-physical-pieces">the physical pieces we build</a>.
       Without it <code>by_variant</code> is sorted again, which is cheap because it holds no entries.</li>
-      <li><strong>The two datasets are cut into strips at different variants,</strong> so the join depends on <a href="physical-planning.html#range-alignment-rule">aligning range-partitioned inputs</a>.</li>
+      <li><strong>The two datasets are cut into strips at different variants,</strong> so <code>schedule</code> gives both scans <a href="physical-planning.html#range-alignment-rule">the same split points</a>.
+      A strip that crosses one is read by two tasks.</li>
       <li><strong>The check that variants are biallelic is part of a value.</strong>
       Hail&nbsp;2 wraps the row in a conditional that raises, and the layer emits the same for <code>locus</code> and <code>alleles</code>.
       By the <a href="../modules/expr.html#errors">error contract</a> it runs only if one of them is used.

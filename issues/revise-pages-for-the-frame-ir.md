@@ -45,6 +45,7 @@ This is the one list of them: what on each page still stands, how to read it unt
 
 - Stands: the ideas.
 - Read "the demand pass" as `restrict` or `schedule`, and a rewrite of dataset nodes as a pass over frames. Choosing boxes for a whole pipeline, in Opt 7, belongs to `schedule`.
+- Read a join of `E` with a small `K` as a value in the plan (`docs/modules/lower.html#small-frames-are-values`).
 - To do: re-check each optimization against the passes. Rename them in the same revision (`issues/name-the-optimizations.md`).
 
 ## Done when

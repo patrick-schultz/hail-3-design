@@ -231,16 +231,26 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
     <h4 id="how-boxes-reach-the-plan">How boxes reach the plan</h4>
     <p>
       With one stored input, each box is a partition of its scan.
-      With several, the pass writes the boxes down as a small frame, one row per block combination, and the inputs are joined to it:
+      When inputs are joined on a key they are sorted by, the pass gives every scan <a href="../topics/physical-planning.html#range-alignment-rule">the same split points</a>.
     </p>
-    <pre><code>B[b, …]     = boxes over (cb, cb2, st), cb ≤ cb2
-K[cb, cb2] += gram(X[st, cb], X[st, cb2])            inputs B, X, X         # one task per b</code></pre>
     <p>
-      The list also leaves out what is not needed: half of a symmetric result, or blocks outside a band.
+      For a product of tiles, the pass writes the boxes down as a small frame.
+      It has one row per product of two tiles, and says where the two are stored:
+    </p>
+    <pre><code>B[b, i]     = boxes over (cb, cb2, st), cb ≤ cb2, with x: tile X[st, cb],  x2: tile X[st, cb2]
+K[cb, cb2] += gram(B.x[b, i], B.x2[b, i])            inputs B         # one task per b</code></pre>
+    <p>
+      The inputs of a product <a href="#product-inputs">are stored</a> before it is planned, so their tiles are known when the list is made.
+      The plan is a scan of the list and an aggregate.
+      Joining the list to the tables of tiles would name the same tiles, but the join shuffles the list by <code>(st, cb)</code>, and the boxes are lost <em>(run on 56.0.0)</em>.
+      The example above has about 80,000 products.
+    </p>
+    <p>
+      The list also leaves out what is not needed: half of a symmetric result, blocks outside a band, or tiles that are not stored because they are all zero.
       The reduction is DataFusion’s ordinary aggregate in two phases.
       Each task makes a partial result for the output blocks its box touches, and DataFusion places the exchange that merges them.
       The pass places none.
-      In the 56.0.0 source a hash join that collects its left side keeps the partitioning and order of its right side, so a scan of <code>B</code> partitioned by box should stay so through the joins <em>(read, not run: joins/utils.rs:2115, hash_join/exec.rs:1219)</em>.
+      A small product was planned this way, and that exchange was the only one (<a href="../topics/physical-planning.html#plans-built">what building the plans showed</a>).
     </p>
 
     <h4 id="below-one-block">Splitting below one block</h4>

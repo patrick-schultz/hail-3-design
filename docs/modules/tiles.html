@@ -77,6 +77,7 @@ impl TileCache {
       Viewing a <code>BlockMatrix</code> as <code>T(rb, cb; x)</code> (packing a strip batch into a tensor value, or unpacking with <code>Unnest</code>), distributed GEMM is simply:
         <pre><code>A @ B  =  γ[rb, cb'; nd_sum(nd_matmul(a.x, b.x))]( A ⋈ B  ON a.cb = b.rb )</code></pre>
         where <code>nd_matmul</code> calls BLAS directly on contiguous Arrow buffers.
+        The join only finds which tiles to multiply, and <a href="schedule.html#how-boxes-reach-the-plan"><code>schedule</code></a> does that when it lists the boxes.
       </li>
       <li><strong>Join references, then load!</strong>
       Copying 128&nbsp;MiB <code>float64</code> tiles through a hash or merge join would waste gigabytes of RAM bandwidth.

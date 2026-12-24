@@ -97,6 +97,11 @@ X[M.to_w[m], s] = Y[m, s]                                 # round 2: one task pe
     <pre><code>round 1:  Write(Sort[m](π[m, cb, entries](Scan(M) ⋈[v] Scan(E))))
 round 2:  Write(Sort[w](Scan(Y)))                                    -- w is stored with Y</code></pre>
     <p>
+      In one round, two boxes can read the same strip, so <code>v</code> alone does not say which box a row is for.
+      The join is then <a href="physical-planning.html#declaring-ranges">on <code>(box, v)</code></a>, and needs no exchange <em>(run on 56.0.0)</em>.
+      The rows of <code>W</code> are sorted by <code>v</code> for it; they hold no entries.
+    </p>
+    <p>
       The sink declares the order it needs, and DataFusion adds the sort.
       What the sort does, from the source of 56.0.0 <em>(read, not run)</em>:
     </p>

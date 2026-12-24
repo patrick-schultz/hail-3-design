@@ -188,7 +188,8 @@ R1 = compact(Ra, defined(at1))        # over variant1</code></pre>
       No Hail&nbsp;2 operation needs more than that, because the reference fields share one run structure.</li>
       <li><strong>Distributed alignment of <code>genome</code> with the variant dimension.</strong>
       Both are partitioned by genomic range, on keys of different shapes.
-      DataFusion 56 has range partitioning and a hook for functions that preserve key order, limited to single keys as read from its source; see the issue <a href="../../issues/range-partitioning.md">range partitioning</a>.</li>
+      Where both carry the number of the strip they are joined on that, with no exchange (<a href="physical-planning.html#plans-built">what building the plans showed</a>).
+      An interval match between datasets cut into different strips has not been tried.</li>
     </ul>
     <div class="callout purple">
       <div class="callout-title">Later directions</div>

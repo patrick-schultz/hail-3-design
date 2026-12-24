@@ -173,8 +173,8 @@ ht.filter(ht.y != 0).annotate(z=ht.x // ht.y)      # may raise where y is 0</cod
       Whether the aggregation forms stay in this tree or move to <code>hail2</code> depends on whether any other front end wants them.
     </p>
     <p>
-      <strong>The guarantee about branches rests on reading DataFusion’s source.</strong>
-      No query was run, and <code>coalesce</code> was seen only to declare that it short-circuits.
+      <strong>The guarantee about branches rests on DataFusion’s source and a few queries.</strong>
+      On 56.0.0 a division by zero stayed inside its <code>CASE</code> branch when two expressions shared it, inside a lambda, and as a later argument of <code>coalesce</code> <em>(run)</em>.
       If a rule moves an expression out of a branch, the fix is local: we emit the conditional as a function of our own.
     </p>
 

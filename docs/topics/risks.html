@@ -25,7 +25,7 @@
       The plan for finding out is the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.</li>
       <li><strong>Statements about DataFusion are behind the latest release or unconfirmed.</strong>
       The citations marked “checked” on these pages were made against release 55.2.0; the latest is 56.0.0.
-      The statements on <a href="datafusion-delegation.html">what we leave to DataFusion</a> come from reading the source, with no query run.
+      The statements on <a href="datafusion-delegation.html">what we leave to DataFusion</a> come from reading the source, except the rows marked as run.
       The re-check is the issue <a href="../../issues/recheck-datafusion-citations.md">re-check DataFusion citations</a>.</li>
       <li><strong>DataFusion ordering soundness</strong> (apache/datafusion <code>#25052</code> &amp; <code>#26745</code>): already tracked in the sandbox; ordered genomics plans depend on upstream fixes and our <code>AssertOrdered</code> safety net.</li>
       <li><strong>Unplanned growth of the Rust layer:</strong> the baseline has three passes (<code>restrict</code>, <code>schedule</code> and <code>lower</code>), each with one job, and no rewrite rules.
@@ -50,7 +50,8 @@
       <li><strong>Strip-sparse MatrixTables with row aggregates:</strong> a row with zero strips in <code>E</code> still requires the aggregator’s empty identity result (handled cleanly by left-joining against <code>R</code> and coalescing to the monoid identity).</li>
       <li><strong>Extension-type metadata preservation:</strong> DataFusion operators may drop Arrow field metadata; our design never relies on extension metadata surviving a plan.</li>
       <li><strong>Task boundaries that are not DataFusion’s exchanges:</strong> <a href="../modules/distributed.html#risks"><code>distributed</code></a> cuts stages where DataFusion’s physical optimizer puts exchanges.
-      If those are not where we want tasks to break, we cut tasks ourselves before physical planning.
+      In <a href="physical-planning.html#plans-built">small plans for the canaries</a> they fall where we want tasks to break, with stub scans and in one process.
+      If a real pipeline differs, we cut tasks ourselves before physical planning.
       That touches <code>distributed</code> (it would no longer take a finished physical plan), <code>engine</code> (which calls it), and <code>lower</code> (which would have to mark the cuts).</li>
     </ol>
 

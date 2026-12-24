@@ -31,8 +31,9 @@
       <div class="callout-title">How this page was checked</div>
       <p>
         The statements about DataFusion come from a research agent reading the source of release 55.2.0 and then the differences in 56.0.0, the latest release.
-        No query was run, and the citations were not re-read.
-        Treat each row as a claim to confirm when the code that depends on it is written.
+        The citations were not re-read.
+        A row marked <em>(run)</em> was confirmed by planning and running small queries on 56.0.0 (<a href="physical-planning.html#plans-built">what building the plans showed</a>).
+        Treat every other row as a claim to confirm when the code that depends on it is written.
       </p>
     </div>
 
@@ -52,7 +53,8 @@
             <td>Pushes a filter through projections, sorts, unions, windows, unnests, the preserved side of a join, and an aggregate when the predicate is on its group keys.
             Carries a predicate on a join key to the other side.</td>
             <td>A Compact lowered to a plain filter, from wherever <a href="../modules/restrict.html#moving-a-gather"><code>restrict</code></a> left it.
-            Our logical nodes must implement <code>prevent_predicate_push_down_columns</code>; the default blocks pushdown.</td>
+            Our logical nodes must implement <code>prevent_predicate_push_down_columns</code>; the default blocks pushdown.
+            With it, a filter passes through <code>OrderedUnion</code> <em>(run)</em>.</td>
           </tr>
           <tr>
             <td>Which rows a scan reads</td>
@@ -62,11 +64,11 @@
           <tr>
             <td>Which top-level columns are read and computed</td>
             <td>Prunes unused columns everywhere, including unused aggregates</td>
-            <td>Our logical nodes must implement <code>necessary_children_exprs</code></td>
+            <td>Our logical nodes must implement <code>necessary_children_exprs</code>, and pruning then passes through them <em>(run)</em></td>
           </tr>
           <tr>
             <td>Dropping a join nobody reads from</td>
-            <td>Removes or reduces a join whose other side is unused, given declared uniqueness</td>
+            <td>Removes or reduces a join whose other side is unused, given declared uniqueness <em>(run)</em></td>
             <td>Scans that declare their unique keys</td>
           </tr>
           <tr>
@@ -75,10 +77,11 @@
             <td>Nothing</td>
           </tr>
           <tr>
-            <td>Which side of a join is built</td>
-            <td>Swaps sides from statistics.
-            It does not reorder joins.</td>
-            <td>Row counts on scans</td>
+            <td>The order of joins, and which side is built</td>
+            <td>Swaps the sides of a hash join from statistics.
+            Rebuilds directly nested inner joins in an order of its own, which a projection between them prevents <em>(run; eliminate_cross_join.rs)</em>.</td>
+            <td>Row counts on scans.
+            No plan may depend on which side an input is written.</td>
           </tr>
           <tr>
             <td>Exchanges and sorts</td>
@@ -136,7 +139,7 @@
             <td>Moving a map below the choice between branches</td>
             <td><a href="../modules/restrict.html#map-into-branches"><code>restrict</code></a></td>
             <td>The choice is an aggregate that writes a tile.
-            We believe DataFusion moves no expression through an aggregate, which is not checked.</td>
+            DataFusion leaves a map above an aggregate where it is <em>(run)</em>.</td>
             <td>Nothing expected</td>
           </tr>
           <tr>
@@ -176,7 +179,7 @@
             <td>Which fields share a relation</td>
             <td><a href="../modules/schedule.html#merge-frames"><code>schedule</code></a></td>
             <td>Otherwise an aggregate used with its own input is a self-join.
-            We believe no DataFusion rule removes one, which is not checked.</td>
+            DataFusion does not remove one, even on a unique key <em>(run)</em>.</td>
             <td>A rule that removes a self-join on a unique key would help the plan, but the IR would still show the join</td>
           </tr>
           <tr>
@@ -188,9 +191,23 @@
           </tr>
           <tr>
             <td>Merge joins on inputs that are already sorted</td>
-            <td><a href="../modules/engine.html"><code>engine</code></a> configuration</td>
+            <td><a href="physical-planning.html#session-settings"><code>engine</code> settings</a></td>
             <td>Sort-merge is chosen only by the session-wide <code>prefer_hash_join = false</code></td>
             <td>A per-join choice from input order</td>
+          </tr>
+          <tr>
+            <td>Never raising the number of partitions</td>
+            <td><a href="physical-planning.html#session-settings"><code>engine</code> settings</a></td>
+            <td>By default it deals rows out until there are <code>target_partitions</code> partitions <em>(run)</em>.
+            It cannot know that a partition is a box, sized for a task.</td>
+            <td>A number of partitions for each stage</td>
+          </tr>
+          <tr>
+            <td>Passing a small frame as a value and not as a join</td>
+            <td><a href="../modules/lower.html#small-frames-are-values"><code>lower</code></a></td>
+            <td>With merge joins preferred, a join to a small table shuffles the entries.
+            A cross join to one row loses their order, so they are sorted again <em>(both run)</em>.</td>
+            <td>A per-join choice, and a cross join that keeps the order of its large side</td>
           </tr>
           <tr>
             <td>Merging the sorted inputs of a union, one range of keys at a time</td>
@@ -205,22 +222,21 @@
             <td>Release 56 adds <code>AsOfJoin</code>; whether it covers our case is not investigated</td>
           </tr>
           <tr>
-            <td>Aligning range-partitioned inputs</td>
-            <td><a href="physical-planning.html">physical planning</a></td>
-            <td>Before release 56, no range partitioning.
-            Now two inputs are co-partitioned only when their split points, key count, sort options and partition count are equal.</td>
-            <td>This may already be removable; it is an <a href="physical-planning.html#range-alignment-rule">open decision</a></td>
+            <td><a href="physical-planning.html#range-alignment-rule">The same split points for every input of a join</a></td>
+            <td><a href="../modules/schedule.html#how-boxes-reach-the-plan"><code>schedule</code></a></td>
+            <td>It lines up inputs with different split points by shuffling rows, and does not ask a scan to read at others <em>(run)</em></td>
+            <td>A planner that asks a provider to read at given split points</td>
           </tr>
           <tr>
             <td>A scan over a whole dimension, distributed</td>
             <td><a href="../modules/lower.html#forms-and-plans"><code>lower</code></a></td>
-            <td>A window with no partition key runs in one partition (from memory, unverified), so we split it into a per-partition pass and a prefix merge</td>
+            <td>A window with no partition key runs in one partition <em>(run)</em>, so we split it into a per-partition pass and a prefix merge</td>
             <td>A parallel prefix window</td>
           </tr>
           <tr>
             <td>Hoisting a weight shared by every aggregate of a reduction</td>
             <td><a href="../modules/restrict.html#weights-as-restrictions"><code>restrict</code></a>, planned</td>
-            <td>No rule hoists an aggregate’s <code>FILTER</code></td>
+            <td>No rule hoists an aggregate’s <code>FILTER</code> <em>(run)</em></td>
             <td>Such a rule</td>
           </tr>
         </tbody>
@@ -231,8 +247,11 @@
     <ul>
       <li><strong>Errors.</strong>
       DataFusion has no general notion of an expression that can fail; release 56 has local lists of exceptions.
-      Moving a filter can change whether an error is raised, and pushing one through a projection can evaluate a function twice.
-      We accept both: <a href="../modules/expr.html#errors">only a conditional is a guard</a>, and <code>CASE</code> keeps that promise for us.</li>
+      Moving a filter can change whether an error is raised.
+      We accept that: <a href="../modules/expr.html#errors">only a conditional is a guard</a>, and <code>CASE</code> keeps that promise for us.</li>
+      <li><strong>Work done twice.</strong>
+      A filter on a computed column moves below the projection that computes it, and the function then runs in both.
+      What to do for an expensive kernel is <a href="../modules/lower.html#kernels-under-filters">open</a>.</li>
       <li><strong>Order.</strong>
       The upstream soundness bugs in order tracking, and our <code>AssertOrdered</code> node, are on <a href="physical-planning.html">physical planning</a>.</li>
     </ul>
