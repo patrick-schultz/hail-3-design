@@ -54,12 +54,57 @@
       How a VDS reads as fields is on <a href="../topics/continuous-dimensions.html">continuous dimensions</a>, and the VDS methods as compositions are under <a href="../topics/run-groups.html#vds-methods-are-compositions">run groups</a>.
     </p>
 
-    <h2 id="risks">Risks and remaining work</h2>
+    <h3 id="loops">Methods that run several actions</h3>
     <p>
-      None recorded for this module yet.
+      Some methods cannot be one action: PCA repeats a step, and LD pruning has to know how many variants are left before it plans a product.
+      They are Python functions that run an action, store the result, and build the next one from it.
+      This is a power iteration, the core of <a href="../topics/statistical-methods.html#pca">PCA</a>:
     </p>
+    <pre><code>state = random_start(mt, L)                      # a table over the samples: g, an array of L numbers
+for i in range(max_iter):
+    it = mt.annotate_cols(g=state[mt.col_key].g)
+    it = it.annotate_rows(y=hl.agg.array_sum(it.g.map(lambda x: it.z * x)))
+    it = it.annotate_cols(h=hl.agg.array_sum(it.y.map(lambda x: it.z * x)))
+    new = orthonormalize(it.cols()).persist()    # runs one pass over the entries
+    if hl.eval(change(state, new)) &lt; tol:        # only if it runs until convergence
+        break
+    state = new</code></pre>
+    <ul>
+      <li><strong>A loop needs two operations,</strong> <code>persist</code> and <code>eval</code>, and both are public.
+      So users can write their own, and the loops of the library run on <a href="model.html"><code>model</code></a> as well as on DataFusion.</li>
+      <li><strong>The state goes through storage.</strong>
+      It is usually a few numbers per sample or per variant, which is little next to the entries it was computed from.</li>
+      <li><strong>The entries are read again at every step.</strong>
+      Keeping them in the workers’ memory between actions is not planned.
+      <a href="hail2.html#persist-is-a-write"><code>persist</code></a> does not promise where a result is kept, so it can be added without changing a script.</li>
+      <li><strong>The script has to stay connected while the loop runs.</strong></li>
+    </ul>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>Planning and starting an action at every step is not measured.</strong>
+      It should be small next to a pass over the entries.
+      For a loop of many short steps it may not be, and such a loop is better written as a function on a small value.</li>
+    </ul>
 
     <h2 id="decisions">Decisions</h2>
+    <div class="decision" id="loops-in-python">
+      <div class="decision-title">Methods that run several actions are written in Python</div>
+      <p>
+        Python needs <code>persist</code> and <code>eval</code> in any case, and a loop needs nothing else.
+        The heavy work stays in Rust, because every step is an ordinary action.
+        <a href="hail2.html"><code>hail2</code></a> stays a module that only builds plans.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A Rust module above <a href="engine.html"><code>engine</code></a> that takes a <code>Backend</code>.
+        It changes no other module, so a loop can move there later.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A front end in another language that needs these methods, or loops that have to go on without a client.
+      </p>
+    </div>
     <div class="decision open" id="python-tests-backend">
       <div class="decision-title">Open: which Python tests run on the model backend</div>
       <p>

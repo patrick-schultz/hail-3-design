@@ -135,7 +135,8 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
     <ol>
       <li>The scan reads the tiles of the next products ahead of time.</li>
       <li>It emits a batch of <strong>one row</strong>, <code>(cb, cb2, z, z2)</code>, whose values are the loaded buffers and not copies.</li>
-      <li>The aggregate multiplies that pair, adds to its state, and asks for the next batch.</li>
+      <li>If the tiles hold <a href="schedule.html#product-inputs">a smaller form</a> of the product’s inputs, a projection computes the inputs from them.</li>
+      <li>The aggregate multiplies the pair, adds to its state, and asks for the next batch.</li>
     </ol>
     <ul>
       <li><strong>The batch stays one row.</strong>
@@ -146,7 +147,8 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
       A full product is 1.4 × 10<sup>11</sup> operations, about 3 seconds at 50 GFLOP/s.</li>
       <li><strong>There is no cache to tune.</strong>
       The scan knows the whole list, so it drops a tile after the last product that uses it.
-      A box of 4 × 4 output blocks holds at most 8 tiles of a strip, 1&nbsp;GB, and as much again for the strip being read ahead.</li>
+      A box of 2 × 2 output blocks holds at most 4 tiles of a strip, and as much again for the strip being read ahead.
+      As allele counts that is 0.13&nbsp;GB.</li>
       <li><strong>Reads need threads of their own.</strong>
       On a thread shared with BLAS they would stop for the length of a product.</li>
     </ul>

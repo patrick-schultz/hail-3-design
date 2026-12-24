@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Statistical methods as frames · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Statistical methods as frames</h1>
+      <p class="subtitle">
+        How regression, SKAT, PCA, PC-Relate and LD pruning are written in the frame IR, and what each one asks of the modules behind it.
+      </p>
+    </header>
+
+    <p>
+      These six methods were chosen because they are the least like the <a href="walkthroughs.html">canaries</a>.
+      None needs a new kind of node.
+      What they need is a few kernels, one more aggregator, and some rules in <code>schedule</code>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Method</th>
+            <th>Its work over the entries</th>
+            <th>What it needs besides</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><a href="#linear-regression">Linear regression</a></td>
+            <td>One pass of sums per variant</td>
+            <td><code>qr</code> on the covariates</td>
+          </tr>
+          <tr>
+            <td><a href="#logistic-regression">Logistic regression</a></td>
+            <td>The score test: one pass of sums.
+            The others: a solver on each full row</td>
+            <td>A solver kernel</td>
+          </tr>
+          <tr>
+            <td><a href="#skat">SKAT</a></td>
+            <td>A product of each gene’s genotypes with themselves</td>
+            <td>Rows sorted by gene, and <a href="../modules/schedule.html#cut-between-groups">boxes cut between genes</a></td>
+          </tr>
+          <tr>
+            <td><a href="#pca">PCA</a></td>
+            <td>One pass per iteration</td>
+            <td><a href="../modules/hail-python.html#loops">A loop in Python</a></td>
+          </tr>
+          <tr>
+            <td><a href="#pc-relate">PC-Relate</a></td>
+            <td>Several products of the same tiles, in one pass</td>
+            <td><a href="../modules/schedule.html#product-inputs">Small stored tiles</a>, with the rest computed after loading</td>
+          </tr>
+          <tr>
+            <td><a href="#ld-pruning">LD pruning</a></td>
+            <td>A kernel on each group of rows, then a banded product</td>
+            <td>Two kernels: the local pruning, and the independent set</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="linear-regression">Linear regression</h2>
+<pre><code># small frames, which run first
+C1          = compact(C, defined(y) and defined(cov))          # over c: the complete samples
+cov_q       = qr(collect over c of C1.cov[c]).q                # one small matrix
+Q[c, k]     = cov_q[pos[c], k]                              # pos: a sample’s place;  k: range(covariates)
+
+# one pass over the entries, with  x0 = coalesce(x, 0)  and  miss = is_na(x)
+s0[r], ss[r], n0[r]  = sum over c of x0[r, c],  x0[r, c]²,  miss[r, c]
+q0[r, k], q1[r, k]   = sum over c of x0[r, c] * Q[c, k],  miss[r, c] * Q[c, k]
+y0[r, p], y1[r, p]   = sum over c of x0[r, c] * y[c, p],  miss[r, c] * y[c, p]
+
+res[r, p]   = f(mean[r], q0 + mean[r] * q1, y0 + mean[r] * y1, …)      # beta, standard error, p-value</code></pre>
+    <ul>
+      <li><strong>The mean is added after the sums.</strong>
+      Hail&nbsp;2 replaces a missing genotype by the row’s mean and then takes the sums, which needs every sample in one row.
+      The mean’s share of each sum is the mean times a sum over the missing entries, so it can be added at the end.</li>
+      <li><strong>So the pass runs in ordinary column blocks.</strong>
+      It is one aggregate per variant, with no join, and each block sends a few dozen numbers.</li>
+      <li><strong>A batch of rows is multiplied at once.</strong>
+      <code>q0</code> is a <a href="../modules/aggregators.html#tiles-as-state"><code>dot</code></a> of a batch of rows with one small matrix, which is what Hail&nbsp;2’s <code>block_size</code> arranges by hand.</li>
+      <li><strong><code>Q</code> comes from <code>qr</code> on the whole matrix.</strong>
+      Multiplying by the inverse of <code>R</code> instead would avoid collecting it, but gives other results when covariates are collinear.</li>
+      <li>Lists of phenotypes with different complete samples have not been worked through.
+      Each list could give a weight over <code>c</code> in place of the Compact.</li>
+    </ul>
+
+    <h2 id="logistic-regression">Logistic regression</h2>
+    <p>
+      The null model is fitted once, by a function on the small sample frame.
+      What follows depends on the test:
+    </p>
+    <ul>
+      <li><strong>The score test does not iterate.</strong>
+      Its sums have the form above, with the null model’s residuals and variances in place of <code>y</code> and <code>Q</code>.</li>
+      <li><strong>The Wald, likelihood ratio and Firth tests iterate for each variant,</strong> and need all of its samples at every step:
+      <code>fit[r] = logistic_fit(x[r, :], y, cov, null_fit)</code>.</li>
+    </ul>
+    <p>
+      This needs <a href="../modules/schedule.html#order-inside-a-box">full-width</a> rows, and a row is at most 8&nbsp;MB, even for a million samples.
+      The loop is inside a value, so the IR does not see it.
+      <a href="../modules/functions.html#solvers">The solver is a Rust kernel</a>.
+      Poisson regression has the same shape.
+    </p>
+
+    <h2 id="skat">SKAT</h2>
+    <p>
+      SKAT multiplies the genotypes of each gene with themselves, and genes have different numbers of variants.
+      Arrays express that without a dimension whose length varies:
+    </p>
+<pre><code>S               = sort(compact(R, defined(gene) and defined(weight)), by: gene)   # rows only, stored first
+T[gene, c]      = collect over the gene’s rows of x[r, c]                  # x: with the mean filled in
+M[gene][i, j]   = sum over c of T[gene, c][i] * T[gene, c][j]              # i, j: places in the arrays
+q[gene]         = sum over the gene’s rows of weight[r] * t[r]²         # t, b: sums per variant, as above
+res[gene]       = pgenchisq(q[gene], eigenvalues(M[gene], b, weight))</code></pre>
+<pre><code>T[gene, cb][c]  += collect(x[r, cb][c])
+M[gene][i, j]   += dot(T[gene, cb][c][i], T[gene, cb][c][j])        γ[gene; over(each(each(dot)))(T, T)]</code></pre>
+    <ul>
+      <li><strong>A task never holds a whole gene’s genotypes.</strong>
+      For 1,000 variants and 100,000 samples, Hail&nbsp;2 collects 800&nbsp;MB into one row.
+      Here a tile of <code>T</code> is 33&nbsp;MB and <code>M</code> is 8&nbsp;MB.</li>
+      <li><strong>Genes over <code>max_size</code> are left out of <code>S</code>,</strong> so their genotypes are never collected.
+      Their sizes come from the rows alone.</li>
+      <li><strong>The rows are sorted by gene so that boxes can be cut between genes.</strong>
+      Without that the plan is still correct, but <a href="../modules/schedule.html#cut-between-groups">every genotype goes through an exchange</a>.</li>
+      <li><strong>The mean is needed before the product.</strong>
+      It is a row aggregate used with the entries, so that pass reads full-width rows.</li>
+      <li><code>M</code> has one cell for each pair of variants in a gene, so the largest gene still has to fit in memory: 10,000 variants take 800&nbsp;MB.</li>
+    </ul>
+
+    <h2 id="pca">PCA</h2>
+    <p>
+      The method is a randomized one, which Hail&nbsp;2 uses on its Batch backend <em>(checked: pca.py:182)</em>.
+      It multiplies a block of random vectors by the matrix and its transpose, a fixed number of times.
+      One iteration is one pass over the entries:
+    </p>
+<pre><code>Y[v][l]      = dot(z[v][s], G[][s, l])
+H[][s, l]   += dot(z[v][s], Y[v][l])              # then G = qr(H).q, for the next iteration</code></pre>
+    <ul>
+      <li><strong>The loop is <a href="../modules/hail-python.html#loops">in Python</a>,</strong> and stores <code>G</code> after each step.
+      For 100,000 samples and 20 vectors it is 16&nbsp;MB.</li>
+      <li><strong>Each step reads the entries again.</strong>
+      That may cost more than the arithmetic, and has not been measured.
+      The input should be stored in a small form before the loop.</li>
+      <li><strong><code>Y</code> is a row aggregate used with the entries again,</strong> so rows are full-width.
+      The box also holds <code>H</code>, which grows with the samples.
+      When it does not fit, <code>Y</code> is computed in ordinary boxes and <a href="../modules/schedule.html#full-width-boxes">joined back</a>.</li>
+      <li><strong>Loadings are a map over the variants.</strong>
+      Once the vectors <code>V</code> are known, each variant’s loadings are <code>z[v] · V</code> times a small matrix.
+      Hail&nbsp;2 collects a matrix with one row per variant for this <em>(checked: pca.py:394)</em>.</li>
+      <li><strong>The last step needs the <code>R</code> of a QR over all variants.</strong>
+      That is an aggregator: its state is a small triangle, and two states merge by another QR.</li>
+      <li>How random numbers are drawn is <a href="../modules/functions.html#random-numbers">open</a>.</li>
+    </ul>
+
+    <h2 id="pc-relate">PC-Relate</h2>
+    <p>
+      PC-Relate estimates how related two samples are, after correcting each genotype for ancestry.
+      A regression per variant gives the coefficients <code>beta</code>, from the calls and the principal components.
+      The rest is products of tiles:
+    </p>
+<pre><code>beta[v, k]           = sum over s of P[s, k] * g[v, s]                  # g: with the mean filled in
+mu, var, dom, …      = maps of g[v, s], beta[v, k] and V[s, k]        # 0 where an entry does not count
+
+kin_n[cb, cb2][s, s2]  += dot(g - 2 * mu,  g2 - 2 * mu2)                # one pass, over one list of boxes
+kin_d[cb, cb2][s, s2]  += dot(sqrt(var),   sqrt(var2))
+dd, vv, dv, vd, …                                                       # for IBD2 and IBD0
+
+kin = kin_n / (4 * kin_d);   F[s] = 2 * kin[s, s]
+ibd2 = (dd - F[s2] * dv - F[s] * vd + F[s] * F[s2] * vv) / vv</code></pre>
+    <ul>
+      <li><strong>All the statistics come from one pass.</strong>
+      In Hail&nbsp;2 IBD2 has to wait for kinship, because it subtracts <code>var * F</code> from each entry and <code>F</code> is the diagonal of the kinship matrix.
+      <code>F</code> does not vary over the variants, so it can be taken out of the product.</li>
+      <li><strong>Only the calls are stored.</strong>
+      The products read eight different matrices, and all are maps of the calls, <code>beta</code> and <code>V</code>.
+      For 100,000 samples and 100,000 variants, eight matrices of doubles are 640&nbsp;GB, and the counts are 10&nbsp;GB.</li>
+      <li><strong>A pair of column blocks holds ten tiles of results,</strong> 1.3&nbsp;GB, so boxes are smaller than for a relatedness matrix.</li>
+      <li><strong><code>min_kinship</code> is applied inside the tile,</strong> before a row is made for each pair.</li>
+    </ul>
+
+    <h2 id="ld-pruning">LD pruning</h2>
+    <p>
+      The result is a set of variants in which no two nearby ones are strongly correlated.
+      As in Hail&nbsp;2 it takes three steps:
+    </p>
+<pre><code>R1             = compact(R, the variant varies)          # with group: (contig, index[r] // 1000)
+P[group]       = ld_prune_local(collect over the group’s rows of (locus, packed calls))     # stored
+edges          = pairs in P within the window with r² ≥ threshold         # the banded product of Canary 2
+drop[contig]   = independent_set(collect over the contig’s edges of (v, w, tie-break))</code></pre>
+    <ul>
+      <li><strong>Local pruning is a kernel on a group of rows.</strong>
+      It goes through the variants in order and keeps one if it is not correlated with those kept so far.
+      Its partial results cannot be merged, so it is not an aggregator.
+      A group of 1,000 variants and 100,000 samples is 25&nbsp;MB at two bits per call.</li>
+      <li><strong>The groups are part of the query.</strong>
+      In Hail&nbsp;2 this step works within a partition and keeps as many variants as fit in <code>memory_per_core</code>, so its result depends on both.
+      Ours depends on neither, and will not be the same set as Hail&nbsp;2’s.</li>
+      <li><strong>The kept variants are stored before the product,</strong> because how many remain is not known before the run.</li>
+      <li><strong>The last step runs once per contig.</strong>
+      Hail&nbsp;2 collects every edge in one place.
+      No edge joins two contigs, and a greedy choice in one part of a graph does not affect the others, so the result is the same if ties are broken the same way.</li>
+    </ul>
+
+    <h2 id="checked">What was checked</h2>
+    <p>
+      The arithmetic of each method was compared with Hail&nbsp;2’s formulas, copied into NumPy.
+      <strong>No plan was built or run, and Hail&nbsp;2 itself was not run.</strong>
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Method</th>
+            <th>Cases</th>
+            <th>Largest difference</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Linear regression, in column blocks</td>
+            <td>3,000 datasets with missing values, without the nearly degenerate variants</td>
+            <td>2 × 10<sup>−13</sup></td>
+          </tr>
+          <tr>
+            <td>Logistic score test, in column blocks</td>
+            <td>32,000 variants</td>
+            <td>2 × 10<sup>−11</sup></td>
+          </tr>
+          <tr>
+            <td>SKAT, linear: the statistic and the eigenvalues</td>
+            <td>6,700 genes</td>
+            <td>2 × 10<sup>−13</sup></td>
+          </tr>
+          <tr>
+            <td>PCA, against Hail&nbsp;2’s own steps from the same random start</td>
+            <td>One matrix, 3,000 × 400</td>
+            <td>1 × 10<sup>−14</sup></td>
+          </tr>
+          <tr>
+            <td>PC-Relate, in one pass over tiles</td>
+            <td>60 datasets</td>
+            <td>3 × 10<sup>−15</sup></td>
+          </tr>
+          <tr>
+            <td>LD pruning</td>
+            <td>300 datasets</td>
+            <td>No correlated pair left, and the same set per contig as overall</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>Speed is not measured.</strong>
+      The solvers and the products are BLAS and LAPACK calls either way; reading the entries once per PCA step is the likeliest problem.</li>
+      <li><strong>The remaining methods have not been written out.</strong>
+      They are listed in the issue <a href="../../issues/check-frame-ir-against-requirements.md">check the frame IR against the requirements</a>.</li>
+      <li><strong>Which rows can stay sparse has not been looked at.</strong>
+      SKAT is used on rare variants, where nearly every genotype is 0.
+      Its product is dense here.</li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+
+    <div class="decision" id="pc-relate-missing">
+      <div class="decision-title">In PC-Relate a missing call leaves out a pair of samples, not the variant</div>
+      <p>
+        Hail&nbsp;2 has two versions, and they appear to differ.
+        On Spark a missing call is left out for the pairs with that sample <em>(checked: PCRelate.scala:172)</em>.
+        On its other backends the call is <code>NaN</code> when <code>beta</code> is computed <em>(checked: pc_relate.py:551)</em>, which makes the whole variant <code>NaN</code>, and leaves it out for every pair.
+        With many samples most variants have a missing call, so we follow the Spark version.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+        The difference was found by reading, and by a copy of the formula in NumPy; it should be confirmed by running both.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

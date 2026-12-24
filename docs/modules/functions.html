@@ -108,7 +108,11 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       <li><code>take(list, idx)</code>: gathers elements within a list.
       A <code>NULL</code> index yields a <code>NULL</code> element—giving <code>trio_matrix</code> missing-parent semantics for free.</li>
       <li><code>fold</code>, <code>let</code>, and <code>iterate(init, state -&gt; struct(done, next), max_iter)</code>: higher-order control flow as plain functions.
-      <code>iterate</code> steps only the rows that are not yet <code>done</code>, supporting <code>hl.experimental.loop</code> and iterative solvers without adding a loop node to the IR.</li>
+      <code>iterate</code> steps only the rows that are not yet <code>done</code>, supporting <code>hl.experimental.loop</code> without adding a loop node to the IR.
+      It works through a batch a few rows at a time, because the state of a loop can be much larger than the row it started from.</li>
+      <li id="solvers"><strong>Solvers and other numerical kernels:</strong> <code>logistic_fit</code>, <code>poisson_fit</code> and their Firth forms, <code>qr</code>, <code>eigenvalues</code>, <code>pgenchisq</code>, <code>ld_prune_local</code> and <code>independent_set</code>.
+      They take whole rows or small matrices as values (<a href="../topics/statistical-methods.html">statistical methods as frames</a>).
+      Written as expressions, a regression would copy the covariates once for every row of a batch.</li>
       <li><strong>Genomics &amp; utility scalars:</strong> <code>searchsorted(sorted_list, x)</code>, band/rectangle masks, <code>min_rep</code>, <code>lgt_to_gt</code>, <code>local_to_global</code>, liftover, and FASTA lookups—all plain scalar functions backed by a worker-side registry of reference genomes and external assets.</li>
     </ul>
 
@@ -181,6 +185,16 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
         The reason for making an array index missing applies here too, but a user who writes <code>[key]</code> and not <code>.get</code> may want the error.
         Indexing a string, a call or an ndarray raises the same question.
         Until it is decided they raise.
+      </p>
+    </div>
+
+    <div class="decision open" id="random-numbers">
+      <div class="decision-title">Open: what a random number depends on</div>
+      <p>
+        A frame may be computed twice, and in different tasks, and has to get the same random values each time.
+        The lean is to follow Hail&nbsp;2: a random function is an ordinary pure function of the seed, the place in the query, and an id for each coordinate, which a read supplies.
+        A <a href="frames.html#coordinates-are-opaque">coordinate is opaque</a>, so what its id is, and what each dimension constructor does to it, has to be decided.
+        The work is in the issue <a href="../../issues/random-numbers.md">design random numbers</a>.
       </p>
     </div>
 

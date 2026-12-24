@@ -427,6 +427,11 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
       It is an ordinary leaf with a <code>fused</code> state for both stacks above, which calls BLAS through <a href="tiles.html"><code>tiles</code></a>.
       In the second line a batch of rows is a matrix already: the lists of one column lie end to end in one buffer.
       Hail&nbsp;2 has the same aggregator for its tiles, <code>NDArrayMultiplyAdd</code>.</li>
+      <li><strong>Statistical methods use <code>dot</code> under two more stacks:</strong> <code>over(each(dot))</code>, a batch of rows times one small matrix, for <a href="../topics/statistical-methods.html#linear-regression">regression</a>, and <code>over(each(each(dot)))</code>, a tile times itself, for <a href="../topics/statistical-methods.html#skat">SKAT</a>.
+      Each is one BLAS call too.</li>
+      <li><strong><code>qr_r</code> gives the triangle <code>R</code> of a QR over all rows.</strong>
+      Its state is one small triangle, and two states merge by a QR of one on top of the other.
+      <a href="../topics/statistical-methods.html#pca">PCA</a> needs it.</li>
       <li><strong>The generic path is slow here.</strong>
       It writes an 8-byte group index for each one-byte cell of <code>T</code>, so <code>first</code> needs a fused state for ranges soon after the first version.</li>
     </ul>

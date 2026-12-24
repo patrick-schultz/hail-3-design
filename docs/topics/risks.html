@@ -43,7 +43,8 @@
       <li><strong>The layout interface has to be settled before lowerings are written.</strong>
       Every form in <a href="../modules/lower.html#forms-and-plans">the lowering table</a> goes through the ten primitives.
       The set was checked against the previous design’s lowering table and the MatrixTable, VDS, and BlockMatrix requirements.
-      It has not been re-checked against the forms of the frame IR, and the flagship-methods requirements were never checked.</li>
+      It has not been re-checked against the forms of the frame IR.
+      <a href="statistical-methods.html">Six statistical methods</a> are written as frames, and were not taken down to the primitives.</li>
       <li><strong>Fill tracking is new logic:</strong> a plan-time evaluator and a small declaration table (<a href="../modules/combine.html#design-detail">fills and combining</a>).
       Missing declarations are safe; a wrong one silently gives wrong values on sparse data, so the table needs property tests against the dense layout.</li>
       <li><strong>Unmeasured layout costs:</strong> the unnest-join-pack fallback for sparse fibers, and top-level versus nested placement for the VDS fields, are both decided by benchmarks we have not run (<a href="#first-experiments-cheapest-highest-signal-first">the first experiments</a>).</li>

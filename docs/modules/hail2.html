@@ -230,7 +230,7 @@ T         = unnest(cells)                              # over q, with an index f
       DataFusion cannot see the order inside a list, so the result is marked with <a href="../topics/physical-planning.html#what-datafusion-55-already-tracks-vs-what"><code>AssertOrdered</code></a>.</li>
       <li><strong>A filter runs inside the row.</strong>
       <code>filter_entries</code> before <code>entries()</code> is part of the weight, so a row of output is made only for a cell that is kept.</li>
-      <li><strong>It reads full-width rows,</strong> whose limit is <a href="schedule.html#full-width-limit">open</a>.</li>
+      <li><strong>It reads full-width rows,</strong> and a strip of them is <a href="schedule.html#full-width-boxes">cut further</a> when it does not fit.</li>
     </ul>
     <p>
       Many uses of it in Hail&nbsp;2 are better written another way:
@@ -386,7 +386,12 @@ Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
       New code uses a conversion that writes nothing, followed by <code>persist</code> if the matrix is reused.
     </p>
     <p>
-      A method whose author knows that a result is expensive and used more than once can still write it and read it back, as <code>pc_relate</code> may have to.
+      A method that <a href="hail-python.html#loops">runs several actions</a> stores the results it needs again.
+    </p>
+    <p>
+      The result of a <code>persist</code> <strong>keeps the dimensions it was written with.</strong>
+      So a table of numbers per sample lines up with the matrix it came from, without a match on the sample keys, which may repeat.
+      Reading a file by its path cannot do that, and makes new dimensions.
     </p>
     <p>
       Nothing moves across such a write: a later filter does not reduce what is computed, and fields nobody reads are written.
@@ -402,12 +407,12 @@ Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
       <code>repartition</code>, <code>naive_coalesce</code> and the <code>n_partitions</code> arguments could set the <a href="schedule.html#task-settings">minimum number of tasks</a>, but that applies to a whole action and not to one table.
       What <code>n_partitions()</code> should then return is not decided.</li>
       <li><strong>Reuse across actions can be slower than in Hail&nbsp;2.</strong>
-      A relatedness matrix used by two actions computes its standardized genotypes twice, where Hail&nbsp;2 reads them from the temporary file and repeats only the product.
+      A relatedness matrix used by two actions prepares its input twice, where Hail&nbsp;2 reads it from the temporary file and repeats only the product.
       A <code>persist</code> on the matrix avoids both.</li>
       <li><strong>The conversion that replaces <code>from_entry_expr</code> has no name yet.</strong>
       Hail&nbsp;2 has no public method that makes a BlockMatrix from entries without writing a file, so it is an addition to the Python library.</li>
       <li><strong>The translation table is incomplete.</strong>
-      The flagship methods have not been written out as frames.</li>
+      <a href="../topics/statistical-methods.html">Six statistical methods</a> are written out as frames, and the others are not.</li>
       <li><strong>Hail&nbsp;2 semantics are defined by an implementation.</strong>
       The reference model is our reading of it.
       The check on that reading is the existing Python test suite, run through the <a href="hail-python.html">Python library</a>.</li>
@@ -477,9 +482,10 @@ Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
       <div class="decision-title"><code>persist</code> is a write and a read, and internal temporary files are not copied</div>
       <p>
         This is what Hail&nbsp;2 does when a user asks, and it keeps the IR free of a caching construct.
+        What it promises is a result that can be read again, and not where that result is kept.
         Where a method of Hail&nbsp;2 writes a file for its own needs, <code>schedule</code> knows better whether one is needed: a relatedness matrix over few samples needs none.
         <code>from_entry_expr</code> is kept only for existing scripts, and is deprecated.
-        As <code>schedule</code> learns to materialize more by itself, <code>persist</code> should become unnecessary and can go, since a write and a read always replace it.
+        As <code>schedule</code> learns to materialize more by itself, <code>persist</code> should be needed only to end a step of a <a href="hail-python.html#loops">loop</a>, and there a write and a read would do as well.
       </p>
       <p>
         <strong>Alternatives.</strong>

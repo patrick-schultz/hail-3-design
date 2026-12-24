@@ -269,15 +269,14 @@ F0.g[v1][s]      = T[st][v1, s]
 F1 = F0 + q[v1] += (count, sum, sumsq)(g[v1][s])                weight defined(g[v1][s])
         + mean[v1], len[v1]
 F2               = compact(F1, len &gt; 0.1)                                       # over v2
-F3 = F2 + z[v2][s] = coalesce((g[v2][s] - mean[v2]) / len[v2], 0.0)
-Z[st, cb][v2, c] = F3.z[v2][cb, c]                                              # materialize: the input of a product</code></pre>
+G[st, cb][v2, c] = F2.g[v2][cb, c]                                              # materialize: for a product, with mean and len</code></pre>
 <pre><code>S   = γ[strip; up_v, at_locus = array_agg(… ORDER BY locus, alleles)](σ[in_intervals(locus, X1)](R))
 A   = π[strip, b = 1, lo = pos, hi = pos + 1, s, g = n_alt(LGT)](V ⋈[strip] S)            -- pos = position of v in S.up_v; none: dropped
 B   = π[strip, b = 2, lo, hi = searchsorted(S.at_locus, lo | hi), s, g = 0](Covered ⋈[strip] S)     -- lo = hi: dropped
 T   = γ[strip; each(each(first))(lo .. hi, s, g)](OrderedUnion[strip, b](A, B))
 F0  = Unnest[v1](S ⟕[strip] T)                                                            -- no call and no run in the strip: all NA
 F2  = σ[len &gt; 0.1](π[…, q = over(…)(g), mean, len](F0))
-Z   = Write(π[z = zip_map(…)](F2); tiles by (strip, cb))</code></pre>
+G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code></pre>
     <ul>
       <li><strong>Each branch reads only what is stored.</strong>
       A cell where <code>present</code> or <code>covered</code> is false sends nothing, so neither branch needs an outer join, and the two sparse inputs are never aligned with each other.</li>
@@ -288,39 +287,43 @@ Z   = Write(π[z = zip_map(…)](F2); tiles by (strip, cb))</code></pre>
       Both scans are sorted by strip, and <a href="../modules/df_ext.html#ordered-union"><code>OrderedUnion</code></a> keeps the two inputs of a box in one partition.
       Without the order the aggregate would hold every strip of the box at once.</li>
       <li>After <code>F0</code> every step is one that Canary&nbsp;1 has.
-      <code>g</code> is computed once: its aggregates and the values standardized by them are in <a href="../modules/schedule.html#what-shares-a-relation">one frame</a>.</li>
+      <code>g</code> is computed once: its aggregates and the filter on them are in <a href="../modules/schedule.html#what-shares-a-relation">one frame</a>.</li>
       <li>A reference run becomes a range of positions and stays one row until the tile is written.</li>
       <li><code>S</code> has three readers and is recomputed for each, from the row fields only.</li>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>
-      <li><code>Z</code> is <a href="../modules/schedule.html#product-inputs">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
+      <li><code>G</code> is <a href="../modules/schedule.html#product-inputs">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
+      It holds the counts and not <code>z</code>, because they are the smallest form <code>z</code> can be computed from entry by entry.
       For (b) with up to about 20,000 samples a box spans every sample, and each strip is multiplied in this pass with no file:
-      <code>rrm[][s, s2] += dot(F3.z[v2][s], F3.z[v2][s2])</code>, which is <code>γ[; each(each(dot))(z, z)]</code>.</li>
+      <code>rrm[][s, s2] += dot(z[v2][s], z[v2][s2])</code>, which is <code>γ[; each(each(dot))(z, z)]</code>.</li>
       <li>A task holds one strip at full width.
       For 4,096 variants and 100,000 samples <code>T</code> is 0.4&nbsp;GB.
-      The sink needs more: it collects the tiles of <code>Z</code>, which at 8 bytes per cell are 3.3&nbsp;GB until <a href="../modules/schedule.html#product-inputs">counts are stored in their place</a>.
+      The sink collects as much again for the tiles of <code>G</code>.
       An exon filter leaves 100 variants or so, and then both are small.
-      It grows with the samples, which is <a href="../modules/schedule.html#full-width-limit">open</a>.</li>
+      Both grow with the samples, and when they do not fit <a href="../modules/schedule.html#full-width-boxes">the strip is cut</a>, or <code>q</code> is joined back.</li>
     </ul>
 
     <h3 id="canary-2-products">(b) and (c) The matrix products</h3>
     <p>
-      Both products read the tiles of the stored <code>Z</code>, which a list of <a href="../modules/schedule.html#how-boxes-reach-the-plan">boxes</a> names in pairs, so nothing is joined.
+      Both products read the tiles of the stored <code>G</code>, which a list of <a href="../modules/schedule.html#how-boxes-reach-the-plan">boxes</a> names in pairs, so nothing is joined.
+      The genotypes are standardized once a pair is loaded: <code>std(g, mean, len) = coalesce((g - mean) / len, 0.0)</code>.
     </p>
-<pre><code>B1[b, i]      = boxes over (cb, cb2, st), cb ≤ cb2,           with z: tile Z[st, cb],  z2: tile Z[st, cb2]
-B2[b, i]      = boxes over (st, st2, cb), st and st2 near,    with z: tile Z[st, cb],  z2: tile Z[st2, cb]
+<pre><code>B1[b, i]      = boxes over (cb, cb2, st), cb ≤ cb2,           with g: tile G[st, cb],  g2: tile G[st, cb2]
+B2[b, i]      = boxes over (st, st2, cb), st and st2 near,    with g: tile G[st, cb],  g2: tile G[st2, cb]
+                                                              # both with mean and len, lists of each strip
 
-rrm[cb, cb2][s, s2] += dot(B1.z[b, i][v, s], B1.z2[b, i][v, s2])    inputs B1
-ld[st, st2][v, w]   += dot(B2.z[b, i][v, s], B2.z2[b, i][w, s])     inputs B2,  then band(ld)</code></pre>
-<pre><code>rrm = γ[cb, cb2; each(each(over(dot)))(z, z2)](Scan(B1))
-m   = γ[; sum(rows)](σ[cb = 0](Scan(Z)))                                    -- variants kept; rrm is then scaled by samples / m
+rrm[cb, cb2][s, s2] += dot(std(B1.g[b, i][v, s], …), std(B1.g2[b, i][v, s2], …))    inputs B1
+ld[st, st2][v, w]   += dot(std(B2.g[b, i][v, s], …), std(B2.g2[b, i][w, s], …))     inputs B2,  then band(ld)</code></pre>
+<pre><code>rrm = γ[cb, cb2; each(each(over(dot)))(z, z2)](π[z = std(g, …), z2 = std(g2, …)](Scan(B1)))
+m   = γ[; sum(rows)](σ[cb = 0](Scan(G)))                                    -- variants kept; rrm is then scaled by samples / m
 
-ld  = π[band(…)](γ[strip, strip2; each(each(over(dot)))(z, z2)](Scan(B2)))</code></pre>
+ld  = π[band(…)](γ[strip, strip2; each(each(over(dot)))(z, z2)](
+          π[z = std(g, …), z2 = std(g2, …)](Scan(B2))))</code></pre>
     <ul>
       <li><strong>Both are driven by a list of <a href="../modules/schedule.html#tasks-are-boxes">boxes</a>.</strong>
       <code>B1</code> and <code>B2</code> have one row per product of two tiles, and are scanned one box per task.
       Every dimension can be cut, so a task does not grow with the samples or with the variants.
-      The tiles of <code>Z</code> are stored by then, so the lists can say where each one is.</li>
+      The tiles of <code>G</code> are stored by then, so the lists can say where each one is.</li>
       <li><strong>The list says what is computed.</strong>
       <code>B1</code> holds half of the symmetric result.
       The LD weight <code>near</code> does not vary over <code>s</code>, so it decides which cells are computed at all: <code>B2</code> holds the pairs of strips with any variants in range, and <code>band</code> sets the remaining cells out of range to 0.0.</li>
@@ -435,7 +438,7 @@ per_trio   = γ[; each(sum)(…)](F1)                                           
     <ul>
       <li><strong>A parent in another column block costs nothing extra.</strong>
       In the <a href="../modules/schedule.html#order-inside-a-box">full-width order</a> a row holds every column that is read, so each gather is a <code>take</code>.
-      The box then spans the columns, which is <a href="../modules/schedule.html#full-width-limit">open</a> for very many samples.</li>
+      The box then spans the columns, and for very many samples <a href="../modules/schedule.html#full-width-boxes">the strip is cut</a>.</li>
       <li><strong>The three gathers are <a href="../modules/schedule.html#folding-a-gather">one read</a>,</strong> of the samples that are in some trio.</li>
       <li><strong>Errors are filtered inside the row.</strong>
       Nearly every code is <code>NA</code>, so dropping those before the Unnest avoids a row for every trio at every variant.
@@ -595,7 +598,8 @@ summary    = γ[; over(each(each(count)))(l, r)](F1)                       -- on
                 <td>12</td>
                 <td>Dense 2D linear algebra &amp; GWAS</td>
                 <td><span class="badge-grade grade-ab">a / b</span></td>
-                <td>BLAS functions on tile refs &amp; strip batches; returning results is an <code>Attach</code> Field Group sink mode.</td>
+                <td>BLAS functions on tile refs &amp; strip batches; returning results is an <code>Attach</code> Field Group sink mode.
+                <a href="statistical-methods.html">Six methods</a> are written as frames.</td>
               </tr>
               <tr>
                 <td>13</td>

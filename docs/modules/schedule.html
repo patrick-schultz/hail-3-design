@@ -79,8 +79,8 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
     <h2 id="suite">Suite</h2>
     <p>
       The first property over generated frames, using <code>model::eval</code> on both sides, with the limits generated too, so that each frame is tried both as small and as large.
-      Named cases for the choice: a per-column aggregate gets boxes long in the rows; a per-row aggregate gets boxes wide in the columns; a matrix product gets a box near a cube, and one cut along the summed variable only when the result is a single block; a computed input of a product is materialized, unless the box spans every column and both sides come from one strip.
-      Named cases for the limits: more data gives more boxes and not larger ones; a requested number of tasks is met or passed; a box over the memory limit is a single block; with one strip much larger than the rest, the boxes still hold about equal bytes.
+      Named cases for the choice: a per-column aggregate gets boxes long in the rows; a per-row aggregate gets boxes wide in the columns; a matrix product gets a box that balances what is read and what is sent, longer when its input is compressed more, and one cut along the summed variable only when the result is a single block; a computed input of a product is materialized at its smallest form, unless the box spans every column and both sides come from one strip; a reduction by the leading key of a stored frame gets no group in two boxes.
+      Named cases for the limits: more data gives more boxes and not larger ones; a requested number of tasks is met or passed; a full-width box over the memory limit is cut inside the strip; any other box over it is a single block; with one strip much larger than the rest, the boxes still hold about equal bytes.
       Named cases for merging: a row aggregate used by an entry map makes no join in the full-width order, and one in the blocked order; an average over rows never reads a row field from a frame with several rows per variant.
     </p>
 
@@ -140,13 +140,15 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
     </p>
     <ol>
       <li>Start from one block along each axis.</li>
-      <li>Double the side that most lowers the bytes read and sent by all tasks together.
+      <li>Double the side that most lowers the bytes read and sent by all tasks together, as they are stored.
+      A byte sent counts twice, because an <a href="distributed.html#static-stages-object-store-exchange">exchange</a> writes it to storage and reads it back.
       On a tie, double a reduced variable.</li>
       <li>Stop when every doubling would pass a limit on work or on memory held.</li>
     </ol>
     <p>
       So the size of a task is bounded, and more data makes more tasks.
-      Here is the rule on a relatedness matrix, <code>K</code> above, for 100,000 samples and 1M variants: 25 column blocks, 245 strips and tiles of 128&nbsp;MB, computing half of the symmetric result.
+      Here is the rule on a relatedness matrix, <code>K</code> above, for 100,000 samples and 1M variants: 25 column blocks and 245 strips, computing half of the symmetric result.
+      A tile of the input is 17&nbsp;MB, because <a href="#product-inputs">allele counts are stored</a>, here without compression, and a tile of the result is 128&nbsp;MB.
       The times assume 50 GFLOP/s and are not measured.
     </p>
     <div class="table-wrap">
@@ -158,43 +160,63 @@ pub fn schedule(action: &amp;Action, sizes: &amp;dyn Sizes, limits: &amp;TaskLim
             <th>Held</th>
             <th>Read in total</th>
             <th>Sent in total</th>
+            <th>Read, and sent twice</th>
           </tr>
         </thead>
         <tbody>
           <tr>
             <td>1 × 1 × all 245 strips</td>
             <td>11 min, and grows with the variants</td>
-            <td>0.7&nbsp;GB</td>
-            <td>21&nbsp;TB</td>
+            <td>0.5&nbsp;GB</td>
+            <td>2.6&nbsp;TB</td>
             <td>None</td>
+            <td>2.6&nbsp;TB</td>
           </tr>
           <tr>
             <td>1 × 1 × 64</td>
             <td>3 min</td>
-            <td>0.7&nbsp;GB</td>
-            <td>21&nbsp;TB</td>
+            <td>0.5&nbsp;GB</td>
+            <td>2.6&nbsp;TB</td>
             <td>0.2&nbsp;TB</td>
+            <td>2.9&nbsp;TB</td>
+          </tr>
+          <tr>
+            <td>2 × 1 × 32</td>
+            <td>3 min</td>
+            <td>0.6&nbsp;GB</td>
+            <td>1.9&nbsp;TB</td>
+            <td>0.3&nbsp;TB</td>
+            <td>2.6&nbsp;TB</td>
           </tr>
           <tr>
             <td>2 × 2 × 16</td>
             <td>3 min</td>
-            <td>1.6&nbsp;GB</td>
-            <td>11&nbsp;TB</td>
+            <td>0.9&nbsp;GB</td>
+            <td>1.3&nbsp;TB</td>
             <td>0.7&nbsp;TB</td>
+            <td>2.7&nbsp;TB</td>
           </tr>
           <tr>
             <td>4 × 4 × 4</td>
             <td>3 min</td>
-            <td>4.3&nbsp;GB</td>
-            <td>5&nbsp;TB</td>
+            <td>2.7&nbsp;GB</td>
+            <td>0.7&nbsp;TB</td>
             <td>2.7&nbsp;TB</td>
+            <td>6.1&nbsp;TB</td>
           </tr>
         </tbody>
       </table>
     </div>
     <p>
       The first row is the plan that gives each output block to one task.
-      The rule goes toward the last row, and the memory limit decides how far.
+      With a limit on work of 64 products the rule stops at 2 × 1 × 32, which moves the fewest bytes of the other four.
+    </p>
+    <p>
+      The smaller a stored tile is next to a tile of the result, the longer the box.
+      If the counts compressed to a fifth of their size, the rule would stop at 1 × 1 × 64.
+      With 8 bytes per entry it would stop at 4 × 2 × 8, because reading would then cost more than sending.
+    </p>
+    <p>
       The familiar plans for a single matrix are boxes too:
     </p>
     <div class="table-wrap">
@@ -262,11 +284,27 @@ K[cb, cb2][c, c2]   += dot(B.x[b, i][r, c], B.x2[b, i][r, c2])            inputs
     <p>
       One block can be too much work.
       A regression that takes a second per variant needs over an hour for a strip of 4,096.
-      So when a user asks for more tasks than there are blocks, the pass cuts the rows inside each block.
-      It never does so by itself.
+      So the pass cuts the rows inside each block in two cases: when a user asks for more tasks than there are blocks, and when a full-width box does not fit in memory.
       On a dense layout a task then reads only its rows.
       The calls of a VDS are sorted by sample within a strip, so there every such task reads the whole strip.
     </p>
+
+    <h4 id="full-width-boxes">Full-width boxes that do not fit</h4>
+    <p>
+      Some statements need every column of a row at once: a row aggregate used with the entries again, or a solver that is given the whole row.
+      Their boxes span the columns, so they grow with the samples.
+      What the pass does depends on what is too large:
+    </p>
+    <ul>
+      <li><strong>The rows it reads: cut the strip.</strong>
+      A single row always fits, since a million samples take 8&nbsp;MB.</li>
+      <li><strong>A result it holds for every column: give up the full width.</strong>
+      Fewer rows do not make that result smaller.
+      The row aggregate is computed in ordinary boxes and joined back, which reads the entries twice.
+      <a href="../topics/statistical-methods.html#pca">PCA</a> is the example.</li>
+      <li><strong>A strip whose rows cannot be read separately,</strong> as in a VDS: a row aggregate is joined back in the same way.
+      A solver has no such form, so its strip is cut, and each task reads all of it.</li>
+    </ul>
 
     <h4 id="task-settings">What a user can set</h4>
     <p>
@@ -568,6 +606,7 @@ F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over col1</code
     <p>
       A frame is small if its stored size bounds it below one limit, <code>max_small</code>.
       A Compact, Group, Sort or Lookup of a small frame has no more rows than that frame, so it is small too.
+      So is any frame whose dimensions are short enough, whatever it was computed from, if its fields have a fixed size: 20 numbers for each of 100,000 samples are 16&nbsp;MB.
       A small frame is <a href="lower.html#small-frames-are-values">a value in the plan</a>, and that settles two choices:
     </p>
     <ul>
@@ -610,31 +649,46 @@ F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over col1</code
       For a matrix product the number of readers is the wrong count.
       One frame with one reader can still be needed by many <a href="#tasks-are-boxes">boxes</a>:
     </p>
-    <pre><code>z[v, s]   = the standardized genotypes, made a strip at a time from every sample
+    <pre><code>z[v, s]   = (g[v, s] - mean[v]) / len[v]         # g: allele counts, made a strip at a time
 K[s, s2]  = sum over v of z[v, s] * z[v, s2]</code></pre>
     <p>
-      In the example above, boxes of 4 × 4 × 4 read 5&nbsp;TB of tiles from a <code>z</code> of 0.8&nbsp;TB, so each tile is used about six times.
+      In the example above, boxes of 2 × 1 × 32 use each tile about 19 times.
       Without a stored copy every task would compute whole strips to get at a few of their tiles.
     </p>
     <p>
-      So the pass goes by the shape of the box:
+      So a product reads stored tiles, and the question is which values to store.
+      <strong>The pass stores the smallest form the input can be computed from entry by entry:</strong>
     </p>
+    <ol>
+      <li>Start at the product’s input and go back through the statements that are maps, where each result needs its own entry and fields of its row and column.</li>
+      <li>Stop at anything else, such as a filter, a reduction or a densify.</li>
+      <li>Of the forms passed on the way, mark the one with the fewest bytes per entry Materialize, and write it as tiles on the grid.
+      The maps after it move into the product.</li>
+    </ol>
+    <pre><code>G[st, cb][v, s]    = g[v][cb, s]                                  # materialize: 1 byte per entry
+K[cb, cb2][s, s2] += dot((B.g[b, i][v, s]   - B.mean[b, i][v]) / B.len[b, i][v],
+                         (B.g2[b, i][v, s2] - B.mean[b, i][v]) / B.len[b, i][v])   # inputs B: the boxes</code></pre>
     <ul>
-      <li><strong>A product reads stored tiles.</strong>
-      A computed input is marked Materialize, and written as tiles on the grid.</li>
-      <li><strong>Unless a box takes in all of what is made at a time.</strong>
-      When both sides come from the same strip and the whole output fits the memory limit, the box spans every column.
-      Each strip is then multiplied in the pass that makes it, with no file: <code>K[][s, s2] += dot(z[v][s], z[v][s2])</code>.
-      A batch of these rows is a matrix already, so it is one BLAS call.
-      At a limit of 4&nbsp;GB that covers about 20,000 samples.</li>
+      <li><strong>The plan gains one projection,</strong> between the scan that loads the tiles and the aggregate.
+      Row and column fields such as <code>mean</code> are short lists that come with a tile.</li>
+      <li><strong>The maps run again for every product, which costs little.</strong>
+      A map does a few operations for each entry, and the product does 8,192.</li>
+      <li><strong>It is decided from field types,</strong> so nothing is estimated.</li>
+      <li><strong>A dense stored dataset may already be the smallest form.</strong>
+      If its blocks are on the same grid, nothing is written.</li>
+      <li>In the example 0.1&nbsp;TB is stored, and the product then moves 2.6&nbsp;TB, counting what it sends twice.
+      Storing <code>z</code> would take 0.8&nbsp;TB, and the product would move 10.8&nbsp;TB.</li>
     </ul>
     <p>
-      Neither needs an estimate of cost, and the mark shows in the printout.
+      <strong>A small product needs no file.</strong>
+      When both sides come from the same strip and the whole output fits the memory limit, the box spans every column.
+      Each strip is then multiplied in the pass that makes it: <code>K[][s, s2] += dot(z[v][s], z[v][s2])</code>.
+      A batch of these rows is a matrix already, so it is one BLAS call.
+      At a limit of 4&nbsp;GB that covers about 20,000 samples.
     </p>
     <p>
-      What is stored could be smaller.
-      <code>z</code> takes 8 bytes per entry, and the allele counts it is made from fit in 1.
-      Storing the counts and standardizing each tile as it is loaded is a later improvement.
+      The mark shows in the printout.
+      A first version can store the product’s input as it is: the result is the same, and more bytes move.
     </p>
 
     <h3 id="groups-that-follow">Groups that follow the strips</h3>
@@ -656,8 +710,20 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the 
     </p>
     <p>
       The partial results still all go through an exchange, although few groups cross a box.
-      A later improvement is to cut the boxes between groups.
-      DataFusion would then have to be told that no group is in two partitions, which a scan cannot say about a value computed after it.
+      Cutting the boxes between exons would avoid that, and is a later improvement: DataFusion would have to be told that no exon is in two partitions, which a scan cannot say about a value computed after it.
+    </p>
+
+    <h4 id="cut-between-groups">Groups that are a stored key</h4>
+    <p>
+      A scan can say it about a key that is stored.
+      <strong>So when a statement groups by the leading key of a stored frame, the boxes are cut only where that key changes.</strong>
+      Each scan declares its partitions as ranges of the key, and the aggregate needs no exchange.
+    </p>
+    <p>
+      <a href="../topics/statistical-methods.html#skat">SKAT</a> depends on this.
+      It collects the genotypes of each gene, and a partial <code>collect</code> is as large as its input, so an exchange would move every genotype.
+      The method therefore sorts the rows by gene first.
+      The sorted rows are stored before the entries are planned, so the edges between genes are known, and each box reads <a href="#folding-a-gather">only the strips its rows come from</a>.
     </p>
 
     <h3 id="new-order">Entries in a new order</h3>
@@ -726,8 +792,8 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the 
       Level formats, fills and the tile size do not affect the choice across blocks; they govern how a level is coiterated inside one.
     </p>
     <p>
-      The pass compares bytes and nothing else.
-      For a dense layout they are exact, from block counts, and for a sparse one they come from stored sizes.
+      The pass compares stored bytes and nothing else, for dense layouts too, because compression changes which box is best.
+      The sizes come from the metadata of the stored inputs.
       It looks at one statement at a time.
       Choosing boxes that suit a whole pipeline is <a href="../topics/optimizations.html#opt-7">Opt 7</a>.
     </p>
@@ -738,9 +804,10 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the 
       Every scheduled statement of the <a href="../topics/walkthroughs.html">canaries</a> is written with them, and no program has lowered one.</li>
       <li><strong>The box rule is worked out on paper.</strong>
       It was tried in a small simulation on products and on statistics per row and per column, and nothing was run.
+      For the product above it found the best of all boxes of its volume, at each of the three input sizes.
       The default limits are not chosen, and need the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>
       <li><strong>The merge of partial results still grows with the reduced dimension.</strong>
-      It grows far more slowly than the boxes would: at 4 strips to a box, an output block of the example merges 62 partial tiles, about 8&nbsp;GB.
+      It grows far more slowly than the boxes would: at 32 strips to a box, an output block of the example merges 8 partial tiles, about 1&nbsp;GB.
       The merge is itself a sum over boxes, so the same rule could cut it into a tree.
       Hail&nbsp;2’s <code>tree_matmul</code> does one level of this, with the user giving the number of splits.</li>
       <li><strong>Tiles of 128&nbsp;MB as values in a batch.</strong>
@@ -758,7 +825,12 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the 
       On 20,000 random cases each, in Python, the first gave the same lists as a direct <code>collect</code>, and the second kept to its bound.
       No plan was built with either, except the one for <a href="../topics/physical-planning.html#plans-built">coverage</a>.</li>
       <li><strong>An expensive frame marked recompute is computed twice.</strong>
-      The mark shows it in the printout, and writing the frame and reading it back is the way out.</li>
+      The mark shows it in the printout, and writing the frame and reading it back is the way out.
+      The same holds for an expensive map that has moved into a product.</li>
+      <li><strong>Cutting between groups was not tried in a plan.</strong>
+      In 56.0.0 ranges of the grouping columns satisfy an aggregate <em>(read, not run: partitioning.rs:808)</em>.
+      For SKAT the ranges also have to survive the join of the sorted rows with their entries.
+      If they do not, DataFusion adds the exchange, and the result is the same.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
@@ -890,11 +962,37 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  # puts together the 
       </p>
     </div>
 
-    <div class="decision open" id="full-width-limit">
-      <div class="decision-title">Open: what to do when full-width rows do not fit in a task</div>
+    <div class="decision" id="full-width-limit">
+      <div class="decision-title">A full-width box that does not fit is cut inside the strip, or given up</div>
       <p>
-        Merging a row aggregate into the frame it came from needs a box that spans every column, so that box still grows with the samples.
-        The candidate is to give up the merge when the box passes a limit: compute the aggregate in ordinary boxes, then join it back, reading the entries twice.
+        A statement that needs whole rows has a box that grows with the samples.
+        If the rows are too large, there are fewer of them to a task.
+        If a result over every column is too large, or the rows of a strip cannot be read separately, the row aggregate is computed in ordinary boxes and joined back (<a href="#full-width-boxes">full-width boxes that do not fit</a>).
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Always join back, which reads the entries twice where once is enough, and does nothing for a solver that needs the whole row.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Solvers that are often run directly on a VDS, where each task reads the whole strip.
+      </p>
+    </div>
+
+    <div class="decision" id="smallest-form">
+      <div class="decision-title">A product’s input is stored in its smallest form, and the rest is computed after loading</div>
+      <p>
+        A tile is read many times, so its size decides what a product costs besides the arithmetic.
+        The maps between the smallest form and the input are cheap next to the product, and running them again needs only the tile and fields of its rows and columns.
+        For <a href="../topics/statistical-methods.html#pc-relate">PC-Relate</a> one matrix of counts replaces eight matrices of doubles.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Store what the product reads: simpler, because no computation moves from one statement to another, and a sound first version.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Common maps that are expensive enough to be worth storing, and that users do not <code>persist</code>.
       </p>
     </div>
 

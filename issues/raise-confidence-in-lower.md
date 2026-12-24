@@ -66,6 +66,15 @@ Questions for the passes before `lower`:
    In Hail 2 `trio_matrix` silently uses the last sample with an id, and `concordance` refuses repeated ids.
    A Lookup points at all of them.
 
+## Found while writing the statistical methods
+
+Six methods are written out at `docs/topics/statistical-methods.html`.
+They needed no new node, and were not lowered row by row through the tables on `docs/modules/lower.html`.
+
+1. **Range partitions through a join.**
+   SKAT needs no exchange if partitions by range of gene survive the join of the sorted rows with their entries (`docs/modules/schedule.html#cut-between-groups`).
+   To check in a plan on 56.0.0.
+
 ## The fallback
 
 Fewer, more specific nodes, down to the previous design at the git tag `whole-dataset-nodes` (`docs/modules/frames.html#frames-first`).

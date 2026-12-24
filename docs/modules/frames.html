@@ -76,6 +76,7 @@ pub fn sort(frame: &amp;Frame, by: &amp;[SortField], rekey: bool) -&gt; Frame;  
 pub fn unnest(array: FieldRef) -&gt; Frame;                          // the elements, an index field to the parent, and a position field
 pub fn concat(frames: &amp;[Frame]) -&gt; (Frame, Vec&lt;Frame&gt;);           // all their coordinates, and each given frame with an index field into them
 pub fn lookup(from: &amp;Frame, at: &amp;[TypedExpr], into: &amp;Dimension, on: Match) -&gt; Frame;   // the given frame with an index field into a key, never into one of its ties
+pub fn range(n: usize) -&gt; Frame;                                  // the integers 0..n, as a range key
 
 pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: WriteTarget }, /* … */ }</code></pre>
     <p>
@@ -236,6 +237,10 @@ fields:  rsid, qual         span {row}
             <td>The stored dataset, its version, and which of its dimensions</td>
           </tr>
           <tr>
+            <td>Of a <a href="hail2.html#temporary-files">persisted</a> result</td>
+            <td>The dimension that was written, which the result keeps</td>
+          </tr>
+          <tr>
             <td>A genome</td>
             <td>The reference genome, whichever dataset is read, and the part of it the dataset <a href="../topics/continuous-dimensions.html#one-genome">covers</a></td>
           </tr>
@@ -258,6 +263,10 @@ fields:  rsid, qual         span {row}
           <tr>
             <td>Concat</td>
             <td>The list of dimensions</td>
+          </tr>
+          <tr>
+            <td>Range</td>
+            <td><code>n</code></td>
           </tr>
         </tbody>
       </table>
@@ -528,6 +537,12 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
             If they have no key, they follow one another.
             Fields over other dimensions follow by a statement with one <a href="#branches">branch</a> per input.</td>
           </tr>
+          <tr>
+            <td>Range</td>
+            <td>A frame over the integers from 0 to <code>n</code>, holding them</td>
+            <td>The dimension of a list whose length is known when the query is written, such as the phenotypes or covariates of a regression.
+            Its integers are values, so they can index an array: <code>y[c, p] = ys[c][p]</code>.</td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -627,7 +642,7 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       NumPy renumbers from 0; doing so here is a scan the front end adds.
       Which of the two BlockMatrix’s methods need has not been checked.</li>
       <li><strong>Not checked against every requirement.</strong>
-      The statement has been walked through entry maps, row and column aggregates, lookups, joins, scans and the matrix product.
+      The statement has been walked through entry maps, row and column aggregates, lookups, joins, scans, the matrix product and <a href="../topics/statistical-methods.html">six statistical methods</a>.
       It has not been walked through the block-sparse matrix operations, the interval match, or a gather along a dimension stored in lists when the two sides are blocked differently.</li>
       <li><strong>The field graph and its regrouping pass are not designed.</strong></li>
     </ul>
@@ -905,7 +920,8 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       <div class="decision-title">The same construction gives the same dimension</div>
       <p>
         A dimension’s identity is the constructor, its inputs and its arguments, or for a read the stored dataset, its version and the dimension.
-        A genome is the exception: every dataset on one reference genome shares it.
+        A genome is one exception: every dataset on one reference genome shares it.
+        A persisted result is the other: it keeps the dimensions it was written with, so it lines up with what it was computed from.
         A Hail&nbsp;2 self-join, or a table grouped twice by one field, is then an alignment with no comparison of keys.
         How a stored dataset states its version belongs to the <a href="../../issues/write-the-format-pages.md">format pages</a>, which are not written.
       </p>
@@ -917,6 +933,26 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       <p>
         <strong>Would reverse it.</strong>
         Constructions that often give different coordinates when they are computed twice.
+      </p>
+    </div>
+
+    <div class="decision" id="no-loop-node">
+      <div class="decision-title">The IR has no loop over the dataset</div>
+      <p>
+        A loop within a row is a function on a value, such as a regression solver.
+        A loop over the whole dataset, as in PCA, is a program that runs one action after another (<a href="hail-python.html#loops">loops</a>).
+        Each step is then planned from the exact sizes of the last, and no pass has to reason about a frame that depends on itself.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A loop node.
+        It would let steps overlap, or recompute only what changed, and no method we have looked at can use either.
+        A loop with a fixed number of steps needs no node to be planned as a whole, since leaving out the <code>persist</code> puts every step in one action.
+        DataFusion’s own recursive plan runs in one partition and starts its state again at each step <em>(read in 56.0.0, not run: recursive_query.rs:168, 370)</em>.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A method whose state is as large as the entries, or one with thousands of very short steps.
       </p>
     </div>
 
