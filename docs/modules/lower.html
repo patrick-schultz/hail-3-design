@@ -242,8 +242,16 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
         <tbody>
           <tr>
             <td>No clause; one input</td>
-            <td><code>π</code>; with nested variables, <code>π</code> with <code>zip_map</code> over the lists.
-            The input’s own fields in the output are columns passed along (<a href="schedule.html#what-shares-a-relation">what shares a relation</a>).</td>
+            <td><code>π</code>; with nested variables, <code>π</code> with <code>zip_map</code> over the lists</td>
+          </tr>
+          <tr>
+            <td><code>F + x</code></td>
+            <td>One <code>π</code>, which passes every column of <code>F</code> along (<a href="schedule.html#what-shares-a-relation">what shares a relation</a>)</td>
+          </tr>
+          <tr>
+            <td>An output that holds coordinates</td>
+            <td>The column of the index field, or the coordinate’s own column.
+            For a nested variable, the list <code>0, 1, …</code></td>
           </tr>
           <tr>
             <td>Read with a gather folded in</td>
@@ -368,24 +376,30 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
-      <li><strong>This is the module the frame IR bets on, and nothing here is built.</strong>
+      <li><strong>This is the module the frame IR bets on, and only its simplest part is built.</strong>
       One general statement moves work from a list of node kinds into this module’s dispatch on form.
+      The dense forms that need no join are built, and give what the model gives on generated scheduled actions.
+      Each plan followed from its statement and the layouts of its inputs, with one exception: padding needs the length of a packed dimension, which comes from the frame that packed it.
+      Joins, aggregates with keys, and every sparse form are still a bet.
       The plan for raising confidence is the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
       <li><strong>Our logical nodes and DataFusion’s optimizer.</strong>
       <code>OrderedIntervalJoin</code> and any other node of ours blocks filter and projection pushdown unless it implements the hooks for them.</li>
-      <li><strong>A filter on a kernel’s result runs the kernel twice.</strong>
-      What to do about it is <a href="#kernels-under-filters">open</a>.
-      For a function that can raise, the <a href="expr.html#error-contract">error contract</a> allows it.</li>
+      <li><strong>A filter on a kernel’s result does not save the other lists.</strong>
+      The <a href="#kernels-under-filters">projection stays below the filter</a> as one piece, so a list that is gathered beside the kernel is gathered for the dropped rows too.
+      In the example on <a href="schedule.html#example"><code>schedule</code></a>, that is <code>DP</code> for every variant with a low call rate.
+      What it costs is not measured.
+      If it matters, <code>lower</code> can write the gather of a list above the filter when nothing below reads it.</li>
       <li><strong>Entries joined to a large frame that is not cut the same way are shuffled.</strong>
       Neither remedy for <a href="#small-frames-are-values">small frames</a> fits, when the other side is too large to be a value and the boxes cannot follow its key.
       We have not gone through Hail&nbsp;2’s operations for one that needs this.
       The fallback is to gather the frame’s fields onto the rows or columns first, where the shuffle moves no entries.</li>
       <li><strong>A folded gather needs a value that exists only at run time.</strong>
       The positions come from a materialized frame, so the plan holds a reference that <code>engine</code> fills in after that frame has run.
-      In an expression a scalar subquery does this.
-      Whether a scan can take its list of columns from one is not checked, nor is how the value reaches tasks in other processes.
-      The fallback is not to fold: a join and a <code>take</code>.</li>
+      In an expression a scalar subquery does this, and the prototype gathers that way, one step after the scan <em>(run on 56.0.0)</em>.
+      It needs no join, and keeps the order and the partitions, but the scan still reads every column.
+      Whether a scan can take its list of columns from a subquery is not checked, nor is how the value reaches tasks in other processes.
+      The fallback is the gather after the scan.</li>
       <li><strong>DataFusion may stop running our small frames as values.</strong>
       A small frame is a scalar subquery with no reference to the outer query, which 56.0.0 runs once and holds, by default <em>(read: config.rs:1683)</em>.
       The work on <a href="https://github.com/apache/datafusion/issues/5492">decorrelating all subqueries</a> plans to turn subqueries in expressions into joins, and does not say whether these are included.
@@ -394,24 +408,33 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
       <li><strong>Missing rows were tried on single columns only.</strong>
       On 150 small random tables, 56.0.0 gave the same results for the aggregate, left join and flag as for a correlated subquery and a direct count <em>(run)</em>.
       It lowers the subquery the same way.
-      Lists, the padding of an empty result, and whether the left join keeps the order of the entries were not tried.</li>
+      Padding a result that no row reached works on lists <em>(run)</em>.
+      Lists under the left join, and whether it keeps the order of the entries, were not tried.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
 
-    <div class="decision open" id="kernels-under-filters">
-      <div class="decision-title">Open: how an expensive kernel is kept from running twice</div>
+    <div class="decision" id="kernels-under-filters">
+      <div class="decision-title">A kernel is declared volatile, so that it runs once</div>
       <p>
         <code>σ[qc['A'].AN &gt; 100](π[…, qc = over(…)(…)])</code> computes <code>qc</code> once as written.
-        DataFusion 56.0.0 moves the filter below the projection, so the kernel runs once in the filter on every row, and again in the projection on the rows that are kept.
-        In a small query it saw 284 rows where 200 were read <em>(run)</em>.
-        If <code>qc</code> is read only by the filter, it runs once.
+        For an ordinary function DataFusion 56.0.0 moves the filter below the projection, and writes the kernel out again wherever the filter mentions it.
+        One call rate and one filter became three kernel calls and nine gathers of <code>GT</code> <em>(run)</em>.
+        It leaves a volatile function where it is.
+        Each kernel then runs once on each row, filters on stored fields still reach the scan, and an unused result is still pruned <em>(run)</em>.
       </p>
       <p>
-        Declaring the kernel volatile stops this <em>(run)</em>, and little is lost, because <a href="restrict.html"><code>restrict</code></a> has already moved each filter as far down as it goes.
-        That is the lean.
-        The other candidates are to leave out the rule that moves filters, which would lose the filters it pushes into scans, and to compute the filter inside the kernel.
-        What else DataFusion stops doing for a volatile function is a step of the issue <a href="../../issues/recheck-datafusion-citations.md">re-check DataFusion citations</a>.
+        This covers the aggregates that run within a row.
+        An ordinary function is cheap, and stays free to move.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Leave out the rule that moves filters, which would lose the filters it pushes into scans.
+        Compute the filter inside the kernel.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A way to tell DataFusion that a function is expensive, or a measurement showing that gathering lists for the dropped rows costs more than running a kernel twice.
       </p>
     </div>
 

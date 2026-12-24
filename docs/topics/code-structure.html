@@ -259,8 +259,16 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
     <h2 id="built">What is built</h2>
     <p>
       The prototype takes one thin pipeline through every module, and grows from there.
-      The first step is done: <code>types</code>, <code>layout</code>, <code>functions</code>, <code>aggregators</code>, <code>expr</code>, <code>frames</code>, <code>model</code> and the generators, for dense data.
-      Each module’s doc comment in <code>crates/core/src</code> says what it leaves out.
+      Everything so far is for dense data:
+    </p>
+    <ul>
+      <li><strong>What a frame means:</strong> <code>types</code>, <code>layout</code>, <code>functions</code>, <code>aggregators</code>, <code>expr</code>, <code>frames</code>, <code>model</code> and the generators, in <code>crates/core</code>.</li>
+      <li><strong>Scheduled frames as plans:</strong> <code>df_ext</code>, <code>primitives</code>, <code>lower</code> and <code>engine</code>, in <code>crates/exec</code>.
+      They run a scheduled frame written by hand, over data in memory and without joins.</li>
+    </ul>
+    <p>
+      Next are the passes that write the scheduled frame, then storage and Python.
+      Each module’s doc comment says what it leaves out.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>

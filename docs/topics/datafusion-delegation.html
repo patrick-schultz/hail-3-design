@@ -217,6 +217,13 @@
             <td>A per-join choice, and a cross join that keeps the order of its large side</td>
           </tr>
           <tr>
+            <td>Keeping a filter above the kernel it reads</td>
+            <td><a href="../modules/lower.html#kernels-under-filters"><code>lower</code></a></td>
+            <td>It moves a filter below any function that is not volatile, and runs the function again there <em>(run)</em>.
+            It has no notion of an expensive function.</td>
+            <td>A cost for a function, or a filter that shares the result</td>
+          </tr>
+          <tr>
             <td>Merging the sorted inputs of a union, one range of keys at a time</td>
             <td>Our <a href="../modules/df_ext.html#ordered-union"><code>OrderedUnion</code></a> node</td>
             <td>Its merge puts every partition into one, and its operator that combines matching partitions loses their order</td>
@@ -258,7 +265,7 @@
       We accept that: <a href="../modules/expr.html#errors">only a conditional is a guard</a>, and <code>CASE</code> keeps that promise for us.</li>
       <li><strong>Work done twice.</strong>
       A filter on a computed column moves below the projection that computes it, and the function then runs in both.
-      What to do for an expensive kernel is <a href="../modules/lower.html#kernels-under-filters">open</a>.</li>
+      So an expensive kernel <a href="../modules/lower.html#kernels-under-filters">is declared volatile</a>.</li>
       <li><strong>Order.</strong>
       The upstream soundness bugs in order tracking, and our <code>AssertOrdered</code> node, are on <a href="physical-planning.html">physical planning</a>.</li>
     </ul>

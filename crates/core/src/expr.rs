@@ -67,6 +67,33 @@ impl Expr {
     }
 }
 
+impl Expr {
+    /// The same expression with another name for each field it reads.
+    pub fn rename<E>(&self, name: &dyn Fn(&FieldRef) -> Result<FieldRef, E>) -> Result<Expr, E> {
+        let all = |exprs: &[Expr]| -> Result<Vec<Expr>, E> {
+            exprs.iter().map(|expr| expr.rename(name)).collect()
+        };
+        Ok(match self {
+            Expr::Literal(ty, value) => Expr::Literal(ty.clone(), value.clone()),
+            Expr::Field(field) => Expr::Field(name(field)?),
+            Expr::Apply(function, args) => Expr::Apply(function.clone(), all(args)?),
+            Expr::If(condition, then, otherwise) => Expr::if_else(
+                condition.rename(name)?,
+                then.rename(name)?,
+                otherwise.rename(name)?,
+            ),
+            Expr::Struct(fields) => {
+                let values = fields
+                    .iter()
+                    .map(|(field, value)| Ok((field.clone(), value.rename(name)?)))
+                    .collect::<Result<_, E>>()?;
+                Expr::Struct(values)
+            }
+            Expr::GetField(base, field) => Expr::GetField(base.rename(name)?.into(), field.clone()),
+        })
+    }
+}
+
 /// What the fields in scope are: the type of each, and the index variables it varies along.
 ///
 /// Variables and not dimensions, because a statement can use one dimension under two variables.

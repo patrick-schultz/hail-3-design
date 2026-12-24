@@ -6,7 +6,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use super::{Action, Branch, Frame, FrameKind, Subscript};
+use super::{
+    Action, Body, Branch, Frame, FrameKind, Places, ReadPart, Scheduled, ScheduledAction,
+    ScheduledInput, ScheduledKind, ScheduledStatement, Subscript,
+};
 use crate::expr::{FieldRef, TypedExpr};
 use crate::types::Name;
 
@@ -64,9 +67,18 @@ fn write_frame(f: &mut fmt::Formatter<'_>, frame: &Frame, names: &Names) -> fmt:
         }
         FrameKind::Index(statement) => {
             for branch in &statement.branches {
-                for ((output, aggregator), term) in statement.outputs.iter().zip(&branch.values) {
+                for ((output, aggregator), body) in statement.outputs.iter().zip(&branch.values) {
                     write!(f, "{this}.{output}")?;
                     write_subscripts(f, branch, &branch.to, frame, names)?;
+                    let term = match body {
+                        Body::Term(term) => term,
+                        Body::Index(subscript) => {
+                            f.write_str(" = ")?;
+                            write_subscript(f, branch, subscript, names)?;
+                            writeln!(f)?;
+                            continue;
+                        }
+                    };
                     match aggregator {
                         Some(aggregator) => write!(f, " += {aggregator}(")?,
                         None => f.write_str(" = ")?,
@@ -154,10 +166,194 @@ fn write_subscripts(
         if repeated {
             write!(f, "{role}: ")?;
         }
-        match subscript {
-            Subscript::Var(name) => write!(f, "{name}")?,
-            Subscript::Through(field) => write_read(f, branch, field, names)?,
+        write_subscript(f, branch, subscript, names)?;
+    }
+    f.write_str("]")
+}
+
+fn write_subscript(
+    f: &mut fmt::Formatter<'_>,
+    branch: &Branch,
+    subscript: &Subscript,
+    names: &Names,
+) -> fmt::Result {
+    match subscript {
+        Subscript::Var(name) => write!(f, "{name}"),
+        Subscript::Through(field) => write_read(f, branch, field, names),
+    }
+}
+
+/// A scheduled action prints one relation after another, with both brackets.
+impl fmt::Display for ScheduledAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names = ScheduledNames::new();
+        for frame in self.frames() {
+            names.insert(frame, format!("F{}", names.len()));
+            write_scheduled(f, frame, &names)?;
+        }
+        let ScheduledAction::Collect(frame) = self;
+        writeln!(f, "collect {}", names[frame])
+    }
+}
+
+/// A relation alone prints as its fields, `s[][col], up[][col]`.
+impl fmt::Display for Scheduled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let top: Vec<&Name> = self.top().iter().map(|top| &top.role).collect();
+        for (i, field) in self.fields().iter().enumerate() {
+            f.write_str(if i == 0 { "" } else { ", " })?;
+            f.write_str(&field.name)?;
+            write_brackets(f, &top, field.nested.iter().map(|(role, _)| role))?;
+        }
+        Ok(())
+    }
+}
+
+type ScheduledNames<'a> = HashMap<&'a Scheduled, String>;
+
+fn join<'a>(names: impl IntoIterator<Item = &'a Name>) -> String {
+    let names: Vec<&str> = names.into_iter().map(AsRef::as_ref).collect();
+    names.join(", ")
+}
+
+/// An empty second bracket is left out.
+fn write_brackets<'a>(
+    f: &mut fmt::Formatter<'_>,
+    top: &[&Name],
+    nested: impl IntoIterator<Item = &'a Name>,
+) -> fmt::Result {
+    write!(f, "[{}]", join(top.iter().copied()))?;
+    let nested = join(nested);
+    if nested.is_empty() {
+        Ok(())
+    } else {
+        write!(f, "[{nested}]")
+    }
+}
+
+fn write_scheduled(
+    f: &mut fmt::Formatter<'_>,
+    frame: &Scheduled,
+    names: &ScheduledNames,
+) -> fmt::Result {
+    let this = &names[frame];
+    let mark = if frame.is_materialized() {
+        "    # materialize"
+    } else {
+        ""
+    };
+    match frame.kind() {
+        ScheduledKind::Read(parts) => {
+            let top = join(frame.top().iter().map(|top| &top.role));
+            write!(f, "{this}[{top}] = read ")?;
+            for (i, part) in parts.iter().enumerate() {
+                f.write_str(if i == 0 { "" } else { ", " })?;
+                write_part(f, &top, part, names)?;
+            }
+            writeln!(f, "{mark}")
+        }
+        ScheduledKind::Compact { of, keep, index } => {
+            write!(f, "{this} = compact({}, ", names[of])?;
+            keep.write(f, &|f, read| write!(f, "{}", read.field))?;
+            writeln!(f, "){}    # with {index}", mark)
+        }
+        ScheduledKind::Statement(statement) => write_outputs(f, this, mark, statement, names),
+    }
+}
+
+fn write_part(
+    f: &mut fmt::Formatter<'_>,
+    top: &str,
+    part: &ReadPart,
+    names: &ScheduledNames,
+) -> fmt::Result {
+    let FrameKind::Read { name, .. } = part.frame.kind() else {
+        unreachable!("only stored frames are read")
+    };
+    write!(f, "{name}.{{{}}}[{top}]", join(&part.fields))?;
+    if part.nested.is_empty() {
+        return Ok(());
+    }
+    f.write_str("[")?;
+    for (i, (role, places)) in part.nested.iter().enumerate() {
+        f.write_str(if i == 0 { "" } else { ", " })?;
+        match places {
+            Places::Every(_) => f.write_str(role)?,
+            Places::At { frame, field } => write!(f, "{}.{field}[][{role}]", names[frame])?,
         }
     }
     f.write_str("]")
+}
+
+fn write_outputs(
+    f: &mut fmt::Formatter<'_>,
+    this: &str,
+    mark: &str,
+    statement: &ScheduledStatement,
+    names: &ScheduledNames,
+) -> fmt::Result {
+    let input = |name: &Name| -> &ScheduledInput {
+        statement
+            .input(name)
+            .expect("the type checker found the input")
+    };
+    let field = |f: &mut fmt::Formatter<'_>, read: &FieldRef| {
+        let input = input(&read.input);
+        let nested = &input
+            .frame
+            .field(&read.field)
+            .expect("it is a field")
+            .nested;
+        let top: Vec<&Name> = input
+            .frame
+            .top()
+            .iter()
+            .map(|top| &input.at[&top.role])
+            .collect();
+        write!(f, "{}.{}", names[&input.frame], read.field)?;
+        write_brackets(f, &top, nested.iter().map(|(role, _)| &input.at[role]))
+    };
+    let top: Vec<&Name> = statement.top.iter().map(|(_, var)| var).collect();
+    for (i, output) in statement.outputs.iter().enumerate() {
+        match (&statement.extends, i) {
+            (None, _) => write!(f, "{this}.")?,
+            (Some(base), 0) => write!(f, "{this} = {} + ", names[&input(base).frame])?,
+            (Some(_), _) => write!(f, "{:1$}+ ", "", this.len() + 6)?,
+        }
+        f.write_str(&output.name)?;
+        write_brackets(f, &top, output.nested.iter().map(|(_, var)| var))?;
+        f.write_str(if output.aggregator.is_some() {
+            " += "
+        } else {
+            " = "
+        })?;
+        match &output.body {
+            Body::Index(Subscript::Var(var)) => f.write_str(var)?,
+            Body::Index(Subscript::Through(read)) => field(f, read)?,
+            Body::Term(term) => {
+                if let Some(aggregator) = &output.aggregator {
+                    write!(f, "{aggregator}(")?;
+                }
+                for (i, arg) in term.args.iter().enumerate() {
+                    f.write_str(if i == 0 { "" } else { ", " })?;
+                    arg.write(f, &field)?;
+                }
+                f.write_str(if output.aggregator.is_some() { ")" } else { "" })?;
+                let kept = |var: &Name| {
+                    top.contains(&var) || output.nested.iter().any(|(_, other)| other == var)
+                };
+                let vars = statement.vars.iter().map(|(var, _)| var);
+                let reduced = join(vars.filter(|var| !kept(var)));
+                if !reduced.is_empty() {
+                    write!(f, " over {reduced}")?;
+                }
+                if let Some(weight) = &term.weight {
+                    f.write_str("  weight ")?;
+                    weight.write(f, &field)?;
+                }
+            }
+        }
+        writeln!(f, "{}", if i == 0 { mark } else { "" })?;
+    }
+    Ok(())
 }

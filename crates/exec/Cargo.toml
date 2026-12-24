@@ -1,0 +1,22 @@
+[package]
+name = "hail-exec"
+description = "Tiers 2 and 3 of Hail 3: scheduled frames as DataFusion plans, and running them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+arrow.workspace = true
+async-trait = "0.1"
+datafusion.workspace = true
+hail-core.workspace = true
+thiserror = "2"
+
+[dev-dependencies]
+hail-core = { workspace = true, features = ["testing"] }
+proptest = { version = "1.7", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

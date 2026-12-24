@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use arrow::datatypes::{DataType, Field, Schema};
+use arrow::datatypes::{Field, Schema};
 
 use crate::types::{HailType, Name, Value};
 
@@ -42,8 +42,10 @@ pub enum Rows {
 /// How a top-level coordinate is stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Coord {
-    /// A number.
+    /// The coordinate's place in its dimension's order.
     Position,
+    /// The number it had in a dimension it was filtered from. The numbers are in order, with gaps.
+    Kept,
 }
 
 /// How the places of a nested variable are stored.
@@ -58,6 +60,8 @@ pub enum Stored {
     Column,
     /// The same value on every row there is, so it takes no column.
     Constant(Value),
+    /// The same as the top-level coordinate, as the index field of a filter is, so it takes no column.
+    Coordinate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -75,6 +79,9 @@ pub enum LayoutError {
         value: String,
     },
 }
+
+/// What a coordinate is stored as, in a column of its own or in an index field.
+pub const COORDINATE: HailType = HailType::Int64;
 
 pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
     let mut columns = BTreeSet::new();
@@ -97,7 +104,7 @@ pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
             _ => {}
         }
         let constant = match &field.stored {
-            Stored::Column => None,
+            Stored::Column | Stored::Coordinate => None,
             Stored::Constant(value) => Some(value),
         };
         for value in field.fill.iter().chain(constant) {
@@ -118,7 +125,7 @@ pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
 pub fn schema(layout: &Layout) -> Schema {
     let coordinates = layout.top.iter().map(|(name, coord)| {
         let ty = match coord {
-            Coord::Position => DataType::UInt32,
+            Coord::Position | Coord::Kept => COORDINATE.arrow(),
         };
         Field::new(name.as_ref(), ty, false)
     });

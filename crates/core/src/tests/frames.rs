@@ -1,13 +1,15 @@
 //! For each typing rule, a construction it accepts and one it rejects. When two
 //! dimensions are the same. How an action prints.
 
+mod scheduled;
+
 use std::collections::HashSet;
 
 use proptest::prelude::*;
 
 use crate::expr::{Expr, FieldRef, TypeError};
 use crate::frames::{
-    Action, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError, Key, SourceId,
+    Action, Body, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError, Key, SourceId,
     Statement, Subscript,
 };
 use crate::testing::frames::{
@@ -159,6 +161,46 @@ fn an_index_field_is_not_a_value() {
 }
 
 #[test]
+fn an_output_that_holds_a_subscript_is_an_index_field() {
+    let dataset = stored();
+    let cases = cases(&dataset);
+    let held = |aggregator, clauses: &[&str], subscript| {
+        let mut statement = gather_at(&dataset, &cases);
+        statement.outputs[0].1 = aggregator;
+        let branch = &mut statement.branches[0];
+        branch.values[0] = Body::Index(subscript);
+        for var in clauses {
+            branch.clauses.push(((*var).into(), Clause::Reduce));
+            branch.to.remove(if *var == "r" { "row" } else { "col" });
+        }
+        Frame::index(statement)
+    };
+    let spread = held(None, &[], through("C1", "up")).unwrap();
+    let Some(FieldType::Index(ty)) = spread.field("x") else {
+        panic!("x holds coordinates")
+    };
+    assert_eq!(ty.into, dimension(&dataset.cols, "col"));
+    // Every row repeats the same coordinates.
+    assert!(!ty.one_to_one && !ty.keeps_order);
+
+    let sum = held(Some("sum".into()), &[], var("c1"));
+    assert_eq!(
+        sum.unwrap_err(),
+        FrameError::CoordinatesCombined("x".into())
+    );
+    let reduced = held(None, &["r"], through("C1", "up"));
+    assert_eq!(
+        reduced.unwrap_err(),
+        FrameError::NeedsAggregator("x".into())
+    );
+    let value = held(None, &[], through("C1", "s"));
+    assert_eq!(
+        value.unwrap_err(),
+        FrameError::NotAnIndexField(FieldRef::new("C1", "s"))
+    );
+}
+
+#[test]
 fn every_variable_is_read_and_is_either_kept_or_reduced() {
     let dataset = stored();
     let mut unread = reduction(&dataset);
@@ -201,7 +243,7 @@ fn an_output_without_an_aggregator_gets_one_value_per_cell() {
     assert!(Frame::index(two).is_ok());
 
     let mut masked = gather(&dataset);
-    masked.branches[0].values[0].weight = Some(Expr::field("C1", "is_case"));
+    masked.branches[0].values[0] = weighted([Expr::field("E", "DP")], Expr::field("C1", "is_case"));
     assert_eq!(rejected(masked), FrameError::NotOneValue("x".into()));
 
     // Writing through the index field of a filter reaches each cell once at most.

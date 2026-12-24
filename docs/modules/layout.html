@@ -50,9 +50,9 @@ pub struct StoredField {
     pub stored: Stored,
 }
 pub enum Rows   { Every, Some }
-pub enum Coord  { Position, Key, Run }        // a number; the key itself, as a locus; or `lo` and `hi`
+pub enum Coord  { Position, Kept, Key, Run }  // a number; the same with gaps; the key itself, as a locus; or `lo` and `hi`
 pub enum Level  { Dense, Sparse(Coord) }      // `[c]`: a value at every place; `{c}`: only at some
-pub enum Stored { Column, Constant(Value) }   // Constant: the same value on every row, so no column
+pub enum Stored { Column, Constant(Value), Coordinate }   // no column if it is the same on every row, or is the row’s own coordinate
 pub struct Grid(/* … */);                     // has an identity, like a dimension
 
 pub struct DatasetType { pub dimensions: Vec&lt;StoredDimension&gt;, pub frames: Vec&lt;(Name, Layout)&gt; }
@@ -86,6 +86,29 @@ pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the fram
       Joint-called genotypes are dense, the calls of a VDS exist only where a sample differs from the reference, and reference depth is constant over long runs of loci.
       A <a href="frames.html#fields-are-total">field is total</a> all the same: it has a value at every combination of coordinates.
       The layout says which of those values are stored, where, and what the others read as.
+    </p>
+
+    <h3 id="coordinates">What a coordinate is</h3>
+    <p>
+      A coordinate has no value in the IR, but a relation needs one to sort and join by.
+      What it is depends on how the frame was made:
+    </p>
+    <ul>
+      <li><strong>A read gives each row its place in the stored dimension,</strong> as an <code>int64</code>, or its key.</li>
+      <li><strong>A Compact keeps the coordinates it was given.</strong>
+      They are still unique and in order, and now have gaps.
+      So its index field into the old dimension is the coordinate itself, and takes no column.</li>
+      <li><strong>Packing into lists numbers the places again, from 0,</strong> because a place in a list is all the coordinate that a list has.</li>
+    </ul>
+    <p>
+      An index field stores whatever the dimension it points into uses.
+      For a dimension that is packed that is a place in the list:
+    </p>
+    <pre><code>col         0  1  2  3  4
+C1[c1]      1  3  4                 # after a filter: kept, with gaps
+K[][c1]     0  1  2                 # packed: up_c is the list [1, 3, 4]</code></pre>
+    <p>
+      One dimension can therefore have two numberings, and <a href="schedule.html#packed-dimensions"><code>schedule</code> never mixes them</a>.
     </p>
 
     <h3 id="what-a-layout-says">What a layout says</h3>

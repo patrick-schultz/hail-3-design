@@ -1,7 +1,5 @@
 # Re-check DataFusion citations against release 56
 
-Decides: `docs/modules/lower.html#kernels-under-filters`
-
 ## The problem
 
 Citations of the form `(checked: file.rs:NNN)` on the pages were made against DataFusion 55.2.0.
@@ -14,7 +12,8 @@ The statements on `docs/topics/datafusion-delegation.html` come from a research 
 2. Confirm each row of the two tables on the delegation page that is not marked "(run)", by running a small plan and reading `EXPLAIN`.
 3. Evaluate the leads noted there and not investigated: nested pruning through `placement()` and `try_swapping_with_projection`, `AsOfJoin` for the interval match, the run-time filter from a hash join's build side, and the four new hooks in 56.
 4. Find out how a scan can take a value computed by an earlier plan, which a folded gather needs (`docs/modules/lower.html#risks`). In an expression a scalar subquery does it. Check a scan's list of columns, and a plan whose tasks run in other processes.
-5. Find out what DataFusion stops doing for a function declared volatile (`docs/modules/lower.html#kernels-under-filters`).
+5. Find out what else DataFusion stops doing for a function declared volatile (`docs/modules/lower.html#kernels-under-filters`). Seen so far: filters stay above it, stored filters still reach the scan, and unused results are still pruned.
+6. Check whether [apache/datafusion#24372](https://github.com/apache/datafusion/issues/24372) is fixed, and if so delete the rule that works around it (`docs/modules/df_ext.html#risks`).
 
 ## Done when
 

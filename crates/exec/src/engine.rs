@@ -1,0 +1,69 @@
+//! Running the plans of an action.
+//!
+//! Not built yet: the passes before `lower`, the report after a run, cancellation, and the model as
+//! a second backend.
+
+use std::fmt;
+use std::sync::Arc;
+
+use arrow::array::RecordBatch;
+use datafusion::common::Result;
+use datafusion::dataframe::DataFrame;
+use datafusion::execution::SessionStateBuilder;
+use datafusion::logical_expr::LogicalPlan;
+use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
+use datafusion::physical_plan::ExecutionPlan;
+use datafusion::prelude::{SessionConfig, SessionContext};
+
+use crate::df_ext::NumberParametersLast;
+use crate::lower::Lowered;
+
+/// A session, which runs in this process.
+pub struct Engine {
+    context: SessionContext,
+}
+
+impl fmt::Debug for Engine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Engine({})", self.context.session_id())
+    }
+}
+
+impl Engine {
+    pub fn new(config: SessionConfig) -> Engine {
+        let mut rules = PhysicalOptimizer::new().rules;
+        rules.insert(0, Arc::new(NumberParametersLast));
+        let state = SessionStateBuilder::new()
+            .with_config(config)
+            .with_default_features()
+            .with_physical_optimizer_rules(rules)
+            .build();
+        Engine {
+            context: SessionContext::new_with_state(state),
+        }
+    }
+
+    /// Run the materialized frames, each after those it reads, and then the action. The result has
+    /// the columns of the action's layout, in the order of its coordinates.
+    pub async fn run(&self, lowered: &Lowered) -> Result<Vec<RecordBatch>> {
+        self.materialize(lowered).await?;
+        self.frame(&lowered.action).collect().await
+    }
+
+    /// The physical plan of the action. The materialized frames are run, since its plan reads them.
+    pub async fn physical_plan(&self, lowered: &Lowered) -> Result<Arc<dyn ExecutionPlan>> {
+        self.materialize(lowered).await?;
+        self.frame(&lowered.action).create_physical_plan().await
+    }
+
+    async fn materialize(&self, lowered: &Lowered) -> Result<()> {
+        for (plan, table) in &lowered.materialized {
+            table.fill(self.frame(plan).collect_partitioned().await?);
+        }
+        Ok(())
+    }
+
+    fn frame(&self, plan: &LogicalPlan) -> DataFrame {
+        DataFrame::new(self.context.state(), plan.clone())
+    }
+}

@@ -6,10 +6,13 @@
 //! builds, so a [`Frame`] is always well typed. What a frame means is what
 //! [`model`](crate::model) evaluates it to.
 //!
-//! Not built yet: scheduled frames; scans; every constructor but [`Frame::compact`]; continuous
-//! dimensions; index fields as values of an output.
+//! Unscheduled frames are here, and scheduled ones in the child `scheduled`.
+//!
+//! Not built yet: scans; every constructor but [`Frame::compact`]; continuous
+//! dimensions; asking whether an index field is `NA`.
 
 mod print;
+mod scheduled;
 mod statement;
 
 use std::collections::BTreeMap;
@@ -17,7 +20,11 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-pub use statement::{Branch, Clause, Input, Statement, Subscript, Term};
+pub use scheduled::{
+    Places, ReadPart, Scheduled, ScheduledAction, ScheduledField, ScheduledInput, ScheduledKind,
+    ScheduledOutput, ScheduledStatement, TopLevel,
+};
+pub use statement::{Body, Branch, Clause, Input, Statement, Subscript, Term};
 
 use crate::aggregators::AggError;
 use crate::expr::{Env, Expr, FieldRef, TypeError, TypedExpr, check};
@@ -169,6 +176,8 @@ pub enum FrameError {
     Aggregator(#[from] AggError),
     #[error("the name {0} is used twice")]
     RepeatedName(Name),
+    #[error("{0} holds coordinates, which no aggregator combines")]
+    CoordinatesCombined(Name),
     #[error("{0} is an index field, which can only be a subscript")]
     IndexFieldAsValue(FieldRef),
     #[error("{0} is not an index field, so it cannot be a subscript")]
@@ -220,6 +229,21 @@ pub enum FrameError {
     NotOneDimension(usize),
     #[error("a condition has to be a bool, not {0}")]
     BadCondition(HailType),
+    #[error("a scheduled read is of stored frames, and one was computed")]
+    NotStored,
+    #[error("a read takes the places of {0} from a small materialized frame, held as lists")]
+    NotAValue(Name),
+    #[error("what extends {0} has a row for each of its rows, at the same variables")]
+    NotItsRows(Name),
+    #[error(
+        "{0} is numbered in two ways: one input was filtered, and another holds it in lists or \
+         numbers it from 0"
+    )]
+    TwoNumberings(Name),
+    #[error("a filter of rows needs a field with one value for each row")]
+    NoRowField,
+    #[error("the fields of a collected frame have different nested variables")]
+    FieldsDiffer,
 }
 
 impl Frame {
@@ -274,6 +298,12 @@ impl Frame {
             keeps_order: true,
         };
         let mut fields = self.0.fields.clone();
+        for (_, ty) in &mut fields {
+            // The coordinates that are dropped may be the only ones that pointed somewhere.
+            if let FieldType::Index(ty) = ty {
+                ty.onto = false;
+            }
+        }
         fields.push((index.into(), FieldType::Index(up)));
         let kind = FrameKind::Compact {
             of: self.clone(),

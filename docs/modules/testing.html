@@ -27,7 +27,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="model.html"><code>model</code></a>, <a href="fibers.html"><code>fibers</code></a>, <a href="layout.html"><code>layout</code></a>, <a href="expr.html"><code>expr</code></a>, <a href="frames.html"><code>frames</code></a>.</li>
-      <li><strong>Used by:</strong> nothing yet.</li>
+      <li><strong>Used by:</strong> the suites of the other modules, and no production code.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -41,6 +41,7 @@ pub fn generated&lt;T&gt;(size: usize, build: impl Fn(&amp;mut Choices) -&gt; T)
 pub mod values { pub fn hail_type(…) -&gt; HailType;   pub fn value(…, ty: &amp;HailType) -&gt; Value; }
 pub mod exprs  { pub fn expr(…, fields: &amp;[(FieldRef, HailType)], ty: &amp;HailType, shape: Shape) -&gt; Expr; }
 pub mod frames { pub fn dataset(…) -&gt; Dataset;      pub fn action(…, dataset: &amp;Dataset) -&gt; Action; }
+pub mod scheduled { pub fn scheduled_action(…, dataset: &amp;Dataset) -&gt; ScheduledAction; }
 
 /// Store a model frame as record batches in a layout, and read one back.
 pub fn materialize(frame: &amp;ModelFrame, layout: &amp;Layout) -&gt; Vec&lt;RecordBatch&gt;;

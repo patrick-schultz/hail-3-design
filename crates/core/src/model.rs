@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::aggregators::{self, AggError, GroupedState};
 use crate::expr::{self, EvalError, TypedExpr};
 use crate::frames::{
-    Action, Branch, Dimension, FieldType, Frame, FrameKind, SourceId, Statement, Subscript, THIS,
+    Action, Body, Branch, Dimension, FieldType, Frame, FrameKind, SourceId, Statement, Subscript,
+    THIS,
 };
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
 
@@ -223,7 +224,14 @@ impl Evaluator<'_> {
                 };
                 let field =
                     |field: &expr::FieldRef| self.read(branch, place, &field.input, &field.field);
-                for (output, term) in outputs.iter_mut().zip(&branch.values) {
+                for (output, body) in outputs.iter_mut().zip(&branch.values) {
+                    let term = match body {
+                        Body::Term(term) => term,
+                        Body::Index(subscript) => {
+                            output.point(cell, self.coordinate(branch, place, subscript));
+                            continue;
+                        }
+                    };
                     let args = term
                         .args
                         .iter()
@@ -242,7 +250,7 @@ impl Evaluator<'_> {
             .outputs
             .iter()
             .zip(outputs)
-            .map(|((name, _), output)| (name.clone(), ModelField::Values(output.finish(cells))))
+            .map(|((name, _), output)| (name.clone(), output.finish(cells)))
             .collect();
         Ok(ModelFrame { extents, fields })
     }
@@ -272,18 +280,21 @@ impl Evaluator<'_> {
         extents: &BTreeMap<Name, usize>,
     ) -> Option<usize> {
         extents.iter().try_fold(0, |cell, (role, extent)| {
-            let coordinate = match &at[role] {
-                Subscript::Var(var) => Some(place[var]),
-                Subscript::Through(field) => {
-                    let (frame, cell) = self.input(branch, place, &field.input);
-                    match &frame.fields[&field.field] {
-                        ModelField::Index(places) => cell.and_then(|cell| places[cell]),
-                        ModelField::Values(_) => unreachable!("the type checker found an index"),
-                    }
-                }
-            };
-            Some(cell * extent + coordinate?)
+            Some(cell * extent + self.coordinate(branch, place, &at[role])?)
         })
+    }
+
+    fn coordinate(&self, branch: &Branch, place: &Place, subscript: &Subscript) -> Option<usize> {
+        match subscript {
+            Subscript::Var(var) => Some(place[var]),
+            Subscript::Through(field) => {
+                let (frame, cell) = self.input(branch, place, &field.input);
+                match &frame.fields[&field.field] {
+                    ModelField::Index(places) => cell.and_then(|cell| places[cell]),
+                    ModelField::Values(_) => unreachable!("the type checker found an index"),
+                }
+            }
+        }
     }
 }
 
@@ -329,6 +340,7 @@ fn for_each_place<'a>(
 enum Output {
     /// No aggregator, so at most one value reaches a cell.
     Assigned(Vec<Value>),
+    Pointing(Vec<Option<usize>>),
     Combined {
         state: Box<dyn GroupedState>,
         args: Vec<HailType>,
@@ -339,10 +351,13 @@ enum Output {
 
 impl Output {
     fn new(statement: &Statement, output: usize, cells: usize) -> Output {
+        let term = match &statement.branches[0].values[output] {
+            Body::Term(term) => term,
+            Body::Index(_) => return Output::Pointing(vec![None; cells]),
+        };
         let Some(name) = &statement.outputs[output].1 else {
             return Output::Assigned(vec![Value::NA; cells]);
         };
-        let term = &statement.branches[0].values[output];
         let args: Vec<HailType> = term.args.iter().map(|arg| arg.ty().clone()).collect();
         let aggregator =
             aggregators::resolve(name, &args).expect("the type checker found the aggregator");
@@ -364,6 +379,7 @@ impl Output {
             Output::Assigned(cells) => {
                 cells[cell] = values.into_iter().next().expect("one value");
             }
+            Output::Pointing(_) => unreachable!("an index field is not given values"),
             Output::Combined {
                 state, args, cells, ..
             } => {
@@ -387,12 +403,19 @@ impl Output {
         Ok(())
     }
 
-    fn finish(self, cells: usize) -> Vec<Value> {
+    fn point(&mut self, cell: usize, to: Option<usize>) {
+        if let Output::Pointing(cells) = self {
+            cells[cell] = to;
+        }
+    }
+
+    fn finish(self, cells: usize) -> ModelField {
         match self {
-            Output::Assigned(values) => values,
+            Output::Assigned(values) => ModelField::Values(values),
+            Output::Pointing(places) => ModelField::Index(places),
             Output::Combined {
                 mut state, result, ..
-            } => from_arrow(&result, state.finish(cells).as_ref()),
+            } => ModelField::Values(from_arrow(&result, state.finish(cells).as_ref())),
         }
     }
 }

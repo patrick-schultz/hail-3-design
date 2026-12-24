@@ -7,6 +7,8 @@
 pub mod choices;
 pub mod exprs;
 pub mod frames;
+pub mod scheduled;
+pub mod stored;
 pub mod values;
 
 pub use choices::{Choices, generated};

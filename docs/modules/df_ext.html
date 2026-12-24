@@ -18,7 +18,7 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      Our DataFusion extensions: everything that presents a tier 0 module to a DataFusion session, the custom plan nodes, and the physical rule.
+      Our DataFusion extensions: everything that presents a tier 0 module to a DataFusion session, the custom plan nodes, and the physical rules.
       Nothing here is specific to Hail’s data model.
     </p>
 
@@ -36,13 +36,15 @@
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
     <pre><code>pub fn register(ctx: &amp;SessionContext);               // functions::udfs(), and every aggregator
-pub fn aggregate_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; AggregateUDF;   // also the window and list-scalar forms
+pub fn aggregate_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; AggregateUDF;   // over the rows of a group; also the window form
+pub fn in_row_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; ScalarUDF;         // over the lists on a row; volatile, so that it runs once
+pub struct Materialized { /* a table whose rows are filled in after the plans that read it are built */ }
 pub struct OrderedIntervalJoin { /* logical node, with its operator driving interval_merge */ }
 pub struct AssertOrdered { /* logical node and operator */ }
 pub struct OrderedUnion { /* logical node and operator: merges sorted inputs, one range of keys per partition */ }
 pub struct WriteThrough { /* logical node and operator: a sink that also returns its input */ }
 
-pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;   // ordered join selection</code></pre>
+pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;   // ordered join selection, and the numbering of lambda parameters</code></pre>
 
     <h2 id="contract">Contract</h2>
     <p>
@@ -52,7 +54,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       <code>AssertOrdered</code> passes sorted input through and fails on unsorted input.
       <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs, and declares that order and the inputs’ partitioning.
       <code>WriteThrough</code> writes what a plain sink would and returns its input unchanged, in order.
-      A plan with the physical rule applied returns the same rows as the plan without it.
+      A plan with a physical rule applied returns the same rows as the plan without it.
     </p>
 
     <h2 id="suite">Suite</h2>
@@ -127,6 +129,11 @@ then:  F, partial aggregate, exchange, GroupJoin with K</code></pre>
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
+      <li><strong>DataFusion can move a lambda onto a wider input, and the query then fails.</strong>
+      It numbers a lambda’s parameters after the columns of its input, and does not renumber them when it merges two projections (<a href="https://github.com/apache/datafusion/issues/24372">apache/datafusion#24372</a>).
+      A generated program hit this on 56.0.0 <em>(run)</em>.
+      Until it is fixed, a physical rule that runs before the others gives parameters numbers that no column reaches.
+      The rule does not cover a lambda that starts out in a node other than a projection or a filter.</li>
       <li><strong><code>WriteThrough</code> has a side effect inside a plan.</strong>
       A task that fails may already have written files, so a file must not count until it is committed, as for an <a href="distributed.html#design-detail">exchange</a>.
       The fallback is to recompute the frame for the second reader.</li>

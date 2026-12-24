@@ -7,6 +7,7 @@
 //! float64 in `x + 0.5`, are inserted by the front end with `to_int64` and `to_float64`.
 
 mod call;
+pub mod lists;
 
 use std::sync::{Arc, LazyLock};
 

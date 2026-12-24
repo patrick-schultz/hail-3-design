@@ -61,9 +61,10 @@ pub struct Branch {
     pub vars: Vec&lt;(Var, Dimension)&gt;, // index variables, local to the branch, and the dimension each ranges over
     pub inputs: Vec&lt;Input&gt;,          // a frame, with a subscript for each role it fixes
     pub clauses: Vec&lt;(Var, Clause)&gt;, // in order; a variable with no clause stays in the output
-    pub values: Vec&lt;(TypedExpr, Option&lt;Weight&gt;)&gt;,   // for each output, a body and a weight
+    pub values: Vec&lt;(Body, Option&lt;Weight&gt;)&gt;,        // for each output, a body and a weight
     pub to: BTreeMap&lt;Name, Subscript&gt;,              // where in the output a value goes
 }
+pub enum Body { Expr(TypedExpr), Index(Subscript) }   // Index: the output is an index field
 pub enum Clause { Reduce, Scan }
 pub enum Subscript { Var(Var), Through(FieldRef), Lookup(Lookup) }   // Through: an index field of one of the inputs
 
@@ -161,7 +162,7 @@ fields:  rsid, qual         span {row}
     <p>
       A <strong>discrete</strong> dimension is an ordered list of coordinates.
       A <strong>coordinate</strong> is opaque: the IR promises nothing about its value or its type.
-      A statement only subscripts with it and an index field only holds it, which is what leaves the stored form of an index field <a href="#index-field-physical-form">open</a>.
+      A statement only subscripts with it and an index field only holds it, so <a href="layout.html#coordinates">how it is stored</a> is left to the layout.
       A discrete dimension may have a key:
     </p>
     <ul>
@@ -288,7 +289,7 @@ R2 = compact(R, AC &gt; 10)                          # another dimension: reachi
 E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre>
     <p>
       The fields of <code>C</code> are carried into <code>C1</code> by the Compact itself, with no gather.
-      Physically an index field is a unique key or a row id, or a position in the list when the dimension it points into is held in lists.
+      Physically an index field holds whatever the dimension it points into <a href="layout.html#coordinates">uses as a coordinate</a>: a key, a number, or a place in a list.
       A field nobody subscripts with is pruned like any other.
     </p>
 
@@ -373,6 +374,7 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
     </div>
     <p>
       Going through two index fields in a row keeps each fact that both have.
+      A Compact carries the index fields of its frame along, and they are no longer onto, because it may have dropped the only row that pointed somewhere.
     </p>
 
     <h3 id="the-index-statement">The index statement</h3>
@@ -402,6 +404,10 @@ n[r, to_g[c]] += sum(n_alt(GT[r, c]))              # reduce-by: write through an
       <li><strong>An aggregator takes an optional weight.</strong>
       A filter is a <a href="../glossary.html#keep-mask">keep mask</a> used as a weight of 0 or 1 (<a href="aggregators.html#design-detail">the aggregator framework</a>).
       Dimensions carry no weights of their own.</li>
+      <li><strong>An output can hold coordinates,</strong> and is then an index field.
+      Its body is a subscript and not an expression, so it copies an index field or composes two: <code>kid_c[t] = up_c[kid[t]]</code>.
+      It takes no aggregator.
+      In an ordinary expression a coordinate has no value, and using one is an error.</li>
       <li><strong>A scan keeps its dimension.</strong>
       It is exclusive, uses the dimension’s order, and is allowed over one discrete dimension at a time.</li>
       <li><strong>The reduced variables are an ordered list.</strong>
@@ -943,8 +949,8 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
     <div class="decision open" id="index-field-physical-form">
       <div class="decision-title">Open: the physical form of a stored index field</div>
       <p>
-        An index field that is read through is a unique key or a row id of the pointed-to dimension, or a position in the list when that dimension is held in lists.
-        What it is for a dimension with ties and no row id is not decided; the <a href="hail2.html">Hail 2 layer</a> never produces one.
+        An index field holds <a href="layout.html#coordinates">the coordinate</a> of the dimension it points into.
+        What that is for a stored dimension with ties and no row id is not decided; the <a href="hail2.html">Hail 2 layer</a> never produces one.
         For alleles it is decided: <a href="../topics/combiner.html#la-stores-ids"><code>LA</code> stores keys</a>.
       </p>
     </div>

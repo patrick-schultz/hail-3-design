@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core"]
+members = ["crates/core", "crates/exec"]
 
 [workspace.package]
 version = "0.0.0"
@@ -9,8 +9,10 @@ rust-version = "1.95"
 publish = false
 
 [workspace.dependencies]
+hail-core = { path = "crates/core" }
 arrow = { version = "60.1.0", default-features = false }
 # `core` uses the expression crates only, so it has no optimizer, execution or file IO to call.
+datafusion = { version = "56.0.0", default-features = false, features = ["nested_expressions"] }
 datafusion-common = { version = "56.0.0", default-features = false }
 datafusion-expr = { version = "56.0.0", default-features = false }
 datafusion-functions = { version = "56.0.0", default-features = false, features = ["math_expressions"] }
@@ -27,3 +29,8 @@ allow_attributes_without_reason = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
+
+# Suites that run plans take a quarter of the time, and the linker stops warning about their size.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false

@@ -92,7 +92,7 @@ impl WeightType {
 }
 
 /// The states of a number of groups, numbered from 0. A group no row has reached is empty.
-pub trait GroupedState: Send {
+pub trait GroupedState: Send + Sync {
     /// Update group `groups[i]` with row `i` of `args`, scaled by `weights[i]`, or by 1 if there are
     /// no weights. A weight that is `NA` counts as 0. Every group is below `num_groups`.
     fn update(

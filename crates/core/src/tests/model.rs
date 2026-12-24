@@ -1,17 +1,17 @@
 //! Hand-written cases for each form, the laws a statement and a Compact obey, and the tracer's
 //! pipeline against plain loops.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use proptest::prelude::*;
 
 use crate::expr::Expr;
-use crate::frames::{Action, Frame, FrameError, Statement, Term};
+use crate::frames::{Action, Body, FieldType, Frame, FrameError, ScheduledAction, Statement};
 use crate::model::{ModelError, ModelField, ModelFrame, OnError, eval};
 use crate::testing::frames::{
     Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
 };
-use crate::testing::generated;
+use crate::testing::{generated, scheduled};
 use crate::types::{HailType, Name, Value};
 
 fn index(statement: Statement<Expr>) -> Frame {
@@ -225,10 +225,29 @@ proptest! {
     }
 
     #[test]
+    fn the_tracer_pipeline_scheduled_by_hand_means_the_same(dataset in generated(250, dataset)) {
+        let (rows, cols) = tracer(&dataset);
+        let stored = [&dataset.rows, &dataset.cols, &dataset.entries];
+        let (by_hand_rows, by_hand_cols) = scheduled::tracer(stored, 0.5, 0.6);
+        let meaning = |action: &ScheduledAction| {
+            let Action::Collect(frame) = action.meaning().unwrap();
+            evaluate(&dataset, &frame)
+        };
+        for (frame, by_hand, fields) in
+            [(rows, by_hand_rows, ["rid", "cr"]), (cols, by_hand_cols, ["s", "dp"])]
+        {
+            let (expected, scheduled) = (evaluate(&dataset, &frame), meaning(&by_hand));
+            for field in fields {
+                prop_assert_eq!(&expected.fields[field], &scheduled.fields[field]);
+            }
+        }
+    }
+
+    #[test]
     fn a_filter_is_a_weight(dataset in generated(250, dataset)) {
         let entries = [("row", var("r")), ("col", var("c"))];
         let is_case = |input| Expr::field(input, "is_case");
-        let sums = |weight: Option<Expr>| Term { args: vec![Expr::field("E", "y")], weight };
+        let y = || [Expr::field("E", "y")];
         let row = || dimension(&dataset.rows, "row");
         let all = index(statement(
             [("r", row()), ("c", dimension(&dataset.cols, "col"))],
@@ -237,7 +256,7 @@ proptest! {
                 input("C", &dataset.cols, [("col", var("c"))]),
             ],
             at([("row", var("r"))]),
-            [("x", Some("sum"), sums(Some(is_case("C"))))],
+            [("x", Some("sum"), weighted(y(), is_case("C")))],
         ));
         let cases = dataset.cols.compact(&is_case("this"), "up").unwrap();
         let filtered = index(statement(
@@ -247,7 +266,7 @@ proptest! {
                 input("C1", &cases, [("col", var("c1"))]),
             ],
             at([("row", var("r"))]),
-            [("x", Some("sum"), sums(None))],
+            [("x", Some("sum"), term(y()))],
         ));
         prop_assert_eq!(evaluate(&dataset, &all), evaluate(&dataset, &filtered));
     }
@@ -294,6 +313,60 @@ proptest! {
             .map(|(w, case)| if case == Value::Bool(true) { w } else { Value::NA })
             .collect();
         prop_assert_eq!(values(&back, "w"), expected);
+    }
+
+    #[test]
+    fn reading_through_a_composed_index_field_equals_reading_through_each(
+        dataset in generated(250, dataset)
+    ) {
+        let cols = &dataset.cols;
+        let c1 = cols.compact(&Expr::field("this", "is_case"), "up").unwrap();
+        let heavy = Expr::apply(">", [Expr::field("this", "w"), float(0.25)]);
+        let c2 = c1.compact(&heavy, "up2").unwrap();
+        let composed = index(statement(
+            [("c2", dimension(&c2, "col"))],
+            vec![
+                input("C2", &c2, [("col", var("c2"))]),
+                input("C1", &c1, [("col", through("C2", "up2"))]),
+            ],
+            at([("col", var("c2"))]),
+            [("up", None, Body::Index(through("C1", "up")))],
+        ));
+        // The filter carried the same field along by itself.
+        let carried = evaluate(&dataset, &c2);
+        prop_assert_eq!(&evaluate(&dataset, &composed).fields["up"], &carried.fields["up"]);
+        prop_assert_eq!(composed.field("up"), c2.field("up"));
+    }
+
+    #[test]
+    fn what_is_known_about_an_index_field_is_true(
+        (dataset, action) in generated(700, |c| {
+            let dataset = dataset(c);
+            let action = action(c, &dataset);
+            (dataset, action)
+        })
+    ) {
+        let mut extents = HashMap::new();
+        for frame in action.frames() {
+            let evaluated = evaluate(&dataset, frame);
+            for (role, dimension) in frame.roles() {
+                extents.insert(dimension.clone(), evaluated.extents[role]);
+            }
+            for (name, ty) in frame.fields() {
+                let (FieldType::Index(ty), ModelField::Index(places)) =
+                    (ty, &evaluated.fields[name])
+                else {
+                    continue;
+                };
+                let points_to: Vec<usize> = places.iter().flatten().copied().collect();
+                let mut distinct = points_to.clone();
+                distinct.sort_unstable();
+                distinct.dedup();
+                prop_assert!(!ty.one_to_one || distinct.len() == points_to.len());
+                prop_assert!(!ty.keeps_order || points_to.is_sorted());
+                prop_assert!(!ty.onto || distinct.len() == extents[&ty.into]);
+            }
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
-    Action, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, Input, Key, SourceId,
+    Action, Body, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, Input, Key, SourceId,
     Statement, Subscript, THIS, Term,
 };
 use crate::model::{ModelField, ModelFrame};
@@ -47,7 +47,7 @@ pub fn statement<const V: usize, const O: usize>(
     vars: [(&str, Dimension); V],
     inputs: Vec<Input>,
     to: BTreeMap<Name, Subscript>,
-    outputs: [(&str, Option<&str>, Term<Expr>); O],
+    outputs: [(&str, Option<&str>, Body<Expr>); O],
 ) -> Statement<Expr> {
     let clauses = vars
         .iter()
@@ -84,18 +84,18 @@ fn uses(inputs: &[Input], subscript: &Subscript, var: &str) -> bool {
 }
 
 /// A value for an output, with no weight.
-pub fn term(args: impl Into<Vec<Expr>>) -> Term<Expr> {
-    Term {
+pub fn term(args: impl Into<Vec<Expr>>) -> Body<Expr> {
+    Body::Term(Term {
         args: args.into(),
         weight: None,
-    }
+    })
 }
 
-pub fn weighted(args: impl Into<Vec<Expr>>, weight: Expr) -> Term<Expr> {
-    Term {
+pub fn weighted(args: impl Into<Vec<Expr>>, weight: Expr) -> Body<Expr> {
+    Body::Term(Term {
         args: args.into(),
         weight: Some(weight),
-    }
+    })
 }
 
 /// A dense stored dataset of a few rows and columns, with its values.
@@ -108,6 +108,11 @@ pub struct Dataset {
 }
 
 impl Dataset {
+    /// The number of rows, or of columns.
+    pub fn extent(&self, role: &str) -> usize {
+        self.data["E"].extents[role]
+    }
+
     /// The values of a stored frame, as [`eval`](crate::model::eval) asks for them.
     pub fn read(&self, _: &SourceId, frame: &Name) -> ModelFrame {
         self.data[frame].clone()
@@ -320,9 +325,12 @@ impl Draft {
             return Subscript::Var(self.var(dimension));
         }
         let (frame, field) = *choices.pick(&pointing);
-        let (role, from) = frame.roles().first_key_value().expect("one dimension");
-        let var = self.var(from);
-        let input = self.input(frame, [(role.clone(), Subscript::Var(var))].into());
+        let at = frame
+            .roles()
+            .iter()
+            .map(|(role, from)| (role.clone(), Subscript::Var(self.var(from))))
+            .collect();
+        let input = self.input(frame, at);
         Subscript::Through(FieldRef {
             input,
             field: field.clone(),
@@ -362,7 +370,8 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
             let field = input
                 .frame
                 .fields()
-                .find_map(|(field, ty)| matches!(ty, FieldType::Index(_)).then(|| field.clone()));
+                .find(|(_, ty)| matches!(ty, FieldType::Index(index) if index.one_to_one))
+                .map(|(field, _)| field.clone());
             let input = input.name.clone();
             field
                 .filter(|_| own)
@@ -397,7 +406,26 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
         };
         let weight = (combines && choices.below(2) == 1).then(|| arg(choices, &HailType::Bool));
         outputs.push((Name::from(format!("x{i}")), aggregator));
-        terms.push(Term { args, weight });
+        terms.push(Body::Term(Term { args, weight }));
+    }
+    // An index field of an input, or a variable's own coordinates.
+    if clauses.is_empty() && choices.one_in(3) {
+        let own = draft
+            .vars
+            .iter()
+            .map(|(name, _)| Subscript::Var(name.clone()));
+        let held = draft.inputs.iter().flat_map(|input| {
+            let indices = input
+                .frame
+                .fields()
+                .filter(|(_, ty)| matches!(ty, FieldType::Index(_)));
+            indices.map(|(field, _)| through(&input.name, field))
+        });
+        let subscripts: Vec<Subscript> = own.chain(held).collect();
+        if !subscripts.is_empty() {
+            outputs.push(("at".into(), None));
+            terms.push(Body::Index(choices.pick(&subscripts).clone()));
+        }
     }
     Frame::index(Statement {
         branches: vec![Branch {

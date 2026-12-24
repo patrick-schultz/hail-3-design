@@ -131,7 +131,7 @@ out = unnest(π[K.s, K.cohort, …, pad(sqc, len(K.s))](S))</code></pre>
     </p>
 <pre><code>S   = γ[; sqc = each(stats)(DP, exists)](WriteThrough(F4))</code></pre>
     <p>
-      Then <code>qc</code> is both filtered on and kept, and DataFusion would <a href="../modules/lower.html#kernels-under-filters">compute it twice</a>.
+      Then <code>qc</code> is both filtered on and kept, and is still <a href="../modules/lower.html#kernels-under-filters">computed once</a>.
     </p>
 
     <div class="opt-note">

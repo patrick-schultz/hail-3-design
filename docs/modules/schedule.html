@@ -46,6 +46,7 @@
     pub loops: Vec&lt;Var&gt;,          // the top-level variables, outer to inner
     pub cuts: Vec&lt;(Var, Cuts)&gt;,  // one set of boxes for all statements of a relation
     pub inputs: Vec&lt;InputKind&gt;,   // per input: Required, or Optional, which is written `else` on the read
+    pub extends: Option&lt;Name&gt;,    // the input whose rows and fields the output has, written `F + x`
     pub every: Vec&lt;Frame&gt;,        // `for every`: the output has a row for each coordinate of these frames
     pub output: Layout,           // brackets, grids, missing rows and fills
 }
@@ -299,10 +300,25 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
       <li><strong>A statement that makes exactly one output row for each input row adds its outputs to its input’s frame.</strong>
       This covers maps, and reductions over a nested variable.
       A reduction over a top-level variable makes a new frame, and using its result with the original is a join one can see.</li>
-      <li><strong>If every output row has at most one row of an input behind it, that input’s fields come along,</strong> as far as something reads them.
+      <li><strong>If every output row has at most one row of an input behind it, that input’s fields come along.</strong>
       This covers a Compact, a Join, an Unnest, and a run that is clipped to several intervals.
       No join is needed, because the row a field would be read from is already there.</li>
     </ul>
+    <p>
+      <strong><code>F + x</code> is the first rule, written down.</strong>
+      The statement names the input it extends, and its result has exactly the rows of <code>F</code>, every field of <code>F</code>, and the new ones.
+      Three things follow, and the type checker holds a statement to them:
+    </p>
+    <ul>
+      <li>The first bracket of the output is that of <code>F</code>, so anything reduced is a nested variable.</li>
+      <li>Any other input has a row wherever it is read, or an <code>else</code>.</li>
+      <li>The new fields have names that <code>F</code> does not use.</li>
+    </ul>
+    <p>
+      Fields that nothing reads later are carried all the same, and DataFusion prunes their columns.
+      Only a frame that leaves its plan lists its fields: one that is materialized, or that goes to a sink.
+      In an unscheduled statement <code>R + cr</code> is short for a statement that copies the fields of <code>R</code>.
+    </p>
     <p>
       Frames read from one source with the same rows start out as one frame, from one zipped scan.
       So the entries of both sides of <a href="../topics/walkthroughs.html#canary-3-concordance">a concordance</a> go through one join of their rows.
@@ -629,6 +645,13 @@ F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over c1</code><
       The scan needs them before it opens, so <code>K</code> is <a href="#several-readers">materialized</a>.
       A gather that is not folded is a join and a <code>take</code>.
     </p>
+    <p id="packed-dimensions">
+      <strong>Once a dimension is packed, everything over it is read from the packed frame.</strong>
+      <code>C1</code> and <code>K</code> are over the same <code>c1</code>, but <a href="layout.html#coordinates">number it differently</a>: <code>C1</code> keeps the old numbers, with gaps, and <code>K</code> counts from 0.
+      So a statement that reads <code>GT[r][c1]</code> takes <code>pop</code> from <code>K.pop[][c1]</code>.
+      Taking it from <code>C1.pop[c1]</code> is an error, never a wrong join.
+      If a frame too large to be a value has to be packed and joined as well, the packed frame can hold the old numbers as one more field.
+    </p>
     <ul>
       <li><strong>Several gathers from one frame are one read.</strong>
       It takes every position that any of them needs, once and in stored order, and each gather is then a <code>take</code> from that.
@@ -853,6 +876,23 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
       <p>
         <strong>Would reverse it.</strong>
         Frames that are small after a filter but have a large bound turning up often.
+      </p>
+    </div>
+
+    <div class="decision" id="extends-is-named">
+      <div class="decision-title">A statement names the frame it extends</div>
+      <p>
+        <code>F1 = F0 + cr[v] += …</code> says which rows and which fields the result has, and <code>lower</code> passes the columns of <code>F0</code> along.
+        What is carried and never read costs nothing, because DataFusion prunes it.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        List a copy of every field that is still needed.
+        Each copy repeats the nested variables and the fill, <code>lower</code> has to recognize that it is a copy, and this pass has to work out which are needed, which DataFusion does anyway.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Carried columns that DataFusion does not prune.
       </p>
     </div>
 

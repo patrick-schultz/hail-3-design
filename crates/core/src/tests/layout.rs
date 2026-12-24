@@ -42,8 +42,8 @@ fn dense_entries() -> Layout {
 fn a_dense_frame_has_a_column_for_each_coordinate_and_a_list_for_each_field() {
     let list = DataType::new_list(DataType::Int32, true);
     let expected = Schema::new(vec![
-        Field::new("r", DataType::UInt32, false),
-        Field::new("cb", DataType::UInt32, false),
+        Field::new("r", DataType::Int64, false),
+        Field::new("cb", DataType::Int64, false),
         Field::new("GT", list.clone(), true),
         Field::new("DP", list, true),
     ]);

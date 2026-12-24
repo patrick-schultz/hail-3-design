@@ -1,0 +1,244 @@
+//! Expressions and plan steps over relations whose nested variables are dense lists.
+//!
+//! Not built yet: every layout but the dense one, more than one nested variable in a field, and the
+//! primitives that join.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use datafusion::common::{Column, NullHandling, Result, UnnestOptions};
+use datafusion::functions_aggregate::expr_fn::array_agg;
+use datafusion::functions_nested::expr_fn::{
+    array_element, array_length, array_repeat, array_resize, range,
+};
+use datafusion::logical_expr::{Expr as DfExpr, ExprFunctionExt, LogicalPlan, LogicalPlanBuilder};
+use datafusion::logical_expr::{cast, lit};
+use hail_core::aggregators::{self, Aggregator, WeightType};
+use hail_core::expr::{FieldRef, TypedExpr, translate};
+use hail_core::functions::lists::{element, zip_map};
+use hail_core::functions::{if_else, literal};
+use hail_core::layout::COORDINATE;
+use hail_core::types::{HailType, Name, Value};
+
+use crate::df_ext::{aggregate_udf, in_row_udf};
+
+/// A column by its name, whatever is in the name.
+pub fn column(name: &str) -> DfExpr {
+    DfExpr::Column(Column::from_name(name))
+}
+
+pub fn int(value: usize) -> DfExpr {
+    lit(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
+pub fn length(list: DfExpr) -> DfExpr {
+    cast(array_length(list), COORDINATE.arrow())
+}
+
+/// `0..length`, as a list.
+pub fn places(length: DfExpr) -> DfExpr {
+    range(int(0), length, int(1))
+}
+
+/// The element of a list at a coordinate.
+pub fn pick(list: DfExpr, coordinate: DfExpr) -> DfExpr {
+    array_element(list, coordinate + int(1))
+}
+
+/// How a statement reads a field: one value on each row, or a list over a variable.
+#[derive(Clone, Debug)]
+pub struct Read {
+    pub expr: DfExpr,
+    pub over: Option<Name>,
+}
+
+/// What the expressions of a statement can read.
+#[derive(Debug, Default)]
+pub struct Scope {
+    pub reads: BTreeMap<FieldRef, Read>,
+    /// The length of the lists over each nested variable.
+    pub lengths: BTreeMap<Name, DfExpr>,
+}
+
+impl Scope {
+    fn length(&self, var: &Name) -> DfExpr {
+        self.lengths[var].clone()
+    }
+
+    /// The value on each row of an expression that reads no list.
+    pub fn value(&self, expr: &TypedExpr) -> DfExpr {
+        translate(expr, &|field| self.reads[field].expr.clone())
+    }
+
+    /// The values of an expression along a nested variable, as a list.
+    pub fn list(&self, expr: &TypedExpr, var: &Name) -> DfExpr {
+        let mut lists: Vec<(FieldRef, DfExpr)> = Vec::new();
+        for field in expr.fields_read() {
+            let read = &self.reads[&field];
+            if read.over.as_ref() == Some(var) {
+                lists.push((field, read.expr.clone()));
+            }
+        }
+        if lists.is_empty() {
+            return array_repeat(self.value(expr), self.length(var));
+        }
+        if let hail_core::expr::TypedKind::Field(_) = expr.kind() {
+            return lists.remove(0).1;
+        }
+        let types = types_read(expr);
+        let body = translate(
+            expr,
+            &|field| match lists.iter().position(|(list, _)| list == field) {
+                Some(i) => element(i, &types[field].arrow()),
+                None => self.reads[field].expr.clone(),
+            },
+        );
+        zip_map(lists.into_iter().map(|(_, list)| list).collect(), body)
+    }
+
+    fn along(&self, expr: &TypedExpr, var: Option<&Name>) -> DfExpr {
+        match var {
+            Some(var) => self.list(expr, var),
+            None => self.value(expr),
+        }
+    }
+}
+
+fn types_read(expr: &TypedExpr) -> BTreeMap<FieldRef, HailType> {
+    use hail_core::expr::TypedKind;
+    match expr.kind() {
+        TypedKind::Field(field) => [(field.clone(), expr.ty().clone())].into(),
+        kind => kind.children().flat_map(types_read).collect(),
+    }
+}
+
+/// What an aggregator does with the nested variable of its arguments.
+#[derive(Clone, Copy, Debug)]
+pub enum Nested<'a> {
+    None,
+    /// `over`: it is reduced.
+    Reduced(&'a Name),
+    /// `each`: there is a result for each of its places.
+    Kept(&'a Name),
+}
+
+/// An aggregator with its arguments, ready to run within a row or over rows.
+#[derive(Debug)]
+pub struct Call {
+    name: String,
+    aggregator: Arc<dyn Aggregator>,
+    weighted: bool,
+    args: Vec<DfExpr>,
+    /// For `each`, how long the result is, and an element of it that nothing reached.
+    empty: Option<(DfExpr, DfExpr)>,
+}
+
+impl Call {
+    pub fn new(
+        name: &str,
+        args: &[TypedExpr],
+        weight: Option<&TypedExpr>,
+        nested: Nested,
+        scope: &Scope,
+    ) -> Call {
+        let types: Vec<HailType> = args.iter().map(|arg| arg.ty().clone()).collect();
+        let leaf = aggregators::resolve(name, &types).expect("the type checker found it");
+        let var = match nested {
+            Nested::None => None,
+            Nested::Reduced(var) | Nested::Kept(var) => Some(var),
+        };
+        // Nothing varies along the variable, so all of its places are one update.
+        if let (Nested::Reduced(var), [], None) = (nested, args, weight)
+            && leaf.properties().scalars.accepts(WeightType::Natural)
+        {
+            let count = cast(scope.length(var), WeightType::Natural.arrow());
+            return Call {
+                name: name.into(),
+                aggregator: leaf,
+                weighted: true,
+                args: vec![count],
+                empty: None,
+            };
+        }
+        let mut columns: Vec<DfExpr> = args.iter().map(|arg| scope.along(arg, var)).collect();
+        match (weight, var) {
+            (Some(weight), _) => columns.push(scope.along(weight, var)),
+            // Something has to say how many rows or places there are.
+            (None, Some(var)) if args.is_empty() => {
+                columns.push(array_repeat(lit(true), scope.length(var)));
+            }
+            (None, None) if args.is_empty() => columns.push(lit(true)),
+            (None, _) => {}
+        }
+        let weighted = columns.len() > args.len();
+        let (name, aggregator, empty) = match nested {
+            Nested::None => (name.into(), leaf, None),
+            Nested::Reduced(_) => (format!("over({name})"), aggregators::over(leaf), None),
+            Nested::Kept(var) => {
+                let empty = literal(&leaf.signature().result, &leaf.empty());
+                let empty = (scope.length(var), empty);
+                (
+                    format!("each({name})"),
+                    aggregators::each(leaf),
+                    Some(empty),
+                )
+            }
+        };
+        Call {
+            name,
+            aggregator,
+            weighted,
+            args: columns,
+            empty,
+        }
+    }
+
+    pub fn in_row(self) -> DfExpr {
+        in_row_udf(self.name, self.aggregator, self.weighted).call(self.args)
+    }
+
+    /// The aggregate, and what finishes it, given the aggregate's column.
+    pub fn over_rows(self) -> (DfExpr, impl FnOnce(DfExpr) -> DfExpr) {
+        let aggregate = aggregate_udf(self.name, self.aggregator, self.weighted).call(self.args);
+        (aggregate, move |result| match self.empty {
+            // If no row reached the aggregate, it has seen no list.
+            Some((length, empty)) => array_resize(result, length, empty),
+            None => result,
+        })
+    }
+}
+
+/// The values of the rows as one list, in the order of a coordinate, and what finishes it.
+pub fn pack(
+    value: DfExpr,
+    ty: &HailType,
+    coordinate: DfExpr,
+) -> Result<(DfExpr, impl FnOnce(DfExpr) -> DfExpr)> {
+    let aggregate = array_agg(value)
+        .order_by(vec![coordinate.sort(true, false)])
+        .build()?;
+    let none = literal(&HailType::array(ty.clone()), &Value::Array(vec![]));
+    // DataFusion gives NULL and not an empty list if there is no row.
+    let finish = |list: DfExpr| if_else(list.clone().is_null(), none, list);
+    Ok((aggregate, finish))
+}
+
+pub fn project(plan: LogicalPlan, columns: Vec<(Name, DfExpr)>) -> Result<LogicalPlan> {
+    let columns = columns.into_iter().map(|(name, expr)| match &expr {
+        DfExpr::Column(column) if column.name == *name => expr,
+        _ => expr.alias(name.as_ref()),
+    });
+    LogicalPlanBuilder::from(plan).project(columns)?.build()
+}
+
+/// One row for each place of these lists, which have one length on each row.
+pub fn unnest(plan: LogicalPlan, lists: &[Name]) -> Result<LogicalPlan> {
+    let columns = lists
+        .iter()
+        .map(|list| Column::from_name(list.as_ref()))
+        .collect();
+    let options = UnnestOptions::new().with_null_handling(NullHandling::Drop);
+    LogicalPlanBuilder::from(plan)
+        .unnest_columns_with_options(columns, options)?
+        .build()
+}

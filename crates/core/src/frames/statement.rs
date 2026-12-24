@@ -30,7 +30,7 @@ pub struct Branch<E = TypedExpr> {
     /// What happens to a variable that the output does not keep.
     pub clauses: Vec<(Name, Clause)>,
     /// One for each output.
-    pub values: Vec<Term<E>>,
+    pub values: Vec<Body<E>>,
     /// For each role of the output, the coordinate a value is written to.
     pub to: BTreeMap<Name, Subscript>,
 }
@@ -54,6 +54,14 @@ pub enum Subscript {
     Var(Name),
     /// An index field of one of the inputs, at that input's own subscripts.
     Through(FieldRef),
+}
+
+/// What a branch gives one output.
+#[derive(Clone, Debug)]
+pub enum Body<E = TypedExpr> {
+    Term(Term<E>),
+    /// A coordinate, which makes the output an index field. No aggregator combines coordinates.
+    Index(Subscript),
 }
 
 /// What a branch sends to one output: the arguments of its aggregator, or one value if it has none.
@@ -224,6 +232,32 @@ impl<E> Branch<E> {
         Ok(self.vars.iter().any(|(var, _)| !told_apart.contains(var)))
     }
 
+    /// The type of an output that holds this subscript's coordinates.
+    fn holds(&self, subscript: &Subscript) -> Result<IndexType, FrameError> {
+        let into = self.dimension(subscript)?.clone();
+        let mut fields = Vec::new();
+        let mut at = subscript;
+        // Each index field on the way, as long as one is read at a single subscript.
+        while let Subscript::Through(field) = at {
+            fields.push(self.index_type(field)?);
+            let mut subscripts = self.input(&field.input)?.at.values();
+            match (subscripts.next(), subscripts.next()) {
+                (Some(only), None) => at = only,
+                _ => break,
+            }
+        }
+        // Otherwise the output repeats coordinates, or has cells that nothing is written to.
+        let one_path =
+            matches!(at, Subscript::Var(_)) && self.vars.len() == 1 && self.to.values().eq([at]);
+        let every = |fact: fn(&IndexType) -> bool| one_path && fields.iter().all(|ty| fact(ty));
+        Ok(IndexType {
+            into,
+            one_to_one: every(|ty| ty.one_to_one),
+            onto: every(|ty| ty.onto),
+            keeps_order: every(|ty| ty.keeps_order),
+        })
+    }
+
     fn env(&self) -> Result<Env, FrameError> {
         let mut env = Env::default();
         for input in &self.inputs {
@@ -320,11 +354,32 @@ fn index_field_read(branch: &Branch<Expr>, expr: &Expr) -> Option<FieldRef> {
     }
 }
 
+fn check_index(
+    branch: &Branch<Expr>,
+    output: &(Name, Option<Name>),
+    subscript: &Subscript,
+) -> Result<IndexType, FrameError> {
+    let (output, aggregator) = output;
+    if aggregator.is_some() {
+        return Err(FrameError::CoordinatesCombined(output.clone()));
+    }
+    if branch.can_collide()? {
+        return Err(FrameError::NeedsAggregator(output.clone()));
+    }
+    branch.holds(subscript)
+}
+
 type Checked = (BTreeMap<Name, Dimension>, Vec<(Name, FieldType)>, Statement);
 
 pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
     let mut roles: Option<BTreeMap<Name, Dimension>> = None;
-    let mut types: Vec<HailType> = Vec::new();
+    if let (true, Some((output, _))) = (
+        statement.branches.len() > 1,
+        statement.outputs.iter().find(|(_, agg)| agg.is_none()),
+    ) {
+        return Err(FrameError::NeedsAggregator(output.clone()));
+    }
+    let mut types: Vec<FieldType> = Vec::new();
     let mut branches = Vec::new();
     for branch in statement.branches {
         branch.check_indexing()?;
@@ -342,17 +397,28 @@ pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
 
         let env = branch.env()?;
         let mut values = Vec::new();
-        for (i, (output, term)) in statement.outputs.iter().zip(&branch.values).enumerate() {
-            let (term, ty) = check_term(&branch, &env, output, term)?;
-            values.push(term);
-            if types.len() == i {
-                types.push(ty);
-            } else if types[i] != ty {
-                return Err(FrameError::BranchTypesDiffer {
-                    output: output.0.clone(),
-                    first: types[i].clone(),
-                    other: ty,
-                });
+        for (i, (output, body)) in statement.outputs.iter().zip(&branch.values).enumerate() {
+            let (body, ty) = match body {
+                Body::Term(term) => {
+                    let (term, ty) = check_term(&branch, &env, output, term)?;
+                    (Body::Term(term), FieldType::Value(ty))
+                }
+                Body::Index(subscript) => {
+                    let ty = check_index(&branch, output, subscript)?;
+                    (Body::Index(subscript.clone()), FieldType::Index(ty))
+                }
+            };
+            values.push(body);
+            match (types.get(i), ty) {
+                (None, ty) => types.push(ty),
+                (Some(FieldType::Value(first)), FieldType::Value(other)) if *first != other => {
+                    return Err(FrameError::BranchTypesDiffer {
+                        output: output.0.clone(),
+                        first: first.clone(),
+                        other,
+                    });
+                }
+                _ => {}
             }
         }
         branches.push(Branch {
@@ -364,12 +430,6 @@ pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
         });
     }
     let roles = roles.ok_or(FrameError::WrongNumberOfValues)?;
-    if let (true, Some((output, _))) = (
-        branches.len() > 1,
-        statement.outputs.iter().find(|(_, agg)| agg.is_none()),
-    ) {
-        return Err(FrameError::NeedsAggregator(output.clone()));
-    }
 
     let statement = Statement {
         branches,
@@ -379,7 +439,7 @@ pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
         .outputs
         .iter()
         .zip(types)
-        .map(|((name, _), ty)| (name.clone(), FieldType::Value(ty)))
+        .map(|((name, _), ty)| (name.clone(), ty))
         .collect();
     Ok((roles, fields, statement))
 }
