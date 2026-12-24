@@ -1,0 +1,146 @@
+//! The leaf aggregators, their declared properties, and the combinators that nest them.
+//!
+//! An aggregator is a monoid: a state with an identity and an associative merge. Its state holds
+//! many groups at once, as DataFusion's `GroupsAccumulator` does, and an update takes one thing
+//! more, a weight for each row. A filter is a weight of false or true.
+//!
+//! The combinators are Rust functions and no form of the IR names one.
+//!
+//! Not built yet: every leaf but `count`, `sum` and `mean`; `by` and `runs`; `each` by single
+//! position or range; states fused with their combinators.
+
+mod combinators;
+mod leaves;
+mod weights;
+
+use std::fmt;
+use std::sync::Arc;
+
+use arrow::array::ArrayRef;
+use arrow::datatypes::DataType;
+
+pub use combinators::{each, over};
+
+use crate::types::{HailType, Value};
+
+pub trait Aggregator: fmt::Debug + Send + Sync {
+    fn signature(&self) -> &AggSignature;
+    fn properties(&self) -> AggProperties;
+    /// A state with no groups.
+    fn state(&self) -> Box<dyn GroupedState>;
+    /// The result for a group that no row reached. It never depends on the group.
+    fn empty(&self) -> Value;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AggSignature {
+    pub args: Vec<HailType>,
+    /// The columns a partial state is sent as.
+    pub state: Vec<HailType>,
+    pub result: HailType,
+}
+
+#[derive(Clone, Debug)]
+pub struct AggProperties {
+    /// Whether the order of the input can be ignored.
+    pub commutative: bool,
+    pub scalars: Scalars,
+    /// Arguments that change no state, so rows with one of them need not be sent.
+    pub skips: Vec<Value>,
+}
+
+/// The kinds of weight an aggregator can scale by in one step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scalars {
+    pub natural: bool,
+    /// Whether only zero and non-zero differ, as for `min`.
+    pub boolean: bool,
+    pub integer: bool,
+    pub real: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeightType {
+    Bool,
+    Natural,
+    Integer,
+    Real,
+}
+
+impl Scalars {
+    pub fn accepts(self, weight: WeightType) -> bool {
+        match weight {
+            // 0 and 1 scale any monoid.
+            WeightType::Bool => true,
+            WeightType::Natural => self.natural || self.boolean || self.integer || self.real,
+            WeightType::Integer => self.integer,
+            WeightType::Real => self.real || self.boolean,
+        }
+    }
+}
+
+impl WeightType {
+    /// The Arrow type a column of weights has.
+    pub fn arrow(self) -> DataType {
+        match self {
+            WeightType::Bool => DataType::Boolean,
+            WeightType::Natural => DataType::UInt64,
+            WeightType::Integer => DataType::Int64,
+            WeightType::Real => DataType::Float64,
+        }
+    }
+}
+
+/// The states of a number of groups, numbered from 0. A group no row has reached is empty.
+pub trait GroupedState: Send {
+    /// Update group `groups[i]` with row `i` of `args`, scaled by `weights[i]`, or by 1 if there are
+    /// no weights. A weight that is `NA` counts as 0. Every group is below `num_groups`.
+    fn update(
+        &mut self,
+        args: &[ArrayRef],
+        groups: &[usize],
+        weights: Option<&ArrayRef>,
+        num_groups: usize,
+    ) -> Result<(), AggError>;
+
+    /// Merge row `i` of a partial state into group `groups[i]`.
+    fn merge(
+        &mut self,
+        states: &[ArrayRef],
+        groups: &[usize],
+        num_groups: usize,
+    ) -> Result<(), AggError>;
+
+    /// The states of groups 0 to `num_groups - 1`, one row for each. No groups are left.
+    fn partial(&mut self, num_groups: usize) -> Vec<ArrayRef>;
+
+    /// The results of groups 0 to `num_groups - 1`, one row for each. No groups are left.
+    fn finish(&mut self, num_groups: usize) -> ArrayRef;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum AggError {
+    #[error("the aggregator does not accept weights of type {0}")]
+    WeightNotAccepted(DataType),
+    #[error("the lists on one row have lengths {0} and {1}")]
+    LengthsDiffer(usize, usize),
+    /// An aggregator with no arguments, such as `count`, over a list nobody gave.
+    #[error("there is no list, so the number of elements is unknown")]
+    NoList,
+}
+
+type Constructor = fn(&[HailType]) -> Option<Arc<dyn Aggregator>>;
+
+/// Every leaf, by name, with the aggregator it is for given argument types.
+pub fn registry() -> &'static [(&'static str, Constructor)] {
+    &[
+        ("count", leaves::count),
+        ("sum", leaves::sum),
+        ("mean", leaves::mean),
+    ]
+}
+
+pub fn resolve(name: &str, args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
+    let (_, constructor) = registry().iter().find(|(other, _)| *other == name)?;
+    constructor(args)
+}

@@ -1,0 +1,385 @@
+//! The index statement and its typing rules.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use super::{Dimension, FieldType, Frame, FrameError, IndexType};
+use crate::aggregators::{self, AggError, WeightType};
+use crate::expr::{Env, Expr, FieldRef, TypedExpr, check as check_expr};
+use crate::types::{HailType, Name};
+
+/// The one node that computes: for each branch, loop over every combination of its index variables,
+/// evaluate a value for each output, and write it into a cell.
+///
+/// A front end writes one over [`Expr`], and [`Frame::index`] checks it.
+#[derive(Clone, Debug)]
+pub struct Statement<E = TypedExpr> {
+    /// Usually one. All of them write into the same output frame.
+    pub branches: Vec<Branch<E>>,
+    /// The fields of the output frame, each with the aggregator that combines the values reaching
+    /// one cell. `None` is only for an output where no cell can get two values, and a cell that gets
+    /// none is then `NA`.
+    pub outputs: Vec<(Name, Option<Name>)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Branch<E = TypedExpr> {
+    /// The index variables, each with the dimension it ranges over.
+    pub vars: Vec<(Name, Dimension)>,
+    pub inputs: Vec<Input>,
+    /// What happens to a variable that the output does not keep.
+    pub clauses: Vec<(Name, Clause)>,
+    /// One for each output.
+    pub values: Vec<Term<E>>,
+    /// For each role of the output, the coordinate a value is written to.
+    pub to: BTreeMap<Name, Subscript>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clause {
+    Reduce,
+}
+
+/// A frame read by a branch, with a subscript for each of its roles. The name is local to the
+/// branch.
+#[derive(Clone, Debug)]
+pub struct Input {
+    pub name: Name,
+    pub frame: Frame,
+    pub at: BTreeMap<Name, Subscript>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Subscript {
+    Var(Name),
+    /// An index field of one of the inputs, at that input's own subscripts.
+    Through(FieldRef),
+}
+
+/// What a branch sends to one output: the arguments of its aggregator, or one value if it has none.
+#[derive(Clone, Debug)]
+pub struct Term<E = TypedExpr> {
+    pub args: Vec<E>,
+    pub weight: Option<E>,
+}
+
+impl fmt::Display for Subscript {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Subscript::Var(name) => write!(f, "{name}"),
+            Subscript::Through(field) => write!(f, "{field}"),
+        }
+    }
+}
+
+impl<E> Branch<E> {
+    fn input(&self, name: &Name) -> Result<&Input, FrameError> {
+        self.inputs
+            .iter()
+            .find(|input| input.name == *name)
+            .ok_or_else(|| FrameError::UnknownInput(name.clone()))
+    }
+
+    fn index_type(&self, field: &FieldRef) -> Result<&IndexType, FrameError> {
+        match self.input(&field.input)?.frame.field(&field.field) {
+            Some(FieldType::Index(index)) => Ok(index),
+            _ => Err(FrameError::NotAnIndexField(field.clone())),
+        }
+    }
+
+    pub fn is_reduced(&self, var: &Name) -> bool {
+        self.clauses.iter().any(|(reduced, _)| reduced == var)
+    }
+
+    /// The dimension a subscript gives a coordinate of.
+    fn dimension(&self, subscript: &Subscript) -> Result<&Dimension, FrameError> {
+        match subscript {
+            Subscript::Var(name) => self
+                .vars
+                .iter()
+                .find(|(var, _)| var == name)
+                .map(|(_, dimension)| dimension)
+                .ok_or_else(|| FrameError::UnknownVariable(name.clone())),
+            Subscript::Through(field) => Ok(&self.index_type(field)?.into),
+        }
+    }
+
+    /// The variables a subscript depends on. `under` lists the inputs being subscripted, outermost
+    /// first.
+    fn varies(
+        &self,
+        subscript: &Subscript,
+        under: &mut Vec<Name>,
+    ) -> Result<BTreeSet<Name>, FrameError> {
+        match subscript {
+            Subscript::Var(name) => Ok([name.clone()].into()),
+            Subscript::Through(field) => self.input_varies(&field.input, under),
+        }
+    }
+
+    /// The variables that the fields of an input vary along.
+    fn input_varies(
+        &self,
+        name: &Name,
+        under: &mut Vec<Name>,
+    ) -> Result<BTreeSet<Name>, FrameError> {
+        if under.contains(name) {
+            return Err(FrameError::CircularSubscript(name.clone()));
+        }
+        under.push(name.clone());
+        let mut varies = BTreeSet::new();
+        for subscript in self.input(name)?.at.values() {
+            varies.extend(self.varies(subscript, under)?);
+        }
+        under.pop();
+        Ok(varies)
+    }
+
+    fn check_role(
+        &self,
+        role: &Name,
+        expected: &Dimension,
+        subscript: &Subscript,
+    ) -> Result<(), FrameError> {
+        let found = self.dimension(subscript)?;
+        if found == expected {
+            return Ok(());
+        }
+        Err(FrameError::WrongDimension {
+            subscript: subscript.to_string(),
+            role: role.clone(),
+            expected: expected.label().clone(),
+            found: found.label().clone(),
+        })
+    }
+
+    /// Everything about a branch but its values.
+    fn check_indexing(&self) -> Result<(), FrameError> {
+        distinct(self.vars.iter().map(|(name, _)| name))?;
+        distinct(self.inputs.iter().map(|input| &input.name))?;
+        distinct(self.clauses.iter().map(|(name, _)| name))?;
+        for input in &self.inputs {
+            for role in input.at.keys() {
+                if !input.frame.roles().contains_key(role) {
+                    return Err(FrameError::UnknownRole {
+                        input: input.name.clone(),
+                        role: role.clone(),
+                    });
+                }
+            }
+            for (role, dimension) in input.frame.roles() {
+                let subscript = input
+                    .at
+                    .get(role)
+                    .ok_or_else(|| FrameError::MissingSubscript {
+                        input: input.name.clone(),
+                        role: role.clone(),
+                    })?;
+                self.check_role(role, dimension, subscript)?;
+            }
+            self.input_varies(&input.name, &mut vec![])?;
+        }
+        for (var, _) in &self.clauses {
+            self.dimension(&Subscript::Var(var.clone()))?;
+        }
+        let mut written = BTreeSet::new();
+        for subscript in self.to.values() {
+            self.dimension(subscript)?;
+            written.extend(self.varies(subscript, &mut vec![])?);
+        }
+        for (var, _) in &self.vars {
+            let read = self.inputs.iter().any(|input| {
+                input
+                    .at
+                    .values()
+                    .any(|at| *at == Subscript::Var(var.clone()))
+            });
+            if !read {
+                return Err(FrameError::VariableNotRead(var.clone()));
+            }
+            match (self.is_reduced(var), written.contains(var)) {
+                (true, true) => return Err(FrameError::ReducedVariableWritten(var.clone())),
+                (false, false) => return Err(FrameError::VariableNotWritten(var.clone())),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether two combinations of the variables can write to one cell.
+    fn can_collide(&self) -> Result<bool, FrameError> {
+        let mut told_apart = BTreeSet::new();
+        for subscript in self.to.values() {
+            match subscript {
+                Subscript::Var(var) => {
+                    told_apart.insert(var.clone());
+                }
+                // A one-to-one field of a frame over one dimension tells its variable apart.
+                Subscript::Through(field) if self.index_type(field)?.one_to_one => {
+                    told_apart.extend(self.varies(subscript, &mut vec![])?);
+                }
+                Subscript::Through(_) => {}
+            }
+        }
+        Ok(self.vars.iter().any(|(var, _)| !told_apart.contains(var)))
+    }
+
+    fn env(&self) -> Result<Env, FrameError> {
+        let mut env = Env::default();
+        for input in &self.inputs {
+            let varies = self.input_varies(&input.name, &mut vec![])?;
+            for (field, ty) in input.frame.fields() {
+                if let FieldType::Value(ty) = ty {
+                    let field = FieldRef {
+                        input: input.name.clone(),
+                        field: field.clone(),
+                    };
+                    env.bind(field, ty.clone(), varies.clone());
+                }
+            }
+        }
+        Ok(env)
+    }
+}
+
+fn distinct<'a>(names: impl Iterator<Item = &'a Name>) -> Result<(), FrameError> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        if !seen.insert(name) {
+            return Err(FrameError::RepeatedName(name.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// The kind of weight an expression of this type is.
+pub(crate) fn weight_type(ty: &HailType) -> Option<WeightType> {
+    match ty {
+        HailType::Bool => Some(WeightType::Bool),
+        HailType::Int64 => Some(WeightType::Integer),
+        HailType::Float64 => Some(WeightType::Real),
+        _ => None,
+    }
+}
+
+/// Check the value a branch sends to one output, and find the output's type.
+fn check_term(
+    branch: &Branch<Expr>,
+    env: &Env,
+    output: &(Name, Option<Name>),
+    term: &Term<Expr>,
+) -> Result<(Term, HailType), FrameError> {
+    let typed = |expr: &Expr| -> Result<TypedExpr, FrameError> {
+        if let Some(field) = index_field_read(branch, expr) {
+            return Err(FrameError::IndexFieldAsValue(field));
+        }
+        Ok(check_expr(expr, env)?)
+    };
+    let args = term.args.iter().map(typed).collect::<Result<Vec<_>, _>>()?;
+    let weight = term.weight.as_ref().map(typed).transpose()?;
+    let (output, aggregator) = output;
+    let ty = if let Some(name) = aggregator {
+        let types: Vec<HailType> = args.iter().map(|arg| arg.ty().clone()).collect();
+        let aggregator =
+            aggregators::resolve(name, &types).ok_or_else(|| FrameError::NoSuchAggregator {
+                name: name.clone(),
+                types,
+            })?;
+        if let Some(weight) = &weight {
+            let ty = weight_type(weight.ty())
+                .ok_or_else(|| FrameError::BadWeight(weight.ty().clone()))?;
+            if !aggregator.properties().scalars.accepts(ty) {
+                return Err(AggError::WeightNotAccepted(ty.arrow()).into());
+            }
+        }
+        aggregator.signature().result.clone()
+    } else {
+        let ([value], None) = (args.as_slice(), &weight) else {
+            return Err(FrameError::NotOneValue(output.clone()));
+        };
+        if branch.can_collide()? {
+            return Err(FrameError::NeedsAggregator(output.clone()));
+        }
+        value.ty().clone()
+    };
+    Ok((Term { args, weight }, ty))
+}
+
+fn index_field_read(branch: &Branch<Expr>, expr: &Expr) -> Option<FieldRef> {
+    match expr {
+        Expr::Field(field) => branch.index_type(field).is_ok().then(|| field.clone()),
+        Expr::Literal(..) => None,
+        Expr::Apply(_, args) => args.iter().find_map(|arg| index_field_read(branch, arg)),
+        Expr::If(condition, then, otherwise) => [condition, then, otherwise]
+            .into_iter()
+            .find_map(|expr| index_field_read(branch, expr)),
+        Expr::Struct(fields) => fields
+            .iter()
+            .find_map(|(_, value)| index_field_read(branch, value)),
+        Expr::GetField(base, _) => index_field_read(branch, base),
+    }
+}
+
+type Checked = (BTreeMap<Name, Dimension>, Vec<(Name, FieldType)>, Statement);
+
+pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
+    let mut roles: Option<BTreeMap<Name, Dimension>> = None;
+    let mut types: Vec<HailType> = Vec::new();
+    let mut branches = Vec::new();
+    for branch in statement.branches {
+        branch.check_indexing()?;
+        if branch.values.len() != statement.outputs.len() {
+            return Err(FrameError::WrongNumberOfValues);
+        }
+        let writes = branch
+            .to
+            .iter()
+            .map(|(role, at)| Ok((role.clone(), branch.dimension(at)?.clone())))
+            .collect::<Result<BTreeMap<_, _>, FrameError>>()?;
+        if *roles.get_or_insert_with(|| writes.clone()) != writes {
+            return Err(FrameError::BranchDimensionsDiffer);
+        }
+
+        let env = branch.env()?;
+        let mut values = Vec::new();
+        for (i, (output, term)) in statement.outputs.iter().zip(&branch.values).enumerate() {
+            let (term, ty) = check_term(&branch, &env, output, term)?;
+            values.push(term);
+            if types.len() == i {
+                types.push(ty);
+            } else if types[i] != ty {
+                return Err(FrameError::BranchTypesDiffer {
+                    output: output.0.clone(),
+                    first: types[i].clone(),
+                    other: ty,
+                });
+            }
+        }
+        branches.push(Branch {
+            vars: branch.vars,
+            inputs: branch.inputs,
+            clauses: branch.clauses,
+            values,
+            to: branch.to,
+        });
+    }
+    let roles = roles.ok_or(FrameError::WrongNumberOfValues)?;
+    if let (true, Some((output, _))) = (
+        branches.len() > 1,
+        statement.outputs.iter().find(|(_, agg)| agg.is_none()),
+    ) {
+        return Err(FrameError::NeedsAggregator(output.clone()));
+    }
+
+    let statement = Statement {
+        branches,
+        outputs: statement.outputs,
+    };
+    let fields = statement
+        .outputs
+        .iter()
+        .zip(types)
+        .map(|((name, _), ty)| (name.clone(), FieldType::Value(ty)))
+        .collect();
+    Ok((roles, fields, statement))
+}

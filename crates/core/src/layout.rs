@@ -1,0 +1,139 @@
+//! What is stored where: the layout of a stored or scheduled frame, and its Arrow schema.
+//!
+//! A layout is written with two brackets, `GT[r, cb][c]`. The variables in the first are columns of
+//! the relation, and those in the second are places inside the value on a row.
+//!
+//! Not built yet: grids, and every coordinate and level but the dense ones. So a layout does not yet
+//! say which variables are blocks.
+
+use std::collections::BTreeSet;
+
+use arrow::datatypes::{DataType, Field, Schema};
+
+use crate::types::{HailType, Name, Value};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    /// The first bracket: columns of the relation, outer to inner.
+    pub top: Vec<(Name, Coord)>,
+    pub rows: Rows,
+    pub fields: Vec<StoredField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredField {
+    pub name: Name,
+    /// The type of one value, inside the lists that the nested variables make.
+    pub value: HailType,
+    /// The second bracket, outer to inner. Fields of one frame can differ in it.
+    pub nested: Vec<(Name, Level)>,
+    /// What the field reads as where nothing is stored, or `None` if everything is.
+    pub fill: Option<Value>,
+    pub stored: Stored,
+}
+
+/// Whether every combination of the top-level coordinates has a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rows {
+    Every,
+    Some,
+}
+
+/// How a top-level coordinate is stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coord {
+    /// A number.
+    Position,
+}
+
+/// How the places of a nested variable are stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    /// A value at every place.
+    Dense,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stored {
+    Column,
+    /// The same value on every row there is, so it takes no column.
+    Constant(Value),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum LayoutError {
+    #[error("the name {0} is used twice")]
+    RepeatedName(Name),
+    #[error("rows can be missing, and {0} does not say what it then reads as")]
+    NoFill(Name),
+    #[error("{0} has a fill, and everything is stored")]
+    UnusedFill(Name),
+    #[error("{value} is not a value of {field}, which has type {ty}")]
+    WrongType {
+        field: Name,
+        ty: HailType,
+        value: String,
+    },
+}
+
+pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
+    let mut columns = BTreeSet::new();
+    let names = layout.top.iter().map(|(name, _)| name);
+    for name in names.chain(layout.fields.iter().map(|field| &field.name)) {
+        if !columns.insert(name) {
+            return Err(LayoutError::RepeatedName(name.clone()));
+        }
+    }
+    for field in &layout.fields {
+        let mut variables: BTreeSet<&Name> = layout.top.iter().map(|(name, _)| name).collect();
+        for (name, _) in &field.nested {
+            if !variables.insert(name) {
+                return Err(LayoutError::RepeatedName(name.clone()));
+            }
+        }
+        match (layout.rows, &field.fill) {
+            (Rows::Some, None) => return Err(LayoutError::NoFill(field.name.clone())),
+            (Rows::Every, Some(_)) => return Err(LayoutError::UnusedFill(field.name.clone())),
+            _ => {}
+        }
+        let constant = match &field.stored {
+            Stored::Column => None,
+            Stored::Constant(value) => Some(value),
+        };
+        for value in field.fill.iter().chain(constant) {
+            if !value.has_type(&field.value) {
+                return Err(LayoutError::WrongType {
+                    field: field.name.clone(),
+                    ty: field.value.clone(),
+                    value: value.to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The relation of a frame with this layout. It does not hold the fills, or whether rows can be
+/// missing.
+pub fn schema(layout: &Layout) -> Schema {
+    let coordinates = layout.top.iter().map(|(name, coord)| {
+        let ty = match coord {
+            Coord::Position => DataType::UInt32,
+        };
+        Field::new(name.as_ref(), ty, false)
+    });
+    let columns = layout
+        .fields
+        .iter()
+        .filter(|field| field.stored == Stored::Column)
+        .map(|field| {
+            let ty = field
+                .nested
+                .iter()
+                .fold(field.value.clone(), |ty, (_, level)| match level {
+                    Level::Dense => HailType::array(ty),
+                });
+            Field::new(field.name.as_ref(), ty.arrow(), true)
+        });
+    Schema::new(coordinates.chain(columns).collect::<Vec<_>>())
+}

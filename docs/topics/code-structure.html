@@ -256,6 +256,13 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
       </table>
     </div>
 
+    <h2 id="built">What is built</h2>
+    <p>
+      The prototype takes one thin pipeline through every module, and grows from there.
+      The first step is done: <code>types</code>, <code>layout</code>, <code>functions</code>, <code>aggregators</code>, <code>expr</code>, <code>frames</code>, <code>model</code> and the generators, for dense data.
+      Each module’s doc comment in <code>crates/core/src</code> says what it leaves out.
+    </p>
+
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong>The module interfaces are not checked against existing code.</strong>
@@ -263,11 +270,23 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
     </ul>
 
     <h2 id="decisions">Decisions</h2>
-    <div class="decision open" id="crates-or-modules">
-      <div class="decision-title">Open: one crate per module</div>
+    <div class="decision" id="crates-or-modules">
+      <div class="decision-title">Three crates, not one for each module</div>
       <p>
-        We lean toward making every module its own crate, so that “no plans, no execution” in tiers 0 and 1 is checked by the compiler: those crates would depend on DataFusion’s expression crates and not on the <code>datafusion</code> facade.
-        That is not decided, and the compile time those crates add to each suite is not measured.
+        <code>core</code> holds tiers 0 and 1, <code>exec</code> tiers 2 and 3, and <code>py</code> the bridge.
+        <code>core</code> depends on DataFusion’s expression crates only, so the compiler keeps its optimizer, its execution and its file IO out of the planning code.
+        It does not keep out DataFusion’s logical plan, which <code>datafusion-expr</code> defines.
+        <code>distributed</code> depends on nothing of ours, and may become a fourth.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One crate for each module, so that the compiler checks every dependency listed above.
+        It also splits the test support, since a tier 0 suite would depend on its own crate through <code>model</code>.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Dependencies that are not listed creeping in, or a crate that is slow to rebuild.
+        <code>core</code> rebuilds its tests in about two seconds and runs them in one.
       </p>
     </div>
     <div class="decision open" id="not-placed">

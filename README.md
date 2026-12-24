@@ -7,7 +7,7 @@ The design has two halves that are worked out together:
 - **the dataset format**: what is on disk, and why;
 - **the compute modules**: the code that plans and runs queries over it.
 
-This repo holds documents only. The code is expected to land in the main Hail repo.
+It also holds a prototype, which is expected to move to the main Hail repo.
 
 ## Reading
 
@@ -23,7 +23,9 @@ Clone the repo and open `docs/index.html` in a browser.
 
 ## Status
 
-Nothing here is built.
+The design is being tried out in a prototype, one thin pipeline through every module.
+Built so far, in `crates/core`: types, scalar functions, expressions, aggregators, layouts, the frame IR, and the model that defines what a frame means.
+Nothing makes a DataFusion plan yet.
 
 The IR is the frame IR: dimensions, fields, frames and one index statement (`docs/modules/frames.html`).
 The design it replaced, about twenty whole-dataset nodes with a demand side table, is kept at the git tag `whole-dataset-nodes` as the fallback.

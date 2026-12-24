@@ -5,7 +5,7 @@
 The frame IR replaces about twenty node kinds with one index statement.
 That moves work into `lower`'s dispatch on a statement's form.
 The principle is that a person can lower a scheduled frame to its plan in their head (`docs/modules/lower.html#function-of-the-ir-alone`).
-Nothing is built, so this is a bet.
+`lower` is not built, so this is a bet.
 
 ## Steps, cheapest first
 

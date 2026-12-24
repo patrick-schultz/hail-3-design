@@ -1,0 +1,16 @@
+//! Tiers 0 and 1 of Hail 3: everything that builds no DataFusion plan and does no IO.
+//!
+//! The design is under `docs/` in this repository, with one page per module.
+
+pub mod aggregators;
+pub mod expr;
+pub mod frames;
+pub mod functions;
+pub mod layout;
+pub mod model;
+#[cfg(feature = "testing")]
+pub mod testing;
+pub mod types;
+
+#[cfg(test)]
+mod tests;

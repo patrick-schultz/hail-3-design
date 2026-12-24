@@ -1,0 +1,404 @@
+//! For each typing rule, a construction it accepts and one it rejects. When two
+//! dimensions are the same. How an action prints.
+
+use std::collections::HashSet;
+
+use proptest::prelude::*;
+
+use crate::expr::{Expr, FieldRef, TypeError};
+use crate::frames::{
+    Action, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError, Key, SourceId,
+    Statement, Subscript,
+};
+use crate::testing::frames::{
+    Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
+};
+use crate::testing::{Choices, generated};
+use crate::types::{HailType, Value};
+
+fn stored() -> Dataset {
+    dataset(&mut Choices::new(vec![]))
+}
+
+fn cases(dataset: &Dataset) -> Frame {
+    dataset
+        .cols
+        .compact(&Expr::field("this", "is_case"), "up")
+        .unwrap()
+}
+
+/// `x[r, c1] = E.DP[r, C1.up[c1]]`, which uses most of the rules.
+fn gather(dataset: &Dataset) -> Statement<Expr> {
+    gather_at(dataset, &cases(dataset))
+}
+
+fn gather_at(dataset: &Dataset, cases: &Frame) -> Statement<Expr> {
+    statement(
+        [
+            ("r", dimension(&dataset.rows, "row")),
+            ("c1", dimension(cases, "col")),
+        ],
+        vec![
+            input(
+                "E",
+                &dataset.entries,
+                [("row", var("r")), ("col", through("C1", "up"))],
+            ),
+            input("C1", cases, [("col", var("c1"))]),
+        ],
+        at([("row", var("r")), ("col", var("c1"))]),
+        [("x", None, term([Expr::field("E", "DP")]))],
+    )
+}
+
+/// `x[c] += sum(E.DP[r, c])`.
+fn reduction(dataset: &Dataset) -> Statement<Expr> {
+    statement(
+        [
+            ("r", dimension(&dataset.rows, "row")),
+            ("c", dimension(&dataset.cols, "col")),
+        ],
+        vec![input(
+            "E",
+            &dataset.entries,
+            [("row", var("r")), ("col", var("c"))],
+        )],
+        at([("col", var("c"))]),
+        [("x", Some("sum"), term([Expr::field("E", "DP")]))],
+    )
+}
+
+fn rejected(statement: Statement<Expr>) -> FrameError {
+    Frame::index(statement).unwrap_err()
+}
+
+#[test]
+fn a_gather_and_a_reduction_are_accepted() {
+    let dataset = stored();
+    let cases = cases(&dataset);
+    let gathered = Frame::index(gather_at(&dataset, &cases)).unwrap();
+    assert_eq!(
+        gathered.field("x"),
+        Some(&FieldType::Value(HailType::Int32))
+    );
+    assert_eq!(gathered.roles()["col"], dimension(&cases, "col"));
+    let reduced = Frame::index(reduction(&dataset)).unwrap();
+    assert_eq!(reduced.field("x"), Some(&FieldType::Value(HailType::Int64)));
+    assert_eq!(reduced.roles().len(), 1);
+}
+
+#[test]
+fn every_role_of_an_input_needs_a_subscript_over_its_dimension() {
+    let dataset = stored();
+    let subscript = |role: &str, subscript: Option<Subscript>| {
+        let mut statement = gather(&dataset);
+        let at = &mut statement.branches[0].inputs[0].at;
+        match subscript {
+            Some(subscript) => at.insert(role.into(), subscript),
+            None => at.remove(role),
+        };
+        rejected(statement)
+    };
+    assert_eq!(
+        subscript("row", None),
+        FrameError::MissingSubscript {
+            input: "E".into(),
+            role: "row".into()
+        }
+    );
+    assert_eq!(
+        subscript("gene", Some(var("r"))),
+        FrameError::UnknownRole {
+            input: "E".into(),
+            role: "gene".into()
+        }
+    );
+    // The filtered columns are not the stored ones, though both are labelled `col`.
+    assert_eq!(
+        subscript("col", Some(var("c1"))),
+        FrameError::WrongDimension {
+            subscript: "c1".into(),
+            role: "col".into(),
+            expected: "col".into(),
+            found: "col".into()
+        }
+    );
+    assert_eq!(
+        subscript("row", Some(var("q"))),
+        FrameError::UnknownVariable("q".into())
+    );
+}
+
+#[test]
+fn a_subscript_goes_through_an_index_field_of_another_input() {
+    let dataset = stored();
+    let column = |subscript: Subscript| {
+        let mut statement = gather(&dataset);
+        let entries = &mut statement.branches[0].inputs[0];
+        entries.at.insert("col".into(), subscript);
+        rejected(statement)
+    };
+    assert_eq!(
+        column(through("C1", "s")),
+        FrameError::NotAnIndexField(FieldRef::new("C1", "s"))
+    );
+    assert_eq!(
+        column(through("C2", "up")),
+        FrameError::UnknownInput("C2".into())
+    );
+}
+
+#[test]
+fn an_index_field_is_not_a_value() {
+    let mut statement = gather(&stored());
+    statement.branches[0].values[0] = term([Expr::apply("is_defined", [Expr::field("C1", "up")])]);
+    assert_eq!(
+        rejected(statement),
+        FrameError::IndexFieldAsValue(FieldRef::new("C1", "up"))
+    );
+}
+
+#[test]
+fn every_variable_is_read_and_is_either_kept_or_reduced() {
+    let dataset = stored();
+    let mut unread = reduction(&dataset);
+    let branch = &mut unread.branches[0];
+    let filtered = dimension(&cases(&dataset), "col");
+    branch.vars.push(("c1".into(), filtered));
+    branch.clauses.push(("c1".into(), Clause::Reduce));
+    assert_eq!(rejected(unread), FrameError::VariableNotRead("c1".into()));
+
+    let mut dropped = reduction(&dataset);
+    dropped.branches[0].clauses.clear();
+    assert_eq!(
+        rejected(dropped),
+        FrameError::VariableNotWritten("r".into())
+    );
+
+    let mut both = reduction(&dataset);
+    both.branches[0].clauses.push(("c".into(), Clause::Reduce));
+    assert_eq!(
+        rejected(both),
+        FrameError::ReducedVariableWritten("c".into())
+    );
+}
+
+#[test]
+fn an_output_without_an_aggregator_gets_one_value_per_cell() {
+    let dataset = stored();
+    let mut reduced = reduction(&dataset);
+    reduced.outputs[0].1 = None;
+    assert_eq!(rejected(reduced), FrameError::NeedsAggregator("x".into()));
+
+    let mut two = gather(&dataset);
+    let branch = two.branches[0].clone();
+    two.branches.push(branch);
+    assert_eq!(
+        rejected(two.clone()),
+        FrameError::NeedsAggregator("x".into())
+    );
+    two.outputs[0].1 = Some("sum".into());
+    assert!(Frame::index(two).is_ok());
+
+    let mut masked = gather(&dataset);
+    masked.branches[0].values[0].weight = Some(Expr::field("C1", "is_case"));
+    assert_eq!(rejected(masked), FrameError::NotOneValue("x".into()));
+
+    // Writing through the index field of a filter reaches each cell once at most.
+    let mut scatter = gather(&dataset);
+    let to = &mut scatter.branches[0].to;
+    to.insert("col".into(), through("C1", "up"));
+    let scattered = Frame::index(scatter).unwrap();
+    assert_eq!(scattered.roles()["col"], dimension(&dataset.cols, "col"));
+}
+
+#[test]
+fn an_aggregator_has_to_take_the_arguments_and_the_weight() {
+    let dataset = stored();
+    let send = |term| {
+        let mut statement = reduction(&dataset);
+        statement.branches[0].values[0] = term;
+        Frame::index(statement)
+    };
+    let dp = || Expr::field("E", "DP");
+    let called = Expr::apply("is_defined", [Expr::field("E", "GT")]);
+    assert!(send(weighted([dp()], called)).is_ok());
+    let calls = send(term([Expr::field("E", "GT")])).unwrap_err();
+    assert_eq!(calls.to_string(), "no aggregator sum takes (call)");
+    assert_eq!(
+        send(weighted([dp()], dp())).unwrap_err(),
+        FrameError::BadWeight(HailType::Int32)
+    );
+    // The state of a sum of integers is an integer.
+    assert!(matches!(
+        send(weighted([dp()], Expr::field("E", "y"))),
+        Err(FrameError::Aggregator(_))
+    ));
+}
+
+#[test]
+fn branches_agree_on_what_they_write() {
+    let dataset = stored();
+    let mut types = reduction(&dataset);
+    let mut other = types.branches[0].clone();
+    other.values[0] = term([Expr::field("E", "y")]);
+    types.branches.push(other);
+    assert_eq!(
+        rejected(types),
+        FrameError::BranchTypesDiffer {
+            output: "x".into(),
+            first: HailType::Int64,
+            other: HailType::Float64
+        }
+    );
+
+    let mut dimensions = reduction(&dataset);
+    let mut other = dimensions.branches[0].clone();
+    other.to = at([("row", var("r"))]);
+    other.clauses = vec![("c".into(), Clause::Reduce)];
+    dimensions.branches.push(other);
+    assert_eq!(rejected(dimensions), FrameError::BranchDimensionsDiffer);
+
+    let mut values = reduction(&dataset);
+    values.branches[0].values.clear();
+    assert_eq!(rejected(values), FrameError::WrongNumberOfValues);
+}
+
+#[test]
+fn names_are_used_once() {
+    let dataset = stored();
+    let mut inputs = gather(&dataset);
+    inputs.branches[0].inputs[0].name = "C1".into();
+    assert_eq!(rejected(inputs), FrameError::RepeatedName("C1".into()));
+
+    let mut outputs = gather(&dataset);
+    outputs.outputs.push(("x".into(), None));
+    let value = outputs.branches[0].values[0].clone();
+    outputs.branches[0].values.push(value);
+    assert_eq!(rejected(outputs), FrameError::RepeatedName("x".into()));
+
+    let taken = dataset.cols.compact(&Expr::field("this", "is_case"), "s");
+    assert_eq!(taken.unwrap_err(), FrameError::RepeatedName("s".into()));
+}
+
+#[test]
+fn a_filter_takes_a_bool_over_one_dimension() {
+    let dataset = stored();
+    let error = |frame: &Frame, field| {
+        frame
+            .compact(&Expr::field("this", field), "up")
+            .unwrap_err()
+    };
+    assert_eq!(
+        error(&dataset.cols, "pop"),
+        FrameError::BadCondition(HailType::Str)
+    );
+    assert_eq!(
+        error(&dataset.entries, "GT"),
+        FrameError::NotOneDimension(2)
+    );
+    assert_eq!(
+        error(&dataset.cols, "DP"),
+        FrameError::Type(TypeError::UnknownField(FieldRef::new("this", "DP")))
+    );
+}
+
+#[test]
+fn every_call_of_a_constructor_makes_a_new_dimension() {
+    let dataset = stored();
+    let col = |frame: &Frame| dimension(frame, "col");
+    let (first, second) = (cases(&dataset), cases(&dataset));
+    assert_eq!(col(&first), col(&first.clone()));
+    assert_ne!(col(&first), col(&second));
+    assert_ne!(col(&first), col(&dataset.cols));
+
+    // A statement makes none, so what is computed from one filtered frame lines up.
+    let computed = |field| {
+        Frame::index(statement(
+            [("c1", col(&first))],
+            vec![input("C1", &first, [("col", var("c1"))])],
+            at([("col", var("c1"))]),
+            [(field, None, term([Expr::field("C1", field)]))],
+        ))
+        .unwrap()
+    };
+    assert_eq!(col(&computed("s")), col(&computed("w")));
+}
+
+#[test]
+fn a_stored_dimension_is_the_same_whenever_it_is_read() {
+    let read = |path: &str, version: &str, name| {
+        let source = SourceId {
+            path: path.into(),
+            version: version.into(),
+        };
+        let kind = DimensionKind::Discrete {
+            key: Key::None,
+            ties: false,
+        };
+        Dimension::read(&source, name, kind)
+    };
+    let row = read("a.mt", "1", "row");
+    let again = read("a.mt", "1", "row");
+    assert_eq!(row, again);
+    assert_eq!(HashSet::from([row.clone(), again]).len(), 1);
+    assert_ne!(row, read("a.mt", "1", "col"));
+    assert_ne!(row, read("a.mt", "2", "row"));
+    assert_ne!(row, read("b.mt", "1", "row"));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    #[test]
+    fn frames_are_listed_after_the_frames_they_are_made_from(
+        action in generated(700, |c| {
+            let dataset = dataset(c);
+            action(c, &dataset)
+        })
+    ) {
+        let frames = action.frames();
+        for (i, frame) in frames.iter().enumerate() {
+            prop_assert!(!frames[..i].contains(frame));
+            for input in frame.inputs() {
+                prop_assert!(frames[..i].contains(&input));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_action_prints_in_the_notation_of_the_design() {
+    let dataset = stored();
+    let cases = cases(&dataset);
+    let gathered = Frame::index(gather_at(&dataset, &cases)).unwrap();
+    let zero = Expr::Literal(HailType::Int32, Value::Int32(0));
+    let covered = Expr::apply(">", [Expr::field("X", "x"), zero]);
+    let mean = Frame::index(statement(
+        [
+            ("r", dimension(&dataset.rows, "row")),
+            ("c1", dimension(&cases, "col")),
+        ],
+        vec![input(
+            "X",
+            &gathered,
+            [("row", var("r")), ("col", var("c1"))],
+        )],
+        at([("col", var("c1"))]),
+        [(
+            "dp",
+            Some("mean"),
+            weighted([Expr::field("X", "x")], covered),
+        )],
+    ))
+    .unwrap();
+    let expected = "\
+E = read E of mt (col, row).{GT, DP, y}
+C = read C of mt (col).{s, pop, is_case, w}
+F2 = compact(C, is_case)    # with up
+F3.x[r, c1] = E.DP[r, F2.up[c1]]
+F4.dp[c1] += mean(F3.x[r, c1]) over r  weight (F3.x[r, c1] > 0)
+collect F4
+";
+    assert_eq!(Action::Collect(mean).to_string(), expected);
+}

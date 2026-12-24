@@ -69,7 +69,7 @@ pub fn by(inner: Arc&lt;dyn Aggregator&gt;, key: HailType) -&gt; Arc&lt;dyn Aggr
 pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggregator&gt;, AggError&gt;; // error unless integer scalars
 
 pub enum Places { List, One, Range }   // what a row covers: every position of its list, one position, or lo..hi
-pub enum Len { Given, FromData }       // FromData: the state grows to the longest list</code></pre>
+pub enum Len { Given, FromData }       // FromData: as long as the longest list the group has seen</code></pre>
 
     <h2 id="contract">Contract</h2>
     <ul>
@@ -79,6 +79,7 @@ pub enum Len { Given, FromData }       // FromData: the state grows to the longe
       If <code>commutative</code> is declared, input order does not matter.</li>
       <li><em>Scaling laws,</em> for each weight type <code>scalars</code> accepts: weight <code>n</code> equals <code>n</code> unweighted updates; <code>(a + b)·m = a·m ⊕ b·m</code>; <code>(a × b)·m = a·(b·m)</code>; weight 0 is no update.</li>
       <li><em>Empty results.</em>
+      The result of a group depends on its own rows only, never on which groups share the state.
       <code>empty</code> equals <code>finish</code> on a fresh state, and it is what DataFusion gets as the function’s <code>default_value</code>.
       An update with a value in <code>skips</code> leaves every state as it was.</li>
       <li><em>Combinators.</em>
@@ -527,6 +528,11 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
 
 
     <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      A sum of floats cannot be undone if one term is NaN or infinite, since NaN − NaN is NaN.
+      So <code>runs</code> over such a sum spoils every later position, although <code>sum</code> declares integer scalars.
+      The fallback is <code>each</code> with ranges, which subtracts nothing.
+    </p>
     <p>
       The scalars classification in <a href="#design-detail">the design detail above</a> is unchecked.
       This suite is where it gets checked.

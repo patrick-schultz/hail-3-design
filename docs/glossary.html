@@ -32,7 +32,7 @@
       <dt id="dimension">Dimension</dt>
       <dd>
         Something fields vary along: variants, samples, the loci of a genome.
-        It is identified by how it was made, and the same construction gives the same dimension.
+        It has an identity of its own: each call of a constructor makes a new one, and reading one stored dataset twice gives the same ones.
         Two fields are aligned when they refer to the same dimension, never because their keys or labels compare equal.
         See <a href="modules/frames.html#what-a-dimension-is"><code>frames</code></a>.
         <div class="avoid"><em>Avoid:</em> axis, which elsewhere is an integer position; scope.</div>

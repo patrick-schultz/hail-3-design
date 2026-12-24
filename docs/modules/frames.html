@@ -36,7 +36,7 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub struct Dimension(Arc&lt;DimensionNode&gt;);   // identified by how it was made; its label is only for printing
+    <pre><code>pub struct Dimension(Arc&lt;DimensionNode&gt;);   // a new one for each call; its label is only for printing
 pub enum DimensionKind {
     Discrete { key: Key, ties: bool },         // `ties` if coordinates may share a key
     Continuous { domain: Domain },             // what its points are, e.g. loci of GRCh38; they are its key
@@ -222,7 +222,15 @@ fields:  rsid, qual         span {row}
 
     <h3 id="same-dimension">When two dimensions are the same</h3>
     <p>
-      A dimension is identified by how it was made, so <strong>the same construction gives the same dimension</strong>:
+      <strong>Every call of a dimension constructor makes a new dimension.</strong>
+      A statement makes none.
+      So everything computed from one filtered table lines up, and two filters of one table do not, even if they are written alike:
+    </p>
+    <pre><code>R1 = compact(R, AC &gt; 10)
+x[r1] = f(R1.AF[r1]);   y[r1] = g(R1.AC[r1])      # both over r1, so x and y combine directly
+R2 = compact(R, AC &gt; 10)                          # another dimension: reaching x from r2 takes a Lookup</code></pre>
+    <p>
+      Four kinds of dimension are named by something other than a call, and are the same wherever they appear:
     </p>
     <div class="table-wrap">
       <table>
@@ -246,44 +254,16 @@ fields:  rsid, qual         span {row}
             <td>The reference genome, whichever dataset is read, and the part of it the dataset <a href="../topics/continuous-dimensions.html#one-genome">covers</a></td>
           </tr>
           <tr>
-            <td>Compact</td>
-            <td>The old dimension and the condition</td>
-          </tr>
-          <tr>
-            <td>Group, Sort</td>
-            <td>The old dimension and the fields</td>
-          </tr>
-          <tr>
-            <td>Join</td>
-            <td>The two dimensions, the match rule and the kind</td>
-          </tr>
-          <tr>
-            <td>Unnest</td>
-            <td>The parent dimension and the array</td>
-          </tr>
-          <tr>
-            <td>Concat</td>
-            <td>The list of dimensions</td>
-          </tr>
-          <tr>
-            <td>Range</td>
+            <td>A Range</td>
             <td><code>n</code></td>
           </tr>
         </tbody>
       </table>
     </div>
     <p>
-      So a script that filters one table twice by <code>AC &gt; 10</code>, or groups it twice by <code>gene</code>, gets results that line up with no join.
-      The other fields of the frame play no part.
+      A pass that rewrites a constructor without changing its coordinates keeps the dimension.
+      <code>restrict</code> does that when it changes how the fields of a condition are computed.
     </p>
-    <ul>
-      <li><strong>Only the way it is written is compared.</strong>
-      Nothing tries to prove that two conditions mean the same.
-      A miss costs a join and never gives a wrong answer.</li>
-      <li><strong>A construction has to give the same coordinates each time.</strong>
-      The order among equal keys of a Join is unspecified, so a coordinate of a Join is the pair of rows it came from and not a position.
-      A condition that uses an unseeded random function equals no other.</li>
-    </ul>
 
     <h3 id="index-fields">Index fields</h3>
     <p>
@@ -917,23 +897,26 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       </p>
     </div>
 
-    <div class="decision" id="same-construction-same-dimension">
-      <div class="decision-title">The same construction gives the same dimension</div>
+    <div class="decision" id="new-dimension-each-call">
+      <div class="decision-title">Every constructor call makes a new dimension</div>
       <p>
-        A dimension’s identity is the constructor, its inputs and its arguments, or for a read the stored dataset, its version and the dimension.
-        A genome is one exception: every dataset on one reference genome shares it.
-        A persisted result is the other: it keeps the dimensions it was written with, so it lines up with what it was computed from.
-        A Hail&nbsp;2 self-join, or a table grouped twice by one field, is then an alignment with no comparison of keys.
+        Two dimensions are the same if they come from one call, or are named alike by something stored: a dataset and its version, a genome, or the <code>n</code> of a Range.
+        Nothing compares how two dimensions were made, so two different ones are never taken for the same.
+        A constructor need not give the same coordinates each time, and a pass can rewrite a condition and keep its dimension.
+        Hail&nbsp;2 works this way too: combining fields of two tables that were built separately is an error, and the user writes a lookup by key.
         How a stored dataset states its version belongs to the <a href="../../issues/write-the-format-pages.md">format pages</a>, which are not written.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        A new dimension at every call, so that only frames derived from one result line up.
-        Proving that two conditions are equivalent.
+        The same construction gives the same dimension, so that a table filtered twice by one condition lines up with itself.
+        Comparing the way a condition is written is not enough, since the fields it reads may be defined differently, and a mistake there gives a wrong answer with no error.
+        Most of the gain can be had later from a pass that merges equal frames, which is common subexpression elimination.
+        It also saves computing them twice.
+        A Lookup from a dimension into itself then becomes the identity, if its key is unique.
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        Constructions that often give different coordinates when they are computed twice.
+        Users who often filter a dimension with no key twice and need the results to line up, since there no lookup can do it.
       </p>
     </div>
 

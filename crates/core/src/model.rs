@@ -1,0 +1,418 @@
+//! A naive evaluator for the frame IR, which defines the right answer.
+//!
+//! A statement is evaluated as it is written: loop over every combination of its variables, evaluate
+//! the body, and keep or combine. Expressions go through [`expr::eval`] one combination at a time,
+//! and aggregators are updated one value at a time. So this shares scalar functions and aggregators
+//! with production, and nothing else.
+//!
+//! A coordinate is a place in its dimension's order, counting from 0. That is this module's choice:
+//! the IR promises nothing about what a coordinate is.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
+
+use crate::aggregators::{self, AggError, GroupedState};
+use crate::expr::{self, EvalError, TypedExpr};
+use crate::frames::{
+    Action, Branch, Dimension, FieldType, Frame, FrameKind, SourceId, Statement, Subscript, THIS,
+};
+use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
+
+/// A frame with the value of each field at every combination of coordinates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelFrame {
+    /// The number of coordinates of each role's dimension.
+    pub extents: BTreeMap<Name, usize>,
+    /// The cells of each field. The coordinate of the last role, in the order of their names, varies
+    /// fastest.
+    pub fields: BTreeMap<Name, ModelField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelField {
+    Values(Vec<Value>),
+    /// The coordinates an index field holds. `None` is `NA`.
+    Index(Vec<Option<usize>>),
+}
+
+/// What an expression that raises evaluates to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnError {
+    Raise,
+    /// A value of the expression's type that depends on the seed. If two seeds give the same result,
+    /// no failed value was observed.
+    Substitute(u64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ModelError {
+    #[error(transparent)]
+    Raised(#[from] EvalError),
+    #[error(transparent)]
+    Aggregator(#[from] AggError),
+    /// The data given for a source is not what the action says it reads.
+    #[error("the data of {frame} is wrong: {problem}")]
+    BadSource { frame: Name, problem: String },
+}
+
+/// Evaluate an action. `source` gives the stored frames it reads.
+pub fn eval(
+    action: &Action,
+    source: &dyn Fn(&SourceId, &Name) -> ModelFrame,
+    on_error: OnError,
+) -> Result<ModelFrame, ModelError> {
+    let mut evaluator = Evaluator {
+        source,
+        on_error,
+        failures: Cell::new(0),
+        extents: HashMap::new(),
+        frames: HashMap::new(),
+    };
+    for frame in action.frames() {
+        let evaluated = evaluator.frame(frame)?;
+        for (role, dimension) in frame.roles() {
+            evaluator
+                .extents
+                .insert(dimension.clone(), evaluated.extents[role]);
+        }
+        evaluator.frames.insert(frame.clone(), evaluated);
+    }
+    let Action::Collect(frame) = action;
+    Ok(evaluator
+        .frames
+        .remove(frame)
+        .expect("the action's frame is its last"))
+}
+
+struct Evaluator<'a> {
+    source: &'a dyn Fn(&SourceId, &Name) -> ModelFrame,
+    on_error: OnError,
+    /// How many expressions have raised, so that each gets a value of its own.
+    failures: Cell<u64>,
+    /// The number of coordinates of each dimension met so far.
+    extents: HashMap<Dimension, usize>,
+    frames: HashMap<Frame, ModelFrame>,
+}
+
+/// A coordinate for each index variable of a branch.
+type Place<'a> = BTreeMap<&'a Name, usize>;
+
+impl Evaluator<'_> {
+    fn frame(&self, frame: &Frame) -> Result<ModelFrame, ModelError> {
+        match frame.kind() {
+            FrameKind::Read { source, name } => {
+                let read = (self.source)(source, name);
+                self.check_source(frame, &read)
+                    .map_err(|problem| ModelError::BadSource {
+                        frame: name.clone(),
+                        problem,
+                    })?;
+                Ok(read)
+            }
+            FrameKind::Compact { of, keep, index } => self.compact(of, keep, index),
+            FrameKind::Index(statement) => self.statement(frame, statement),
+        }
+    }
+
+    fn check_source(&self, frame: &Frame, read: &ModelFrame) -> Result<(), String> {
+        if !read.extents.keys().eq(frame.roles().keys()) {
+            return Err(format!("it has the roles {:?}", read.extents.keys()));
+        }
+        for (role, dimension) in frame.roles() {
+            let extent = read.extents[role];
+            let known = self.extents.get(dimension).copied().unwrap_or(extent);
+            if extent != known {
+                return Err(format!(
+                    "{role} has {extent} coordinates, and {known} in another frame"
+                ));
+            }
+        }
+        let cells: usize = read.extents.values().product();
+        for (name, ty) in frame.fields() {
+            let (FieldType::Value(ty), Some(ModelField::Values(values))) =
+                (ty, read.fields.get(name))
+            else {
+                return Err(format!("it has no values for {name}"));
+            };
+            if values.len() != cells || !values.iter().all(|value| value.has_type(ty)) {
+                return Err(format!("{name} is not {cells} values of type {ty}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn eval(
+        &self,
+        expr: &TypedExpr,
+        field: &dyn Fn(&expr::FieldRef) -> Value,
+    ) -> Result<Value, ModelError> {
+        match (expr::eval(expr, field), self.on_error) {
+            (Err(_), OnError::Substitute(seed)) => {
+                let failure = self.failures.get();
+                self.failures.set(failure + 1);
+                Ok(substitute(expr.ty(), seed.wrapping_add(failure)))
+            }
+            (result, _) => Ok(result?),
+        }
+    }
+
+    fn compact(
+        &self,
+        of: &Frame,
+        keep: &TypedExpr,
+        index: &Name,
+    ) -> Result<ModelFrame, ModelError> {
+        let old = &self.frames[of];
+        let mut kept = Vec::new();
+        for place in 0..old.cells() {
+            let keeps = self.eval(keep, &|field| {
+                debug_assert_eq!(field.input.as_ref(), THIS);
+                old.value(&field.field, Some(place))
+            })?;
+            if keeps == Value::Bool(true) {
+                kept.push(place);
+            }
+        }
+        let mut fields: BTreeMap<Name, ModelField> = old
+            .fields
+            .iter()
+            .map(|(name, field)| {
+                let field = match field {
+                    ModelField::Values(values) => {
+                        ModelField::Values(kept.iter().map(|&old| values[old].clone()).collect())
+                    }
+                    ModelField::Index(places) => {
+                        ModelField::Index(kept.iter().map(|&old| places[old]).collect())
+                    }
+                };
+                (name.clone(), field)
+            })
+            .collect();
+        let extents = old
+            .extents
+            .keys()
+            .map(|role| (role.clone(), kept.len()))
+            .collect();
+        fields.insert(
+            index.clone(),
+            ModelField::Index(kept.into_iter().map(Some).collect()),
+        );
+        Ok(ModelFrame { extents, fields })
+    }
+
+    fn statement(&self, frame: &Frame, statement: &Statement) -> Result<ModelFrame, ModelError> {
+        let extents: BTreeMap<Name, usize> = frame
+            .roles()
+            .iter()
+            .map(|(role, dimension)| (role.clone(), self.extents[dimension]))
+            .collect();
+        let cells = extents.values().product();
+        let mut outputs: Vec<Output> = (0..statement.outputs.len())
+            .map(|output| Output::new(statement, output, cells))
+            .collect();
+        for branch in &statement.branches {
+            let vars: Vec<(&Name, usize)> = branch
+                .vars
+                .iter()
+                .map(|(var, dimension)| (var, self.extents[dimension]))
+                .collect();
+            for_each_place(&vars, &mut |place| {
+                // A value written through an index that is `NA` goes nowhere.
+                let Some(cell) = self.cell(branch, place, &branch.to, &extents) else {
+                    return Ok(());
+                };
+                let field =
+                    |field: &expr::FieldRef| self.read(branch, place, &field.input, &field.field);
+                for (output, term) in outputs.iter_mut().zip(&branch.values) {
+                    let args = term
+                        .args
+                        .iter()
+                        .map(|arg| self.eval(arg, &field))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let weight = match &term.weight {
+                        Some(weight) => Some(self.eval(weight, &field)?),
+                        None => None,
+                    };
+                    output.update(cell, args, weight)?;
+                }
+                Ok(())
+            })?;
+        }
+        let fields = statement
+            .outputs
+            .iter()
+            .zip(outputs)
+            .map(|((name, _), output)| (name.clone(), ModelField::Values(output.finish(cells))))
+            .collect();
+        Ok(ModelFrame { extents, fields })
+    }
+
+    /// A field of an input at a place, or `NA` if a subscript is `NA`.
+    fn read(&self, branch: &Branch, place: &Place, input: &Name, field: &Name) -> Value {
+        let (frame, cell) = self.input(branch, place, input);
+        frame.value(field, cell)
+    }
+
+    fn input(&self, branch: &Branch, place: &Place, input: &Name) -> (&ModelFrame, Option<usize>) {
+        let input = branch
+            .inputs
+            .iter()
+            .find(|other| other.name == *input)
+            .expect("the type checker found the input");
+        let frame = &self.frames[&input.frame];
+        (frame, self.cell(branch, place, &input.at, &frame.extents))
+    }
+
+    /// Which cell of a frame some subscripts name.
+    fn cell(
+        &self,
+        branch: &Branch,
+        place: &Place,
+        at: &BTreeMap<Name, Subscript>,
+        extents: &BTreeMap<Name, usize>,
+    ) -> Option<usize> {
+        extents.iter().try_fold(0, |cell, (role, extent)| {
+            let coordinate = match &at[role] {
+                Subscript::Var(var) => Some(place[var]),
+                Subscript::Through(field) => {
+                    let (frame, cell) = self.input(branch, place, &field.input);
+                    match &frame.fields[&field.field] {
+                        ModelField::Index(places) => cell.and_then(|cell| places[cell]),
+                        ModelField::Values(_) => unreachable!("the type checker found an index"),
+                    }
+                }
+            };
+            Some(cell * extent + coordinate?)
+        })
+    }
+}
+
+impl ModelFrame {
+    fn cells(&self) -> usize {
+        self.extents.values().product()
+    }
+
+    fn value(&self, field: &Name, cell: Option<usize>) -> Value {
+        match (&self.fields[field], cell) {
+            (_, None) => Value::NA,
+            (ModelField::Values(values), Some(cell)) => values[cell].clone(),
+            (ModelField::Index(_), _) => {
+                unreachable!("the type checker allows no index as a value")
+            }
+        }
+    }
+}
+
+/// Run `body` at every combination of coordinates, the last variable fastest.
+fn for_each_place<'a>(
+    vars: &[(&'a Name, usize)],
+    body: &mut dyn FnMut(&Place<'a>) -> Result<(), ModelError>,
+) -> Result<(), ModelError> {
+    fn go<'a>(
+        vars: &[(&'a Name, usize)],
+        place: &mut Place<'a>,
+        body: &mut dyn FnMut(&Place<'a>) -> Result<(), ModelError>,
+    ) -> Result<(), ModelError> {
+        let Some(((var, extent), rest)) = vars.split_first() else {
+            return body(place);
+        };
+        for coordinate in 0..*extent {
+            place.insert(var, coordinate);
+            go(rest, place, body)?;
+        }
+        Ok(())
+    }
+    go(vars, &mut Place::new(), body)
+}
+
+/// The cells of one output while a statement is evaluated.
+enum Output {
+    /// No aggregator, so at most one value reaches a cell.
+    Assigned(Vec<Value>),
+    Combined {
+        state: Box<dyn GroupedState>,
+        args: Vec<HailType>,
+        result: HailType,
+        cells: usize,
+    },
+}
+
+impl Output {
+    fn new(statement: &Statement, output: usize, cells: usize) -> Output {
+        let Some(name) = &statement.outputs[output].1 else {
+            return Output::Assigned(vec![Value::NA; cells]);
+        };
+        let term = &statement.branches[0].values[output];
+        let args: Vec<HailType> = term.args.iter().map(|arg| arg.ty().clone()).collect();
+        let aggregator =
+            aggregators::resolve(name, &args).expect("the type checker found the aggregator");
+        Output::Combined {
+            state: aggregator.state(),
+            args,
+            result: aggregator.signature().result.clone(),
+            cells,
+        }
+    }
+
+    fn update(
+        &mut self,
+        cell: usize,
+        values: Vec<Value>,
+        weight: Option<Value>,
+    ) -> Result<(), ModelError> {
+        match self {
+            Output::Assigned(cells) => {
+                cells[cell] = values.into_iter().next().expect("one value");
+            }
+            Output::Combined {
+                state, args, cells, ..
+            } => {
+                let columns: Vec<_> = args
+                    .iter()
+                    .zip(values)
+                    .map(|(ty, value)| to_arrow(ty, &[value]))
+                    .collect();
+                let weight = weight.map(|weight| {
+                    let ty = match &weight {
+                        Value::Int64(_) => HailType::Int64,
+                        Value::Float64(_) => HailType::Float64,
+                        // An `NA` weight of any type is 0.
+                        _ => HailType::Bool,
+                    };
+                    to_arrow(&ty, &[weight])
+                });
+                state.update(&columns, &[cell], weight.as_ref(), *cells)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self, cells: usize) -> Vec<Value> {
+        match self {
+            Output::Assigned(values) => values,
+            Output::Combined {
+                mut state, result, ..
+            } => from_arrow(&result, state.finish(cells).as_ref()),
+        }
+    }
+}
+
+/// Some value of a type, for an expression that raised. Two seeds in a row give different values.
+fn substitute(ty: &HailType, seed: u64) -> Value {
+    let small = i32::from(u8::try_from(seed % 199).expect("below 199"));
+    match ty {
+        HailType::Bool => Value::Bool(seed.is_multiple_of(2)),
+        HailType::Int32 => Value::Int32(small),
+        HailType::Int64 => Value::Int64(small.into()),
+        #[expect(clippy::cast_precision_loss, reason = "the number is small")]
+        HailType::Float32 => Value::Float32(small as f32),
+        HailType::Float64 => Value::Float64(small.into()),
+        HailType::Str => Value::Str(format!("substitute {seed}").into()),
+        // Unphased and diploid, over any alleles.
+        HailType::Call => Value::Call(small << 3 | 4),
+        HailType::Array(element) => Value::Array(vec![substitute(element, seed)]),
+        HailType::Struct(fields) => {
+            Value::Struct(fields.iter().map(|(_, ty)| substitute(ty, seed)).collect())
+        }
+    }
+}

@@ -53,7 +53,7 @@ pub enum Rows   { Every, Some }
 pub enum Coord  { Position, Key, Run }        // a number; the key itself, as a locus; or `lo` and `hi`
 pub enum Level  { Dense, Sparse(Coord) }      // `[c]`: a value at every place; `{c}`: only at some
 pub enum Stored { Column, Constant(Value) }   // Constant: the same value on every row, so no column
-pub struct Grid(/* … */);                     // compared by how it was made, like a dimension
+pub struct Grid(/* … */);                     // has an identity, like a dimension
 
 pub struct DatasetType { pub dimensions: Vec&lt;StoredDimension&gt;, pub frames: Vec&lt;(Name, Layout)&gt; }
 pub struct StoredDimension { pub name: Name, pub key: Vec&lt;Name&gt;, pub continuous: bool, pub grid: Grid }
@@ -218,7 +218,7 @@ runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 
       <li><strong>A block with no row stores nothing.</strong>
       That is how block-sparse matrices and empty strips work, with no extra metadata.</li>
       <li><strong>Two frames meet block by block only if their grids are the same,</strong> because block 3 of one has to hold the coordinates of block 3 of the other.
-      A grid is compared <a href="frames.html#same-dimension">like a dimension</a>, by how it was made: it is a stored dataset’s, or it comes from another grid through an index field.
+      A grid has an identity <a href="frames.html#same-dimension">like a dimension</a>: it is a stored dataset’s, or it comes from another grid through an index field.
       So the columns that a filter keeps are in uneven blocks, and every frame gathered through that filter has the same ones.
       Where grids differ, <code>schedule</code> puts a conversion in front of one of them.</li>
     </ul>

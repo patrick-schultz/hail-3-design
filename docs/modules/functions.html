@@ -132,12 +132,27 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
     </div>
 
 
+    <h3 id="where-they-differ">Where Hail and DataFusion differ</h3>
+    <p>
+      These were found by running both on the same edge values, Hail 0.2.139 and DataFusion 56.0.0:
+    </p>
+    <ul>
+      <li><strong>Comparing floats.</strong>
+      DataFusion orders NaN above every number and has it equal itself, so <code>AF &gt; 0.01</code> would keep a row whose <code>AF</code> is NaN.
+      <code>build</code> adds a test for NaN.
+      Against a constant it is one more conjunct, so the comparison can still be pushed to a scan.</li>
+      <li><strong><code>/</code> on integers</strong> gives a float in Hail and an integer in DataFusion.</li>
+      <li><strong><code>//</code></strong> rounds down in Hail and toward zero in DataFusion.
+      Dividing the smallest integer by −1 wraps in Hail and is an error in DataFusion.</li>
+      <li><strong><code>a[i]</code></strong> counts from 0 in Hail and from 1 in DataFusion, which raises on an index of 2³¹ or more.</li>
+    </ul>
+
     <h2 id="risks">Risks and remaining work</h2>
     <p>
       Hail 2 is the only check on scalar semantics.
       <code>model</code> evaluates expressions through the same <code>build</code>, so a wrapped function that differs from Hail (integer <code>/</code> returning a float, floored <code>//</code>, the sign of <code>%</code>) is caught by a fixture or not at all.
       The fixtures have to cover edge values, and generating them needs a Hail 2 environment.
-      The list of functions where Hail and DataFusion differ has not been compiled.
+      The <a href="#where-they-differ">list of functions where Hail and DataFusion differ</a> covers only the functions in the prototype.
     </p>
 
     <h2 id="decisions">Decisions</h2>

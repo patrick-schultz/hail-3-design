@@ -1,7 +1,8 @@
 # Hail 3 design docs
 
-This repo holds the design of Hail 3, a version of Hail Query built on DataFusion.
-It contains documents only. The code is expected to land in the main Hail repo.
+This repo holds the design of Hail 3, a version of Hail Query built on DataFusion, and its prototype.
+The code is expected to move to the main Hail repo.
+The repo is public: use generated data in tests and examples, never real samples.
 
 ## Version control
 
@@ -87,6 +88,20 @@ There is no status line. An issue that exists is open; when it is done, move its
 A risk is recorded on the page of the module it concerns.
 For a risk of the form "this assumption may not hold" (performance is not good enough, a dependency changes), sketch how we would handle it with changes local to that module.
 A risk whose handling is not local goes on `docs/topics/risks.html`, with the modules it would touch.
+
+## Code
+
+The prototype is a tracer: a thin pipeline through every module, from Python to a result, which then grows.
+Its code is kept, so a module starts small but with its real interface.
+
+- **Crates.** `crates/core` holds tiers 0 and 1. The other two are on `docs/topics/code-structure.html#crates-or-modules`.
+- **A module starts with a doc comment** that says what it holds and ends with what is not built yet. A form that is not built is an error that names it, never a wrong answer.
+- **The page says what the module will be, the code what it is.** When code shows the design to be wrong, change the page in the same commit.
+- **A suite tests a module through its interface alone,** in `crates/core/src/tests/<module>.rs`. Prefer a law over generated input to a list of cases. Generators are in the `testing` module.
+- **After writing a property, check that it can fail:** look at what the generator produces, and break the code once.
+- **Scalar functions are checked against Hail 2** by `crates/core/fixtures/scalar_functions.json`. To add a function, extend `generate.py` beside it and run it.
+
+Before finishing, run `cargo fmt`, `cargo clippy --all-targets --all-features` and `cargo test`, and leave no warnings.
 
 ## Vocabulary
 

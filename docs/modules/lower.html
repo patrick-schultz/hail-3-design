@@ -250,6 +250,11 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
             <td>A scan given the positions to keep, whose lists are already over the new dimension</td>
           </tr>
           <tr>
+            <td>A <code>count</code> over a nested variable, with no weight</td>
+            <td>The leaf, weighted by the length of any list on the row.
+            <code>count</code> has no argument, so <code>over(count)</code> would have no list to go through.</td>
+          </tr>
+          <tr>
             <td>No clause; several inputs on the same dimensions</td>
             <td>Joins on the shared top-level variables, then <code>π</code>.
             Frames read from one source in one statement come from one zipped scan, with no join.</td>

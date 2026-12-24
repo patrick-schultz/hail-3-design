@@ -34,16 +34,20 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub mod gen {            // generators for property tests
-    pub fn hail_type() -&gt; impl Strategy&lt;Value = HailType&gt;;
-    pub fn value(ty: &amp;HailType) -&gt; impl Strategy&lt;Value = Value&gt;;
-    pub fn expr(env: &amp;Env, ty: &amp;HailType) -&gt; impl Strategy&lt;Value = Expr&gt;;
-    pub fn frames(ty: &amp;[FrameType]) -&gt; impl Strategy&lt;Value = Vec&lt;ModelFrame&gt;&gt;;
-    pub fn action(sources: &amp;[FrameType]) -&gt; impl Strategy&lt;Value = Action&gt;;
-}
-/// Store a model frame as record batches in the layout its type names, and read one back.
-pub fn materialize(frame: &amp;ModelFrame, ty: &amp;FrameType) -&gt; Vec&lt;RecordBatch&gt;;
-pub fn denote(batches: &amp;[RecordBatch], ty: &amp;FrameType) -&gt; ModelFrame;</code></pre>
+    <pre><code>/// A finite list of numbers to draw from. When it runs out, every draw is 0.
+pub struct Choices { /* … */ }
+pub fn generated&lt;T&gt;(size: usize, build: impl Fn(&amp;mut Choices) -&gt; T) -&gt; impl Strategy&lt;Value = T&gt;;
+
+pub mod values { pub fn hail_type(…) -&gt; HailType;   pub fn value(…, ty: &amp;HailType) -&gt; Value; }
+pub mod exprs  { pub fn expr(…, fields: &amp;[(FieldRef, HailType)], ty: &amp;HailType, shape: Shape) -&gt; Expr; }
+pub mod frames { pub fn dataset(…) -&gt; Dataset;      pub fn action(…, dataset: &amp;Dataset) -&gt; Action; }
+
+/// Store a model frame as record batches in a layout, and read one back.
+pub fn materialize(frame: &amp;ModelFrame, layout: &amp;Layout) -&gt; Vec&lt;RecordBatch&gt;;
+pub fn denote(batches: &amp;[RecordBatch], layout: &amp;Layout) -&gt; ModelFrame;</code></pre>
+    <p>
+      Each generator takes a <code>&amp;mut Choices</code> first, written … above.
+    </p>
 
     <h2 id="contract">Contract</h2>
     <p>
@@ -55,7 +59,13 @@ pub fn denote(batches: &amp;[RecordBatch], ty: &amp;FrameType) -&gt; ModelFrame;
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      None yet beyond the sections above.
+      A generator is ordinary code that draws numbers from a list.
+      So a value can depend on the ones before it, as an expression depends on the fields of a frame that was itself generated.
+      Shrinking the list shrinks whatever was built from it, because 0 always means the simplest choice.
+    </p>
+    <p>
+      What a generator produces has to be looked at.
+      In a first version only one program in thirteen had five frames or more, and every suite passed.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
@@ -65,12 +75,11 @@ pub fn denote(batches: &amp;[RecordBatch], ty: &amp;FrameType) -&gt; ModelFrame;
     </p>
 
     <h2 id="decisions">Decisions</h2>
-    <div class="decision open" id="where-the-generators-live">
-      <div class="decision-title">Open: where the generators live</div>
+    <div class="decision" id="where-the-generators-live">
+      <div class="decision-title">The generators are one module of <code>core</code></div>
       <p>
-        As crates, this cannot be one crate.
-        A tier 0 suite that used it would depend on its own crate through <code>model</code>.
-        The generators have to sit at the tier of what they generate: types and values beside <code>types</code>, expressions beside <code>expr</code>, datasets and plans beside <code>model</code>.
+        <code>testing</code> has a child for each module it generates values of, behind a feature that later crates turn on for their suites.
+        That works because <a href="../topics/code-structure.html#crates-or-modules">tiers 0 and 1 are one crate</a>.
       </p>
     </div>
 
