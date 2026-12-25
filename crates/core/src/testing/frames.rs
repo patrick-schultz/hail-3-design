@@ -230,7 +230,7 @@ pub fn action(choices: &mut Choices, dataset: &Dataset) -> Action {
     ];
     for _ in 0..=choices.below(8) {
         let next = if choices.below(3) == 1 {
-            compact(choices, &frames)
+            made(choices, &frames)
         } else {
             computed(choices, &frames)
         };
@@ -261,10 +261,28 @@ fn value_fields(input: &str, frame: &Frame) -> Vec<(FieldRef, HailType)> {
         .collect()
 }
 
-fn compact(choices: &mut Choices, frames: &[Frame]) -> Frame {
+/// Up to two fields that a frame can be sorted by.
+pub(super) fn sort_key(choices: &mut Choices, fields: &[(Name, HailType)]) -> Vec<Name> {
+    let sortable = fields.iter().filter(|(_, ty)| ty.is_sortable());
+    let mut names: Vec<Name> = sortable.map(|(name, _)| name.clone()).collect();
+    let mut key = Vec::new();
+    for _ in 0..choices.below(3).min(names.len()) {
+        key.push(names.remove(choices.below(names.len())));
+    }
+    key
+}
+
+/// A filter, or less often a sort.
+fn made(choices: &mut Choices, frames: &[Frame]) -> Frame {
     let candidates: Vec<&Frame> = frames.iter().filter(|f| f.roles().len() == 1).collect();
     let frame = *recent(choices, &candidates);
     let fields = value_fields(THIS, frame);
+    if choices.one_in(4) {
+        let fields = fields.into_iter().map(|(field, ty)| (field.field, ty));
+        let by = sort_key(choices, &fields.collect::<Vec<_>>());
+        let index = format!("up{}", frame.fields().count());
+        return frame.sort(&by, &index).expect("fields that can be sorted");
+    }
     let keep = exprs::expr(choices, &fields, &HailType::Bool, SHAPE);
     // Compacting a compacted frame needs a second name.
     let index = format!("up{}", frame.fields().count());

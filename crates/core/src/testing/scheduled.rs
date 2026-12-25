@@ -1,7 +1,7 @@
 //! Generated scheduled programs over the small dataset, and what they are written with.
 
 use super::exprs::{self, Shape};
-use super::frames::{Dataset, term};
+use super::frames::{Dataset, sort_key, term};
 use super::{Choices, values};
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
@@ -30,7 +30,7 @@ pub fn read_at<const N: usize>(
         frame: frame.clone(),
         at: at
             .into_iter()
-            .map(|(role, var)| (role.into(), var.into()))
+            .map(|(role, var)| (role.into(), Subscript::Var(var.into())))
             .collect(),
     }
 }
@@ -64,7 +64,7 @@ pub fn statement<const V: usize, const T: usize>(
         let roles = inputs
             .iter()
             .flat_map(|input| input.at.iter().map(move |at| (input, at)));
-        let mut read = roles.filter(|(_, (_, at))| ***at == *var);
+        let mut read = roles.filter(|(_, (_, at))| **at == Subscript::Var(var.into()));
         let (input, (role, _)) = read.next().expect("an input is read at every variable");
         dimension(&input.frame, role)
     };
@@ -181,7 +181,14 @@ pub fn scheduled_action(choices: &mut Choices, dataset: &Dataset) -> ScheduledAc
         nested,
     };
     let c = Scheduled::read(&["col"], vec![all(&dataset.cols, vec![])]).expect("stored");
-    let c1 = filtered(choices, &c, 2);
+    let mut c1 = filtered(choices, &c, 2);
+    if choices.one_in(4) {
+        let fields = readable(THIS, &c1, &[]).into_iter();
+        let fields: Vec<_> = fields.map(|(field, ty)| (field.field, ty)).collect();
+        let by = sort_key(choices, &fields);
+        c1 = c1.sort(&by, "up").expect("fields that can be sorted");
+    }
+    // The first index field is the one into the stored columns.
     let index = c1
         .fields()
         .iter()
@@ -230,6 +237,7 @@ pub fn scheduled_action(choices: &mut Choices, dataset: &Dataset) -> ScheduledAc
         Places::At {
             frame: k.clone(),
             field: index.unwrap_or_else(|| "at".into()),
+            of: dataset.extent("col"),
         }
     };
     let parts = vec![
@@ -238,8 +246,13 @@ pub fn scheduled_action(choices: &mut Choices, dataset: &Dataset) -> ScheduledAc
     ];
     let mut f = Scheduled::read(&["row"], parts).expect("stored");
 
+    let g = kept(choices, &c);
     for step in 0..choices.below(5) {
         f = filtered(choices, &f, 3);
+        if dimension(&f, "col") == dimension(&c, "col") && choices.one_in(3) {
+            f = gathered(choices, &f, &g, &format!("g{step}_"));
+            continue;
+        }
         let over_c = choices.below(4) != 0;
         let nested: &[&str] = if over_c { &["col"] } else { &[] };
         let mut inputs = vec![if over_c {
@@ -270,6 +283,47 @@ pub fn scheduled_action(choices: &mut Choices, dataset: &Dataset) -> ScheduledAc
     }
     f = filtered(choices, &f, 2);
     ScheduledAction::Collect(ending(choices, &f, &k, &c))
+}
+
+/// Some of the stored columns, perhaps in another order, as lists over the role `kept`. The index
+/// field `at` is into the stored columns.
+fn kept(choices: &mut Choices, c: &Scheduled) -> Scheduled {
+    let some = if choices.below(2) == 1 {
+        c.sort(&["pop".into()], "at").expect("a string")
+    } else {
+        let keep = exprs::expr(choices, &readable(THIS, c, &[]), &HailType::Bool, SHAPE);
+        c.compact(&keep, "at").expect("a well-typed filter")
+    };
+    let fields = some.fields().iter();
+    let lists = fields.map(|field| {
+        let value = copy("C", &some, &field.name);
+        output(&field.name, [("kept", "d")], None, value)
+    });
+    let lists = lists.collect();
+    let inputs = vec![read_at("C", &some, [("col", "d")])];
+    built(statement(None, ["d"], inputs, [], lists)).materialize()
+}
+
+/// The rows with more fields, computed from the entries at the columns of `g`.
+fn gathered(choices: &mut Choices, f: &Scheduled, g: &Scheduled, prefix: &str) -> Scheduled {
+    let mut rows = read_at("F", f, [("row", "r")]);
+    let at = Subscript::Through(FieldRef::new("G", "at"));
+    rows.at.insert("col".into(), at);
+    let mut nested = f.fields().iter().flat_map(|field| &field.nested);
+    if nested.any(|(role, _)| **role == *"kept") {
+        let var = Subscript::Var("d".into());
+        rows.at.insert("kept".into(), var);
+    }
+    let mut fields = readable("F", f, &["col", "kept"]);
+    fields.extend(readable("G", g, &["kept"]));
+    let new = match choices.below(3) {
+        0 => outputs(choices, prefix, &fields, [("kept", "d")], false),
+        1 => outputs(choices, prefix, &fields, [("kept", "d")], true),
+        _ => outputs(choices, prefix, &fields, [], true),
+    };
+    let inputs = vec![rows, read_at("G", g, [("kept", "d")])];
+    let top = [("row", "r")];
+    built(statement(Some("F"), ["r", "d"], inputs, top, new))
 }
 
 fn ending(choices: &mut Choices, f: &Scheduled, k: &Scheduled, c: &Scheduled) -> Scheduled {

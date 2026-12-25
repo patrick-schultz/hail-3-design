@@ -324,6 +324,35 @@ fn names_are_used_once() {
 }
 
 #[test]
+fn a_sort_is_by_fields_whose_values_have_an_order() {
+    let dataset = stored();
+    let error = |frame: &Frame, by: &str| frame.sort(&[by.into()], "up").unwrap_err();
+    assert_eq!(
+        error(&dataset.cols, "w"),
+        FrameError::NotSortable("w".into(), HailType::Float64)
+    );
+    assert_eq!(
+        error(&dataset.entries, "DP"),
+        FrameError::NotOneDimension(2)
+    );
+    assert_eq!(
+        error(&dataset.cols, "DP"),
+        FrameError::Type(TypeError::UnknownField(FieldRef::new("this", "DP")))
+    );
+    let sorted = dataset.cols.sort(&["pop".into()], "up").unwrap();
+    assert_eq!(
+        error(&sorted, "up"),
+        FrameError::IndexFieldAsValue(FieldRef::new("this", "up"))
+    );
+    let (_, dimension) = sorted.only_role().unwrap();
+    let expected = DimensionKind::Discrete {
+        key: Key::Fields(vec!["pop".into()]),
+        ties: true,
+    };
+    assert_eq!(*dimension.kind(), expected);
+}
+
+#[test]
 fn a_filter_takes_a_bool_over_one_dimension() {
     let dataset = stored();
     let error = |frame: &Frame, field| {

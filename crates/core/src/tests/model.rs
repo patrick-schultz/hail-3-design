@@ -473,6 +473,25 @@ fn a_compact_keeps_the_coordinates_where_its_condition_is_true() {
 }
 
 #[test]
+fn a_sort_keeps_ties_in_place_and_puts_na_last() {
+    let places = |by: &[&str]| {
+        let by: Vec<Name> = by.iter().map(|name| (*name).into()).collect();
+        let sorted = eval_small(|d| d.cols.sort(&by, "up"));
+        let ModelField::Index(up) = &sorted.fields["up"] else {
+            panic!("up is an index field")
+        };
+        let strings = ["x", "y", "z"].map(|x| Value::Str(x.into()));
+        let there = up.iter().map(|old| strings[old.unwrap()].clone());
+        assert_eq!(values(&sorted, "s"), there.collect::<Vec<_>>());
+        up.iter().map(|old| old.unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(places(&[]), [0, 1, 2]);
+    assert_eq!(places(&["pop"]), [0, 2, 1]);
+    assert_eq!(places(&["is_case"]), [1, 0, 2]);
+    assert_eq!(places(&["pop", "is_case"]), [0, 2, 1]);
+}
+
+#[test]
 fn a_matrix_product_uses_one_dimension_twice() {
     let product = eval_small(|d| {
         let col = || dimension(&d.cols, "col");

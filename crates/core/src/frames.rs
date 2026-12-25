@@ -8,8 +8,9 @@
 //!
 //! Unscheduled frames are here, and scheduled ones in the child `scheduled`.
 //!
-//! Not built yet: scans; every constructor but [`Frame::compact`]; continuous
-//! dimensions; asking whether an index field is `NA`.
+//! Not built yet: scans; every constructor but [`Frame::compact`] and [`Frame::sort`]; continuous
+//! dimensions; asking whether an index field is `NA`; sorting in descending order, or by fields that
+//! do not become the key.
 
 mod cells;
 mod print;
@@ -21,7 +22,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-pub(crate) use cells::{Cell, Place, Rewrite, rebuild, rebuild_compact};
+pub(crate) use cells::{Cell, Place, Rewrite, rebuild, rebuild_made};
 pub use scheduled::{
     Places, ReadPart, Scheduled, ScheduledAction, ScheduledField, ScheduledInput, ScheduledKind,
     ScheduledOutput, ScheduledStatement, TopLevel,
@@ -170,6 +171,13 @@ pub enum FrameKind {
         keep: TypedExpr,
         index: Name,
     },
+    /// The fields of `of` in the order of some of them, and `index`, an index field into its
+    /// dimension.
+    Sort {
+        of: Frame,
+        by: Vec<Name>,
+        index: Name,
+    },
 }
 
 /// The name a dimension constructor's expressions have for the frame it is given.
@@ -236,6 +244,10 @@ pub enum FrameError {
     NotOneDimension(usize),
     #[error("a condition has to be a bool, not {0}")]
     BadCondition(HailType),
+    #[error("sorting by a {1}, which {0} is, is not built yet")]
+    NotSortable(Name, HailType),
+    #[error("{0} is over the entries of each row, which do not come along through a sort")]
+    EntriesDoNotFollow(Name),
     #[error("a scheduled read is of stored frames, and one was computed")]
     NotStored,
     #[error("a read takes the places of {0} from a small materialized frame, held as lists")]
@@ -247,6 +259,8 @@ pub enum FrameError {
          numbers it from 0"
     )]
     TwoNumberings(Name),
+    #[error("{0} is two nested dimensions of one relation")]
+    TwoDimensions(Name),
     #[error("a frame whose rows are filtered needs something over its rows alone")]
     NoRows,
     #[error("a frame with no fields cannot be collected")]
@@ -334,6 +348,86 @@ impl Frame {
         Frame::new([(role.clone(), new)].into(), fields, kind)
     }
 
+    /// The same coordinates in the order of some fields, which become the key: this frame's fields
+    /// there, and an index field called `index` into the dimension it had. A coordinate where a field
+    /// is `NA` is after those where it is not, and ties keep the order they have.
+    pub fn sort(&self, by: &[Name], index: &str) -> Result<Frame, FrameError> {
+        let (_, old) = self.only_role()?;
+        let kind = DimensionKind::Discrete {
+            key: Key::Fields(by.to_vec()),
+            ties: true,
+        };
+        self.sort_onto(by, index, Dimension::new(old.label().clone(), kind))
+    }
+
+    /// This Sort, made from another frame over the same dimension. It keeps its own dimension, so
+    /// `by` has to have the same values as before.
+    pub(crate) fn sort_from(&self, of: &Frame, by: &[Name]) -> Result<Frame, FrameError> {
+        let FrameKind::Sort { of: old, index, .. } = self.kind() else {
+            panic!("only a Sort is made from another frame")
+        };
+        assert_eq!(old.only_role()?.1, of.only_role()?.1, "the same dimension");
+        of.sort_onto(by, index, self.only_role()?.1.clone())
+    }
+
+    fn sort_onto(&self, by: &[Name], index: &str, new: Dimension) -> Result<Frame, FrameError> {
+        let (role, old) = self.only_role()?;
+        for name in by {
+            let field = FieldRef::new(THIS, name);
+            match self.field(name) {
+                Some(FieldType::Value(ty)) if ty.is_sortable() => {}
+                Some(FieldType::Value(ty)) => {
+                    return Err(FrameError::NotSortable(name.clone(), ty.clone()));
+                }
+                Some(FieldType::Index(_)) => return Err(FrameError::IndexFieldAsValue(field)),
+                None => return Err(TypeError::UnknownField(field).into()),
+            }
+        }
+        let up = IndexType {
+            into: old.clone(),
+            one_to_one: true,
+            onto: true,
+            keeps_order: false,
+        };
+        let mut fields = self.0.fields.clone();
+        for (_, ty) in &mut fields {
+            if let FieldType::Index(ty) = ty {
+                ty.keeps_order = false;
+            }
+        }
+        fields.push((index.into(), FieldType::Index(up)));
+        let kind = FrameKind::Sort {
+            of: self.clone(),
+            by: by.to_vec(),
+            index: index.into(),
+        };
+        Frame::new([(role.clone(), new)].into(), fields, kind)
+    }
+
+    /// The frame that a dimension constructor was given, and what it calls the index field into its
+    /// dimension.
+    pub fn made_from(&self) -> Option<(&Frame, &Name)> {
+        match self.kind() {
+            FrameKind::Compact { of, index, .. } | FrameKind::Sort { of, index, .. } => {
+                Some((of, index))
+            }
+            FrameKind::Read { .. } | FrameKind::Index(_) => None,
+        }
+    }
+
+    /// The fields that a dimension constructor reads of the frame it was given: those of a filter's
+    /// condition, or those that a sort is by.
+    pub(crate) fn made_by(&self) -> Vec<Name> {
+        match self.kind() {
+            FrameKind::Compact { keep, .. } => {
+                let read = keep.fields_read().into_iter();
+                read.map(|field| field.field).collect()
+            }
+            FrameKind::Sort { by, .. } => by.clone(),
+            FrameKind::Read { .. } | FrameKind::Index(_) => vec![],
+        }
+    }
+
     /// The role and dimension of a frame that has one.
     pub fn only_role(&self) -> Result<(&Name, &Dimension), FrameError> {
         let mut roles = self.0.roles.iter();
@@ -388,7 +482,7 @@ impl Frame {
                 .iter()
                 .flat_map(|branch| branch.inputs.iter().map(|input| &input.frame))
                 .collect(),
-            FrameKind::Compact { of, .. } => vec![of],
+            FrameKind::Compact { of, .. } | FrameKind::Sort { of, .. } => vec![of],
         }
     }
 }

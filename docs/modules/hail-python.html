@@ -44,7 +44,7 @@ mt = mt.annotate_rows(cr=hl.agg.fraction(hl.is_defined(mt.GT)))
 mt = mt.filter_rows(mt.cr &gt; 0.95)
 mt = mt.annotate_cols(dp=hl.agg.mean(mt.DP))
 mt.rows().collect()                              # a list of hl.Struct
-mt.key_cols_by().cols().collect()                # with a column key, cols() sorts, which is not built</code></pre>
+mt.cols().collect()                              # in the order of the column key</code></pre>
     <p>
       The package is in <code>python/hail</code>.
       An operator or a function is one call of the bridge, and <code>hl.agg.fraction</code> is a composition of others, as in Hail&nbsp;2.

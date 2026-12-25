@@ -80,11 +80,11 @@ fn what_hail_2_rejects_is_an_error() {
     ));
 }
 
-/// Hail 2 sorts them, and a table in another order would be a wrong answer.
+/// Hail 2 can sort by any type, and a table in another order would be a wrong answer.
 #[test]
-fn columns_with_a_key_are_not_returned_yet() {
+fn columns_with_a_key_that_cannot_be_sorted_are_not_returned() {
     let dataset = dataset(&mut Choices::new(vec![4, 3]));
-    let mt = matrix_table(&dataset).key_cols_by(&["s".into()]).unwrap();
+    let mt = matrix_table(&dataset).key_cols_by(&["w".into()]).unwrap();
     assert!(matches!(mt.cols(), Err(Hail2Error::NotBuilt(_))));
     assert!(mt.key_cols_by(&[]).unwrap().cols().is_ok());
     let unknown = matrix_table(&dataset)

@@ -2,10 +2,10 @@
 
 use arrow::datatypes::DataType;
 use datafusion::functions_nested::expr_fn::make_array;
-use datafusion::logical_expr::{LogicalPlanBuilder, lit};
+use datafusion::logical_expr::{LogicalPlan, LogicalPlanBuilder, lit};
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::SessionConfig;
-use hail_core::expr::Expr;
+use hail_core::expr::{Expr, FieldRef};
 use hail_core::frames::{Body, Frame, Places, ReadPart, Scheduled, ScheduledAction, Subscript};
 use hail_core::functions::lists::{element, zip_map};
 use hail_core::layout::{Layout, Rows};
@@ -16,8 +16,9 @@ use hail_core::types::{HailType, Value, from_arrow};
 use proptest::prelude::*;
 
 use super::source::{Memory, five_by_four, in_threes};
+use super::stored::block_on;
 use crate::engine::Engine;
-use crate::lower::{LowerError, Lowered, lower};
+use crate::lower::{LowerError, Lowered, Step, lower};
 use crate::primitives::column;
 
 proptest! {
@@ -59,6 +60,19 @@ fn entries(dataset: &Dataset) -> Scheduled {
     Scheduled::read(&["row"], parts).unwrap()
 }
 
+fn by_itself(plan: LogicalPlan, width: usize) -> Lowered {
+    let layout = Layout {
+        top: vec![],
+        rows: Rows::Every,
+        fields: vec![],
+    };
+    Lowered {
+        materialized: vec![],
+        action: Step { plan, width },
+        layout,
+    }
+}
+
 /// DataFusion merges the two projections, so the lambda moves onto a wider input.
 #[test]
 fn a_lambda_can_move_onto_a_wider_input() {
@@ -71,26 +85,32 @@ fn a_lambda_can_move_onto_a_wider_input() {
         .and_then(LogicalPlanBuilder::build)
         .unwrap();
     let ty = HailType::array(HailType::Int64);
-    let layout = Layout {
-        top: vec![],
-        rows: Rows::Every,
-        fields: vec![],
-    };
-    let lowered = Lowered {
-        materialized: vec![],
-        action,
-        layout,
-    };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
+    let lowered = by_itself(action, 1);
     let engine = Engine::new(SessionConfig::new());
-    let plans = runtime.block_on(engine.physical_plans(&lowered)).unwrap();
+    let plans = block_on(engine.physical_plans(&lowered)).unwrap();
     let plan = displayable(plans[0].as_ref()).indent(false).to_string();
     assert_eq!(plan.matches("ProjectionExec").count(), 1, "{plan}");
-    let batches = runtime.block_on(engine.run(&lowered)).unwrap();
+    let batches = block_on(engine.run(&lowered)).unwrap();
     let expected = vec![Value::Array(vec![Value::Int64(2), Value::Int64(4)])];
     assert_eq!(from_arrow(&ty, batches[0].column(0).as_ref()), expected);
+}
+
+#[test]
+fn a_batch_has_fewer_rows_if_they_are_wide() {
+    let sizes = |width, most: usize| {
+        let rows = (0..10_i64).rev().map(|i| vec![lit(i)]).collect();
+        let plan = LogicalPlanBuilder::values(rows)
+            .and_then(|plan| plan.sort([column("column1").sort(true, false)]))
+            .and_then(LogicalPlanBuilder::build);
+        let engine = Engine::new(SessionConfig::new().with_batch_size(most));
+        let batches = block_on(engine.run(&by_itself(plan.unwrap(), width)));
+        let batches = batches.unwrap().into_iter();
+        batches.map(|batch| batch.num_rows()).collect::<Vec<_>>()
+    };
+    assert_eq!(sizes(1, 8192), [10]);
+    assert_eq!(sizes(32_000, 8192), [4, 4, 2]);
+    assert_eq!(sizes(32_000, 3), [3, 3, 3, 1]);
+    assert_eq!(sizes(1_000_000_000, 8192), [1; 10]);
 }
 
 #[test]
@@ -121,6 +141,75 @@ fn an_aggregate_that_nothing_reads_is_not_computed() {
     );
 }
 
+/// In one partition, `DataFusion` loses track of the order if the filter has the column on the right.
+#[test]
+fn columns_can_be_sorted_by_a_field_that_a_filter_compared() {
+    let dataset = five_by_four();
+    let part = ReadPart {
+        frame: dataset.cols.clone(),
+        fields: vec!["s".into(), "is_case".into(), "pop".into()],
+        nested: vec![],
+    };
+    let c = Scheduled::read(&["col"], vec![part]).unwrap();
+    let field = |name| Expr::field("this", name);
+    let either = Expr::if_else(field("is_case"), field("s"), field("pop"));
+    let same_as = Expr::apply("==", [either, field("s")]);
+    let c1 = c.compact(&same_as, "up").unwrap();
+    let c2 = c1.sort(&["s".into()], "up_2").unwrap();
+    let at = [("col", "c")];
+    let fields = ["s", "is_case", "pop"];
+    let fields = fields.map(|name| output(name, [], None, term([Expr::field("C", name)])));
+    let action = statement(None, ["c"], vec![read_at("C", &c2, at)], at, fields.into());
+    let action = ScheduledAction::Collect(Scheduled::statement(action).unwrap());
+    let memory = Memory {
+        dataset: &dataset,
+        partitions: 1,
+        batch_size: 8,
+    };
+    same(&memory.expected(&action), &memory.run(&action).unwrap()).unwrap();
+}
+
+/// Each time at other columns: `sum(F.DP[r][up[d]] * F.DP[r][at[d]]) over d`.
+#[test]
+fn one_relation_can_be_read_twice_with_no_join() {
+    let dataset = five_by_four();
+    let part = ReadPart {
+        frame: dataset.cols.clone(),
+        fields: vec!["w".into(), "pop".into()],
+        nested: vec![],
+    };
+    let c = Scheduled::read(&["col"], vec![part]).unwrap();
+    let c1 = c.sort(&["pop".into()], "up").unwrap();
+    let lists = ["up", "at"].map(|name| {
+        let up = Body::Index(Subscript::Through(FieldRef::new("C", "up")));
+        output(name, [("col", "d")], None, up)
+    });
+    let at = [("col", "d")];
+    let lists = statement(None, ["d"], vec![read_at("C", &c1, at)], [], lists.into());
+    let lists = Scheduled::statement(lists).unwrap().materialize();
+    let f = entries(&dataset);
+    let through = |name: &str, field| {
+        let mut read = read_at(name, &f, [("row", "r")]);
+        let at = Subscript::Through(FieldRef::new("K", field));
+        read.at.insert("col".into(), at);
+        read
+    };
+    let inputs = vec![
+        read_at("K", &lists, at),
+        through("F", "up"),
+        through("G", "at"),
+    ];
+    let both = [Expr::field("F", "DP"), Expr::field("G", "DP")];
+    let sum = output("x", [], Some("sum"), term([Expr::apply("*", both)]));
+    let row = [("row", "r")];
+    let squares = statement(None, ["r", "d"], inputs, row, vec![sum]);
+    let action = ScheduledAction::Collect(Scheduled::statement(squares).unwrap());
+    let memory = in_threes(&dataset);
+    same(&memory.expected(&action), &memory.run(&action).unwrap()).unwrap();
+    let plan = memory.physical_plans(&lower(&action, &memory).unwrap());
+    assert!(!plan.contains("Join"), "{plan}");
+}
+
 #[test]
 fn a_form_that_is_not_built_is_an_error_that_names_it() {
     let dataset = five_by_four();
@@ -146,13 +235,15 @@ fn a_form_that_is_not_built_is_an_error_that_names_it() {
         sum.nested = nested.collect();
         vec![sum]
     };
-    let whole = |name| read_at(name, &f, [("row", "r"), ("col", "c")]);
+    let read = |name, frame| read_at(name, frame, [("row", "r"), ("col", "c")]);
+    let whole = |name| read(name, &f);
     let row = [("row", "r")];
 
+    let g = entries(&dataset);
     let joined = statement(
         None,
         ["r", "c"],
-        vec![whole("F"), whole("G")],
+        vec![whole("F"), read("G", &g)],
         row,
         sum("DP", &[]),
     );

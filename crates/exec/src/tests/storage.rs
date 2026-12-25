@@ -15,7 +15,7 @@ use proptest::prelude::*;
 use super::source::five_by_four;
 use super::stored::{PATH, block_on, engine, fields, new_dataset, store};
 use crate::engine::EngineError;
-use crate::lower::Source;
+use crate::lower::{Source, Step};
 use crate::storage::{Datasets, NewDataset, StorageError};
 
 proptest! {
@@ -58,7 +58,7 @@ proptest! {
             ];
             let read = Scheduled::read(&["row"], parts).unwrap();
             let plan = datasets.scan(&read).unwrap();
-            engine.frame(&plan).collect_partitioned().await.unwrap()
+            engine.frame(&Step { plan, width: 1 }).collect_partitioned().await.unwrap()
         });
 
         let written = &new_dataset(&dataset, 1).files["row"][0];

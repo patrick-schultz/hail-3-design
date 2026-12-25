@@ -222,6 +222,14 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
       <li>A join on <code>cb</code> shuffles the entries of boxes that are cut by strips, under <a href="../topics/physical-planning.html#session-settings">our settings</a>.</li>
     </ul>
     <p>
+      A subscript that goes through an index field of such a frame is a <code>take</code> at the positions it holds:
+    </p>
+    <pre><code>cr_eur[r]  += mean(defined(F.GT[r][K.up_c[][c1]]))
+            π[…, cr_eur = over(mean)(defined(take(GT, K.up_c)))](F)</code></pre>
+    <p>
+      Several aggregates in one statement can read the same gather, and DataFusion computes it once <em>(run on 56.0.0)</em>.
+    </p>
+    <p>
       Column fields too large for every task to hold are joined.
       The boxes then have to be cut by <code>cb</code> on both sides, and the join needs no exchange.
     </p>
@@ -295,7 +303,8 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
           <tr>
             <td>Sort</td>
             <td><code>Sort</code> on the stated fields and then on the old order, which keeps ties in place.
-            It carries every field of the frame.</td>
+            It carries every field of the frame.
+            For a small frame the new coordinate is a <code>row_number</code> in that order, which runs in one partition.</td>
           </tr>
           <tr>
             <td>Gather through an index field, of a top-level dimension</td>
@@ -331,7 +340,8 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
           </tr>
           <tr>
             <td>Gather along a nested dimension, within a block</td>
-            <td>Join with the frame the index field is on, then <code>take</code> on the lists</td>
+            <td>Join with the frame the index field is on, then <code>take</code> on the lists.
+            No join if that frame is <a href="#small-frames-are-values">small</a>.</td>
           </tr>
           <tr>
             <td>Gather along a nested dimension, across blocks</td>

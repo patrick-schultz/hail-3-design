@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::frames::{
     Action, Cell, FieldType, Frame, FrameError, FrameKind, Place, Rewrite, Statement, Subscript,
-    rebuild, rebuild_compact,
+    rebuild, rebuild_made,
 };
 use crate::types::{HailType, Name};
 
@@ -110,7 +110,9 @@ impl Edit<'_> {
                 Frame::read(source, name, frame.roles().clone(), fields)
             }
             FrameKind::Index(statement) => rebuild(statement, &by),
-            FrameKind::Compact { of, .. } => rebuild_compact(frame, (self.moves)(frame, of), &by),
+            FrameKind::Compact { of, .. } | FrameKind::Sort { of, .. } => {
+                rebuild_made(frame, (self.moves)(frame, of), &by)
+            }
         };
         if let Some(error) = failed.into_inner() {
             return Err(error);
@@ -133,19 +135,10 @@ fn prune(action: &Action) -> Result<Action, FrameError> {
             |used: &HashSet<_>, name: &Name| used.contains(&(frame.clone(), name.clone()));
         match frame.kind() {
             FrameKind::Read { .. } => {}
-            FrameKind::Compact { of, keep, index } => {
-                let carried: Vec<Name> = of
-                    .fields()
-                    .map(|(name, _)| name.clone())
-                    .filter(|name| name != index && is_used(&used, name))
-                    .collect();
-                let read = keep.fields_read().into_iter().map(|field| field.field);
-                used.extend(
-                    carried
-                        .into_iter()
-                        .chain(read)
-                        .map(|name| (of.clone(), name)),
-                );
+            FrameKind::Compact { of, .. } | FrameKind::Sort { of, .. } => {
+                let mut read = frame.made_by();
+                read.extend(carried_by(frame, &used));
+                used.extend(read.into_iter().map(|name| (of.clone(), name)));
             }
             FrameKind::Index(statement) => {
                 for read in reads(statement, &|name| is_used(&used, name)) {
@@ -159,6 +152,19 @@ fn prune(action: &Action) -> Result<Action, FrameError> {
         ..Edit::NONE
     };
     kept.apply(action)
+}
+
+/// The fields that a filter or a sort carries, if they are used.
+fn carried_by<'a>(
+    frame: &'a Frame,
+    used: &'a HashSet<(Frame, Name)>,
+) -> impl Iterator<Item = Name> + 'a {
+    let (_, index) = frame.made_from().expect("a filter or a sort");
+    let names = frame.fields().map(|(name, _)| name);
+    let carried = names.filter(move |name| *name != index);
+    carried
+        .filter(|name| used.contains(&(frame.clone(), (*name).clone())))
+        .cloned()
 }
 
 /// The fields a statement reads for some of its outputs, index fields included.
@@ -182,15 +188,15 @@ fn reads(statement: &Statement, output: &dyn Fn(&Name) -> bool) -> Vec<(Frame, N
     reads
 }
 
-/// Read from a filter what it carries, and not through its index field.
+/// Read from a filter or a sort what it carries, and not through its index field.
 fn carried(mut cell: Cell) -> Cell {
     loop {
         let mut places = cell.at.values();
         let (Some(Place::Through(filter, field)), None) = (places.next(), places.next()) else {
             return cell;
         };
-        match filter.frame.kind() {
-            FrameKind::Compact { of, index, .. } if index == field && *of == cell.frame => {
+        match filter.frame.made_from() {
+            Some((of, index)) if index == field && *of == cell.frame => {
                 cell = (**filter).clone();
             }
             _ => return cell,
@@ -221,12 +227,12 @@ impl Gather {
         let Action::Collect(result) = action;
         let frames = action.frames();
         let mut readers: HashMap<Frame, Vec<Cell>> = HashMap::new();
-        // Frames that are needed as they are: for the result, or for what a filter keeps.
+        // Frames that are needed as they are: for the result, for what a filter keeps, or to sort.
         let mut whole: HashSet<&Frame> = [result].into();
         for frame in &frames {
             match frame.kind() {
                 FrameKind::Read { .. } => {}
-                FrameKind::Compact { of, .. } => {
+                FrameKind::Compact { of, .. } | FrameKind::Sort { of, .. } => {
                     whole.insert(of);
                 }
                 FrameKind::Index(statement) => {
@@ -341,11 +347,11 @@ fn lister(cell: &Cell, var: &Name) -> Cell {
     cell.lister(var).expect("the cell lists it")
 }
 
-/// The filters whose fields are in the result.
+/// The filters and sorts whose fields are in the result.
 fn returned(result: &Frame) -> Vec<&Frame> {
     let mut filters = vec![];
     let mut frame = result;
-    while let FrameKind::Compact { of, .. } = frame.kind() {
+    while let Some((of, _)) = frame.made_from() {
         filters.push(frame);
         frame = of;
     }

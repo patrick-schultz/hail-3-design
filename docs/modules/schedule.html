@@ -659,7 +659,7 @@ F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over c1</code><
       It takes every position that any of them needs, once and in stored order, and each gather is then a <code>take</code> from that.
       The <code>take</code> is left out when there is one gather that keeps order and never repeats a position, as above.
       The <a href="../topics/walkthroughs.html#canary-3-trios">trios</a> read the samples of every child, father and mother this way.
-      So does a pipeline that computes a statistic per row, filters the columns, and computes another per row.</li>
+      So does a pipeline that uses <a href="#two-sets-of-columns">two sets of columns</a>.</li>
       <li><strong>A gather along a top-level dimension folds as far as the strips.</strong>
       When rows are <a href="#new-order">put in a new order</a>, a box lists the input strips its rows come from, and only those are read.
       Finding the rows inside them is still a join.
@@ -667,6 +667,31 @@ F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over c1</code><
       <li><strong>A gather into a <a href="../topics/continuous-dimensions.html#filtering">filtered genome</a> folds in the same way.</strong>
       The read is given the kept intervals, and each run that meets them is clipped.</li>
     </ul>
+
+    <h4 id="two-sets-of-columns">Two sets of columns in one pass</h4>
+    <p>
+      A script may compute a statistic per row, filter the columns, and compute another.
+      Both are over the same rows, so they <a href="#what-shares-a-relation">share a relation</a>, and the entries are read once:
+    </p>
+    <pre><code>K[][c1]             = C1.up_c[c1]                                     # the kept columns
+F0[r]               = read E.GT[r]                                    # lists over all of c
+F1 = F0 + cr[r]     += mean(defined(F0.GT[r][c]))
+F2 = F1 + cr_eur[r] += mean(defined(F1.GT[r][K.up_c[][c1]]))          # lists over c1, for this read only</code></pre>
+    <ul>
+      <li><strong>The gather is written where the field is read,</strong> not as a statement of its own.
+      The statement then says what is computed, and not how: gathering first, looping over the positions, or skipping the other columns are <a href="aggregators.html#some-of-the-columns">ways to run it</a>.</li>
+      <li><strong>Every filter or sort of the columns names the set it was made from.</strong>
+      The entries are read at the nearest set that all the sets in use come from.
+      If every statistic is over <code>c1</code> or a filter of it, the read is folded to <code>c1</code>.</li>
+    </ul>
+    <p>
+      Two means for each row over 48M generated entries, one of them over half the columns, took 0.93&nbsp;s of CPU in one pass, and 1.11&nbsp;s as two queries <em>(run on 56.0.0)</em>.
+      Most of that is spent <a href="aggregators.html#risks">in the kernels</a>, so reading once will save a larger part when they are faster.
+    </p>
+    <p>
+      Statistics per column over two sets are two reductions of the rows.
+      They could share a pass too; how to write that has not been worked out.
+    </p>
 
     <h4 id="products">Matrix products</h4>
     <p>

@@ -527,7 +527,92 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
     </div>
 
 
+    <h3 id="some-of-the-columns">Reducing some of the columns</h3>
+    <p>
+      An aggregate over <a href="schedule.html#two-sets-of-columns">a set of columns</a> reads some places of each list.
+      There are three ways to run it:
+    </p>
+    <ul>
+      <li><strong>Copy.</strong>
+      <code>take</code> the places into a new list, then reduce that.
+      This is what is built.</li>
+      <li><strong>Loop over the places.</strong>
+      The kernel is given the list and the places, and reads one through the other with no copy.</li>
+      <li><strong>Mask.</strong>
+      The kernel reads the whole list, and adds 0 for a column that is not kept.</li>
+    </ul>
+    <p>
+      The times are microseconds for a batch of 128 rows by 4,000 <code>int32</code> entries, in plain Rust loops <em>(run)</em>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Columns kept</th>
+            <th>Copy</th>
+            <th>Loop over the places</th>
+            <th>Mask</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>10%, one mean</td>
+            <td>34</td>
+            <td>23</td>
+            <td>52</td>
+          </tr>
+          <tr>
+            <td>50%, one mean</td>
+            <td>134</td>
+            <td>114</td>
+            <td>54</td>
+          </tr>
+          <tr>
+            <td>98%, one mean</td>
+            <td>258</td>
+            <td>220</td>
+            <td>50</td>
+          </tr>
+          <tr>
+            <td>10%, five aggregates</td>
+            <td>50</td>
+            <td>116</td>
+            <td>252</td>
+          </tr>
+          <tr>
+            <td>50%, five aggregates</td>
+            <td>207</td>
+            <td>566</td>
+            <td>252</td>
+          </tr>
+          <tr>
+            <td>98%, five aggregates</td>
+            <td>411</td>
+            <td>1,110</td>
+            <td>252</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>None of them is best everywhere.</strong>
+      It depends on the fraction kept, which is known only at run time, and on how many aggregates share the places.
+      A kernel that is given the list and the places can choose for each run, and the statement stays the same.</li>
+      <li><strong>Reducing two sets of columns in one loop gains nothing.</strong>
+      Two means took 93&nbsp;µs in one loop, and 38 and 54 in two.</li>
+      <li><strong>A function on the entries raises one more question.</strong>
+      For <code>mean(f(GT[r][K.up_c[][c1]]))</code>, <code>f</code> can run on the kept entries or on all of them.
+      A mask needs it on all of them, which costs more if few are kept.</li>
+    </ul>
+
     <h2 id="risks">Risks and remaining work</h2>
+    <p>
+      <strong>The kernels of the prototype are about 100 times slower than a plain loop.</strong>
+      A mean over all the entries of the batch above takes 5,296&nbsp;µs, and 38 in a loop written for it.
+      <code>over</code> writes out a group, a place and a converted value for every element before the leaf adds anything.
+      A common aggregator over fixed-width values needs a <a href="#group-index-rewriting">fused state</a> with a loop of its own, which is a change inside this module.
+      That comes before the choice between copy, loop and mask: with the kernels of today a copy is faster than a mask unless nearly every column is kept.
+    </p>
     <p>
       A sum of floats cannot be undone if one term is NaN or infinite, since NaN − NaN is NaN.
       So <code>runs</code> over such a sum spoils every later position, although <code>sum</code> declares integer scalars.

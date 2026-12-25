@@ -65,6 +65,14 @@ fn write_frame(f: &mut fmt::Formatter<'_>, frame: &Frame, names: &Names) -> fmt:
             keep.write(f, &|f, read| write!(f, "{}", read.field))?;
             writeln!(f, ")    # with {index}")
         }
+        FrameKind::Sort { of, by, index } => {
+            writeln!(
+                f,
+                "{this} = sort({}, {})    # with {index}",
+                names[of],
+                join(by)
+            )
+        }
         FrameKind::Index(statement) => {
             for branch in &statement.branches {
                 for ((output, aggregator), body) in statement.outputs.iter().zip(&branch.values) {
@@ -257,6 +265,14 @@ fn write_scheduled(
             keep.write(f, &|f, read| write!(f, "{}", read.field))?;
             writeln!(f, "){}    # with {index}", mark)
         }
+        ScheduledKind::Sort { of, by, index } => {
+            writeln!(
+                f,
+                "{this} = sort({}, {}){mark}    # with {index}",
+                names[of],
+                join(by)
+            )
+        }
         ScheduledKind::Statement(statement) => write_outputs(f, this, mark, statement, names),
     }
 }
@@ -279,10 +295,53 @@ fn write_part(
         f.write_str(if i == 0 { "" } else { ", " })?;
         match places {
             Places::Every(_) => f.write_str(role)?,
-            Places::At { frame, field } => write!(f, "{}.{field}[][{role}]", names[frame])?,
+            Places::At { frame, field, .. } => write!(f, "{}.{field}[][{role}]", names[frame])?,
         }
     }
     f.write_str("]")
+}
+
+/// One bracket of a read.
+fn write_places<'a>(
+    f: &mut fmt::Formatter<'_>,
+    statement: &ScheduledStatement,
+    input: &ScheduledInput,
+    roles: impl Iterator<Item = &'a Name>,
+    names: &ScheduledNames,
+) -> fmt::Result {
+    f.write_str("[")?;
+    for (i, role) in roles.enumerate() {
+        f.write_str(if i == 0 { "" } else { ", " })?;
+        match &input.at[role] {
+            Subscript::Var(var) => f.write_str(var)?,
+            Subscript::Through(index) => write_scheduled_read(f, statement, index, names)?,
+        }
+    }
+    f.write_str("]")
+}
+
+fn write_scheduled_read(
+    f: &mut fmt::Formatter<'_>,
+    statement: &ScheduledStatement,
+    read: &FieldRef,
+    names: &ScheduledNames,
+) -> fmt::Result {
+    let checked = "the type checker found it";
+    let input = statement.input(&read.input).expect(checked);
+    let nested = &statement.field(read).expect(checked).nested;
+    write!(f, "{}.{}", names[&input.frame], read.field)?;
+    let top = input.frame.top().iter().map(|top| &top.role);
+    write_places(f, statement, input, top, names)?;
+    if nested.is_empty() {
+        return Ok(());
+    }
+    write_places(
+        f,
+        statement,
+        input,
+        nested.iter().map(|(role, _)| role),
+        names,
+    )
 }
 
 fn write_outputs(
@@ -298,20 +357,7 @@ fn write_outputs(
             .expect("the type checker found the input")
     };
     let field = |f: &mut fmt::Formatter<'_>, read: &FieldRef| {
-        let input = input(&read.input);
-        let nested = &input
-            .frame
-            .field(&read.field)
-            .expect("it is a field")
-            .nested;
-        let top: Vec<&Name> = input
-            .frame
-            .top()
-            .iter()
-            .map(|top| &input.at[&top.role])
-            .collect();
-        write!(f, "{}.{}", names[&input.frame], read.field)?;
-        write_brackets(f, &top, nested.iter().map(|(role, _)| &input.at[role]))
+        write_scheduled_read(f, statement, read, names)
     };
     let top: Vec<&Name> = statement.top.iter().map(|(_, var)| var).collect();
     for (i, output) in statement.outputs.iter().enumerate() {

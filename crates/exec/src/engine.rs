@@ -12,7 +12,6 @@ use datafusion::common::{DataFusionError, Result as DfResult};
 use datafusion::dataframe::DataFrame;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::execution::SessionStateBuilder;
-use datafusion::logical_expr::LogicalPlan;
 use datafusion::object_store::ObjectStore;
 use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
 use datafusion::physical_plan::ExecutionPlan;
@@ -22,8 +21,8 @@ use hail_core::layout::Layout;
 use hail_core::restrict::restrict;
 use hail_core::schedule::{Metadata, ScheduleError, schedule};
 
-use crate::df_ext::NumberParametersLast;
-use crate::lower::{LowerError, Lowered, Source, lower};
+use crate::df_ext::{BufferLastMerge, ColumnsFirst, NumberParametersLast};
+use crate::lower::{LowerError, Lowered, Source, Step, lower};
 use crate::storage::{Datasets, NewDataset, StorageError, StoredDataset, Stores, write};
 
 #[derive(Debug, thiserror::Error)]
@@ -63,6 +62,10 @@ pub fn plan(
     Ok(lower(&scheduled, source)?)
 }
 
+/// The most entries a batch of rows should have, unless one row has more. A larger batch takes more
+/// memory, and more time once it does not fit in the processor's cache.
+const ENTRIES_IN_A_BATCH: usize = 128_000;
+
 /// A session, which runs in this process. Paths are of the local file system, unless a store is
 /// added for others.
 pub struct Engine {
@@ -76,7 +79,8 @@ impl fmt::Debug for Engine {
 }
 
 impl Engine {
-    /// The settings that our partitions need are made here, whatever `config` says of them.
+    /// The settings that our partitions need are made here, whatever `config` says of them. A plan
+    /// has the batch size of `config`, or a smaller one if its rows are wide.
     pub fn new(mut config: SessionConfig) -> Engine {
         let options = config.options_mut();
         options.optimizer.enable_round_robin_repartition = false;
@@ -85,6 +89,8 @@ impl Engine {
         options.execution.enable_file_stream_work_stealing = false;
         let mut rules = PhysicalOptimizer::new().rules;
         rules.insert(0, Arc::new(NumberParametersLast));
+        rules.insert(1, Arc::new(ColumnsFirst));
+        rules.push(Arc::new(BufferLastMerge));
         let state = SessionStateBuilder::new()
             .with_config(config)
             .with_default_features()
@@ -142,23 +148,28 @@ impl Engine {
     /// since a plan reads those before it.
     pub async fn physical_plans(&self, lowered: &Lowered) -> DfResult<Vec<Arc<dyn ExecutionPlan>>> {
         let mut plans = Vec::new();
-        for (plan, table) in &lowered.materialized {
-            plans.push(self.frame(plan).create_physical_plan().await?);
-            table.fill(self.frame(plan).collect_partitioned().await?);
+        for (step, table) in &lowered.materialized {
+            plans.push(self.frame(step).create_physical_plan().await?);
+            table.fill(self.frame(step).collect_partitioned().await?);
         }
         plans.push(self.frame(&lowered.action).create_physical_plan().await?);
         Ok(plans)
     }
 
     async fn materialize(&self, lowered: &Lowered) -> DfResult<()> {
-        for (plan, table) in &lowered.materialized {
-            table.fill(self.frame(plan).collect_partitioned().await?);
+        for (step, table) in &lowered.materialized {
+            table.fill(self.frame(step).collect_partitioned().await?);
         }
         Ok(())
     }
 
-    pub(crate) fn frame(&self, plan: &LogicalPlan) -> DataFrame {
-        DataFrame::new(self.context.state(), plan.clone())
+    pub(crate) fn frame(&self, step: &Step) -> DataFrame {
+        let mut state = self.context.state();
+        let config = state.config_mut();
+        let rows = ENTRIES_IN_A_BATCH / step.width.max(1);
+        let rows = rows.clamp(1, config.batch_size());
+        *config = config.clone().with_batch_size(rows);
+        DataFrame::new(state, step.plan.clone())
     }
 }
 

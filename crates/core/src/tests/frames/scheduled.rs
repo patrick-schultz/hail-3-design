@@ -131,7 +131,8 @@ fn a_read_takes_places_from_a_small_list_of_them() {
     let at = |frame: &Scheduled, field: &str| {
         let frame = frame.clone();
         let field = field.into();
-        entries(&dataset, Places::At { frame, field })
+        let of = dataset.extent("col");
+        entries(&dataset, Places::At { frame, field, of })
     };
     let read = at(&lists.materialize(), "up").unwrap();
     assert_eq!(
@@ -153,6 +154,51 @@ fn a_read_takes_places_from_a_small_list_of_them() {
         at(&of(&cases).unwrap().materialize(), "up"),
         Err(FrameError::WrongDimension { .. })
     ));
+}
+
+/// Entries that are held at the cases, gathered at those of them with a weight.
+#[test]
+fn a_gather_is_by_the_numbers_that_the_lists_have() {
+    let dataset = stored();
+    let Columns { cases, lists, .. } = columns(&dataset);
+    let lists = lists.materialize();
+    let places = Places::At {
+        frame: lists.clone(),
+        field: "up".into(),
+        of: dataset.extent("col"),
+    };
+    let f = entries(&dataset, places).unwrap();
+    let gathered = |cases: &Scheduled, role: &str| {
+        let weighed = Expr::apply("is_defined", [Expr::field(THIS, "w")]);
+        let fewer = cases.compact(&weighed, "up2").unwrap();
+        let up = Body::Index(Subscript::Through(FieldRef::new("C", "up2")));
+        let up = vec![output("up2", [("kept", "d")], None, up)];
+        let inputs = vec![read_at("C", &fewer, [("col", "d")])];
+        let k = Scheduled::statement(statement(None, ["d"], inputs, [], up)).unwrap();
+        let mut rows = read_at("F", &f, [("row", "r")]);
+        let through = Subscript::Through(FieldRef::new("K", "up2"));
+        rows.at.insert("col".into(), through);
+        let inputs = vec![rows, read_at("K", &k, [("kept", "d")])];
+        let dp = output("x", [(role, "d")], None, term([Expr::field("F", "DP")]));
+        let row = [("row", "r")];
+        Scheduled::statement(statement(Some("F"), ["r", "d"], inputs, row, vec![dp]))
+    };
+    // The lists count the cases from 0. A filter of them keeps the numbers of the stored columns.
+    let at = [("col", "c")];
+    let w = output("w", [], None, term([Expr::field("K", "w")]));
+    let opened = statement(None, ["c"], vec![read_at("K", &lists, at)], at, vec![w]);
+    let opened = Scheduled::statement(opened).unwrap();
+    let x = gathered(&opened, "kept").unwrap();
+    assert_eq!(*x.field("x").unwrap().nested[0].0, *"kept");
+    assert_eq!(
+        gathered(&cases, "kept").unwrap_err(),
+        FrameError::TwoNumberings("up2".into())
+    );
+    // F has its own lists over the role `col`.
+    assert_eq!(
+        gathered(&opened, "col").unwrap_err(),
+        FrameError::TwoDimensions("col".into())
+    );
 }
 
 #[test]

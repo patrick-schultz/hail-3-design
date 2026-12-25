@@ -88,6 +88,78 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       Each step is planned in full before it runs.
     </p>
 
+    <h3 id="rows-in-a-batch">Rows in a batch</h3>
+    <p>
+      DataFusion makes batches of up to 8,192 rows, however wide they are.
+      At 4,000 samples such a batch has 33M entries.
+      So this module sets the number of rows for each plan: <strong>128,000 entries, divided by the entries in a row</strong>, and at least one row.
+      The width is that of the lists the plan reads, which <a href="lower.html"><code>lower</code></a> returns with the plan.
+    </p>
+    <p>
+      This is a call rate for each row, over 48M generated entries in 12,000 rows of 4,000, with 12 partitions in one process <em>(run on 56.0.0)</em>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Entries in a batch</th>
+            <th>CPU time</th>
+            <th>Peak memory of the process</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>64,000</td>
+            <td>0.36&nbsp;s</td>
+            <td>0.17&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>128,000</td>
+            <td>0.37&nbsp;s</td>
+            <td>0.22&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>256,000</td>
+            <td>0.39&nbsp;s</td>
+            <td>0.33&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>512,000</td>
+            <td>0.47&nbsp;s</td>
+            <td>1.01&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>2M</td>
+            <td>0.53&nbsp;s</td>
+            <td>2.25&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>33M, DataFusion’s default</td>
+            <td>0.52&nbsp;s</td>
+            <td>2.20&nbsp;GB</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      With 8,000 entries it was slower again, at 0.56&nbsp;s.
+      Rows of 400 and of 40,000 entries behaved the same way, and so did a mean for each column.
+      A cancelled run stops at the end of a batch, so small batches also make it stop sooner.
+    </p>
+
+    <h3 id="last-merge">The last merge</h3>
+    <p>
+      Our partitions are ranges of rows in order, so the merge that returns a result reads the first to its end, then the second.
+      Each of the others would wait with one batch ready, and the partitions would run one after another.
+      So a physical rule puts DataFusion’s <code>BufferExec</code> below the last merge, and every partition runs to its end.
+      The call rate above took 0.22&nbsp;s without the rule and 0.05&nbsp;s with it.
+    </p>
+    <p>
+      What is buffered is the result, which is held in memory anyway.
+      DataFusion adds the same buffer itself, but only where it has removed a sort from below a merge <em>(read in 56.0.0: pushdown_sort.rs)</em>.
+      Writing a dataset needs no merge.
+    </p>
+
     <h3 id="run-report">The report after a run</h3>
     <p>
       For each stage a user sees the number of tasks, the work per task, the median and longest time, the peak memory, and the time lost to tasks that failed.
@@ -99,22 +171,18 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
-    <p>
-      The first pipelines were timed on 24,000 rows by 4,000 columns of generated dense calls, with 12 partitions in one process <em>(run on 56.0.0)</em>.
-      They showed two problems with DataFusion’s defaults:
-    </p>
     <ul>
-      <li><strong>A batch has 8,192 rows, however wide they are.</strong>
-      Three small queries together peaked at 7.3&nbsp;GB, and at 0.7&nbsp;GB with 128 rows in a batch.
-      The statistics per column were also faster with 128 rows, by a quarter to a third.
-      A cancelled run stops at the end of a batch, which took a second.
-      The number of rows should follow from the width of the entries, which this module knows for each action.</li>
-      <li><strong>The last merge can run its partitions one after another.</strong>
-      Our partitions are ranges of rows in order, so <code>SortPreservingMergeExec</code> reads the first to its end while each of the others waits with a batch ready.
-      With large batches a partition is one batch and nothing waits.
-      With 128 rows, a call rate for every row took 0.54&nbsp;s for 0.62&nbsp;s of CPU, and 0.15&nbsp;s with 8,192.
-      A result that is held in memory anyway can be collected for each partition first, and merged after.
-      Writing a dataset needs no merge.</li>
+      <li><strong>The size of a batch counts entries, not bytes.</strong>
+      It was measured on one machine, with 4-byte entry fields.
+      An entry that holds an array or a string is larger, and a slower kernel may prefer another size.
+      If so, this module can count bytes from the stored sizes.</li>
+      <li><strong>One plan has one batch size.</strong>
+      A plan that reads entries and joins them with a long, narrow table reads that table in small batches too.
+      What this costs is not measured.
+      If it matters, the narrow side can be a scan with a batch size of its own.</li>
+      <li><strong>The buffer has a limit of its own.</strong>
+      It holds at most DataFusion’s <code>sort_pushdown_buffer_capacity</code> for each partition.
+      A partition with a larger result waits for its turn in the merge.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>

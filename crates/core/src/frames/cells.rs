@@ -58,10 +58,11 @@ impl Cell {
         self.map(&|place| place.substitute(var))
     }
 
-    /// A field of this cell, read from the frame a filter was made from if it only carries it.
+    /// A field of this cell, read from the frame a filter or a sort was made from if it only carries
+    /// it.
     pub fn unfold(self, field: &Name) -> Cell {
         let mut cell = self;
-        while let FrameKind::Compact { of, index, .. } = cell.frame.kind()
+        while let Some((of, index)) = cell.frame.made_from()
             && index != field
         {
             let of = of.clone();
@@ -167,14 +168,14 @@ impl Place {
         }
     }
 
-    /// The variable this place comes from, if there is nothing but filters on the way. The place is
-    /// then never `NA`.
+    /// The variable this place comes from, if there is nothing but filters and sorts on the way. The
+    /// place is then never `NA`.
     pub fn filtered(&self) -> Option<&Name> {
         match self {
             Place::Var(var) => Some(var),
             Place::Through(cell, field) => {
                 let mut frame = &cell.frame;
-                while let FrameKind::Compact { of, index, .. } = frame.kind() {
+                while let Some((of, index)) = frame.made_from() {
                     if index == field {
                         return cell.at.values().next()?.filtered();
                     }
@@ -343,26 +344,33 @@ pub(crate) fn rebuild(statement: &Statement, by: &Rewrite) -> Result<Frame, Fram
     })
 }
 
-/// A Compact, rebuilt on the same dimension. If it `moves`, it is made from the frame its condition
-/// reads, or from one with just those fields if they are in several.
-pub(crate) fn rebuild_compact(
-    frame: &Frame,
-    moves: bool,
-    by: &Rewrite,
-) -> Result<Frame, FrameError> {
-    let FrameKind::Compact { of, keep, index } = frame.kind() else {
-        panic!("only a Compact has a condition")
+/// A filter or a sort, rebuilt on the same dimension. If it `moves`, it is made from the frame that has
+/// the fields it reads, or from one with just those fields if they are in several.
+pub(crate) fn rebuild_made(frame: &Frame, moves: bool, by: &Rewrite) -> Result<Frame, FrameError> {
+    let (of, index) = frame.made_from().expect("a filter or a sort");
+    let remade = |new: &Frame, name: &dyn Fn(&Name) -> Name| match frame.kind() {
+        FrameKind::Compact { keep, .. } => {
+            let keep = keep.rename(&|field| FieldRef::new(THIS, &name(&field.field)));
+            frame.compact_from(new, &keep)
+        }
+        FrameKind::Sort { by, .. } => {
+            let by: Vec<Name> = by.iter().map(name).collect();
+            frame.sort_from(new, &by)
+        }
+        FrameKind::Read { .. } | FrameKind::Index(_) => {
+            unreachable!("only a filter or a sort is made from one frame")
+        }
     };
     let same = (by.frame)(of);
     // A filter below may have moved, and carry a field with this name now. Then nothing reads what
     // this one carries either.
     if !moves && same.field(index).is_none() {
-        return frame.compact_from(&same, &keep.rename(&FieldRef::clone));
+        return remade(&same, &Name::clone);
     }
     let (role, over) = of.only_role()?;
     let at = Cell::alone(of, Place::Var(role.clone()));
-    let reads = keep.fields_read();
-    let source = |field: &FieldRef| (by.read)(at.clone(), &field.field);
+    let reads = frame.made_by();
+    let source = |field: &Name| (by.read)(at.clone(), field);
     let from = match reads.first() {
         Some(field) => source(field).0,
         None => (by.list)(at.clone(), role),
@@ -370,15 +378,11 @@ pub(crate) fn rebuild_compact(
     let new = (by.frame)(&from.frame);
     let is_whole = from.at == at.at && new.field(index).is_none();
     if is_whole && reads.iter().all(|field| source(field).0 == from) {
-        let keep = keep.rename(&|field| FieldRef {
-            input: field.input.clone(),
-            field: source(field).1,
-        });
-        return frame.compact_from(&new, &keep);
+        return remade(&new, &|field| source(field).1);
     }
-    let copy = |field: &FieldRef| {
+    let copy = |field: &Name| {
         Body::Term(Term {
-            args: vec![Expr::Field(field.clone())],
+            args: vec![Expr::field(THIS, field)],
             weight: None,
         })
     };
@@ -395,13 +399,10 @@ pub(crate) fn rebuild_compact(
             values: reads.iter().map(copy).collect(),
             to,
         }],
-        outputs: reads
-            .iter()
-            .map(|field| (field.field.clone(), None))
-            .collect(),
+        outputs: reads.iter().map(|field| (field.clone(), None)).collect(),
     })?;
     let FrameKind::Index(statement) = fields.kind() else {
         unreachable!("it was made from a statement")
     };
-    frame.compact_from(&rebuild(statement, by)?, &keep.rename(&FieldRef::clone))
+    remade(&rebuild(statement, by)?, &Name::clone)
 }

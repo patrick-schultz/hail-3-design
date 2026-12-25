@@ -290,6 +290,8 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
     <p>
       The fields of <code>C</code> are carried into <code>C1</code> by the Compact itself, with no gather.
       Physically an index field holds whatever the dimension it points into <a href="layout.html#coordinates">uses as a coordinate</a>: a key, a number, or a place in a list.
+      A scheduled index field says which of these it holds, because a filtered dimension and its packed form number the same coordinates differently.
+      Subscripting a frame with the wrong one is a type error.
       A field nobody subscripts with is pruned like any other.
     </p>
 
@@ -508,7 +510,8 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
             <td>Sort</td>
             <td>A frame over the same coordinates in the order of some fields: the given frame’s fields, and an index field into the old dimension</td>
             <td>The fields may become the key.
-            Ties keep their old order.
+            Ties keep their old order, and <code>NA</code> is last.
+            Strings are compared by their UTF-8 bytes, as in Hail&nbsp;2 <em>(checked: BinaryOrdering.scala)</em> and in DataFusion.
             Fields over other dimensions follow by a gather (<a href="../topics/reordering.html">reordering a dataset</a>).</td>
           </tr>
           <tr>

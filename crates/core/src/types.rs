@@ -45,6 +45,11 @@ impl HailType {
         self.is_integer() || self.is_float()
     }
 
+    /// Whether a dimension can be sorted by values of this type.
+    pub fn is_sortable(&self) -> bool {
+        self.is_integer() || matches!(self, HailType::Bool | HailType::Str)
+    }
+
     pub fn is_integer(&self) -> bool {
         matches!(self, HailType::Int32 | HailType::Int64)
     }
@@ -217,6 +222,23 @@ pub enum Value {
 impl Value {
     pub fn is_na(&self) -> bool {
         matches!(self, Value::NA)
+    }
+
+    /// The order of two values of one sortable type. `NA` is last, and strings compare by their
+    /// bytes, as in Hail 2.
+    ///
+    /// # Panics
+    ///
+    /// If the type [is not sortable](HailType::is_sortable).
+    pub fn sort_order(&self, other: &Value) -> Ordering {
+        match (self, other) {
+            (Value::NA, _) | (_, Value::NA) => self.is_na().cmp(&other.is_na()),
+            (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+            (Value::Int32(a), Value::Int32(b)) => a.cmp(b),
+            (Value::Int64(a), Value::Int64(b)) => a.cmp(b),
+            (Value::Str(a), Value::Str(b)) => a.cmp(b),
+            _ => panic!("{self:?} and {other:?} are not of one sortable type"),
+        }
     }
 
     /// Whether this is a value of `ty`. `NA` is a value of every type.

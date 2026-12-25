@@ -73,7 +73,8 @@
           </tr>
           <tr>
             <td>Shared subexpressions</td>
-            <td>Within one plan node; not inside lambdas</td>
+            <td>Within one plan node; not inside lambdas.
+            So two aggregates that read the same <a href="../modules/lower.html#small-frames-are-values">gather</a> compute it once <em>(run)</em>.</td>
             <td>Nothing</td>
           </tr>
           <tr>
@@ -201,6 +202,18 @@
             <td><a href="physical-planning.html#session-settings"><code>engine</code> settings</a></td>
             <td>Sort-merge is chosen only by the session-wide <code>prefer_hash_join = false</code></td>
             <td>A per-join choice from input order</td>
+          </tr>
+          <tr>
+            <td>How many rows a batch has</td>
+            <td><a href="../modules/engine.html#rows-in-a-batch"><code>engine</code></a></td>
+            <td>Its batch size is a number of rows, and one of our rows may hold 10 entries or 100,000</td>
+            <td>A batch size in bytes that every operator respects</td>
+          </tr>
+          <tr>
+            <td>Buffering what the last merge reads</td>
+            <td><a href="../modules/engine.html#last-merge"><code>engine</code></a>, a physical rule</td>
+            <td>It adds the buffer only where it has removed a sort from below a merge <em>(read in 56.0.0: pushdown_sort.rs)</em></td>
+            <td>The same buffer below any merge of partitions that do not overlap</td>
           </tr>
           <tr>
             <td>Never raising the number of partitions</td>

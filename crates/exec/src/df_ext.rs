@@ -1,5 +1,5 @@
 //! Our DataFusion extensions: an aggregator as a DataFusion function, in two forms, a table that is
-//! filled after the plan that reads it is built, and a physical rule that works around a bug.
+//! filled after the plan that reads it is built, and three physical rules.
 //!
 //! The weight of an aggregator is its last argument.
 //!
@@ -18,15 +18,19 @@ use datafusion::common::{DataFusionError, Result, ScalarValue, exec_err};
 use datafusion::config::ConfigOptions;
 use datafusion::logical_expr::function::{AccumulatorArgs, StateFieldsArgs};
 use datafusion::logical_expr::{
-    Accumulator, AggregateUDF, AggregateUDFImpl, ColumnarValue, Expr, ScalarFunctionArgs,
+    Accumulator, AggregateUDF, AggregateUDFImpl, ColumnarValue, Expr, Operator, ScalarFunctionArgs,
     ScalarUDF, ScalarUDFImpl, Signature, SortExpr, TableType, Volatility,
 };
 use datafusion::physical_expr::PhysicalExpr;
-use datafusion::physical_expr::expressions::LambdaVariable;
+use datafusion::physical_expr::expressions::{BinaryExpr, Column, LambdaVariable};
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
-use datafusion::physical_plan::ExecutionPlan;
+use datafusion::physical_plan::buffer::BufferExec;
 use datafusion::physical_plan::filter::{FilterExec, FilterExecBuilder};
 use datafusion::physical_plan::projection::{ProjectionExec, ProjectionExpr};
+use datafusion::physical_plan::scalar_subquery::ScalarSubqueryExec;
+use datafusion::physical_plan::sorts::sort::SortExec;
+use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
+use datafusion::physical_plan::{ExecutionPlan, replace_children_if_necessary};
 use hail_core::aggregators::{Aggregator, GroupedState};
 
 /// An aggregator with the name it is printed by, such as `each(mean)`.
@@ -288,6 +292,50 @@ impl TableProvider for Materialized {
     }
 }
 
+/// Lets every partition of a result run to its end, whichever the last merge is reading.
+///
+/// Our partitions are ranges of rows in order, so the merge reads one after another, and would hold
+/// back all the others once they have a batch ready. What is buffered is the result, which is
+/// collected in any case. DataFusion does the same where it removes a sort from below a merge.
+#[derive(Debug)]
+pub struct BufferLastMerge;
+
+impl PhysicalOptimizerRule for BufferLastMerge {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        config: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        if let Some(with_values) = plan.downcast_ref::<ScalarSubqueryExec>() {
+            // It passes on the rows of its first child. The others are small frames.
+            let mut children: Vec<_> = plan.children().into_iter().map(Arc::clone).collect();
+            children[0] = self.optimize(Arc::clone(with_values.input()), config)?;
+            return replace_children_if_necessary(plan, children);
+        }
+        let Some(merge) = plan.downcast_ref::<SortPreservingMergeExec>() else {
+            return Ok(plan);
+        };
+        let input = Arc::clone(merge.input());
+        if input.is::<SortExec>() || input.is::<BufferExec>() {
+            return Ok(plan);
+        }
+        let capacity = config.execution.sort_pushdown_buffer_capacity;
+        let merge = SortPreservingMergeExec::new(
+            merge.expr().clone(),
+            Arc::new(BufferExec::new(input, capacity)),
+        );
+        Ok(Arc::new(merge))
+    }
+
+    fn name(&self) -> &'static str {
+        "buffer_last_merge"
+    }
+
+    fn schema_check(&self) -> bool {
+        true
+    }
+}
+
 /// Numbers the parameters of lambdas far past the columns of any input. It has to run before the
 /// other physical rules.
 ///
@@ -353,6 +401,57 @@ impl PhysicalOptimizerRule for NumberParametersLast {
 
     fn name(&self) -> &'static str {
         "number_parameters_last"
+    }
+
+    fn schema_check(&self) -> bool {
+        true
+    }
+}
+
+/// Writes a filter by `f(s) = s` as `s = f(s)`. It has to run before the rules that place sorts.
+///
+/// DataFusion replaces one side of an equality by the other in the sorts above it, and keeps the side
+/// on the left. If that is `f(s)`, it does so again inside `f(s)`, and then rejects its own plan
+/// because it does not find the sort by `s`. A column has nothing inside it.
+#[derive(Debug)]
+pub struct ColumnsFirst;
+
+impl PhysicalOptimizerRule for ColumnsFirst {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        _: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        plan.transform_up(|plan| {
+            let Some(filter) = plan.downcast_ref::<FilterExec>() else {
+                return Ok(Transformed::no(plan));
+            };
+            let turned = Arc::clone(filter.predicate()).transform_up(|expr| {
+                let equality = expr.downcast_ref::<BinaryExpr>().filter(|equality| {
+                    *equality.op() == Operator::Eq
+                        && equality.right().is::<Column>()
+                        && !equality.left().is::<Column>()
+                });
+                let Some(equality) = equality else {
+                    return Ok(Transformed::no(expr));
+                };
+                let (left, right) = (equality.left(), equality.right());
+                let turned = BinaryExpr::new(Arc::clone(right), Operator::Eq, Arc::clone(left));
+                Ok(Transformed::yes(Arc::new(turned)))
+            })?;
+            if !turned.transformed {
+                return Ok(Transformed::no(plan));
+            }
+            let filter = FilterExecBuilder::from(filter)
+                .with_predicate(turned.data)
+                .build()?;
+            Ok(Transformed::yes(Arc::new(filter)))
+        })
+        .data()
+    }
+
+    fn name(&self) -> &'static str {
+        "columns_first"
     }
 
     fn schema_check(&self) -> bool {

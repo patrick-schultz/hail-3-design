@@ -81,7 +81,7 @@ def test_the_tracer(mt, data):
     mt = mt.annotate_rows(cr=hl.agg.fraction(hl.is_defined(mt.GT)))
     mt = mt.filter_rows(mt.cr > 0.95)
     mt = mt.annotate_cols(dp=hl.agg.mean(mt.DP))
-    found_rows, found_cols = mt.rows().collect(), mt.key_cols_by().cols().collect()
+    found_rows, found_cols = mt.rows().collect(), mt.cols().collect()
 
     rows, cols = data
     kept = [i for i, col in enumerate(cols) if col["pop"] == "EUR"]
@@ -94,9 +94,35 @@ def test_the_tracer(mt, data):
     fields = ["position", "AF", "info", "cr"]
     assert found_rows == [{name: row[name] for name in fields} for row in expected]
     assert list(found_rows[0]) == fields
+    # The columns are sorted by their key, so S10 is before S2.
+    in_order, kept = kept, sorted(kept, key=lambda i: cols[i]["s"])
+    assert kept != in_order
     depths = [mean(row["DP"][i] for row in expected) for i in kept]
     assert [col.s for col in found_cols] == [cols[i]["s"] for i in kept]
     assert [col.dp for col in found_cols] == pytest.approx(depths)
+    found_cols = mt.key_cols_by().cols().collect()
+    assert [col.s for col in found_cols] == [cols[i]["s"] for i in in_order]
+
+
+def test_a_statistic_before_and_after_a_filter_of_the_columns(mt, data):
+    mt = mt.annotate_rows(cr=hl.agg.fraction(hl.is_defined(mt.GT)), dp=hl.agg.mean(mt.DP))
+    mt = mt.annotate_entries(above=mt.DP - mt.dp)
+    mt = mt.annotate_rows(most=hl.agg.count_where(mt.above > 0))
+    mt = mt.filter_cols(mt.pop == "EUR")
+    mt = mt.annotate_rows(
+        cr_eur=hl.agg.fraction(hl.is_defined(mt.GT)),
+        above_eur=hl.agg.mean(mt.above),
+    )
+    rows, cols = data
+    kept = [i for i, col in enumerate(cols) if col["pop"] == "EUR"]
+    for found, row in zip(mt.rows().collect(), rows, strict=True):
+        dp = mean(row["DP"])
+        above = [None if x is None else x - dp for x in row["DP"]]
+        assert found.cr == sum(x is not None for x in row["GT"]) / len(cols)
+        assert found.most == sum(x is not None and x > 0 for x in above)
+        assert found.cr_eur == sum(row["GT"][i] is not None for i in kept) / len(kept)
+        expected = mean(above[i] for i in kept)
+        assert found.above_eur == pytest.approx(expected, nan_ok=True)
 
 
 def test_functions_and_operators(mt, data):
@@ -142,8 +168,8 @@ def test_a_field_of_an_earlier_matrix_table_is_not_read_as_a_new_one(mt):
 
 
 def test_what_is_not_built_is_an_error(mt, path):
-    with pytest.raises(hl.NotBuiltError, match="key_cols_by"):
-        mt.cols()
+    with pytest.raises(hl.NotBuiltError, match="column key"):
+        mt.annotate_cols(x=0.5).key_cols_by("x").cols()
     with pytest.raises(hl.NotBuiltError):
         hl.agg.sum(hl.agg.mean(mt.DP))
     with pytest.raises(hl.NotBuiltError):

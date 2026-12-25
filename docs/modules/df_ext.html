@@ -44,7 +44,7 @@ pub struct AssertOrdered { /* logical node and operator */ }
 pub struct OrderedUnion { /* logical node and operator: merges sorted inputs, one range of keys per partition */ }
 pub struct WriteThrough { /* logical node and operator: a sink that also returns its input */ }
 
-pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;   // ordered join selection, and the numbering of lambda parameters</code></pre>
+pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;   // ordered join selection, the buffer below the last merge, and two that avoid DataFusion bugs</code></pre>
 
     <h2 id="contract">Contract</h2>
     <p>
@@ -134,6 +134,12 @@ then:  F, partial aggregate, exchange, GroupJoin with K</code></pre>
       A generated program hit this on 56.0.0 <em>(run)</em>.
       Until it is fixed, a physical rule that runs before the others gives parameters numbers that no column reaches.
       The rule does not cover a lambda that starts out in a node other than a projection or a filter.</li>
+      <li><strong>DataFusion can fail to plan a sort after a filter by an equality.</strong>
+      Once <code>f(s) = s</code> holds, it writes <code>f(s)</code> for <code>s</code> everywhere, also inside <code>f(s)</code>, and then does not recognize its own sort by <code>s</code>.
+      The query stops with an error from <code>SanityCheckPlan</code>.
+      A generated program hit this on 56.0.0 <em>(run)</em>.
+      It keeps the side that is written first, so a physical rule writes such a filter as <code>s = f(s)</code>.
+      Two equalities, <code>f(s) = g(s)</code> and <code>s = f(s)</code>, can still fail.</li>
       <li><strong><code>WriteThrough</code> has a side effect inside a plan.</strong>
       A task that fails may already have written files, so a file must not count until it is committed, as for an <a href="distributed.html#design-detail">exchange</a>.
       The fallback is to recompute the frame for the second reader.</li>

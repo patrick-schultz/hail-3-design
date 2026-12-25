@@ -151,7 +151,7 @@ impl Memory<'_> {
             .expect("a runtime");
         let batches = runtime
             .block_on(self.engine().run(lowered))
-            .map_err(|error| format!("{error}\n{}", lowered.action.display_indent()))?;
+            .map_err(|error| format!("{error}\n{}", lowered.action.plan.display_indent()))?;
         denote(&batches, &lowered.layout)
     }
 

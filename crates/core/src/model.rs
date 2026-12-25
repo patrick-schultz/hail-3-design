@@ -9,6 +9,7 @@
 //! the IR promises nothing about what a coordinate is.
 
 use std::cell::Cell;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::aggregators::{self, AggError, GroupedState};
@@ -111,6 +112,7 @@ impl Evaluator<'_> {
                 Ok(read)
             }
             FrameKind::Compact { of, keep, index } => self.compact(of, keep, index),
+            FrameKind::Sort { of, by, index } => Ok(self.sort(of, by, index)),
             FrameKind::Index(statement) => self.statement(frame, statement),
         }
     }
@@ -174,31 +176,21 @@ impl Evaluator<'_> {
                 kept.push(place);
             }
         }
-        let mut fields: BTreeMap<Name, ModelField> = old
-            .fields
-            .iter()
-            .map(|(name, field)| {
-                let field = match field {
-                    ModelField::Values(values) => {
-                        ModelField::Values(kept.iter().map(|&old| values[old].clone()).collect())
-                    }
-                    ModelField::Index(places) => {
-                        ModelField::Index(kept.iter().map(|&old| places[old]).collect())
-                    }
-                };
-                (name.clone(), field)
-            })
-            .collect();
-        let extents = old
-            .extents
-            .keys()
-            .map(|role| (role.clone(), kept.len()))
-            .collect();
-        fields.insert(
-            index.clone(),
-            ModelField::Index(kept.into_iter().map(Some).collect()),
-        );
-        Ok(ModelFrame { extents, fields })
+        Ok(old.taken(&kept, index))
+    }
+
+    fn sort(&self, of: &Frame, by: &[Name], index: &Name) -> ModelFrame {
+        let old = &self.frames[of];
+        let mut places: Vec<usize> = (0..old.cells()).collect();
+        // It leaves ties in place.
+        places.sort_by(|&a, &b| {
+            let orders = by.iter().map(|name| {
+                let [a, b] = [a, b].map(|place| old.value(name, Some(place)));
+                a.sort_order(&b)
+            });
+            orders.fold(Ordering::Equal, Ordering::then)
+        });
+        old.taken(&places, index)
     }
 
     fn statement(&self, frame: &Frame, statement: &Statement) -> Result<ModelFrame, ModelError> {
@@ -299,6 +291,30 @@ impl Evaluator<'_> {
 }
 
 impl ModelFrame {
+    /// The fields of a frame over one dimension at some of its places, in this order, and an index
+    /// field that has the places.
+    fn taken(&self, places: &[usize], index: &Name) -> ModelFrame {
+        let mut fields: BTreeMap<Name, ModelField> = BTreeMap::new();
+        for (name, field) in &self.fields {
+            let taken = match field {
+                ModelField::Values(values) => {
+                    ModelField::Values(places.iter().map(|&old| values[old].clone()).collect())
+                }
+                ModelField::Index(into) => {
+                    ModelField::Index(places.iter().map(|&old| into[old]).collect())
+                }
+            };
+            fields.insert(name.clone(), taken);
+        }
+        let own = ModelField::Index(places.iter().copied().map(Some).collect());
+        fields.insert(index.clone(), own);
+        let extents = self.extents.keys();
+        ModelFrame {
+            extents: extents.map(|role| (role.clone(), places.len())).collect(),
+            fields,
+        }
+    }
+
     fn cells(&self) -> usize {
         self.extents.values().product()
     }

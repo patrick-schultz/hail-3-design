@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::exprs::{self, Shape};
-use super::frames::Dataset;
+use super::frames::{Dataset, sort_key};
 use super::{Choices, values};
 use crate::aggregators;
 use crate::expr::{self, Env, FieldRef, TypedExpr, check, eval};
@@ -93,6 +93,7 @@ pub enum Method {
     Annotate(Axis, Vec<(Name, Named)>),
     /// The coordinates that match the condition, or those that do not.
     Filter(Axis, Named, bool),
+    KeyColsBy(Vec<Name>),
 }
 
 impl Method {
@@ -115,6 +116,7 @@ impl Method {
             Method::Filter(Axis::Rows, keep, matches) => mt.filter_rows(&keep.of(mt)?, *matches),
             Method::Filter(Axis::Cols, keep, matches) => mt.filter_cols(&keep.of(mt)?, *matches),
             Method::Filter(Axis::Entries, ..) => Err(Hail2Error::NotBuilt("filter_entries")),
+            Method::KeyColsBy(key) => mt.key_cols_by(key),
         }
     }
 }
@@ -140,6 +142,7 @@ pub struct Reference {
     cols: Vec<Fields>,
     /// By row and then by column.
     entries: Vec<Vec<Fields>>,
+    col_key: Vec<Name>,
 }
 
 fn place(axis: Axis) -> usize {
@@ -192,6 +195,7 @@ impl Reference {
                         .collect()
                 })
                 .collect(),
+            col_key: vec![],
         }
     }
 
@@ -199,12 +203,17 @@ impl Reference {
         &self.types[place(axis)]
     }
 
-    /// The fields of the rows or of the columns, as [`eval`](crate::model::eval) gives them.
+    /// The fields of the rows or of the columns, as [`eval`](crate::model::eval) gives them. The
+    /// columns are sorted by their key.
     pub fn table(&self, axis: Axis) -> ModelFrame {
-        let (role, table) = match axis {
-            Axis::Rows => ("row", &self.rows),
-            _ => ("col", &self.cols),
+        let (role, mut table) = match axis {
+            Axis::Rows => ("row", self.rows.clone()),
+            _ => ("col", self.cols.clone()),
         };
+        // A stable sort by the last field first is a sort by all of them.
+        for name in self.col_key.iter().rev().filter(|_| axis == Axis::Cols) {
+            table.sort_by(|a, b| a[name].sort_order(&b[name]));
+        }
         let fields = self.fields(axis).iter().map(|(name, _)| {
             let values = table.iter().map(|fields| fields[name].clone());
             (name.clone(), ModelField::Values(values.collect()))
@@ -349,6 +358,7 @@ impl Reference {
                     new.entries.iter_mut().for_each(|row| retain(row, &kept));
                 }
             }
+            Method::KeyColsBy(key) => new.col_key.clone_from(key),
         }
         new
     }
@@ -383,6 +393,9 @@ pub fn pipeline(choices: &mut Choices, dataset: &Dataset) -> Vec<Method> {
 }
 
 fn method(choices: &mut Choices, on: &Reference, step: usize) -> Method {
+    if choices.one_in(6) {
+        return Method::KeyColsBy(sort_key(choices, on.fields(Axis::Cols)));
+    }
     if choices.below(2) == 1 {
         let axis = *choices.pick(&[Axis::Rows, Axis::Cols]);
         let keep = value(choices, on, axis, &HailType::Bool);
@@ -393,7 +406,7 @@ fn method(choices: &mut Choices, on: &Reference, step: usize) -> Method {
         let known: Vec<&(Name, HailType)> = on
             .fields(axis)
             .iter()
-            .filter(|(name, _)| **name != *"rid")
+            .filter(|(name, _)| **name != *"rid" && !on.col_key.contains(name))
             .collect();
         // Mostly a new field, and sometimes another value for one there is.
         let old = (choices.one_in(4) && i == 0).then(|| choices.pick(&known).0.clone());

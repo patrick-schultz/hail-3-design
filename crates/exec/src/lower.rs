@@ -13,10 +13,14 @@ use std::sync::Arc;
 
 use datafusion::common::DataFusionError;
 use datafusion::datasource::provider_as_source;
-use datafusion::logical_expr::{Expr as DfExpr, LogicalPlan, LogicalPlanBuilder, Subquery};
+use datafusion::functions_window::expr_fn::row_number;
+use datafusion::logical_expr::{
+    Expr as DfExpr, ExprFunctionExt, LogicalPlan, LogicalPlanBuilder, Subquery, cast,
+};
+use hail_core::expr::FieldRef;
 use hail_core::frames::{
     Body, Dimension, FrameError, Places, ReadPart, Scheduled, ScheduledAction, ScheduledField,
-    ScheduledKind, ScheduledOutput, ScheduledStatement, Subscript, THIS,
+    ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement, Subscript, THIS,
 };
 use hail_core::functions::lists::take_places;
 use hail_core::layout::{COORDINATE, Layout, Stored, schema};
@@ -53,10 +57,18 @@ pub enum LowerError {
 #[derive(Debug)]
 pub struct Lowered {
     /// The materialized frames, each after those it reads, and what to fill with its rows.
-    pub materialized: Vec<(LogicalPlan, Arc<Materialized>)>,
-    pub action: LogicalPlan,
+    pub materialized: Vec<(Step, Arc<Materialized>)>,
+    pub action: Step,
     /// The layout of the action's result.
     pub layout: Layout,
+}
+
+/// A plan that is run by itself.
+#[derive(Debug)]
+pub struct Step {
+    pub plan: LogicalPlan,
+    /// The number of entries on a stored row that it reads, or 1 if it reads none.
+    pub width: usize,
 }
 
 pub fn lower(action: &ScheduledAction, source: &dyn Source) -> Result<Lowered, LowerError> {
@@ -88,7 +100,10 @@ pub fn lower(action: &ScheduledAction, source: &dyn Source) -> Result<Lowered, L
     }
     Ok(Lowered {
         materialized: lowering.materialized,
-        action: plan.build()?,
+        action: Step {
+            plan: plan.build()?,
+            width: width(frame),
+        },
         layout: frame.layout(),
     })
 }
@@ -100,13 +115,28 @@ fn not_built(frame: &Scheduled, form: &'static str) -> LowerError {
     }
 }
 
+/// The most places that a stored list has, of those in the plan of a frame.
+fn width(frame: &Scheduled) -> usize {
+    let of_inputs = frame.inputs().into_iter();
+    let of_inputs = of_inputs
+        .filter(|input| !input.is_materialized())
+        .map(width);
+    let read = match frame.kind() {
+        ScheduledKind::Read(parts) => &parts[..],
+        _ => &[],
+    };
+    let nested = read.iter().flat_map(|part| &part.nested);
+    let stored = nested.map(|(_, places)| places.stored());
+    stored.chain(of_inputs).max().unwrap_or(1)
+}
+
 struct Lowering<'a> {
     source: &'a dyn Source,
     /// The relation of each frame, for each of its readers to use.
     relations: HashMap<&'a Scheduled, LogicalPlan>,
     /// The number of places of each dimension that is held in lists.
     lengths: Vec<(Dimension, DfExpr)>,
-    materialized: Vec<(LogicalPlan, Arc<Materialized>)>,
+    materialized: Vec<(Step, Arc<Materialized>)>,
 }
 
 impl<'a> Lowering<'a> {
@@ -120,13 +150,16 @@ impl<'a> Lowering<'a> {
                         expr: stored(of, field),
                         over: None,
                     };
-                    let name = hail_core::expr::FieldRef::new(THIS, &field.name);
+                    let name = FieldRef::new(THIS, &field.name);
                     scope.reads.insert(name, read);
                 }
                 let of = self.relations[of].clone();
                 LogicalPlanBuilder::from(of)
                     .filter(scope.value(keep))?
                     .build()?
+            }
+            ScheduledKind::Sort { of, by, index } => {
+                sorted(frame, of, self.relations[of].clone(), by, index)?
             }
             ScheduledKind::Statement(statement) => Lines {
                 lowering: self,
@@ -173,7 +206,9 @@ impl<'a> Lowering<'a> {
         };
         let table = Arc::new(Materialized::new(Arc::clone(plan.schema().inner()), order));
         let name = format!("materialized_{}", self.materialized.len());
-        self.materialized.push((plan, Arc::clone(&table) as _));
+        let width = width(frame);
+        let step = Step { plan, width };
+        self.materialized.push((step, Arc::clone(&table) as _));
         let scan = LogicalPlanBuilder::scan(name, provider_as_source(table), None)?;
         Ok(scan.build()?)
     }
@@ -194,6 +229,7 @@ impl<'a> Lowering<'a> {
                     Places::At {
                         frame: small,
                         field,
+                        ..
                     } => {
                         let field = small.field(field).expect("the type checker found it");
                         let kept = self.value(small, field)?;
@@ -236,6 +272,36 @@ impl<'a> Lowering<'a> {
             spans: datafusion::common::Spans::new(),
         }))
     }
+}
+
+/// The rows numbered in their new order. What reads them in that order is given it by the numbers.
+fn sorted(
+    frame: &Scheduled,
+    of: &Scheduled,
+    plan: LogicalPlan,
+    by: &[Name],
+    index: &Name,
+) -> Result<LogicalPlan, LowerError> {
+    let (new, old) = (&frame.top()[0].role, column(&of.top()[0].role));
+    // `NA` is last, and ties keep the order they had.
+    let order = by.iter().map(|name| column(name)).chain([old.clone()]);
+    let order = order.map(|field| field.sort(true, false)).collect();
+    let number = row_number().order_by(order).build()?;
+    let plan = LogicalPlanBuilder::from(plan).window([number])?.build()?;
+    let numbers = plan.schema().fields().last().expect("the window's");
+    let number = cast(column(numbers.name()), COORDINATE.arrow()) - int(1);
+    let mut columns = vec![(new.clone(), number)];
+    let fields = frame.fields().iter();
+    let fields = fields.filter(|field| field.stored == Stored::Column);
+    columns.extend(fields.map(|field| {
+        let value = if field.name == *index {
+            old.clone()
+        } else {
+            stored(of, of.field(&field.name).expect("it carries every other"))
+        };
+        (field.name.clone(), value)
+    }));
+    Ok(project(plan, columns)?)
 }
 
 /// A field of a relation, as an expression over its columns.
@@ -282,7 +348,7 @@ struct Lines<'l, 'a> {
     statement: &'l ScheduledStatement,
 }
 
-impl Lines<'_, '_> {
+impl<'l> Lines<'l, '_> {
     fn not_built(&self, form: &'static str) -> LowerError {
         not_built(self.frame, form)
     }
@@ -294,14 +360,21 @@ impl Lines<'_, '_> {
             .iter()
             .filter(|input| !input.frame.is_value());
         let relation = relations.next();
-        if relations.next().is_some() {
-            return Err(self.not_built("a join"));
+        // The variables that are columns of an input: the role each is, and the variable.
+        let rows = |input: &'l ScheduledInput| -> Result<Vec<(&'l Name, &'l Name)>, LowerError> {
+            let top = input.frame.top().iter().map(|top| {
+                let var = input.var(&top.role);
+                Ok((&top.role, var.ok_or_else(|| self.not_built("a join"))?))
+            });
+            top.collect()
+        };
+        let from = relation.map_or(Ok(vec![]), rows)?;
+        for other in relations {
+            // The same rows can be read twice, with their lists at different places.
+            if relation.is_none_or(|input| input.frame != other.frame) || rows(other)? != from {
+                return Err(self.not_built("a join"));
+            }
         }
-        // The variables that are columns of the input: the role each is, and the variable.
-        let from: Vec<(&Name, &Name)> = relation.map_or(vec![], |input| {
-            let top = input.frame.top().iter();
-            top.map(|top| (&top.role, &input.at[&top.role])).collect()
-        });
         if (1..from.len()).any(|i| from[..i].iter().any(|(_, var)| *var == from[i].1)) {
             return Err(self.not_built("reading a frame along its diagonal"));
         }
@@ -326,22 +399,36 @@ impl Lines<'_, '_> {
 
     fn scope(&self, from: &[(&Name, &Name)]) -> Result<Scope, LowerError> {
         let mut scope = Scope::default();
+        let is_column = |var: &Name| from.iter().any(|(_, column)| *column == var);
         for input in &self.statement.inputs {
             for field in input.frame.fields() {
+                let mut gathered = None;
                 let over = match &field.nested[..] {
                     [] => None,
                     [(role, _)] => match input.at.get(role) {
-                        Some(var) => Some(var.clone()),
+                        Some(Subscript::Var(var)) => Some(var.clone()),
+                        Some(Subscript::Through(index)) => {
+                            let (places, var) = self.places(index)?;
+                            if is_column(&var) {
+                                return Err(self.not_built("a gather to a top-level variable"));
+                            }
+                            gathered = Some(places);
+                            Some(var)
+                        }
                         // The statement cannot read it.
                         None => continue,
                     },
                     _ => return Err(self.not_built("a field with two nested variables")),
                 };
-                let name = hail_core::expr::FieldRef::new(&input.name, &field.name);
+                let name = FieldRef::new(&input.name, &field.name);
                 let expr = if input.frame.is_value() {
                     self.lowering.value(&input.frame, field)?
                 } else {
                     stored(&input.frame, field)
+                };
+                let expr = match gathered {
+                    Some(places) => take_places(expr, places),
+                    None => expr,
                 };
                 let column_of = |var: &Name| from.iter().find(|(_, column)| *column == var);
                 let read = match over.as_ref().and_then(column_of) {
@@ -362,6 +449,22 @@ impl Lines<'_, '_> {
             }
         }
         Ok(scope)
+    }
+
+    /// The list that an index field of a small frame is, and the variable it is over.
+    fn places(&self, index: &FieldRef) -> Result<(DfExpr, Name), LowerError> {
+        let input = self.statement.input(&index.input)?;
+        let field = self.statement.field(index)?;
+        let var = match &field.nested[..] {
+            [(role, _)] => input.var(role),
+            _ => None,
+        };
+        match var {
+            Some(var) if input.frame.is_value() => {
+                Ok((self.lowering.value(&input.frame, field)?, var.clone()))
+            }
+            _ => Err(self.not_built("a gather through what is not a list of a small frame")),
+        }
     }
 
     /// An output that no aggregator combines, along a nested variable or with one value on each row.

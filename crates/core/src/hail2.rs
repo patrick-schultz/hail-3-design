@@ -354,16 +354,24 @@ impl MatrixTable {
         }
     }
 
-    /// The column fields. Hail 2 sorts them by the column key, so for now there can be none.
+    /// The column fields, sorted by the column key if there is one.
     pub fn cols(&self) -> Result<Table, Hail2Error> {
+        let cols = &self.cols;
         if self.col_key.is_empty() {
-            return Ok(Table {
-                rows: self.cols.clone(),
-            });
+            return Ok(Table { rows: cols.clone() });
         }
-        let sort =
-            "sorting columns by their key, which cols() does unless key_cols_by() removed it,";
-        Err(Hail2Error::NotBuilt(sort))
+        let up = unused(cols, "up");
+        let sorted = match cols.sort(&self.col_key, &up) {
+            Err(FrameError::NotSortable(..)) => {
+                let key = "cols() with a column key that is not of bools, integers or strings";
+                return Err(Hail2Error::NotBuilt(key));
+            }
+            sorted => sorted?,
+        };
+        let fields = cols.fields().map(|(name, _)| copy("F", name)).collect();
+        Ok(Table {
+            rows: compute(vec![input("F", &sorted)], &[COL], fields)?,
+        })
     }
 
     fn frame(&self, axis: Axis) -> &Frame {

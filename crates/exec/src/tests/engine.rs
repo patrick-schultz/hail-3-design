@@ -4,11 +4,14 @@
 use std::cell::Cell;
 
 use datafusion::physical_plan::displayable;
+use hail_core::expr::Expr;
 use hail_core::hail2::{Axis, MatrixTable, Table};
 use hail_core::schedule::ScheduleError;
 use hail_core::testing::frames::{dataset, same};
 use hail_core::testing::generated;
-use hail_core::testing::hail2::{Method, Reference, pipeline, tracer};
+use hail_core::testing::hail2::{
+    Method, Named, Reference, annotate, field, keep, pipeline, tracer,
+};
 use hail_core::testing::stored::denote;
 use proptest::prelude::*;
 
@@ -60,7 +63,55 @@ fn a_pipeline_gives_what_hail_2_defines() {
         }
     });
     let (ran, not_built) = (ran.get(), not_built.get());
-    assert!(ran > 9 * not_built, "{ran} ran, and {not_built} did not");
+    assert!(ran > 49 * not_built, "{ran} ran, and {not_built} did not");
+}
+
+/// The entries are read once and at every column. The aggregates of fewer columns share one gather.
+#[test]
+fn aggregates_over_two_sets_of_columns_are_one_pass() {
+    let engine = engine(3, 2);
+    let stored = block_on(store(&engine, &five_by_four(), 3)).unwrap();
+    let mean = |of: &str| Named::aggregate("mean", [field(of)], None);
+    let deep = Expr::apply(">", [field("DP"), field("rid")]);
+    let methods = [
+        annotate(Axis::Rows, "all", mean("DP")),
+        keep(Axis::Cols, field("is_case")),
+        Method::Annotate(
+            Axis::Rows,
+            vec![
+                ("cases".into(), mean("DP")),
+                ("deep".into(), Named::aggregate("count", [], Some(deep))),
+            ],
+        ),
+    ];
+    let call = |mt: MatrixTable, method: &Method| method.call(&mt).unwrap();
+    let mt = methods.iter().fold(matrix_table(&stored), call);
+    let plans = block_on(async {
+        let lowered = engine.lower(&mt.rows().collect()).await.unwrap();
+        engine.physical_plans(&lowered).await.unwrap()
+    });
+    let plan = plans.last().unwrap();
+    let plan = displayable(plan.as_ref()).indent(false).to_string();
+    assert_eq!(plan.matches("file_type=parquet").count(), 1, "{plan}");
+    assert_eq!(plan.matches("take_places(").count(), 1, "{plan}");
+    assert!(!plan.contains("Join"), "{plan}");
+}
+
+/// The columns by themselves are not wide, and entries are, though few of them are kept.
+#[test]
+fn a_plan_is_as_wide_as_the_lists_it_reads() {
+    let engine = engine(3, 2);
+    let stored = block_on(store(&engine, &five_by_four(), 3)).unwrap();
+    let call = |mt: MatrixTable, method: &Method| method.call(&mt).unwrap();
+    let mt = tracer(0.01, 0.95).iter().fold(matrix_table(&stored), call);
+    let widths = |table: Table| {
+        let lowered = block_on(engine.lower(&table.collect())).unwrap();
+        let mut widths = lowered.materialized.iter().map(|(step, _)| step.width);
+        (widths.by_ref().collect::<Vec<_>>(), lowered.action.width)
+    };
+    assert_eq!(widths(mt.rows()), (vec![1], 4));
+    // The mean depths are computed first.
+    assert_eq!(widths(mt.cols().unwrap()), (vec![1, 4], 1));
 }
 
 #[test]
@@ -103,6 +154,10 @@ fn the_tracer_reads_the_entries_once_and_joins_nothing() {
     // `mt.rows()` never reads the depths. Its rows stay in order.
     assert!(!rows.contains("DP"), "{rows}");
     let result = rows.split("\n\n").last().unwrap();
+    // The merge reads one partition after another, and all of them run.
+    let lines: Vec<&str> = result.lines().map(str::trim_start).collect();
+    assert!(lines[1].starts_with("SortPreservingMergeExec"), "{result}");
+    assert!(lines[2].starts_with("BufferExec"), "{result}");
     assert!(
         !result.contains("SortExec") && !result.contains("Coalesce"),
         "{result}"

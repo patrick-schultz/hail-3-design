@@ -6,12 +6,15 @@
 //!
 //! - A pass over the rows is one relation that grows. It has every field its reader needs, at every
 //!   filter on the way, and a statement over the rows adds to it.
+//! - The entries are read at one set of columns, the nearest that every reader's come from. A reader
+//!   of fewer columns gathers them, in the statement that uses them.
 //! - A reduction over the rows ends a pass. Those that could run side by side share one.
 //! - A frame that two passes need is computed in both.
+//! - A sort is of a small frame, or of a table that has no entries.
 //!
 //! Anything else is an error that names the frame. Not built yet: the blocked order; boxes, limits
-//! and sizes in bytes; missing rows; sparse layouts; entries at two sets of columns in one pass;
-//! joins, products, and everything else on the design page.
+//! and sizes in bytes; missing rows; sparse layouts; reductions of the rows at two sets of columns in
+//! one pass; joins, products, and everything else on the design page.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -65,8 +68,8 @@ type Field = (Frame, Name);
 struct Columns {
     frame: Scheduled,
     names: HashMap<Field, Name>,
-    /// The columns that the lists of a pass over the rows are over.
-    cols: Option<Dimension>,
+    /// The sets of columns that the lists of a pass over the rows are over, and the role of each.
+    sets: Vec<(Dimension, Name)>,
 }
 
 /// A field that a pass over the rows has to have.
@@ -110,8 +113,8 @@ impl Form<'_> {
 struct Scheduler<'a> {
     metadata: &'a dyn Metadata,
     frames: Vec<&'a Frame>,
-    /// The filter that made each dimension that is not stored.
-    filters: HashMap<Dimension, &'a Frame>,
+    /// The filter or the sort that made each dimension that is not stored.
+    made: HashMap<Dimension, &'a Frame>,
     /// The stored dimensions that are held as lists.
     cols: Vec<Dimension>,
     /// The fields that are read at each set of columns, but computed at another or stored.
@@ -128,8 +131,19 @@ struct Scheduler<'a> {
 #[derive(Clone)]
 struct Lists {
     columns: Columns,
-    /// The place of each in the stored columns.
-    at: Name,
+    /// The place of each in the stored columns, and in every set between: the dimension that the
+    /// index field points into, and its name.
+    places: Vec<(Dimension, Name)>,
+}
+
+impl Lists {
+    fn place(&self, into: &Dimension) -> &Name {
+        let mut places = self.places.iter();
+        let (_, name) = places
+            .find(|(dimension, _)| dimension == into)
+            .expect("it is a set these came from");
+        name
+    }
 }
 
 impl<'a> Scheduler<'a> {
@@ -146,7 +160,7 @@ impl<'a> Scheduler<'a> {
         let mut stored: Vec<Dimension> = Vec::new();
         let mut scheduler = Scheduler {
             metadata,
-            filters: HashMap::new(),
+            made: HashMap::new(),
             cols: vec![],
             carried: HashMap::new(),
             together: vec![],
@@ -163,9 +177,9 @@ impl<'a> Scheduler<'a> {
                         }
                     }
                 }
-                FrameKind::Compact { .. } => {
+                FrameKind::Compact { .. } | FrameKind::Sort { .. } => {
                     let (_, dimension) = frame.only_role()?;
-                    scheduler.filters.insert(dimension.clone(), frame);
+                    scheduler.made.insert(dimension.clone(), frame);
                 }
                 FrameKind::Index(_) => {}
             }
@@ -186,11 +200,11 @@ impl<'a> Scheduler<'a> {
         for &frame in &self.frames {
             match frame.kind() {
                 FrameKind::Read { .. } => {}
-                FrameKind::Compact { of, .. } => {
+                FrameKind::Compact { of, .. } | FrameKind::Sort { of, .. } => {
                     let (_, over) = of.only_role()?;
-                    if self.is_cols(over) {
-                        let condition = self.condition(frame)?.into_values();
-                        found.extend(condition.map(|field| (over.clone(), field)));
+                    let over = self.is_cols(over).then(|| (THIS.into(), over.clone()));
+                    for need in self.needs(frame).into_values() {
+                        found.extend(self.at_cols(over.as_ref(), need));
                     }
                 }
                 FrameKind::Index(_) => {
@@ -258,11 +272,32 @@ impl<'a> Scheduler<'a> {
     }
 
     fn parent(&self, dimension: &Dimension) -> Option<Dimension> {
-        let FrameKind::Compact { of, .. } = self.filters.get(dimension)?.kind() else {
-            unreachable!("only a Compact is a filter")
-        };
-        let (_, parent) = of.only_role().expect("a filter is of one dimension");
+        let (of, _) = self.made.get(dimension)?.made_from()?;
+        let (_, parent) = of.only_role().expect("it is made from one dimension");
         Some(parent.clone())
+    }
+
+    /// A set of columns, and those it came from.
+    fn lineage(&self, cols: &Dimension) -> Vec<Dimension> {
+        let from = |of: &Dimension| self.parent(of);
+        std::iter::successors(Some(cols.clone()), from).collect()
+    }
+
+    /// The nearest set that both came from. There is one, since the columns of a dataset are one
+    /// dimension.
+    fn common(&self, a: &Dimension, b: &Dimension) -> Dimension {
+        let of_b = self.lineage(b);
+        let mut of_a = self.lineage(a).into_iter();
+        of_a.find(|set| of_b.contains(set))
+            .expect("they are columns of one dataset")
+    }
+
+    /// The stored dimension that these coordinates are from.
+    fn stored(&self, dimension: &Dimension) -> Dimension {
+        match self.parent(dimension) {
+            Some(parent) => self.stored(&parent),
+            None => dimension.clone(),
+        }
     }
 
     fn is_cols(&self, dimension: &Dimension) -> bool {
@@ -336,26 +371,51 @@ impl<'a> Scheduler<'a> {
         Ok(reads)
     }
 
-    /// The field that a statement reads, where filters and frames that only copy it are taken out.
+    /// The field that a statement reads, where filters, sorts and frames that only copy it are taken
+    /// out.
     /// Its place is then known: a statement has one variable over rows and one over columns.
     fn read(&self, frame: &Frame, field: &FieldRef) -> Result<Field> {
         let form = self.form(frame)?;
         let (cell, name) = Cell::of(form.branch(), &field.input).source(&field.field);
         if cell.at.values().any(|at| at.filtered().is_none()) {
-            return not_built(frame, "a gather that is not a filter's");
+            return not_built(frame, "a gather that is not a filter's or a sort's");
         }
         Ok((cell.frame, name))
     }
 
-    /// What the condition of a filter reads.
-    fn condition(&self, filter: &Frame) -> Result<BTreeMap<FieldRef, Field>> {
-        let FrameKind::Compact { of, keep, .. } = filter.kind() else {
-            unreachable!("only a Compact is a filter")
+    /// What the condition of a filter reads, or what a sort is by.
+    fn needs(&self, made: &Frame) -> BTreeMap<Name, Field> {
+        let (of, _) = made.made_from().expect("a filter or a sort");
+        let fields = made.made_by().into_iter().map(|name| {
+            let field = whole(of, &name);
+            (name, field)
+        });
+        fields.collect()
+    }
+
+    /// The filter or the sort of a relation that has what it needs, and what its index field is
+    /// called.
+    fn make(&self, made: &Frame, columns: &Columns) -> Result<(Scheduled, Name)> {
+        let frame = &columns.frame;
+        let needs = self.needs(made);
+        let named = |name: &Name| columns.names[&needs[name]].clone();
+        let index = unused(frame, "up");
+        let new = match made.kind() {
+            FrameKind::Compact { keep, .. } => {
+                let keep = keep.rename(&|field| FieldRef::new(THIS, &named(&field.field)));
+                frame.compact(&keep, &index)?
+            }
+            FrameKind::Sort { by, .. } => {
+                let mut fields = frame.fields().iter();
+                if fields.any(|field| !field.nested.is_empty()) {
+                    return not_built(made, "a sort of rows that have entries");
+                }
+                let by: Vec<Name> = by.iter().map(named).collect();
+                frame.sort(&by, &index)?
+            }
+            _ => unreachable!("only those two are made from one frame"),
         };
-        let fields = keep.fields_read().into_iter();
-        Ok(fields
-            .map(|field| (field.clone(), whole(of, &field.field)))
-            .collect())
+        Ok((new, index))
     }
 
     // The passes over the rows.
@@ -378,9 +438,6 @@ impl<'a> Scheduler<'a> {
                 }
                 continue;
             };
-            if want.cols != self.role(frame, true)?.map(|(_, cols)| cols) {
-                return not_built(frame, "a gather of computed entries");
-            }
             let known = computed.iter_mut().find(|(other, _)| *other == frame);
             let outputs = if let Some((_, outputs)) = known {
                 outputs
@@ -396,22 +453,18 @@ impl<'a> Scheduler<'a> {
             }
         }
 
-        let mut columns = match self.filters.get(over) {
+        let mut columns = match self.made.get(over) {
             None => self.stored_rows(over, &stored)?,
-            Some(filter) => self.filtered_rows(filter, before)?,
+            Some(made) => self.made_rows(made, before)?,
         };
         let order = |frame: &Frame| self.frames.iter().position(|other| *other == frame);
         computed.sort_by_key(|(frame, _)| order(frame));
         for (frame, mut outputs) in computed {
             in_order(frame, &mut outputs);
-            if let Some((_, cols)) = self.role(frame, true)?
-                && *columns.cols.get_or_insert_with(|| cols.clone()) != cols
-            {
-                return not_built(frame, TWO_SETS);
-            }
             let grown = self.compute(&[(frame, outputs)], Some(&columns), true)?;
             columns.frame = grown.frame;
             columns.names.extend(grown.names);
+            columns.sets = grown.sets;
         }
         Ok(columns)
     }
@@ -438,35 +491,22 @@ impl<'a> Scheduler<'a> {
         })
     }
 
-    fn filtered_rows(&self, filter: &Frame, mut wanted: Vec<Want>) -> Result<Columns> {
-        let FrameKind::Compact { of, keep, .. } = filter.kind() else {
-            unreachable!("only a Compact is a filter")
-        };
+    /// The rows that a filter or a sort makes.
+    fn made_rows(&self, made: &Frame, mut wanted: Vec<Want>) -> Result<Columns> {
+        let (of, _) = made.made_from().expect("a filter or a sort");
         let (_, parent) = of.only_role()?;
-        let condition = self.condition(filter)?;
-        for field in condition.values() {
-            if self.is_small(&field.0) {
-                return not_built(
-                    filter,
-                    "a filter of rows by a value that is the same for all",
-                );
+        for of in self.needs(made).into_values() {
+            if self.is_small(&of.0) {
+                return not_built(made, "a filter of rows by a value that is the same for all");
             }
-            wanted.push(Want {
-                of: field.clone(),
-                cols: None,
-            });
+            wanted.push(Want { of, cols: None });
         }
-        let Columns { frame, names, cols } = self.relation(parent, wanted)?;
-        let keep = keep.rename(&|field| FieldRef::new(THIS, &names[&condition[field]]));
-        let index = unused(&frame, "up");
-        if frame.rows().is_none() {
-            return not_built(filter, ONLY_ENTRIES);
+        let mut columns = self.relation(parent, wanted)?;
+        if columns.frame.rows().is_none() {
+            return not_built(made, ONLY_ENTRIES);
         }
-        Ok(Columns {
-            frame: frame.compact(&keep, &index)?,
-            names,
-            cols,
-        })
+        (columns.frame, _) = self.make(made, &columns)?;
+        Ok(columns)
     }
 
     fn stored_rows(&self, over: &Dimension, wanted: &[Want]) -> Result<Columns> {
@@ -483,19 +523,14 @@ impl<'a> Scheduler<'a> {
         }
         frames.sort_by_key(|frame| frame.roles().len());
         let (role, _) = self.role(frames[0], false)?.expect("it is over the rows");
+        let needed = wanted.iter().filter_map(|want| want.cols.clone());
+        let read_at = needed.reduce(|a, b| self.common(&a, &b));
         let mut parts = Vec::new();
         let mut names = HashMap::new();
-        let mut cols_of_all = None;
+        let mut sets = Vec::new();
         for frame in frames {
             let mut fields = Vec::new();
-            let mut cols = self.role(frame, true)?;
             for want in wanted.iter().filter(|want| want.of.0 == *frame) {
-                if let (Some(at), Some((_, cols))) = (&want.cols, &mut cols) {
-                    if cols_of_all.get_or_insert_with(|| at.clone()) != at {
-                        return not_built(frame, TWO_SETS);
-                    }
-                    *cols = at.clone();
-                }
                 let name = &want.of.1;
                 if !fields.contains(name) {
                     fields.push(name.clone());
@@ -503,8 +538,15 @@ impl<'a> Scheduler<'a> {
                 names.insert(want.of.clone(), name.clone());
             }
             in_order(frame, &mut fields);
-            let nested = match cols {
-                Some((role, cols)) => vec![(role, self.places(&cols)?)],
+            let nested = match self.role(frame, true)? {
+                Some((role, stored)) => {
+                    let cols = read_at.clone().unwrap_or(stored);
+                    let places = self.places(&cols)?;
+                    if !sets.contains(&(cols.clone(), role.clone())) {
+                        sets.push((cols, role.clone()));
+                    }
+                    vec![(role, places)]
+                }
                 None => vec![],
             };
             parts.push(ReadPart {
@@ -516,7 +558,7 @@ impl<'a> Scheduler<'a> {
         Ok(Columns {
             frame: Scheduled::read(&[&role], parts)?,
             names,
-            cols: cols_of_all,
+            sets,
         })
     }
 
@@ -530,14 +572,16 @@ impl<'a> Scheduler<'a> {
     }
 
     fn places(&self, cols: &Dimension) -> Result<Places> {
-        if self.filters.contains_key(cols) {
+        let of = self.metadata.coordinates(&self.stored(cols));
+        if self.made.contains_key(cols) {
             let lists = self.lists(cols)?;
             return Ok(Places::At {
+                field: lists.place(&self.stored(cols)).clone(),
                 frame: lists.columns.frame,
-                field: lists.at,
+                of,
             });
         }
-        Ok(Places::Every(self.metadata.coordinates(cols)))
+        Ok(Places::Every(of))
     }
 
     // Statements.
@@ -554,6 +598,15 @@ impl<'a> Scheduler<'a> {
         let mut inputs = Inputs::new(self, frames[0].0, rows, cols.as_ref())?;
         let mut outputs: Vec<ScheduledOutput<Expr>> = Vec::new();
         let mut names = HashMap::new();
+        // The role of these columns in the rows, if there are entries at them now.
+        let mut sets = rows
+            .filter(|_| grow)
+            .map_or(vec![], |rows| rows.sets.clone());
+        let role_of = |sets: &[(Dimension, Name)]| {
+            let mut sets = sets.iter();
+            let (_, role) = sets.find(|(set, _)| Some(set) == cols.as_ref())?;
+            Some(role.clone())
+        };
         for (frame, wanted) in frames {
             let form = self.form(frame)?;
             for name in wanted {
@@ -581,8 +634,16 @@ impl<'a> Scheduler<'a> {
                 names.insert(((*frame).clone(), name.clone()), column.clone());
                 outputs.push(ScheduledOutput {
                     name: column,
-                    nested: match &inputs.col {
-                        Some((var, _)) if form.keeps(form.col) => vec![(var.clone(), var.clone())],
+                    nested: match (&inputs.col, &cols) {
+                        (Some((var, _)), Some(cols)) if form.keeps(form.col) => {
+                            let role = role_of(&sets).unwrap_or_else(|| {
+                                let taken: Vec<&Name> = sets.iter().map(|(_, role)| role).collect();
+                                let role = unused_name(&taken, cols.label());
+                                sets.push((cols.clone(), role.clone()));
+                                role
+                            });
+                            vec![(role, var.clone())]
+                        }
                         _ => vec![],
                     },
                     aggregator: aggregator.and_then(|(_, aggregator)| aggregator.clone()),
@@ -597,11 +658,7 @@ impl<'a> Scheduler<'a> {
         let top = top.map(|(var, _)| (var.clone(), var.clone())).collect();
         let extends = grow.then(|| ROWS.into());
         let frame = inputs.statement(extends, top, outputs)?;
-        Ok(Columns {
-            frame,
-            names,
-            cols: None,
-        })
+        Ok(Columns { frame, names, sets })
     }
 
     // Small frames.
@@ -678,9 +735,9 @@ impl<'a> Scheduler<'a> {
         let none = Vec::new();
         let carried = self.carried.get(cols).unwrap_or(&none);
 
-        let (rows, place) = match self.filters.get(cols) {
-            None => (self.stored_cols(cols, carried)?, None),
-            Some(filter) => self.filtered_cols(filter, carried)?,
+        let (rows, places) = match self.made.get(cols) {
+            None => (self.stored_cols(cols, carried)?, vec![]),
+            Some(made) => self.made_cols(made, carried)?,
         };
         let top = &rows.frame.top()[0];
         let var = top.role.clone();
@@ -695,15 +752,20 @@ impl<'a> Scheduler<'a> {
             });
             outputs.push((name.clone(), value));
         }
-        let taken: Vec<&Name> = outputs.iter().map(|(name, _)| name).collect();
-        let at = unused_name(&taken, "at");
-        outputs.push((
-            at.clone(),
-            Body::Index(match &place {
-                Some(place) => Subscript::Through(FieldRef::new(ROWS, place)),
-                None => Subscript::Var(var.clone()),
-            }),
-        ));
+        let mut places: Vec<_> = places
+            .into_iter()
+            .map(|(into, place)| (into, Subscript::Through(FieldRef::new(ROWS, &place))))
+            .collect();
+        if places.is_empty() {
+            places.push((cols.clone(), Subscript::Var(var.clone())));
+        }
+        let mut names_of_places = Vec::new();
+        for (into, place) in places {
+            let taken: Vec<&Name> = outputs.iter().map(|(name, _)| name).collect();
+            let at = unused_name(&taken, "at");
+            names_of_places.push((into, at.clone()));
+            outputs.push((at, Body::Index(place)));
+        }
         let nested = vec![(var.clone(), var.clone())];
         let outputs = outputs.into_iter().map(|(name, body)| ScheduledOutput {
             name,
@@ -717,7 +779,7 @@ impl<'a> Scheduler<'a> {
             inputs: vec![ScheduledInput {
                 name: ROWS.into(),
                 frame: rows.frame.clone(),
-                at: nested.iter().cloned().collect(),
+                at: [(var.clone(), Subscript::Var(var.clone()))].into(),
             }],
             top: vec![],
             outputs: outputs.collect(),
@@ -726,9 +788,9 @@ impl<'a> Scheduler<'a> {
             columns: Columns {
                 frame: packed.materialize(),
                 names,
-                cols: None,
+                sets: vec![],
             },
-            at,
+            places: names_of_places,
         };
         self.lists
             .borrow_mut()
@@ -776,46 +838,45 @@ impl<'a> Scheduler<'a> {
                 .iter()
                 .map(|field| (field.clone(), field.1.clone()))
                 .collect(),
-            cols: None,
+            sets: vec![],
         })
     }
 
-    /// Filtered columns, one to a row, and the index field that has the place of each in storage.
-    fn filtered_cols(&self, filter: &Frame, carried: &[Field]) -> Result<(Columns, Option<Name>)> {
-        let FrameKind::Compact { of, keep, .. } = filter.kind() else {
-            unreachable!("only a Compact is a filter")
-        };
+    /// The columns that a filter or a sort makes, one to a row, and an index field into each set that
+    /// they came from.
+    fn made_cols(
+        &self,
+        made: &Frame,
+        carried: &[Field],
+    ) -> Result<(Columns, Vec<(Dimension, Name)>)> {
+        let (of, _) = made.made_from().expect("a filter or a sort");
         let (_, parent) = of.only_role()?;
-        let condition = self.condition(filter)?;
         let mut fields = carried.to_vec();
-        for field in condition.values() {
-            if !fields.contains(field) {
-                fields.push(field.clone());
+        for field in self.needs(made).into_values() {
+            if !fields.contains(&field) {
+                fields.push(field);
             }
         }
         let is_stored = |(frame, _): &Field| matches!(frame.kind(), FrameKind::Read { .. });
-        let from_storage = !self.filters.contains_key(parent) && fields.iter().all(is_stored);
-        let (Columns { frame, names, .. }, place) = if from_storage {
-            (self.stored_cols(parent, &fields)?, None)
+        let from_storage = !self.made.contains_key(parent) && fields.iter().all(is_stored);
+        let (mut columns, mut places) = if from_storage {
+            (self.stored_cols(parent, &fields)?, vec![])
         } else {
-            let (columns, place) = self.opened(parent, &fields)?;
-            (columns, Some(place))
+            self.opened(parent, &fields)?
         };
-        let keep = keep.rename(&|field| FieldRef::new(THIS, &names[&condition[field]]));
-        let index = unused(&frame, "up");
-        let frame = frame.compact(&keep, &index)?;
-        Ok((
-            Columns {
-                frame,
-                names,
-                cols: None,
-            },
-            Some(place.unwrap_or(index)),
-        ))
+        let index;
+        (columns.frame, index) = self.make(made, &columns)?;
+        places.push((parent.clone(), index));
+        Ok((columns, places))
     }
 
-    /// Fields of small frames over some columns, one column to a row, and the place of each.
-    fn opened(&self, cols: &Dimension, fields: &[Field]) -> Result<(Columns, Name)> {
+    /// Fields of small frames over some columns, one column to a row, and an index field into each set
+    /// that they came from.
+    fn opened(
+        &self,
+        cols: &Dimension,
+        fields: &[Field],
+    ) -> Result<(Columns, Vec<(Dimension, Name)>)> {
         let mut inputs = Inputs::new(self, self.stored_over_of(cols)?, None, Some(cols))?;
         let mut outputs: Vec<ScheduledOutput<Expr>> = Vec::new();
         let mut names = HashMap::new();
@@ -839,22 +900,24 @@ impl<'a> Scheduler<'a> {
             names.insert(field.clone(), name);
         }
         let lists = self.lists(cols)?;
-        let at = inputs.add(&lists.columns.frame);
-        let taken: Vec<&Name> = outputs.iter().map(|output| &output.name).collect();
-        let place = unused_name(&taken, "at");
-        let through = Subscript::Through(FieldRef::new(&at, &lists.at));
-        outputs.push(output(&place, Body::Index(through)));
+        let of_lists = inputs.add(&lists.columns.frame);
+        let mut places = Vec::new();
+        for (into, at) in lists.places.iter().filter(|(into, _)| into != cols) {
+            let taken: Vec<&Name> = outputs.iter().map(|output| &output.name).collect();
+            let place = unused_name(&taken, "at");
+            let through = Subscript::Through(FieldRef::new(&of_lists, at));
+            outputs.push(output(&place, Body::Index(through)));
+            places.push((into.clone(), place));
+        }
         let top = inputs.col.iter();
         let top = top.map(|(var, _)| (var.clone(), var.clone())).collect();
         let frame = inputs.statement(None, top, outputs)?;
-        Ok((
-            Columns {
-                frame,
-                names,
-                cols: None,
-            },
-            place,
-        ))
+        let columns = Columns {
+            frame,
+            names,
+            sets: vec![],
+        };
+        Ok((columns, places))
     }
 
     // The result.
@@ -900,7 +963,7 @@ impl<'a> Scheduler<'a> {
     }
 }
 
-/// A field of a frame, where filters and frames that only copy it are taken out.
+/// A field of a frame, where filters, sorts and frames that only copy it are taken out.
 fn whole(frame: &Frame, field: &Name) -> Field {
     let roles = frame.roles().keys();
     let cell = Cell {
@@ -913,7 +976,6 @@ fn whole(frame: &Frame, field: &Name) -> Field {
     (cell.frame, name)
 }
 
-const TWO_SETS: &str = "entries at two sets of columns in one pass";
 const ONLY_ENTRIES: &str = "a dimension that only the entries list";
 
 /// Put some fields of a frame in the order it has them.
@@ -936,6 +998,8 @@ struct Inputs<'s, 'a> {
     col: Option<(Name, Dimension)>,
     cols: Option<&'s Dimension>,
     inputs: Vec<ScheduledInput>,
+    /// The sets of columns that entries are gathered from.
+    gathered: Vec<Dimension>,
 }
 
 impl<'s, 'a> Inputs<'s, 'a> {
@@ -954,11 +1018,10 @@ impl<'s, 'a> Inputs<'s, 'a> {
             Some(cols) => {
                 let taken: Vec<&Name> = row.iter().map(|(name, _)| name).collect();
                 let name = unused_name(&taken, cols.label());
-                // A filter makes a new dimension when it is scheduled.
-                let dimension = if scheduler.filters.contains_key(cols) {
+                // A filter or a sort makes a new dimension when it is scheduled.
+                let dimension = if scheduler.made.contains_key(cols) {
                     let lists = scheduler.lists(cols)?;
-                    let at = lists.columns.frame.field(&lists.at);
-                    at.expect("it has the places").nested[0].1.clone()
+                    lists.columns.frame.fields()[0].nested[0].1.clone()
                 } else {
                     cols.clone()
                 };
@@ -973,11 +1036,12 @@ impl<'s, 'a> Inputs<'s, 'a> {
             col,
             cols,
             inputs: vec![],
+            gathered: vec![],
         };
         if let Some(rows) = rows {
             let mut input = inputs.input(ROWS.into(), &rows.frame);
             let (var, _) = inputs.row.as_ref().expect("there are rows");
-            input.at.insert(var.clone(), var.clone());
+            input.at.insert(var.clone(), Subscript::Var(var.clone()));
             inputs.inputs.push(input);
         }
         Ok(inputs)
@@ -988,7 +1052,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
         let nested = frame.fields().iter().flat_map(|field| &field.nested);
         let at = nested.filter_map(|(role, dimension)| {
             let (var, cols) = self.col.as_ref()?;
-            (dimension == cols).then(|| (role.clone(), var.clone()))
+            (dimension == cols).then(|| (role.clone(), Subscript::Var(var.clone())))
         });
         ScheduledInput {
             name,
@@ -1010,10 +1074,31 @@ impl<'s, 'a> Inputs<'s, 'a> {
     fn field(&mut self, read: &Field) -> Result<FieldRef> {
         match self.rows {
             Some(rows) if !self.scheduler.is_small(&read.0) => {
-                Ok(FieldRef::new(ROWS, &rows.names[read]))
+                let name = &rows.names[read];
+                let field = rows.frame.field(name).expect("it has the field");
+                if let [(role, _)] = &field.nested[..] {
+                    let mut sets = rows.sets.iter();
+                    let (set, _) = sets.find(|(_, other)| other == role).expect("its columns");
+                    if Some(set) != self.cols && !self.gathered.contains(set) {
+                        self.gather(set, role)?;
+                    }
+                }
+                Ok(FieldRef::new(ROWS, name))
             }
             _ => self.small(read),
         }
+    }
+
+    /// Read the entries that the rows have at a set of columns at those of the statement, which came
+    /// from it.
+    fn gather(&mut self, set: &Dimension, role: &Name) -> Result<()> {
+        let cols = self.cols.expect("only these have entries");
+        let lists = self.scheduler.lists(cols)?;
+        let input = self.add(&lists.columns.frame);
+        let through = Subscript::Through(FieldRef::new(&input, lists.place(set)));
+        self.inputs[0].at.insert(role.clone(), through);
+        self.gathered.push(set.clone());
+        Ok(())
     }
 
     fn small(&mut self, field: &Field) -> Result<FieldRef> {
@@ -1029,7 +1114,12 @@ impl<'s, 'a> Inputs<'s, 'a> {
         outputs: Vec<ScheduledOutput<Expr>>,
     ) -> Result<Scheduled> {
         if let (Some((var, _)), Some(cols)) = (&self.col, self.cols) {
-            let lists = |input: &ScheduledInput| input.at.values().any(|at| at == var);
+            let lists = |input: &ScheduledInput| {
+                input
+                    .at
+                    .values()
+                    .any(|at| *at == Subscript::Var(var.clone()))
+            };
             if !self.inputs.iter().any(lists) {
                 let lists = self.scheduler.lists(cols)?;
                 self.add(&lists.columns.frame);
