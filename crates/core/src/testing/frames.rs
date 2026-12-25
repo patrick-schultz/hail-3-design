@@ -99,12 +99,14 @@ pub fn weighted(args: impl Into<Vec<Expr>>, weight: Expr) -> Body<Expr> {
     })
 }
 
-/// A dense stored dataset of a few rows and columns, with its values.
+/// A dense stored dataset of a few rows and columns, and a table, with their values.
 #[derive(Clone, Debug)]
 pub struct Dataset {
     pub rows: Frame,
     pub cols: Frame,
     pub entries: Frame,
+    /// Another dataset, with a key that some of the strings of this one are in.
+    pub table: Frame,
     data: BTreeMap<Name, ModelFrame>,
 }
 
@@ -213,22 +215,83 @@ pub fn dataset(choices: &mut Choices) -> Dataset {
             ("y", HailType::Float64),
         ],
     );
+    let table = table(choices, &mut data);
     Dataset {
         rows: rows_frame,
         cols: cols_frame,
         entries,
+        table,
         data,
     }
 }
 
+/// A table with a string as its key, which can be `NA`, and up to 5 rows.
+fn table(choices: &mut Choices, data: &mut BTreeMap<Name, ModelFrame>) -> Frame {
+    let source = SourceId {
+        path: "ht".into(),
+        version: "1".into(),
+    };
+    let kind = DimensionKind::Discrete {
+        key: Key::Fields(vec!["name".into()]),
+        ties: false,
+    };
+    // In the order of the key.
+    let keys = ["", "EUR", "a", "b"].map(|key| Value::Str(key.into()));
+    let keys = keys.into_iter().chain([Value::NA]);
+    let keys: Vec<Value> = keys.filter(|_| choices.below(3) > 0).collect();
+    let mut values = |ty: HailType| {
+        let values = keys.iter().map(|_| values::exact_value(choices, &ty));
+        ModelField::Values(values.collect())
+    };
+    let fields = [
+        ("score".into(), values(HailType::Float64)),
+        ("size".into(), values(HailType::Int32)),
+        ("name".into(), ModelField::Values(keys.clone())),
+    ];
+    let values = ModelFrame {
+        extents: [("row".into(), keys.len())].into(),
+        fields: fields.into(),
+    };
+    data.insert("T".into(), values);
+    let roles = [("row".into(), Dimension::read(&source, "row", kind))];
+    let fields = vec![
+        ("name".into(), HailType::Str),
+        ("score".into(), HailType::Float64),
+        ("size".into(), HailType::Int32),
+    ];
+    Frame::read(&source, "T", roles.into(), fields).expect("the fields have different names")
+}
+
 /// A program of up to eight frames over a dataset, which ends in one of them. Expressions do not raise.
+/// It has the forms that can be scheduled so far, so no Lookup and no Group.
 pub fn action(choices: &mut Choices, dataset: &Dataset) -> Action {
+    program(choices, dataset, false)
+}
+
+/// A program that can also look up in the dataset's table and in its own frames, and group them.
+pub fn joining_action(choices: &mut Choices, dataset: &Dataset) -> Action {
+    program(choices, dataset, true)
+}
+
+fn program(choices: &mut Choices, dataset: &Dataset, joins: bool) -> Action {
     let mut frames = vec![
         dataset.entries.clone(),
         dataset.rows.clone(),
         dataset.cols.clone(),
     ];
+    if joins {
+        frames.push(dataset.table.clone());
+    }
     for _ in 0..=choices.below(8) {
+        if joins && choices.one_in(3) {
+            let next = if choices.below(2) == 1 {
+                grouped(choices, &frames)
+            } else {
+                looked_up(choices, &frames).into_iter().collect()
+            };
+            frames.extend(next);
+            continue;
+        }
         let next = if choices.below(3) == 1 {
             made(choices, &frames)
         } else {
@@ -287,6 +350,55 @@ fn made(choices: &mut Choices, frames: &[Frame]) -> Frame {
     // Compacting a compacted frame needs a second name.
     let index = format!("up{}", frame.fields().count());
     frame.compact(&keep, &index).expect("a well-typed filter")
+}
+
+/// The names and types of the fields that a key can have.
+fn key_fields(frame: &Frame) -> Vec<(Name, HailType)> {
+    let fields = value_fields(THIS, frame).into_iter();
+    let fields = fields.filter(|(_, ty)| ty.is_sortable());
+    fields.map(|(field, ty)| (field.field, ty)).collect()
+}
+
+/// The groups of a frame, and the frame with an index field into them.
+fn grouped(choices: &mut Choices, frames: &[Frame]) -> Vec<Frame> {
+    let candidates: Vec<&Frame> = frames.iter().filter(|f| f.roles().len() == 1).collect();
+    let frame = *recent(choices, &candidates);
+    let by = sort_key(choices, &key_fields(frame));
+    let index = format!("to{}", frame.fields().count());
+    let (groups, members) = frame.group(&by, &index).expect("fields that can be a key");
+    vec![groups, members]
+}
+
+/// A frame with an index field into one that has a key, or none if nothing can be looked up.
+fn looked_up(choices: &mut Choices, frames: &[Frame]) -> Option<Frame> {
+    let asking = |into: &Frame| -> Vec<Frame> {
+        let key = into.unique_key().unwrap_or_default();
+        let has = |frame: &&Frame| {
+            let fields = key_fields(frame);
+            let is_there = |(_, ty): &(Name, HailType)| fields.iter().any(|(_, other)| other == ty);
+            frame.roles().len() == 1 && key.iter().all(is_there)
+        };
+        let frames = frames.iter().filter(|_| !key.is_empty());
+        frames.filter(has).cloned().collect()
+    };
+    let pairs = frames.iter().flat_map(|into| {
+        let asking = asking(into).into_iter();
+        asking.map(move |frame| (frame, into))
+    });
+    let pairs: Vec<(Frame, &Frame)> = pairs.collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    let (frame, into) = recent(choices, &pairs);
+    let key = into.unique_key().expect("it was found above");
+    let fields = key_fields(frame);
+    let at = key.iter().map(|(_, ty)| {
+        let same: Vec<&(Name, HailType)> = fields.iter().filter(|(_, other)| other == ty).collect();
+        choices.pick(&same).0.clone()
+    });
+    let at: Vec<Name> = at.collect();
+    let index = format!("at{}", frame.fields().count());
+    Some(frame.lookup(&at, into, &index).expect("a well-typed key"))
 }
 
 /// The last one half of the time, so that programs build on what they have.
@@ -369,6 +481,11 @@ impl Draft {
     }
 }
 
+/// Whether a computed frame may have another field of this name.
+fn is_generated(name: &Name) -> bool {
+    name.starts_with('x') || **name == *"at"
+}
+
 fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
     let mut draft = Draft::default();
     let main = recent(choices, frames);
@@ -386,6 +503,7 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
     // Two variables over dimensions with one label need different roles.
     let mut to = BTreeMap::new();
     let mut clauses = Vec::new();
+    let mut collides = false;
     for (name, dimension) in &draft.vars {
         if choices.below(3) == 1 {
             clauses.push((name.clone(), Clause::Reduce));
@@ -396,29 +514,45 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
         } else {
             dimension.label().clone()
         };
-        let index = draft.inputs.iter().find_map(|input| {
-            let own = input.at.values().eq([&Subscript::Var(name.clone())]);
-            let field = input
-                .frame
-                .fields()
-                .find(|(_, ty)| matches!(ty, FieldType::Index(index) if index.one_to_one))
-                .map(|(field, _)| field.clone());
-            let input = input.name.clone();
-            field
-                .filter(|_| own)
-                .map(|field| Subscript::Through(FieldRef { input, field }))
-        });
-        let subscript = match index {
-            Some(index) if choices.one_in(4) => index,
-            _ => Subscript::Var(name.clone()),
+        // An index field of a frame over this variable alone.
+        let own = [Subscript::Var(name.clone())];
+        let inputs = draft.inputs.iter();
+        let pointing: Vec<(FieldRef, bool)> = inputs
+            .filter(|input| input.at.values().eq(&own))
+            .flat_map(|input| {
+                let fields = input.frame.fields().filter_map(|(field, ty)| match ty {
+                    FieldType::Index(ty) => Some((field, ty.one_to_one)),
+                    FieldType::Value(_) => None,
+                });
+                fields.map(|(field, one_to_one)| (FieldRef::new(&input.name, field), one_to_one))
+            })
+            .collect();
+        let subscript = if !pointing.is_empty() && choices.one_in(3) {
+            let (field, one_to_one) = choices.pick(&pointing).clone();
+            collides |= !one_to_one;
+            Subscript::Through(field)
+        } else {
+            Subscript::Var(name.clone())
         };
         to.insert(role, subscript);
     }
 
     let mut outputs = Vec::new();
     let mut terms = Vec::new();
+    // A key under its own name, so that the frame can be looked up in.
+    let keys = draft.inputs.iter().flat_map(|input| {
+        let names = input.frame.key_names().iter();
+        let held = names.filter(|name| input.frame.field(name).is_some());
+        held.map(|name| (name.clone(), FieldRef::new(&input.name, name)))
+    });
+    let keys: Vec<(Name, FieldRef)> = keys.filter(|(name, _)| !is_generated(name)).collect();
+    if clauses.is_empty() && !collides && !keys.is_empty() && choices.one_in(2) {
+        let (name, field) = choices.pick(&keys).clone();
+        outputs.push((name, None));
+        terms.push(term([Expr::Field(field)]));
+    }
     for i in 0..=choices.below(2) {
-        let combines = !clauses.is_empty() || choices.one_in(5);
+        let combines = !clauses.is_empty() || collides || choices.one_in(5);
         let numbers = [HailType::Int32, HailType::Float64, HailType::Int64];
         let arg = |choices: &mut Choices, ty: &HailType| exprs::expr(choices, &fields, ty, SHAPE);
         let (aggregator, args) = if !combines {
@@ -440,7 +574,7 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
         terms.push(Body::Term(Term { args, weight }));
     }
     // An index field of an input, or a variable's own coordinates.
-    if clauses.is_empty() && choices.one_in(3) {
+    if clauses.is_empty() && !collides && choices.one_in(3) {
         let own = draft
             .vars
             .iter()

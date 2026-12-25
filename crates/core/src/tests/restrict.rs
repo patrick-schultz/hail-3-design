@@ -8,11 +8,11 @@ use crate::hail2::Axis;
 use crate::model::{OnError, eval};
 use crate::restrict::restrict;
 use crate::testing::frames::{
-    action, at, dataset, dimension, input, statement, term, through, var,
+    Dataset, at, dataset, dimension, input, joining_action, statement, term, through, var,
 };
 use crate::testing::hail2::{Method, Named, annotate, field, keep, run, tracer};
 use crate::testing::{Choices, generated};
-use crate::types::{HailType, Value};
+use crate::types::{HailType, Name, Value};
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(1000))]
@@ -22,7 +22,7 @@ proptest! {
     fn a_restricted_action_gives_the_same_result(
         (dataset, action) in generated(600, |c| {
             let dataset = dataset(c);
-            let action = action(c, &dataset);
+            let action = joining_action(c, &dataset);
             (dataset, action)
         })
     ) {
@@ -176,4 +176,62 @@ fn a_field_that_nothing_reads_is_not_read() {
         printed.contains("C = read C of mt (col).{pop}\n"),
         "{printed}"
     );
+}
+
+fn assert_same_result(action: &Action, dataset: &Dataset) {
+    let read = |source: &_, frame: &_| dataset.read(source, frame);
+    let evaluate = |action| eval(action, &read, OnError::Raise).unwrap();
+    let restricted = restrict(action).unwrap();
+    assert_eq!(
+        evaluate(&restricted),
+        evaluate(action),
+        "{action}\n{restricted}"
+    );
+}
+
+/// What a Lookup needs of filtered columns is copied, and here it is one field.
+#[test]
+fn a_field_can_be_looked_up_twice() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let [pop, s] = ["pop", "s"].map(Name::from);
+    let (pairs, _) = dataset.cols.group(&[pop, s.clone()], "to").unwrap();
+    let every = expr::Expr::Literal(HailType::Bool, Value::Bool(true));
+    let kept = dataset.cols.compact(&every, "up").unwrap();
+    let found = kept.lookup(&[s.clone(), s], &pairs, "at").unwrap();
+    let count = statement(
+        [("c", dimension(&found, "col"))],
+        vec![input("F", &found, [("col", var("c"))])],
+        at([("col", through("F", "at"))]),
+        [("n", Some("count"), term([]))],
+    );
+    assert_same_result(&Action::Collect(Frame::index(count).unwrap()), &dataset);
+}
+
+/// `x[r, t] = R.rid[r]` is defined for every `t` there is, and `NA` at a `t` that is not there.
+#[test]
+fn a_copy_that_is_read_where_a_lookup_finds_nothing_is_missing() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let (rows, table) = (&dataset.rows, &dataset.table);
+    let r = || ("r", dimension(rows, "row"));
+    let copy = statement(
+        [r(), ("t", dimension(table, "row"))],
+        vec![
+            input("R", rows, [("row", var("r"))]),
+            input("T", table, [("row", var("t"))]),
+        ],
+        at([("row", var("r")), ("t", var("t"))]),
+        [("x", None, term([expr::Expr::field("R", "rid")]))],
+    );
+    let copy = Frame::index(copy).unwrap();
+    let found = rows.lookup(&["gene".into()], table, "at").unwrap();
+    let read = statement(
+        [r()],
+        vec![
+            input("L", &found, [("row", var("r"))]),
+            input("X", &copy, [("row", var("r")), ("t", through("L", "at"))]),
+        ],
+        at([("row", var("r"))]),
+        [("x", None, term([expr::Expr::field("X", "x")]))],
+    );
+    assert_same_result(&Action::Collect(Frame::index(read).unwrap()), &dataset);
 }

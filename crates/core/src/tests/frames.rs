@@ -13,10 +13,10 @@ use crate::frames::{
     Statement, Subscript,
 };
 use crate::testing::frames::{
-    Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
+    Dataset, at, dataset, dimension, input, joining_action, statement, term, through, var, weighted,
 };
 use crate::testing::{Choices, generated};
-use crate::types::{HailType, Value};
+use crate::types::{HailType, Name, Value};
 
 fn stored() -> Dataset {
     dataset(&mut Choices::new(vec![]))
@@ -425,7 +425,7 @@ proptest! {
     fn frames_are_listed_after_the_frames_they_are_made_from(
         action in generated(700, |c| {
             let dataset = dataset(c);
-            action(c, &dataset)
+            joining_action(c, &dataset)
         })
     ) {
         let frames = action.frames();
@@ -472,4 +472,84 @@ F4.dp[c1] += mean(F3.x[r, c1]) over r  weight (F3.x[r, c1] > 0)
 collect F4
 ";
     assert_eq!(Action::Collect(mean).to_string(), expected);
+}
+
+/// What is known of the index field that a frame has last.
+fn last_index(frame: &Frame) -> [bool; 3] {
+    match frame.fields().last() {
+        Some((_, FieldType::Index(ty))) => [ty.one_to_one, ty.onto, ty.keeps_order],
+        _ => panic!("{frame} does not end in an index field"),
+    }
+}
+
+#[test]
+fn a_group_has_a_unique_key_that_its_members_point_to() {
+    let dataset = stored();
+    let by = ["gene".into()];
+    let (groups, members) = dataset.rows.group(&by, "to").unwrap();
+    assert_eq!(
+        groups.unique_key().unwrap(),
+        [("gene".into(), HailType::Str)]
+    );
+    assert_ne!(dimension(&groups, "row"), dimension(&dataset.rows, "row"));
+    assert_eq!(dimension(&members, "row"), dimension(&dataset.rows, "row"));
+    assert_eq!(last_index(&members), [false, true, false]);
+    // By the key of the rows, no two are in one group and the order stays.
+    let (_, members) = dataset.rows.group(&["rid".into()], "to").unwrap();
+    assert_eq!(last_index(&members), [true, true, true]);
+
+    assert_eq!(
+        dataset.rows.group(&["AF".into()], "to").unwrap_err(),
+        FrameError::NotSortable("AF".into(), HailType::Float64)
+    );
+    assert_eq!(
+        dataset.entries.group(&["DP".into()], "to").unwrap_err(),
+        FrameError::NotOneDimension(2)
+    );
+}
+
+#[test]
+fn a_lookup_needs_a_unique_key_that_the_frame_holds() {
+    let dataset = stored();
+    let (rows, cols, table) = (&dataset.rows, &dataset.cols, &dataset.table);
+    let gene = ["gene".into()];
+    let found = rows.lookup(&gene, table, "at").unwrap();
+    assert_eq!(dimension(&found, "row"), dimension(rows, "row"));
+    assert_eq!(last_index(&found), [false, false, false]);
+    let rejected = |from: &Frame, at: &[Name], into| from.lookup(at, into, "at").unwrap_err();
+
+    assert!(matches!(rejected(rows, &gene, cols), FrameError::NoKey(_)));
+    let sorted = rows.sort(&gene, "up").unwrap();
+    assert!(matches!(
+        rejected(rows, &gene, &sorted),
+        FrameError::RepeatedKey(_)
+    ));
+    let wrong = FrameError::WrongKey {
+        key: vec![HailType::Str],
+        found: vec![HailType::Int32],
+    };
+    assert_eq!(rejected(rows, &["rid".into()], table), wrong);
+
+    // A field with the name of the key is not the key, unless it is a copy.
+    let named = |field| {
+        Frame::index(statement(
+            [("r", dimension(rows, "row"))],
+            vec![input("R", rows, [("row", var("r"))])],
+            at([("row", var("r"))]),
+            [("rid", None, term([field]))],
+        ))
+        .unwrap()
+    };
+    let rid = || Expr::field("R", "rid");
+    assert!(named(rid()).unique_key().is_ok());
+    let computed = named(Expr::apply("+", [rid(), rid()]));
+    assert!(matches!(computed.unique_key(), Err(FrameError::NoKey(_))));
+    let other = named(Expr::field("R", "AF"));
+    assert!(matches!(other.unique_key(), Err(FrameError::NoKey(_))));
+    // A filter keeps the key.
+    let some = table.compact(
+        &Expr::apply("is_defined", [Expr::field("this", "score")]),
+        "up",
+    );
+    assert!(rows.lookup(&gene, &some.unwrap(), "at").is_ok());
 }

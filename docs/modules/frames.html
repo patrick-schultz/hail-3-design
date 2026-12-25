@@ -71,12 +71,12 @@ pub enum Subscript { Var(Var), Through(FieldRef), Lookup(Lookup) }   // Through:
 // Dimension constructors. Each takes and returns frames over one dimension, except that `group` may be given a frame over several.
 // The index fields it makes are fields of a returned frame.
 pub fn compact(frame: &amp;Frame, keep: &amp;TypedExpr) -&gt; Frame;        // the frame’s fields where `keep` holds, and an index field into the old dimension
-pub fn group(frame: &amp;Frame, by: &amp;[TypedExpr]) -&gt; (Frame, Frame);  // the groups, and the given frame with an index field into them
+pub fn group(frame: &amp;Frame, by: &amp;[Name]) -&gt; (Frame, Frame);  // the groups, and the given frame with an index field into them
 pub fn join(left: &amp;Frame, right: &amp;Frame, on: Match, kind: JoinKind) -&gt; Frame;   // an index field into each side
 pub fn sort(frame: &amp;Frame, by: &amp;[SortField], rekey: bool) -&gt; Frame;   // the frame’s fields in the new order, and an index field into the old dimension
 pub fn unnest(array: FieldRef) -&gt; Frame;                          // the elements, an index field to the parent, and a position field
 pub fn concat(frames: &amp;[Frame]) -&gt; (Frame, Vec&lt;Frame&gt;);           // all their coordinates, and each given frame with an index field into them
-pub fn lookup(from: &amp;Frame, at: &amp;[TypedExpr], into: &amp;Dimension, on: Match) -&gt; Frame;   // the given frame with an index field into a key, never into one of its ties
+pub fn lookup(from: &amp;Frame, at: &amp;[Name], into: &amp;Frame, on: Match) -&gt; Frame;   // the given frame with an index field into a key of the other, never into one of its ties
 pub fn range(n: usize) -&gt; Frame;                                  // the integers 0..n, as a range key
 
 pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: WriteTarget }, /* … */ }</code></pre>
@@ -491,13 +491,14 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
             <td>A reduction by a dimension’s own key needs no constructor: it is a reduction over the ties.
             A Group by it gives an index field into the keys.
             <code>NA</code> is a value like any other here, with a coordinate of its own, as in Hail&nbsp;2’s <code>agg.group_by</code> <em>(checked: GroupedAggregator.scala:75)</em>.
-            The fields may span several dimensions, as when entries are grouped by <code>GQ</code>.</td>
+            The fields may span several dimensions, as when entries are grouped by <code>GQ</code>.
+            The second frame is a Lookup of those fields in the first that always finds its group, so it matches <code>NA</code> with <code>NA</code>.</td>
           </tr>
           <tr>
             <td>Lookup</td>
             <td>The asking frame with an index field, pointing at a key of the other dimension</td>
             <td>At most one match.
-            <code>NA</code> where there is none, or where the key is <code>NA</code>.
+            <code>NA</code> where there is none, or where part of the asking key is <code>NA</code>, as in Hail&nbsp;2 <em>(run on 0.2.139)</em>; whether to keep that is <a href="hail2.html#missing-keys">open</a>.
             The asking dimension is unchanged.</td>
           </tr>
           <tr>
@@ -538,8 +539,13 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
     </div>
     <p>
       Lookup and Join take a match rule: equality on a prefix of the key, or “this interval contains that point”.
+      A Lookup is given a frame that holds the key and not only a dimension, because the values of a key are fields.
+      So whatever a Lookup has to be joined with is one of its inputs.
+    </p>
+    <p>
       Because Lookup matches a key and never one of its ties, repeated keys need no rule about which match wins.
-      A field gathered from a dimension with ties still spans the ties, so its value per asking coordinate is the fiber of matches:
+      A field gathered from a dimension with ties still spans the ties, so its value per asking coordinate is the fiber of matches.
+      A Group by the key could replace this rule (<a href="#lookup-into-unique-keys">open</a>).
     </p>
     <div class="table-wrap">
       <table>
@@ -963,6 +969,26 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       <p>
         A field that uses one dimension in two roles can be symmetric, and storage could keep one triangle.
         The proposal is a declared property of the field, not a repeated role name, because a repeated index variable already means the diagonal.
+      </p>
+    </div>
+
+    <div class="decision open" id="lookup-into-unique-keys">
+      <div class="decision-title">Open: whether a Lookup only ever needs a unique key</div>
+      <p>
+        A lookup in a table whose key repeats can be built from forms we have.
+        Group the table by its key, reduce each group with <code>first</code>, or with <code>collect</code> for <code>all_matches</code>, and look up in the groups:
+      </p>
+      <pre><code>G  = group(T, gene)
+T2 = lookup(T, gene, G)         # with to_group, never NA
+G2.score[T2.to_group[t]] += first(T.score[t])
+R2 = lookup(R, gene, G)         # with at
+R3.score[row] = G2.score[R2.at[row]]</code></pre>
+      <p>
+        Lookup would then require a unique key, and the rule that it points into a key and never into one of its ties could go.
+        A lookup by a prefix of the key should work the same way, with a Group by the prefix.
+        The table is sorted by its key, so the Group needs no sort.
+        We lean toward this.
+        It needs the <code>first</code> aggregator in the prototype, and a check that <code>lower</code> gets one pass over the table from it.
       </p>
     </div>
 

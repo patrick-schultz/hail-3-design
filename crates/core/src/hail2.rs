@@ -4,10 +4,12 @@
 //! A method that filters emits a Compact, and a gather of the entries through its index field.
 //! `restrict` moves both to where they belong, so nothing here tries to emit few frames.
 //!
-//! Not built yet: globals; filtered entries; most methods; the methods of [`Table`]; aggregations
-//! inside aggregations; conversions to `float32`.
+//! Not built yet: globals; filtered entries; most methods, also of [`Table`]; aggregations inside
+//! aggregations; conversions to `float32`; lookups in a table with repeated keys, by a key that varies
+//! with the entry, and of a whole row, which is missing where there is no match.
 
-use std::collections::BTreeSet;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::expr::{self, Env, FieldRef, TypeError};
@@ -35,6 +37,12 @@ struct Node {
 enum Kind {
     Field(Frame, Name),
     Aggregation(Aggregation<Expr>),
+    /// A field of the row of a table that has a key.
+    Lookup {
+        table: Frame,
+        key: Vec<Expr>,
+        field: Name,
+    },
     /// An expression over others, which it reads as [`part`] says.
     Of(expr::Expr, Vec<Expr>),
 }
@@ -137,7 +145,7 @@ impl Expr {
             return Err(Hail2Error::NothingToFilter);
         }
         let kind = match &self.0.kind {
-            Kind::Field(..) => unreachable!("a field does not aggregate"),
+            Kind::Field(..) | Kind::Lookup { .. } => unreachable!("it does not aggregate"),
             Kind::Aggregation(aggregation) => {
                 let filter = match aggregation.filter.clone() {
                     Some(filter) => Expr::apply("&", vec![condition.clone(), filter])?,
@@ -166,9 +174,18 @@ impl Expr {
     /// Whether there is an aggregation in it.
     pub fn aggregates(&self) -> bool {
         match &self.0.kind {
-            Kind::Field(..) => false,
+            Kind::Field(..) | Kind::Lookup { .. } => false,
             Kind::Aggregation(_) => true,
             Kind::Of(_, parts) => parts.iter().any(Expr::aggregates),
+        }
+    }
+
+    /// Whether there is a lookup in it, outside an aggregation.
+    fn looks_up(&self) -> bool {
+        match &self.0.kind {
+            Kind::Field(..) | Kind::Aggregation(_) => false,
+            Kind::Lookup { .. } => true,
+            Kind::Of(_, parts) => parts.iter().any(Expr::looks_up),
         }
     }
 }
@@ -265,6 +282,46 @@ pub struct Table {
     rows: Frame,
 }
 
+/// A matrix table whose rows are put in groups, from [`MatrixTable::group_rows_by`].
+#[derive(Clone, Debug)]
+pub struct GroupedMatrixTable {
+    mt: MatrixTable,
+    /// One row for each group, which has its key.
+    groups: Frame,
+    /// The old rows, with an index field into the groups.
+    members: Frame,
+}
+
+/// The index field of [`GroupedMatrixTable::members`].
+const TO_GROUP: &str = "to_group";
+
+impl GroupedMatrixTable {
+    /// `aggregate`: a row for each group, in the order of the key, with these entry fields. An
+    /// aggregation is over the entries that a column has in the rows of a group.
+    pub fn aggregate(&self, fields: &[(Name, Expr)]) -> Result<MatrixTable, Hail2Error> {
+        let method = "aggregate";
+        let mut found = Found::default();
+        let outputs = self.mt.outputs(fields, &[Axis::Cols], method, &mut found)?;
+
+        // A group and a column have an entry even if nothing is aggregated.
+        let mut inputs = vec![input("G", &self.groups), input("C", &self.mt.cols)];
+        if !found.aggregations.is_empty() {
+            let to_group = Subscript::Through(FieldRef::new("M", TO_GROUP));
+            let to = [
+                (ROW.into(), to_group),
+                (COL.into(), Subscript::Var(COL.into())),
+            ];
+            let more = vec![input("M", &self.members)];
+            let aggregated = self.mt.aggregated(&found, more, to.into(), &[])?;
+            inputs.push(input(AGGREGATED, &aggregated));
+        }
+        inputs.extend(self.mt.looked_up(&found, &bodies(&outputs))?);
+        let entries = compute(inputs, &[ROW, COL], outputs)?;
+        let MatrixTable { cols, col_key, .. } = self.mt.clone();
+        MatrixTable::new(self.groups.clone(), cols, entries, col_key)
+    }
+}
+
 impl MatrixTable {
     /// A matrix table of stored frames, over the roles `row` and `col`.
     pub fn new(
@@ -348,6 +405,25 @@ impl MatrixTable {
         )
     }
 
+    /// Put rows with equal values of these fields in a group. `NA` is a value like any other, and its
+    /// group is the last.
+    pub fn group_rows_by(&self, key: &[(Name, Expr)]) -> Result<GroupedMatrixTable, Hail2Error> {
+        let keyed = self.computed(Axis::Rows, key, "group_rows_by", false)?;
+        let names: Vec<Name> = key.iter().map(|(name, _)| name.clone()).collect();
+        let (groups, members) = match keyed.group(&names, TO_GROUP) {
+            Err(FrameError::NotSortable(..)) => {
+                let key = "group_rows_by a key that is not of bools, integers or strings";
+                return Err(Hail2Error::NotBuilt(key));
+            }
+            grouped => grouped?,
+        };
+        Ok(GroupedMatrixTable {
+            mt: self.clone(),
+            groups,
+            members,
+        })
+    }
+
     pub fn rows(&self) -> Table {
         Table {
             rows: self.rows.clone(),
@@ -429,9 +505,9 @@ impl MatrixTable {
         method: &'static str,
     ) -> Result<MatrixTable, Hail2Error> {
         let old = self.frame(axis);
-        // A condition that aggregates is a field for as long as it takes to filter.
-        let (of, keep) = if !keep.aggregates() {
-            let keep = self.located(keep, &[axis], method, &mut Vec::new())?;
+        // A condition that needs other frames is a field for as long as it takes to filter.
+        let (of, keep) = if !keep.aggregates() && !keep.looks_up() {
+            let keep = self.located(keep, &[axis], method, &mut Found::default())?;
             let of_this = |field: &FieldRef| Ok(expr::Expr::field(THIS, &field.field));
             (old.clone(), keep.replace::<FrameError>(&of_this)?)
         } else {
@@ -478,44 +554,40 @@ impl MatrixTable {
         fields: &[(Name, Expr)],
         method: &'static str,
     ) -> Result<Frame, Hail2Error> {
+        self.computed(axis, fields, method, true)
+    }
+
+    /// Fields of an axis, in a frame that also has those there are if it `keeps` them.
+    fn computed(
+        &self,
+        axis: Axis,
+        fields: &[(Name, Expr)],
+        method: &'static str,
+        keeps: bool,
+    ) -> Result<Frame, Hail2Error> {
         let (scope, to): (&[Axis], &[&str]) = match axis {
             Axis::Rows => (&[Axis::Rows], &[ROW]),
             Axis::Cols => (&[Axis::Cols], &[COL]),
             Axis::Entries => (&EVERY_AXIS, &[ROW, COL]),
         };
-        let mut aggregations = Vec::new();
-        let mut new = Vec::new();
-        for (i, (name, value)) in fields.iter().enumerate() {
-            if fields[..i].iter().any(|(other, _)| other == name) {
-                return Err(FrameError::RepeatedName(name.clone()).into());
-            }
-            let value = self.located(value, scope, method, &mut aggregations)?;
-            new.push((name.clone(), None, term([value])));
-        }
+        let mut found = Found::default();
+        let mut new = self.outputs(fields, scope, method, &mut found)?;
 
-        let read = |axis: &Axis| input(axis.input(), self.frame(*axis));
-        let mut inputs: Vec<Input> = scope.iter().map(read).collect();
-        if !aggregations.is_empty() {
-            if axis == Axis::Entries {
-                return Err(Hail2Error::CannotAggregate(method));
-            }
-            let outputs = aggregations
-                .into_iter()
-                .enumerate()
-                .map(|(i, aggregation)| {
-                    let body = Body::Term(Term {
-                        args: aggregation.args,
-                        weight: aggregation.filter,
-                    });
-                    (result(i).field, Some(aggregation.aggregator), body)
-                });
-            let outputs = outputs.collect();
-            let inputs_of_all = EVERY_AXIS.iter().map(read).collect();
-            inputs.push(input(AGGREGATED, &compute(inputs_of_all, to, outputs)?));
+        let mut inputs: Vec<Input> = scope.iter().map(|axis| self.read(*axis)).collect();
+        if !found.aggregations.is_empty() {
+            let reduced = match axis {
+                Axis::Rows => COL,
+                Axis::Cols => ROW,
+                Axis::Entries => return Err(Hail2Error::CannotAggregate(method)),
+            };
+            let at = to.iter().map(|&role| (role.into(), variable(role)));
+            let aggregated = self.aggregated(&found, vec![], at.collect(), &[reduced])?;
+            inputs.push(input(AGGREGATED, &aggregated));
         }
+        inputs.extend(self.looked_up(&found, &bodies(&new))?);
 
         let mut outputs = Vec::new();
-        for (name, _) in self.frame(axis).fields() {
+        for (name, _) in self.frame(axis).fields().filter(|_| keeps) {
             let replaced = new.iter().position(|(other, ..)| other == name);
             outputs.push(match replaced {
                 Some(i) => new.remove(i),
@@ -526,14 +598,103 @@ impl MatrixTable {
         Ok(compute(inputs, to, outputs)?)
     }
 
+    fn read(&self, axis: Axis) -> Input {
+        input(axis.input(), self.frame(axis))
+    }
+
+    /// New fields as outputs of a statement that can read the frames of `scope`.
+    fn outputs(
+        &self,
+        fields: &[(Name, Expr)],
+        scope: &[Axis],
+        method: &'static str,
+        found: &mut Found,
+    ) -> Result<Vec<Output>, Hail2Error> {
+        let mut outputs: Vec<Output> = Vec::new();
+        for (name, value) in fields {
+            if outputs.iter().any(|(other, ..)| other == name) {
+                return Err(FrameError::RepeatedName(name.clone()).into());
+            }
+            let value = self.located(value, scope, method, found)?;
+            outputs.push((name.clone(), None, term([value])));
+        }
+        Ok(outputs)
+    }
+
+    /// The results of the aggregations, each a field called as [`result`] says.
+    fn aggregated(
+        &self,
+        found: &Found,
+        more: Vec<Input>,
+        to: BTreeMap<Name, Subscript>,
+        reduced: &[&str],
+    ) -> Result<Frame, Hail2Error> {
+        let outputs = found.aggregations.iter().enumerate();
+        let outputs = outputs.map(|(i, aggregation)| {
+            let body = Body::Term(Term {
+                args: aggregation.args.clone(),
+                weight: aggregation.filter.clone(),
+            });
+            (result(i).field, Some(aggregation.aggregator.clone()), body)
+        });
+        let outputs: Vec<Output> = outputs.collect();
+        let mut inputs: Vec<Input> = EVERY_AXIS.iter().map(|axis| self.read(*axis)).collect();
+        inputs.extend(more);
+        inputs.extend(self.looked_up(found, &bodies(&outputs))?);
+        Ok(write(inputs, to, reduced, outputs)?)
+    }
+
+    /// The inputs that a statement needs for the lookups that these expressions read.
+    fn looked_up(&self, found: &Found, reads: &[&expr::Expr]) -> Result<Vec<Input>, Hail2Error> {
+        let mut inputs = Vec::new();
+        for (i, lookup) in found.lookups.iter().enumerate() {
+            let table = Name::from(format!("T{i}"));
+            let is_used = |expr: &&expr::Expr| fields_of(expr).any(|field| field.input == table);
+            if !reads.iter().any(is_used) {
+                continue;
+            }
+            let role = if lookup.of == Axis::Rows { ROW } else { COL };
+            let frame = self.frame(lookup.of);
+            let plain = lookup.key.iter().map(|value| match value {
+                expr::Expr::Field(field) => Some(field.field.clone()),
+                _ => None,
+            });
+            let (of, key) = if let Some(names) = plain.collect::<Option<Vec<Name>>>() {
+                (frame.clone(), names)
+            } else {
+                let names = (0..lookup.key.len()).map(|i| Name::from(format!("k{i}")));
+                let names: Vec<Name> = names.collect();
+                let values = names.iter().zip(&lookup.key);
+                let values = values.map(|(name, key)| (name.clone(), None, term([key.clone()])));
+                let of = compute(vec![self.read(lookup.of)], &[role], values.collect())?;
+                (of, names)
+            };
+            let index = unused(&of, "at");
+            let asking = Name::from(format!("L{i}"));
+            inputs.push(input(&asking, &of.lookup(&key, &lookup.table, &index)?));
+            let (role, _) = lookup.table.only_role()?;
+            inputs.push(Input {
+                name: table,
+                frame: lookup.table.clone(),
+                at: [(
+                    role.clone(),
+                    Subscript::Through(FieldRef::new(&asking, &index)),
+                )]
+                .into(),
+            });
+        }
+        Ok(inputs)
+    }
+
     /// An expression as a statement of this matrix table reads it, outside an aggregation from the
-    /// frames of `scope` only. Its aggregations are added to a list, unless they are there already.
+    /// frames of `scope` only. The aggregations and lookups in it are added to those that were found,
+    /// unless they are there already.
     fn located(
         &self,
         expr: &Expr,
         scope: &[Axis],
         method: &'static str,
-        aggregations: &mut Vec<Aggregation<expr::Expr>>,
+        found: &mut Found,
     ) -> Result<expr::Expr, Hail2Error> {
         match &expr.0.kind {
             Kind::Field(frame, name) => {
@@ -546,8 +707,8 @@ impl MatrixTable {
                 Ok(expr::Expr::field(axis.input(), name))
             }
             Kind::Aggregation(aggregation) => {
-                // There is no aggregation in its arguments, so nothing is added to the list.
-                let mut every = |expr: &Expr| self.located(expr, &EVERY_AXIS, method, aggregations);
+                // There is no aggregation in its arguments, so none is added while it is located.
+                let mut every = |expr: &Expr| self.located(expr, &EVERY_AXIS, method, found);
                 let args = aggregation.args.iter().map(&mut every);
                 let args = args.collect::<Result<_, _>>()?;
                 let aggregation = Aggregation {
@@ -555,17 +716,34 @@ impl MatrixTable {
                     args,
                     filter: aggregation.filter.as_ref().map(every).transpose()?,
                 };
-                let known = aggregations.iter().position(|other| *other == aggregation);
-                let i = known.unwrap_or_else(|| {
-                    aggregations.push(aggregation);
-                    aggregations.len() - 1
-                });
-                Ok(expr::Expr::Field(result(i)))
+                Ok(expr::Expr::Field(result(place(
+                    &mut found.aggregations,
+                    aggregation,
+                ))))
+            }
+            Kind::Lookup { table, key, field } => {
+                // Nor is there a lookup in a key.
+                let key = key
+                    .iter()
+                    .map(|value| self.located(value, scope, method, found));
+                let key = key.collect::<Result<Vec<_>, _>>()?;
+                let of = |axis: &Axis| {
+                    let mut fields = key.iter().flat_map(fields_of).peekable();
+                    fields.peek().is_some() && fields.all(|field| *field.input == *axis.input())
+                };
+                let Some(&of) = [Axis::Rows, Axis::Cols].iter().find(|axis| of(axis)) else {
+                    let form = "a lookup by a key that is not of the row fields or of the column \
+                                fields alone";
+                    return Err(Hail2Error::NotBuilt(form));
+                };
+                let table = table.clone();
+                let i = place(&mut found.lookups, Lookup { of, key, table });
+                Ok(expr::Expr::field(&format!("T{i}"), field))
             }
             Kind::Of(value, parts) => {
                 let parts = parts
                     .iter()
-                    .map(|expr| self.located(expr, scope, method, aggregations))
+                    .map(|expr| self.located(expr, scope, method, found))
                     .collect::<Result<Vec<_>, _>>()?;
                 value.replace(&|field| {
                     let i = (0..parts.len()).find(|i| part(*i) == *field);
@@ -576,7 +754,92 @@ impl MatrixTable {
     }
 }
 
+/// What is in the expressions of a statement, each once.
+#[derive(Default)]
+struct Found {
+    aggregations: Vec<Aggregation<expr::Expr>>,
+    /// A statement reads the table of lookup `i` as the input `Ti`.
+    lookups: Vec<Lookup>,
+}
+
+/// The row of a table for each row or each column.
+#[derive(PartialEq)]
+struct Lookup {
+    of: Axis,
+    key: Vec<expr::Expr>,
+    table: Frame,
+}
+
+/// Where an item is in a list, which it is added to if it is not there.
+fn place<T: PartialEq>(items: &mut Vec<T>, item: T) -> usize {
+    let known = items.iter().position(|other| *other == item);
+    known.unwrap_or_else(|| {
+        items.push(item);
+        items.len() - 1
+    })
+}
+
+fn fields_of(expr: &expr::Expr) -> impl Iterator<Item = FieldRef> + use<> {
+    let fields = Cell::new(Vec::new());
+    let read = |field: &FieldRef| {
+        let mut read = fields.take();
+        read.push(field.clone());
+        fields.set(read);
+        Ok::<_, std::convert::Infallible>(expr::Expr::Field(field.clone()))
+    };
+    let Ok(_) = expr.replace(&read);
+    fields.into_inner().into_iter()
+}
+
+/// The expressions of some outputs.
+fn bodies(outputs: &[Output]) -> Vec<&expr::Expr> {
+    let terms = outputs.iter().filter_map(|(_, _, body)| match body {
+        Body::Term(term) => Some(term.args.iter().chain(&term.weight)),
+        Body::Index(_) => None,
+    });
+    terms.flatten().collect()
+}
+
 impl Table {
+    /// A table of a stored frame.
+    pub fn new(rows: Frame) -> Table {
+        Table { rows }
+    }
+
+    /// `table[key].field`, which is `NA` where no row has the key, or part of the key is `NA`.
+    pub fn lookup(&self, key: Vec<Expr>, field: &str) -> Result<Expr, Hail2Error> {
+        if key.iter().any(|key| key.aggregates() || key.looks_up()) {
+            let form = "a lookup by the result of an aggregation or of another lookup";
+            return Err(Hail2Error::NotBuilt(form));
+        }
+        let types = match self.rows.unique_key() {
+            Err(FrameError::RepeatedKey(_)) => {
+                return Err(Hail2Error::NotBuilt(
+                    "a lookup in a table that repeats keys",
+                ));
+            }
+            Err(FrameError::NotSortable(..)) => {
+                let form = "a lookup by a key that is not of bools, integers or strings";
+                return Err(Hail2Error::NotBuilt(form));
+            }
+            types => types?.into_iter().map(|(_, ty)| ty),
+        };
+        let types: Vec<HailType> = types.collect();
+        let found: Vec<HailType> = key.iter().map(|key| key.ty().clone()).collect();
+        if types != found {
+            return Err(FrameError::WrongKey { key: types, found }.into());
+        }
+        let Some(FieldType::Value(ty)) = self.rows.field(field) else {
+            return Err(Hail2Error::UnknownField(field.into()));
+        };
+        let kind = Kind::Lookup {
+            table: self.rows.clone(),
+            key,
+            field: field.into(),
+        };
+        Ok(Expr::new(kind, ty.clone()))
+    }
+
     pub fn collect(&self) -> Action {
         Action::Collect(self.rows.clone())
     }
@@ -615,31 +878,37 @@ fn input(name: &str, frame: &Frame) -> Input {
     Input {
         name: name.into(),
         frame: frame.clone(),
-        at: roles
-            .map(|role| (role.clone(), Subscript::Var(role.clone())))
-            .collect(),
+        at: roles.map(|role| (role.clone(), variable(role))).collect(),
     }
 }
 
-/// The frame over the roles `to` that a statement computes. A variable is called by its role, and
-/// reduced if `to` does not have it.
+/// A variable is called by the role it is for.
+fn variable(role: &str) -> Subscript {
+    Subscript::Var(role.into())
+}
+
+/// The frame over the roles `to` that a statement computes, with a value at each place.
 fn compute(inputs: Vec<Input>, to: &[&str], outputs: Vec<Output>) -> Result<Frame, FrameError> {
+    let to = to.iter().map(|&role| (role.into(), variable(role)));
+    write(inputs, to.collect(), &[], outputs)
+}
+
+/// The frame that a statement computes over its variables for rows and columns, some of them reduced.
+fn write(
+    inputs: Vec<Input>,
+    to: BTreeMap<Name, Subscript>,
+    reduced: &[&str],
+    outputs: Vec<Output>,
+) -> Result<Frame, FrameError> {
     let over = |role: &str| {
         let mut read = inputs
             .iter()
-            .filter(|input| input.at.get(role) == Some(&Subscript::Var(role.into())));
+            .filter(|input| input.at.get(role) == Some(&variable(role)));
         Some((Name::from(role), read.next()?.frame.roles()[role].clone()))
     };
     let vars: Vec<(Name, Dimension)> = [ROW, COL].into_iter().filter_map(over).collect();
-    let is_kept = |var: &Name| to.contains(&&**var);
-    let reduced = vars.iter().filter(|(var, _)| !is_kept(var));
-    let clauses = reduced
-        .map(|(var, _)| (var.clone(), Clause::Reduce))
-        .collect();
-    let to = to
-        .iter()
-        .map(|&role| (role.into(), Subscript::Var(role.into())));
-    let to = to.collect();
+    let clauses = reduced.iter().map(|&var| (var.into(), Clause::Reduce));
+    let clauses = clauses.collect();
     let (values, outputs) = outputs
         .into_iter()
         .map(|(name, aggregator, body)| (body, (name, aggregator)))

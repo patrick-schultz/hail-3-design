@@ -44,46 +44,73 @@ pub fn fields(frame: &Frame) -> Vec<(Name, HailType)> {
     fields.collect()
 }
 
-/// The dataset with its rows in this many files, and its columns in one.
-pub fn new_dataset(dataset: &Dataset, files: usize) -> NewDataset {
+/// A stored frame of the dataset, with the columns that hold it and not its coordinates.
+fn columns(
+    dataset: &Dataset,
+    stored: &str,
+    frame: &Frame,
+    top: &str,
+    nested: Option<&str>,
+) -> RecordBatch {
     let source = SourceId {
         path: "mt".into(),
         version: "1".into(),
     };
-    let columns = |stored: &Name, frame: &Frame, top: &str, nested: Option<&str>| {
-        let nested: Vec<_> = nested
-            .iter()
-            .map(|role| ((*role).into(), Level::Dense))
-            .collect();
-        let field = |(name, value)| StoredField {
-            name,
-            value,
-            nested: nested.clone(),
-            fill: None,
-            stored: Stored::Column,
-        };
-        let layout = Layout {
-            top: vec![(top.into(), Coord::Position)],
-            rows: Rows::Every,
-            fields: fields(frame).into_iter().map(field).collect(),
-        };
-        let mut batch = materialize(&dataset.read(&source, stored), &layout);
-        batch.remove_column(0);
-        batch
+    let nested = nested.iter().map(|role| ((*role).into(), Level::Dense));
+    let nested: Vec<_> = nested.collect();
+    let field = |(name, value)| StoredField {
+        name,
+        value,
+        nested: nested.clone(),
+        fill: None,
+        stored: Stored::Column,
     };
-    let rows = columns(&"R".into(), &dataset.rows, "row", None);
-    let entries = columns(&"E".into(), &dataset.entries, "row", Some("col"));
-    let cols = columns(&"C".into(), &dataset.cols, "col", None);
-    let both = rows.columns().iter().chain(entries.columns()).cloned();
-    let schemas = [rows.schema(), entries.schema()].map(|schema| schema.as_ref().clone());
-    let schema = arrow::datatypes::Schema::try_merge(schemas).unwrap();
-    let rows = RecordBatch::try_new(schema.into(), both.collect()).unwrap();
+    let layout = Layout {
+        top: vec![(top.into(), Coord::Position)],
+        rows: Rows::Every,
+        fields: fields(frame).into_iter().map(field).collect(),
+    };
+    let mut batch = materialize(&dataset.read(&source, &stored.into()), &layout);
+    batch.remove_column(0);
+    batch
+}
 
+/// The rows in this many files, of which the last can be short or empty.
+fn split(rows: &RecordBatch, files: usize) -> Vec<RecordBatch> {
     let size = rows.num_rows().div_ceil(files).max(1);
     let file = |i: usize| {
         let start = (i * size).min(rows.num_rows());
         rows.slice(start, size.min(rows.num_rows() - start))
     };
+    (0..files).map(file).collect()
+}
+
+/// The dataset's table in this many files, with its key.
+pub fn new_table(dataset: &Dataset, files: usize) -> NewDataset {
+    let rows = columns(dataset, "T", &dataset.table, "row", None);
+    let frame = StoredFrame {
+        top: "row".into(),
+        nested: None,
+        fields: fields(&dataset.table),
+    };
+    NewDataset {
+        frames: [("rows".into(), frame)].into(),
+        keys: [("row".into(), vec!["name".into()])].into(),
+        col_key: vec![],
+        files: [("row".into(), split(&rows, files))].into(),
+    }
+}
+
+/// The dataset with its rows in this many files, and its columns in one.
+pub fn new_dataset(dataset: &Dataset, files: usize) -> NewDataset {
+    let rows = columns(dataset, "R", &dataset.rows, "row", None);
+    let entries = columns(dataset, "E", &dataset.entries, "row", Some("col"));
+    let cols = columns(dataset, "C", &dataset.cols, "col", None);
+    let both = rows.columns().iter().chain(entries.columns()).cloned();
+    let schemas = [rows.schema(), entries.schema()].map(|schema| schema.as_ref().clone());
+    let schema = arrow::datatypes::Schema::try_merge(schemas).unwrap();
+    let rows = RecordBatch::try_new(schema.into(), both.collect()).unwrap();
+
     let frame = |frame: &Frame, top: &str, nested: Option<&str>| StoredFrame {
         top: top.into(),
         nested: nested.map(Name::from),
@@ -101,7 +128,7 @@ pub fn new_dataset(dataset: &Dataset, files: usize) -> NewDataset {
         keys: BTreeMap::from([("row".into(), vec!["rid".into()])]),
         col_key: vec![],
         files: BTreeMap::from([
-            ("row".into(), (0..files).map(file).collect()),
+            ("row".into(), split(&rows, files)),
             ("col".into(), vec![cols]),
         ]),
     }

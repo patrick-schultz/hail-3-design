@@ -5,15 +5,16 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, AsArray, Int32Array, Int64Array, ListArray, RecordBatch};
 use arrow::compute::{concat_batches, take_record_batch};
 use arrow::datatypes::Int64Type;
-use hail_core::frames::{Action, Places, ReadPart, Scheduled};
+use hail_core::frames::{Action, FrameError, Places, ReadPart, Scheduled};
 use hail_core::schedule::Metadata;
 use hail_core::testing::frames::dataset;
-use hail_core::testing::generated;
-use hail_core::types::Name;
+use hail_core::testing::stored::denote;
+use hail_core::testing::{Choices, generated};
+use hail_core::types::{HailType, Name};
 use proptest::prelude::*;
 
 use super::source::five_by_four;
-use super::stored::{PATH, block_on, engine, fields, new_dataset, store};
+use super::stored::{PATH, block_on, engine, fields, new_dataset, new_table, store};
 use crate::engine::EngineError;
 use crate::lower::{Source, Step};
 use crate::storage::{Datasets, NewDataset, StorageError};
@@ -80,6 +81,48 @@ proptest! {
         }
         prop_assert_eq!(count, dataset.extent("row"));
     }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(100))]
+
+    #[test]
+    fn a_table_is_a_frame_that_holds_its_key(
+        dataset in generated(300, dataset),
+        files in 1..4_usize,
+        partitions in 1..4_usize,
+    ) {
+        let engine = engine(partitions, 2);
+        let (table, found) = block_on(async {
+            engine.write(PATH, &new_table(&dataset, files)).await.unwrap();
+            let table = engine.open(PATH).await.unwrap().frame("rows").unwrap();
+            let found = engine.collect(&Action::Collect(table.clone())).await.unwrap();
+            (table, denote(&found.batches, &found.layout).unwrap())
+        });
+        prop_assert_eq!(table.unique_key().unwrap(), [("name".into(), HailType::Str)]);
+        prop_assert!(dataset.rows.lookup(&["gene".into()], &table, "at").is_ok());
+        let source = dataset.table.only_role().unwrap().1.stored().unwrap();
+        prop_assert_eq!(found, dataset.read(&source.0, &"T".into()));
+    }
+}
+
+/// Whether a key repeats is found when the table is written.
+#[test]
+fn a_table_that_repeats_a_key_cannot_be_looked_up_in() {
+    let dataset = dataset(&mut Choices::new(vec![1; 300]));
+    let mut table = new_table(&dataset, 1);
+    let rows = table.files["row"][0].clone();
+    let last = rows.slice(rows.num_rows() - 1, 1);
+    table.files.insert("row".into(), vec![rows, last]);
+    let table = block_on(async {
+        let engine = engine(1, 2);
+        engine.write(PATH, &table).await.unwrap();
+        engine.open(PATH).await.unwrap().frame("rows").unwrap()
+    });
+    assert!(matches!(
+        table.unique_key(),
+        Err(FrameError::RepeatedKey(_))
+    ));
 }
 
 /// What writing a dataset gives, after a change to it.

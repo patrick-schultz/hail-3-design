@@ -5,7 +5,7 @@ use std::fmt;
 
 use super::{Dimension, FieldType, Frame, FrameError, IndexType};
 use crate::aggregators::{self, AggError, WeightType};
-use crate::expr::{Env, Expr, FieldRef, TypedExpr, check as check_expr};
+use crate::expr::{Env, Expr, FieldRef, TypedExpr, TypedKind, check as check_expr};
 use crate::types::{HailType, Name};
 
 /// The one node that computes: for each branch, loop over every combination of its index variables,
@@ -82,6 +82,30 @@ impl Body {
             Body::Index(Subscript::Through(field)) => [field.clone()].into(),
             Body::Index(Subscript::Var(_)) => BTreeSet::new(),
         }
+    }
+}
+
+impl Statement {
+    /// The frame whose field of the same name an output is, at the same coordinate, if the statement is
+    /// over one dimension and copies it.
+    pub(super) fn copies(&self, output: &Name) -> Option<&Frame> {
+        let ([branch], i) = (
+            &self.branches[..],
+            self.outputs.iter().position(|(name, _)| name == output)?,
+        ) else {
+            return None;
+        };
+        let (None, Body::Term(term)) = (&self.outputs[i].1, &branch.values[i]) else {
+            return None;
+        };
+        let TypedKind::Field(read) = term.args[0].kind() else {
+            return None;
+        };
+        let input = branch.input(&read.input).ok()?;
+        let at_same = branch.to.len() == 1
+            && matches!(branch.to.values().next(), Some(Subscript::Var(_)))
+            && input.at.values().eq(branch.to.values());
+        (at_same && read.field == *output).then_some(&input.frame)
     }
 }
 

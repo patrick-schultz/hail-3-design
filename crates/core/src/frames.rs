@@ -8,9 +8,10 @@
 //!
 //! Unscheduled frames are here, and scheduled ones in the child `scheduled`.
 //!
-//! Not built yet: scans; every constructor but [`Frame::compact`] and [`Frame::sort`]; continuous
-//! dimensions; asking whether an index field is `NA`; sorting in descending order, or by fields that
-//! do not become the key.
+//! Not built yet: scans; Join, Unnest, Concat and Range; a Lookup of a key that repeats, of a prefix
+//! of a key, or of an interval; a Group of a frame over several dimensions; continuous dimensions;
+//! asking whether an index field is `NA`; sorting in descending order, or by fields that do not become
+//! the key.
 
 mod cells;
 mod print;
@@ -178,6 +179,29 @@ pub enum FrameKind {
         by: Vec<Name>,
         index: Name,
     },
+    /// Some fields of `of`, once for each combination of values they have. They are the key.
+    Group {
+        of: Frame,
+        by: Vec<Name>,
+    },
+    /// The fields of `of` over the dimension it has, and `index`, an index field to where the key of
+    /// `into` has the values of the fields `at`.
+    Lookup {
+        of: Frame,
+        at: Vec<Name>,
+        into: Frame,
+        index: Name,
+        matches: Match,
+    },
+}
+
+/// Which key a Lookup finds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Match {
+    /// The one with equal values. There may be none, and there is none if a value is `NA`.
+    Equal,
+    /// The group that has these values, `NA` included. There is always one.
+    Group,
 }
 
 /// The name a dimension constructor's expressions have for the frame it is given.
@@ -244,8 +268,17 @@ pub enum FrameError {
     NotOneDimension(usize),
     #[error("a condition has to be a bool, not {0}")]
     BadCondition(HailType),
-    #[error("sorting by a {1}, which {0} is, is not built yet")]
+    #[error("{0} is a {1}, and a key of that type is not built yet")]
     NotSortable(Name, HailType),
+    #[error("{0} does not hold a key of its dimension, so nothing can be looked up in it")]
+    NoKey(String),
+    #[error("{0} repeats keys, and a lookup in such a frame is not built yet")]
+    RepeatedKey(String),
+    #[error("{} cannot be looked up in a key of {}", types(found), types(key))]
+    WrongKey {
+        key: Vec<HailType>,
+        found: Vec<HailType>,
+    },
     #[error("{0} is over the entries of each row, which do not come along through a sort")]
     EntriesDoNotFollow(Name),
     #[error("a scheduled read is of stored frames, and one was computed")]
@@ -267,6 +300,11 @@ pub enum FrameError {
     NoFields,
     #[error("the fields of a collected frame have different nested variables")]
     FieldsDiffer,
+}
+
+fn types(types: &[HailType]) -> String {
+    let types: Vec<String> = types.iter().map(ToString::to_string).collect();
+    format!("({})", types.join(", "))
 }
 
 impl Frame {
@@ -372,17 +410,7 @@ impl Frame {
 
     fn sort_onto(&self, by: &[Name], index: &str, new: Dimension) -> Result<Frame, FrameError> {
         let (role, old) = self.only_role()?;
-        for name in by {
-            let field = FieldRef::new(THIS, name);
-            match self.field(name) {
-                Some(FieldType::Value(ty)) if ty.is_sortable() => {}
-                Some(FieldType::Value(ty)) => {
-                    return Err(FrameError::NotSortable(name.clone(), ty.clone()));
-                }
-                Some(FieldType::Index(_)) => return Err(FrameError::IndexFieldAsValue(field)),
-                None => return Err(TypeError::UnknownField(field).into()),
-            }
-        }
+        self.key_types(by)?;
         let up = IndexType {
             into: old.clone(),
             one_to_one: true,
@@ -404,6 +432,172 @@ impl Frame {
         Frame::new([(role.clone(), new)].into(), fields, kind)
     }
 
+    /// The type of each of some fields, which have to be ones that a key can have.
+    fn key_types(&self, names: &[Name]) -> Result<Vec<HailType>, FrameError> {
+        let ty = |name: &Name| {
+            let field = FieldRef::new(THIS, name);
+            match self.field(name) {
+                Some(FieldType::Value(ty)) if ty.is_sortable() => Ok(ty.clone()),
+                Some(FieldType::Value(ty)) => {
+                    Err(FrameError::NotSortable(name.clone(), ty.clone()))
+                }
+                Some(FieldType::Index(_)) => Err(FrameError::IndexFieldAsValue(field)),
+                None => Err(TypeError::UnknownField(field).into()),
+            }
+        };
+        names.iter().map(ty).collect()
+    }
+
+    /// One coordinate for each combination of values that some fields have, in order, with `NA` as a
+    /// value that is last. The first frame has those fields, which are its key. The second is this one
+    /// with an index field called `index` into the first.
+    pub fn group(&self, by: &[Name], index: &str) -> Result<(Frame, Frame), FrameError> {
+        let (_, old) = self.only_role()?;
+        let kind = DimensionKind::Discrete {
+            key: Key::Fields(by.to_vec()),
+            ties: false,
+        };
+        let groups = self.group_onto(by, Dimension::new(old.label().clone(), kind))?;
+        let members = self.lookup_matching(by, &groups, index, Match::Group)?;
+        Ok((groups, members))
+    }
+
+    /// This Group, made from another frame over the same dimension. It keeps its own dimension, so
+    /// its fields have to have the same values as before.
+    pub(crate) fn group_from(&self, of: &Frame) -> Result<Frame, FrameError> {
+        let FrameKind::Group { by, .. } = self.kind() else {
+            panic!("only a Group is made from another frame")
+        };
+        of.group_onto(by, self.only_role()?.1.clone())
+    }
+
+    fn group_onto(&self, by: &[Name], new: Dimension) -> Result<Frame, FrameError> {
+        let (role, _) = self.only_role()?;
+        let types = self.key_types(by)?.into_iter().map(FieldType::Value);
+        let kind = FrameKind::Group {
+            of: self.clone(),
+            by: by.to_vec(),
+        };
+        let fields = by.iter().cloned().zip(types).collect();
+        Frame::new([(role.clone(), new)].into(), fields, kind)
+    }
+
+    /// This frame, with an index field called `index` to where the key of `into` has the values of the
+    /// fields `at`. It is `NA` where there is no such key, or one of the values is `NA`.
+    pub fn lookup(&self, at: &[Name], into: &Frame, index: &str) -> Result<Frame, FrameError> {
+        into.unique_key()?;
+        self.lookup_matching(at, into, index, Match::Equal)
+    }
+
+    fn lookup_matching(
+        &self,
+        at: &[Name],
+        into: &Frame,
+        index: &str,
+        matches: Match,
+    ) -> Result<Frame, FrameError> {
+        let own = self.key();
+        let to = IndexType {
+            into: into.only_role()?.1.clone(),
+            one_to_one: own
+                .is_some_and(|(own, ties)| !ties && own.iter().all(|name| at.contains(name))),
+            onto: matches == Match::Group,
+            keeps_order: own.is_some_and(|(own, _)| own.starts_with(at)),
+        };
+        self.lookup_onto(at, into, index, matches, to)
+    }
+
+    /// This Lookup, made from other frames over the same dimensions. What it asks for and the key have to
+    /// have the same values as before, which only a pass can promise.
+    pub(crate) fn lookup_from(
+        &self,
+        of: &Frame,
+        at: &[Name],
+        into: &Frame,
+    ) -> Result<Frame, FrameError> {
+        let FrameKind::Lookup { index, matches, .. } = self.kind() else {
+            panic!("only a Lookup is made from other frames")
+        };
+        let Some(FieldType::Index(to)) = self.field(index) else {
+            unreachable!("a Lookup makes an index field")
+        };
+        assert_eq!(to.into, *into.only_role()?.1, "the same dimension");
+        of.lookup_onto(at, into, index, *matches, to.clone())
+    }
+
+    fn lookup_onto(
+        &self,
+        at: &[Name],
+        into: &Frame,
+        index: &str,
+        matches: Match,
+        to: IndexType,
+    ) -> Result<Frame, FrameError> {
+        self.only_role()?;
+        let found = self.key_types(at)?;
+        let key = into.key_types(into.key_names())?;
+        if found != key {
+            return Err(FrameError::WrongKey { key, found });
+        }
+        let mut fields = self.0.fields.clone();
+        fields.push((index.into(), FieldType::Index(to)));
+        let kind = FrameKind::Lookup {
+            of: self.clone(),
+            at: at.to_vec(),
+            into: into.clone(),
+            index: index.into(),
+            matches,
+        };
+        Frame::new(self.0.roles.clone(), fields, kind)
+    }
+
+    /// The key of a frame that something can be looked up in, with its types.
+    pub fn unique_key(&self) -> Result<Vec<(Name, HailType)>, FrameError> {
+        self.only_role()?;
+        match self.key() {
+            None => Err(FrameError::NoKey(self.to_string())),
+            Some((_, true)) => Err(FrameError::RepeatedKey(self.to_string())),
+            Some((key, false)) => {
+                let types = self.key_types(key)?;
+                Ok(key.iter().cloned().zip(types).collect())
+            }
+        }
+    }
+
+    /// What the key of the frame's one dimension is called.
+    pub(crate) fn key_names(&self) -> &[Name] {
+        match self.only_role().map(|(_, dimension)| dimension.kind()) {
+            Ok(DimensionKind::Discrete {
+                key: Key::Fields(key),
+                ..
+            }) => key,
+            _ => &[],
+        }
+    }
+
+    /// The key of the frame's one dimension and whether it repeats, if the frame holds it.
+    fn key(&self) -> Option<(&[Name], bool)> {
+        let (_, dimension) = self.only_role().ok()?;
+        let DimensionKind::Discrete { key, ties } = dimension.kind();
+        match key {
+            Key::Fields(key) if key.iter().all(|name| self.holds_key(name)) => Some((key, *ties)),
+            _ => None,
+        }
+    }
+
+    /// Whether a field is the one of this name in the key. A computed field can have the name and other
+    /// values.
+    fn holds_key(&self, name: &Name) -> bool {
+        match self.kind() {
+            FrameKind::Read { .. } => self.key_names().contains(name) && self.field(name).is_some(),
+            FrameKind::Sort { by, .. } | FrameKind::Group { by, .. } => by.contains(name),
+            FrameKind::Compact { of, .. } | FrameKind::Lookup { of, .. } => of.holds_key(name),
+            FrameKind::Index(statement) => statement
+                .copies(name)
+                .is_some_and(|input| input.holds_key(name)),
+        }
+    }
+
     /// The frame that a dimension constructor was given, and what it calls the index field into its
     /// dimension.
     pub fn made_from(&self) -> Option<(&Frame, &Name)> {
@@ -411,19 +605,44 @@ impl Frame {
             FrameKind::Compact { of, index, .. } | FrameKind::Sort { of, index, .. } => {
                 Some((of, index))
             }
+            FrameKind::Read { .. }
+            | FrameKind::Index(_)
+            | FrameKind::Group { .. }
+            | FrameKind::Lookup { .. } => None,
+        }
+    }
+
+    /// The frame that a constructor was given. All of them but a Group carry its fields.
+    pub(crate) fn given(&self) -> Option<&Frame> {
+        match self.kind() {
+            FrameKind::Compact { of, .. }
+            | FrameKind::Sort { of, .. }
+            | FrameKind::Group { of, .. }
+            | FrameKind::Lookup { of, .. } => Some(of),
             FrameKind::Read { .. } | FrameKind::Index(_) => None,
         }
     }
 
-    /// The fields that a dimension constructor reads of the frame it was given: those of a filter's
-    /// condition, or those that a sort is by.
+    /// The index field that a constructor adds to those it carries.
+    pub(crate) fn own_index(&self) -> Option<&Name> {
+        match self.kind() {
+            FrameKind::Compact { index, .. }
+            | FrameKind::Sort { index, .. }
+            | FrameKind::Lookup { index, .. } => Some(index),
+            FrameKind::Read { .. } | FrameKind::Index(_) | FrameKind::Group { .. } => None,
+        }
+    }
+
+    /// The fields that a constructor reads of the frame it was given: those of a filter's condition,
+    /// those that a sort or a group is by, or those that are looked up, where one can be there twice.
     pub(crate) fn made_by(&self) -> Vec<Name> {
         match self.kind() {
             FrameKind::Compact { keep, .. } => {
                 let read = keep.fields_read().into_iter();
                 read.map(|field| field.field).collect()
             }
-            FrameKind::Sort { by, .. } => by.clone(),
+            FrameKind::Sort { by, .. } | FrameKind::Group { by, .. } => by.clone(),
+            FrameKind::Lookup { at, .. } => at.clone(),
             FrameKind::Read { .. } | FrameKind::Index(_) => vec![],
         }
     }
@@ -482,7 +701,10 @@ impl Frame {
                 .iter()
                 .flat_map(|branch| branch.inputs.iter().map(|input| &input.frame))
                 .collect(),
-            FrameKind::Compact { of, .. } | FrameKind::Sort { of, .. } => vec![of],
+            FrameKind::Compact { of, .. }
+            | FrameKind::Sort { of, .. }
+            | FrameKind::Group { of, .. } => vec![of],
+            FrameKind::Lookup { of, into, .. } => vec![of, into],
         }
     }
 }

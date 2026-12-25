@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use super::{
-    Action, Body, Branch, Frame, FrameKind, Places, ReadPart, Scheduled, ScheduledAction,
+    Action, Body, Branch, Frame, FrameKind, Match, Places, ReadPart, Scheduled, ScheduledAction,
     ScheduledInput, ScheduledKind, ScheduledStatement, Subscript,
 };
 use crate::expr::{FieldRef, TypedExpr};
@@ -71,6 +71,26 @@ fn write_frame(f: &mut fmt::Formatter<'_>, frame: &Frame, names: &Names) -> fmt:
                 "{this} = sort({}, {})    # with {index}",
                 names[of],
                 join(by)
+            )
+        }
+        FrameKind::Group { of, by } => writeln!(f, "{this} = group({}, {})", names[of], join(by)),
+        FrameKind::Lookup {
+            of,
+            at,
+            into,
+            index,
+            matches,
+        } => {
+            let never = match matches {
+                Match::Equal => "",
+                Match::Group => ", never NA",
+            };
+            writeln!(
+                f,
+                "{this} = lookup({}, {}, {})    # with {index}{never}",
+                names[of],
+                join(at),
+                names[into]
             )
         }
         FrameKind::Index(statement) => {

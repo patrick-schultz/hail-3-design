@@ -4,12 +4,12 @@ use proptest::prelude::*;
 
 use crate::expr::TypeError;
 use crate::frames::{Action, FrameError};
-use crate::hail2::{Axis, Expr, Hail2Error, MatrixTable};
+use crate::hail2::{Axis, Expr, Hail2Error, MatrixTable, Table};
 use crate::model::{ModelFrame, OnError, eval};
 use crate::restrict::restrict;
 use crate::testing::frames::{Dataset, dataset};
 use crate::testing::hail2::{
-    Method, Named, Reference, annotate, field, keep, matrix_table, pipeline, run,
+    Method, Named, Reference, annotate, field, joining_pipeline, keep, matrix_table, run,
 };
 use crate::testing::{Choices, generated};
 use crate::types::{HailType, Value};
@@ -26,7 +26,7 @@ proptest! {
     fn a_pipeline_means_what_hail_2_defines(
         (dataset, methods) in generated(500, |c| {
             let dataset = dataset(c);
-            let methods = pipeline(c, &dataset);
+            let methods = joining_pipeline(c, &dataset);
             (dataset, methods)
         })
     ) {
@@ -183,4 +183,81 @@ fn numbers_of_different_types_are_converted_to_one_that_holds_both() {
     let either = Expr::if_else(yes.clone(), small(), real()).unwrap();
     assert_eq!(*either.ty(), HailType::Float64);
     assert!(Expr::if_else(yes.clone(), yes, real()).is_err());
+}
+
+/// ```python
+/// mt.annotate_rows(score = table[mt.gene].score)
+/// ```
+#[test]
+fn a_lookup_is_an_index_field_and_a_read_through_it() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let table = Table::new(dataset.table.clone());
+    let score = Named::lookup(table, field("gene"), "score");
+    let mt = run(&[annotate(Axis::Rows, "score", score)], &dataset);
+    let expected = "\
+R = read R of mt (row).{rid, AF, gene}
+T = read T of ht (row).{name, score}
+F2 = lookup(R, gene, T)    # with at
+F3.rid[row] = R.rid[row]
+F3.AF[row] = R.AF[row]
+F3.gene[row] = R.gene[row]
+F3.score[row] = T.score[F2.at[row]]
+collect F3
+";
+    let restricted = restrict(&mt.rows().collect()).unwrap();
+    assert_eq!(restricted.to_string(), expected);
+}
+
+/// ```python
+/// mt = mt.group_rows_by(mt.gene).aggregate(dp = hl.agg.mean(mt.DP))
+/// mt = mt.key_cols_by().select_cols().annotate_cols(x = hl.agg.sum(mt.dp))
+/// ```
+#[test]
+fn entries_are_written_into_groups_through_an_index_field() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let of = |name: &str, value: Named| vec![(name.into(), value)];
+    let mean = Named::aggregate("mean", [field("DP")], None);
+    let sum = Named::aggregate("sum", [field("dp")], None);
+    let methods = [
+        Method::GroupRows(of("gene", field("gene").into()), of("dp", mean)),
+        annotate(Axis::Cols, "x", sum),
+    ];
+    let cols = run(&methods, &dataset).cols().unwrap();
+    let expected = "\
+R = read R of mt (row).{gene}
+F3 = group(R, gene)
+F4 = lookup(R, gene, F3)    # with to_group, never NA
+F5.a0[F4.to_group[row], col] += mean(E.DP[row, col])
+F6.a0[col] += sum(F5.a0[row, col]) over row
+";
+    let restricted = restrict(&cols.collect()).unwrap().to_string();
+    assert!(restricted.contains(expected), "{restricted}");
+}
+
+#[test]
+fn a_lookup_that_is_not_built_is_an_error() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let table = Table::new(dataset.table.clone());
+    let mt = matrix_table(&dataset);
+    let [gene, pop, depth] = ["gene", "pop", "DP"].map(|name| mt.field(name).unwrap());
+    let either = Expr::apply("coalesce", vec![gene.clone(), pop]).unwrap();
+    let score = table.lookup(vec![either], "score").unwrap();
+    let annotated = mt.annotate_entries(&[("x".into(), score)]);
+    assert!(matches!(annotated, Err(Hail2Error::NotBuilt(_))));
+
+    let nested = table.lookup(vec![gene.clone()], "name").unwrap();
+    assert!(matches!(
+        table.lookup(vec![nested], "score"),
+        Err(Hail2Error::NotBuilt(_))
+    ));
+    let repeats = Table::new(dataset.rows.sort(&["gene".into()], "up").unwrap());
+    let repeated = repeats.lookup(vec![gene.clone()], "AF");
+    assert!(matches!(repeated, Err(Hail2Error::NotBuilt(_))));
+
+    assert_eq!(
+        table.lookup(vec![depth], "score").unwrap_err().to_string(),
+        "(int32) cannot be looked up in a key of (str)"
+    );
+    let unknown = table.lookup(vec![gene], "scor").unwrap_err();
+    assert_eq!(unknown, Hail2Error::UnknownField("scor".into()));
 }

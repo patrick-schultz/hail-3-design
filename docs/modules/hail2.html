@@ -67,6 +67,16 @@ impl Expr {                      // each checks its types, and converts numbers 
     <p>
       An expression has a type from the moment it is made, so a type error is on the line that caused it.
     </p>
+    <p>
+      A field of a looked-up row is an expression too, so it can be used wherever one can, also inside an aggregation.
+      Rows are grouped in two steps, as in Hail&nbsp;2:
+    </p>
+    <pre><code>impl Table { pub fn lookup(&amp;self, key: Vec&lt;Expr&gt;, field: &amp;str) -&gt; Result&lt;Expr&gt;; }      // table[key].field
+impl MatrixTable { pub fn group_rows_by(&amp;self, key: &amp;[(Name, Expr)]) -&gt; Result&lt;GroupedMatrixTable&gt;; }
+impl GroupedMatrixTable { pub fn aggregate(&amp;self, entries: &amp;[(Name, Expr)]) -&gt; Result&lt;MatrixTable&gt;; }</code></pre>
+    <p>
+      The groups are in the order of the key, and rows whose key is <code>NA</code> are one group, the last <em>(run on Hail 0.2.139)</em>.
+    </p>
 
     <h2 id="contract">Contract</h2>
     <p>
@@ -566,6 +576,21 @@ Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
       <p>
         <strong>Would reverse it.</strong>
         Nothing we expect.
+      </p>
+    </div>
+
+    <div class="decision open" id="missing-keys">
+      <div class="decision-title">Open: whether missing keys behave exactly as in Hail 2</div>
+      <p>
+        Hail&nbsp;2 treats a missing key in two ways <em>(run on 0.2.139)</em>.
+        A lookup by <code>NA</code> finds nothing, even in a table that has an <code>NA</code> key.
+        Grouping puts all rows whose key is <code>NA</code> in one group, the last.
+        So <code>groups[mt.gene]</code> does not find the group that a row with no gene is in.
+      </p>
+      <p>
+        SQL makes the same distinction between a join and <code>GROUP BY</code>, and the prototype follows Hail&nbsp;2.
+        The IR can express either: <a href="frames.html#lookup-and-join">Lookup</a> has a match rule that includes <code>NA</code>, which Group uses.
+        Still to decide is whether this is what users should get, or whether a lookup should be able to match <code>NA</code>, or grouping to leave it out.
       </p>
     </div>
 

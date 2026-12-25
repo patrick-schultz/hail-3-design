@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::aggregators::{self, AggError, GroupedState, Groups};
 use crate::expr::{self, EvalError, TypedExpr};
 use crate::frames::{
-    Action, Body, Branch, Dimension, FieldType, Frame, FrameKind, SourceId, Statement, Subscript,
-    THIS,
+    Action, Body, Branch, Dimension, FieldType, Frame, FrameKind, Match, SourceId, Statement,
+    Subscript, THIS,
 };
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
 
@@ -113,6 +113,14 @@ impl Evaluator<'_> {
             }
             FrameKind::Compact { of, keep, index } => self.compact(of, keep, index),
             FrameKind::Sort { of, by, index } => Ok(self.sort(of, by, index)),
+            FrameKind::Group { of, by } => Ok(self.group(of, by)),
+            FrameKind::Lookup {
+                of,
+                at,
+                into,
+                index,
+                matches,
+            } => Ok(self.lookup(of, at, into, index, *matches)),
             FrameKind::Index(statement) => self.statement(frame, statement),
         }
     }
@@ -191,6 +199,56 @@ impl Evaluator<'_> {
             orders.fold(Ordering::Equal, Ordering::then)
         });
         old.taken(&places, index)
+    }
+
+    fn group(&self, of: &Frame, by: &[Name]) -> ModelFrame {
+        let old = &self.frames[of];
+        let rows = 0..old.cells();
+        let mut groups: Vec<Vec<Value>> = rows.map(|place| old.values(by, place)).collect();
+        groups.sort_by(|a, b| {
+            let orders = a.iter().zip(b).map(|(a, b)| a.sort_order(b));
+            orders.fold(Ordering::Equal, Ordering::then)
+        });
+        groups.dedup();
+        let field = |i: usize| groups.iter().map(|group| group[i].clone()).collect();
+        let fields = by.iter().enumerate();
+        ModelFrame {
+            extents: old
+                .extents
+                .keys()
+                .map(|role| (role.clone(), groups.len()))
+                .collect(),
+            fields: fields
+                .map(|(i, name)| (name.clone(), ModelField::Values(field(i))))
+                .collect(),
+        }
+    }
+
+    fn lookup(
+        &self,
+        of: &Frame,
+        at: &[Name],
+        into: &Frame,
+        index: &Name,
+        matches: Match,
+    ) -> ModelFrame {
+        let mut found = self.frames[of].clone();
+        let table = &self.frames[into];
+        let keys: Vec<Vec<Value>> = (0..table.cells())
+            .map(|place| table.values(into.key_names(), place))
+            .collect();
+        let find = |place: usize| {
+            let values = found.values(at, place);
+            if matches == Match::Equal && values.contains(&Value::NA) {
+                return None;
+            }
+            keys.iter().position(|key| *key == values)
+        };
+        let places = (0..found.cells()).map(find).collect();
+        found
+            .fields
+            .insert(index.clone(), ModelField::Index(places));
+        found
     }
 
     fn statement(&self, frame: &Frame, statement: &Statement) -> Result<ModelFrame, ModelError> {
@@ -317,6 +375,11 @@ impl ModelFrame {
 
     fn cells(&self) -> usize {
         self.extents.values().product()
+    }
+
+    fn values(&self, fields: &[Name], cell: usize) -> Vec<Value> {
+        let fields = fields.iter();
+        fields.map(|name| self.value(name, Some(cell))).collect()
     }
 
     fn value(&self, field: &Name, cell: Option<usize>) -> Value {

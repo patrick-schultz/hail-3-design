@@ -58,16 +58,28 @@ impl Cell {
         self.map(&|place| place.substitute(var))
     }
 
-    /// A field of this cell, read from the frame a filter or a sort was made from if it only carries
-    /// it.
+    /// A field of this cell, read from the frame a constructor was given if it only carries it.
     pub fn unfold(self, field: &Name) -> Cell {
         let mut cell = self;
-        while let Some((of, index)) = cell.frame.made_from()
+        while let (Some(of), Some(index)) = (cell.frame.given(), cell.frame.own_index())
             && index != field
         {
-            let of = of.clone();
-            let index = index.clone();
-            cell = Cell::alone(&of, Place::Through(cell.into(), index));
+            let (of, index) = (of.clone(), index.clone());
+            cell = if cell.frame.made_from().is_some() {
+                Cell::alone(&of, Place::Through(cell.into(), index))
+            } else {
+                // A Lookup has the coordinates of the frame it was given.
+                Cell { frame: of, ..cell }
+            };
+        }
+        cell
+    }
+
+    /// The same coordinates in the frame that a Lookup was given.
+    fn asking(&self) -> Cell {
+        let mut cell = self.clone();
+        while let FrameKind::Lookup { of, .. } = cell.frame.kind() {
+            cell.frame = of.clone();
         }
         cell
     }
@@ -129,7 +141,10 @@ impl Cell {
         self.all()
             .into_iter()
             .filter(here)
-            .map(|cell| below(cell).unwrap_or_else(|| cell.clone()))
+            .map(|cell| {
+                let cell = cell.asking();
+                below(&cell).unwrap_or(cell)
+            })
             .min_by_key(|cell| cell.at.len())
     }
 
@@ -175,13 +190,12 @@ impl Place {
             Place::Var(var) => Some(var),
             Place::Through(cell, field) => {
                 let mut frame = &cell.frame;
-                while let Some((of, index)) = frame.made_from() {
-                    if index == field {
-                        return cell.at.values().next()?.filtered();
-                    }
-                    frame = of;
+                while frame.own_index().is_some_and(|index| index != field) {
+                    frame = frame.given()?;
                 }
-                None
+                // The index field of a Lookup can be `NA`.
+                frame.made_from()?;
+                cell.at.values().next()?.filtered()
             }
         }
     }
@@ -344,10 +358,15 @@ pub(crate) fn rebuild(statement: &Statement, by: &Rewrite) -> Result<Frame, Fram
     })
 }
 
-/// A filter or a sort, rebuilt on the same dimension. If it `moves`, it is made from the frame that has
-/// the fields it reads, or from one with just those fields if they are in several.
+/// What a constructor made, rebuilt on the same dimension. If it `moves`, it is made from the frame that
+/// has the fields it reads, or from one with just those fields if they are in several.
 pub(crate) fn rebuild_made(frame: &Frame, moves: bool, by: &Rewrite) -> Result<Frame, FrameError> {
-    let (of, index) = frame.made_from().expect("a filter or a sort");
+    let of = frame.given().expect("a constructor's");
+    let has_index = |new: &Frame| {
+        frame
+            .own_index()
+            .is_some_and(|own| new.field(own).is_some())
+    };
     let remade = |new: &Frame, name: &dyn Fn(&Name) -> Name| match frame.kind() {
         FrameKind::Compact { keep, .. } => {
             let keep = keep.rename(&|field| FieldRef::new(THIS, &name(&field.field)));
@@ -357,27 +376,41 @@ pub(crate) fn rebuild_made(frame: &Frame, moves: bool, by: &Rewrite) -> Result<F
             let by: Vec<Name> = by.iter().map(name).collect();
             frame.sort_from(new, &by)
         }
+        // Its fields are read by their names.
+        FrameKind::Group { .. } => frame.group_from(new),
+        FrameKind::Lookup { at, into, .. } => {
+            let at: Vec<Name> = at.iter().map(name).collect();
+            frame.lookup_from(new, &at, &(by.frame)(into))
+        }
         FrameKind::Read { .. } | FrameKind::Index(_) => {
-            unreachable!("only a filter or a sort is made from one frame")
+            unreachable!("no constructor made it")
         }
     };
     let same = (by.frame)(of);
     // A filter below may have moved, and carry a field with this name now. Then nothing reads what
     // this one carries either.
-    if !moves && same.field(index).is_none() {
+    if !moves && !has_index(&same) {
         return remade(&same, &Name::clone);
     }
     let (role, over) = of.only_role()?;
     let at = Cell::alone(of, Place::Var(role.clone()));
-    let reads = frame.made_by();
+    let mut reads: Vec<Name> = Vec::new();
+    for field in frame.made_by() {
+        if !reads.contains(&field) {
+            reads.push(field);
+        }
+    }
     let source = |field: &Name| (by.read)(at.clone(), field);
     let from = match reads.first() {
         Some(field) => source(field).0,
         None => (by.list)(at.clone(), role),
     };
     let new = (by.frame)(&from.frame);
-    let is_whole = from.at == at.at && new.field(index).is_none();
-    if is_whole && reads.iter().all(|field| source(field).0 == from) {
+    let is_whole = from.at == at.at && !has_index(&new);
+    let renames = |field: &Name| source(field).1 != *field;
+    let keeps_names =
+        !matches!(frame.kind(), FrameKind::Group { .. }) || !reads.iter().any(renames);
+    if is_whole && keeps_names && reads.iter().all(|field| source(field).0 == from) {
         return remade(&new, &|field| source(field).1);
     }
     let copy = |field: &Name| {

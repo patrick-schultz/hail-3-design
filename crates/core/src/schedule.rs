@@ -181,6 +181,8 @@ impl<'a> Scheduler<'a> {
                     let (_, dimension) = frame.only_role()?;
                     scheduler.made.insert(dimension.clone(), frame);
                 }
+                FrameKind::Group { .. } => return not_built(frame, "grouping"),
+                FrameKind::Lookup { .. } => return not_built(frame, "a lookup"),
                 FrameKind::Index(_) => {}
             }
         }
@@ -200,6 +202,9 @@ impl<'a> Scheduler<'a> {
         for &frame in &self.frames {
             match frame.kind() {
                 FrameKind::Read { .. } => {}
+                FrameKind::Group { .. } | FrameKind::Lookup { .. } => {
+                    unreachable!("they are not built")
+                }
                 FrameKind::Compact { of, .. } | FrameKind::Sort { of, .. } => {
                     let (_, over) = of.only_role()?;
                     let over = self.is_cols(over).then(|| (THIS.into(), over.clone()));
