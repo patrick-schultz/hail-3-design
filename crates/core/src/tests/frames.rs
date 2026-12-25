@@ -13,7 +13,8 @@ use crate::frames::{
     Statement, Subscript,
 };
 use crate::testing::frames::{
-    Dataset, at, dataset, dimension, input, joining_action, statement, term, through, var, weighted,
+    Dataset, at, dataset, dimension, grouping_action, input, statement, term, through, var,
+    weighted,
 };
 use crate::testing::{Choices, generated};
 use crate::types::{HailType, Name, Value};
@@ -425,7 +426,7 @@ proptest! {
     fn frames_are_listed_after_the_frames_they_are_made_from(
         action in generated(700, |c| {
             let dataset = dataset(c);
-            joining_action(c, &dataset)
+            grouping_action(c, &dataset)
         })
     ) {
         let frames = action.frames();

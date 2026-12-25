@@ -278,7 +278,12 @@ pub fn resolve(name: &str, args: &[HailType]) -> Option<(&'static ScalarFunction
 
 /// Our own functions, for registration with a session.
 pub fn udfs() -> Vec<Arc<ScalarUDF>> {
-    vec![call::n_alt_alleles(), lists::take_places_udf()]
+    vec![
+        call::n_alt_alleles(),
+        lists::take_places_udf(),
+        lists::take_place_udf(),
+        lists::search_udf(),
+    ]
 }
 
 /// Our own functions that take a lambda.

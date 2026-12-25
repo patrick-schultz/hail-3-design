@@ -19,16 +19,17 @@ use datafusion::logical_expr::{
 };
 use hail_core::expr::FieldRef;
 use hail_core::frames::{
-    Body, Dimension, FrameError, Places, ReadPart, Scheduled, ScheduledAction, ScheduledField,
-    ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement, Subscript, THIS,
+    Dimension, FrameError, Lookup, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody,
+    ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement, Subscript,
+    THIS,
 };
-use hail_core::functions::lists::take_places;
+use hail_core::functions::lists::{search, take_place, take_places};
 use hail_core::layout::{COORDINATE, Layout, Stored, schema};
 use hail_core::types::Name;
 
 use crate::df_ext::Materialized;
 use crate::primitives::{
-    Call, Nested, Read, Scope, column, int, length, pack, pick, places, project, unnest,
+    Call, Nested, Read, Scope, column, int, length, pack, places, project, unnest,
 };
 
 /// Where stored frames come from.
@@ -399,72 +400,92 @@ impl<'l> Lines<'l, '_> {
 
     fn scope(&self, from: &[(&Name, &Name)]) -> Result<Scope, LowerError> {
         let mut scope = Scope::default();
-        let is_column = |var: &Name| from.iter().any(|(_, column)| *column == var);
         for input in &self.statement.inputs {
             for field in input.frame.fields() {
-                let mut gathered = None;
-                let over = match &field.nested[..] {
-                    [] => None,
-                    [(role, _)] => match input.at.get(role) {
-                        Some(Subscript::Var(var)) => Some(var.clone()),
-                        Some(Subscript::Through(index)) => {
-                            let (places, var) = self.places(index)?;
-                            if is_column(&var) {
-                                return Err(self.not_built("a gather to a top-level variable"));
-                            }
-                            gathered = Some(places);
-                            Some(var)
-                        }
-                        // The statement cannot read it.
-                        None => continue,
-                    },
-                    _ => return Err(self.not_built("a field with two nested variables")),
-                };
                 let name = FieldRef::new(&input.name, &field.name);
-                let expr = if input.frame.is_value() {
-                    self.lowering.value(&input.frame, field)?
-                } else {
-                    stored(&input.frame, field)
+                let Some(read) = self.read(from, input, field)? else {
+                    continue;
                 };
-                let expr = match gathered {
-                    Some(places) => take_places(expr, places),
-                    None => expr,
-                };
-                let column_of = |var: &Name| from.iter().find(|(_, column)| *column == var);
-                let read = match over.as_ref().and_then(column_of) {
-                    Some((role, _)) => Read {
-                        expr: pick(expr, column(role)),
-                        over: None,
-                    },
-                    None => {
-                        // A list on the row says how long the lists over its variable are.
-                        if let Some(var) = &over {
-                            let known = scope.lengths.entry(var.clone());
-                            known.or_insert_with(|| length(expr.clone()));
-                        }
-                        Read { expr, over }
-                    }
-                };
+                // A list on the row says how long the lists over its variable are.
+                if let Some(var) = &read.over {
+                    let known = scope.lengths.entry(var.clone());
+                    known.or_insert_with(|| length(read.expr.clone()));
+                }
                 scope.reads.insert(name, read);
             }
         }
         Ok(scope)
     }
 
-    /// The list that an index field of a small frame is, and the variable it is over.
-    fn places(&self, index: &FieldRef) -> Result<(DfExpr, Name), LowerError> {
-        let input = self.statement.input(&index.input)?;
-        let field = self.statement.field(index)?;
-        let var = match &field.nested[..] {
-            [(role, _)] => input.var(role),
-            _ => None,
+    /// A field of an input at its subscripts. `None` if the statement cannot read it, since it has
+    /// none for the field's list.
+    fn read(
+        &self,
+        from: &[(&Name, &Name)],
+        input: &ScheduledInput,
+        field: &ScheduledField,
+    ) -> Result<Option<Read>, LowerError> {
+        let expr = if input.frame.is_value() {
+            self.lowering.value(&input.frame, field)?
+        } else {
+            stored(&input.frame, field)
         };
-        match var {
-            Some(var) if input.frame.is_value() => {
-                Ok((self.lowering.value(&input.frame, field)?, var.clone()))
+        let role = match &field.nested[..] {
+            [] => return Ok(Some(Read { expr, over: None })),
+            [(role, _)] => role,
+            _ => return Err(self.not_built("a field with two nested variables")),
+        };
+        Ok(match input.at.get(role) {
+            None => None,
+            Some(Subscript::Var(var)) => {
+                let mut columns = from.iter();
+                Some(match columns.find(|(_, column)| *column == var) {
+                    Some((role, _)) => Read {
+                        expr: take_place(expr, column(role)),
+                        over: None,
+                    },
+                    None => Read {
+                        expr,
+                        over: Some(var.clone()),
+                    },
+                })
             }
-            _ => Err(self.not_built("a gather through what is not a list of a small frame")),
-        }
+            Some(Subscript::Through(index)) => {
+                let through = self.statement.input(&index.input)?;
+                let places = self.read(from, through, self.statement.field(index)?)?;
+                places.map(|places| Read {
+                    expr: match places.over {
+                        Some(_) => take_places(expr, places.expr),
+                        None => take_place(expr, places.expr),
+                    },
+                    over: places.over,
+                })
+            }
+        })
+    }
+
+    /// `π`: a search for some values in the lists of a small frame's key.
+    fn lookup(
+        &self,
+        lookup: &Lookup,
+        scope: &Scope,
+        along: Option<&Name>,
+    ) -> Result<DfExpr, LowerError> {
+        let keys = lookup.key.iter().map(|field| {
+            let input = self.statement.input(&field.input)?;
+            if !input.frame.is_value() {
+                return Err(self.not_built("a lookup in what is not a small frame"));
+            }
+            self.lowering
+                .value(&input.frame, self.statement.field(field)?)
+        });
+        let keys = keys.collect::<Result<_, _>>()?;
+        let types = lookup.at.iter().map(|field| {
+            let ty = self.statement.field(field)?.value_type();
+            Ok((field, ty.expect("the type checker found a value").arrow()))
+        });
+        let at = types.collect::<Result<Vec<_>, LowerError>>()?;
+        Ok(scope.apply(&at, along, |values| search(keys, values)))
     }
 
     /// An output that no aggregator combines, along a nested variable or with one value on each row.
@@ -483,11 +504,18 @@ impl<'l> Lines<'l, '_> {
             }
         };
         match &output.body {
-            Body::Term(term) => Ok(match along {
+            ScheduledBody::Lookup(lookup) => {
+                let is_list = |field| scope.reads[field].over.is_some();
+                if lookup.at.iter().any(is_list) {
+                    return self.lookup(lookup, scope, along);
+                }
+                Ok(of_row(self.lookup(lookup, scope, None)?))
+            }
+            ScheduledBody::Term(term) => Ok(match along {
                 Some(var) => scope.list(&term.args[0], var),
                 None => scope.value(&term.args[0]),
             }),
-            Body::Index(Subscript::Through(field)) => {
+            ScheduledBody::Index(Subscript::Through(field)) => {
                 let read = &scope.reads[field];
                 Ok(if read.over.is_some() {
                     read.expr.clone()
@@ -495,7 +523,7 @@ impl<'l> Lines<'l, '_> {
                     of_row(read.expr.clone())
                 })
             }
-            Body::Index(Subscript::Var(var)) => {
+            ScheduledBody::Index(Subscript::Var(var)) => {
                 match from.iter().find(|(_, column)| *column == var) {
                     Some((role, _)) => Ok(of_row(column(role))),
                     None if along == Some(var) => Ok(places(scope.lengths[var].clone())),
@@ -527,7 +555,7 @@ impl<'l> Lines<'l, '_> {
         from: &[(&Name, &Name)],
         scope: &Scope,
     ) -> Result<Option<Call>, LowerError> {
-        let (Some(name), Body::Term(term)) = (&output.aggregator, &output.body) else {
+        let (Some(name), ScheduledBody::Term(term)) = (&output.aggregator, &output.body) else {
             return Ok(None);
         };
         let nested = self.nested(output, from)?;
@@ -631,7 +659,7 @@ impl<'l> Lines<'l, '_> {
                 {
                     return Err(self.not_built("a list whose length only the rows know"));
                 }
-                let Body::Term(term) = &output.body else {
+                let ScheduledBody::Term(term) = &output.body else {
                     unreachable!("the type checker allows no aggregate of coordinates")
                 };
                 let weight = term.weight.as_ref();
@@ -649,8 +677,8 @@ impl<'l> Lines<'l, '_> {
                     return Err(self.not_built("packing two variables into lists"));
                 };
                 let ty = match &output.body {
-                    Body::Term(term) => term.args[0].ty().clone(),
-                    Body::Index(_) => COORDINATE,
+                    ScheduledBody::Term(term) => term.args[0].ty().clone(),
+                    ScheduledBody::Index(_) | ScheduledBody::Lookup(_) => COORDINATE,
                 };
                 let value = self.assigned(output, from, scope, None)?;
                 let (aggregate, finish) = pack(value, &ty, column(role))?;

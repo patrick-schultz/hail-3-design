@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
-    Action, Body, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, Input, Key, SourceId,
-    Statement, Subscript, THIS, Term,
+    Action, Body, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, FrameKind, Input,
+    Key, SourceId, Statement, Subscript, THIS, Term,
 };
 use crate::model::{ModelField, ModelFrame};
 use crate::schedule::Metadata;
@@ -124,13 +124,28 @@ impl Dataset {
 
 impl Metadata for Dataset {
     fn coordinates(&self, dimension: &Dimension) -> usize {
-        let mut roles = self.entries.roles().iter();
-        let role = roles.find(|(_, other)| *other == dimension);
-        self.extent(role.expect("a dimension of the dataset").0)
+        let frames = [("E", &self.entries), ("T", &self.table)].into_iter();
+        let mut roles = frames.flat_map(|(name, frame)| {
+            let roles = frame.roles().iter();
+            roles.map(move |(role, dimension)| (name, role, dimension))
+        });
+        let role = roles.find(|(.., other)| *other == dimension);
+        let (frame, role, _) = role.expect("a dimension of the dataset");
+        self.data[frame].extents[role]
     }
 
     fn is_in_lists(&self, dimension: &Dimension) -> bool {
         self.entries.roles()["col"] == *dimension
+    }
+
+    fn bytes(&self, frame: &Frame, field: &Name) -> u64 {
+        let FrameKind::Read { name, .. } = frame.kind() else {
+            panic!("only a stored frame has a size")
+        };
+        let ModelField::Values(values) = &self.data[name].fields[field] else {
+            panic!("{field} is an index field")
+        };
+        8 * values.len() as u64
     }
 }
 
@@ -263,31 +278,30 @@ fn table(choices: &mut Choices, data: &mut BTreeMap<Name, ModelFrame>) -> Frame 
 }
 
 /// A program of up to eight frames over a dataset, which ends in one of them. Expressions do not raise.
-/// It has the forms that can be scheduled so far, so no Lookup and no Group.
+/// It can look up in the dataset's table and in its own frames. It has the forms that can be scheduled so
+/// far, so no Group.
 pub fn action(choices: &mut Choices, dataset: &Dataset) -> Action {
     program(choices, dataset, false)
 }
 
-/// A program that can also look up in the dataset's table and in its own frames, and group them.
-pub fn joining_action(choices: &mut Choices, dataset: &Dataset) -> Action {
+/// A program that can also group its frames.
+pub fn grouping_action(choices: &mut Choices, dataset: &Dataset) -> Action {
     program(choices, dataset, true)
 }
 
-fn program(choices: &mut Choices, dataset: &Dataset, joins: bool) -> Action {
+fn program(choices: &mut Choices, dataset: &Dataset, groups: bool) -> Action {
     let mut frames = vec![
         dataset.entries.clone(),
         dataset.rows.clone(),
         dataset.cols.clone(),
+        dataset.table.clone(),
     ];
-    if joins {
-        frames.push(dataset.table.clone());
-    }
     for _ in 0..=choices.below(8) {
-        if joins && choices.one_in(3) {
-            let next = if choices.below(2) == 1 {
+        if choices.one_in(3) {
+            let next = if groups && choices.below(2) == 1 {
                 grouped(choices, &frames)
             } else {
-                looked_up(choices, &frames).into_iter().collect()
+                looked_up(choices, &frames)
             };
             frames.extend(next);
             continue;
@@ -306,7 +320,49 @@ fn program(choices: &mut Choices, dataset: &Dataset, joins: bool) -> Action {
     } else {
         last
     };
-    Action::Collect(frames[chosen].clone())
+    let chosen = &frames[chosen];
+    let returned = if choices.one_in(4) {
+        None
+    } else {
+        without_index_fields(chosen)
+    };
+    Action::Collect(returned.unwrap_or_else(|| chosen.clone()))
+}
+
+/// The values of a frame that also has index fields, which an engine does not return.
+fn without_index_fields(frame: &Frame) -> Option<Frame> {
+    let values = value_fields("F", frame);
+    if values.is_empty() || values.len() == frame.fields().count() {
+        return None;
+    }
+    let roles = frame.roles().iter();
+    let at: BTreeMap<_, _> = roles
+        .map(|(role, _)| (role.clone(), Subscript::Var(role.clone())))
+        .collect();
+    let vars = frame.roles().iter();
+    let copied = Statement {
+        outputs: values
+            .iter()
+            .map(|(f, _)| (f.field.clone(), None))
+            .collect(),
+        branches: vec![Branch {
+            vars: vars
+                .map(|(role, over)| (role.clone(), over.clone()))
+                .collect(),
+            inputs: vec![Input {
+                name: "F".into(),
+                frame: frame.clone(),
+                at: at.clone(),
+            }],
+            clauses: vec![],
+            values: values
+                .into_iter()
+                .map(|(f, _)| term([Expr::Field(f)]))
+                .collect(),
+            to: at,
+        }],
+    };
+    Some(Frame::index(copied).expect("a copy of some fields"))
 }
 
 const SHAPE: Shape = Shape {
@@ -369,8 +425,9 @@ fn grouped(choices: &mut Choices, frames: &[Frame]) -> Vec<Frame> {
     vec![groups, members]
 }
 
-/// A frame with an index field into one that has a key, or none if nothing can be looked up.
-fn looked_up(choices: &mut Choices, frames: &[Frame]) -> Option<Frame> {
+/// A frame with an index field into one that has a key, and mostly one that reads through it. There is
+/// none if nothing can be looked up.
+fn looked_up(choices: &mut Choices, frames: &[Frame]) -> Vec<Frame> {
     let asking = |into: &Frame| -> Vec<Frame> {
         let key = into.unique_key().unwrap_or_default();
         let has = |frame: &&Frame| {
@@ -387,7 +444,7 @@ fn looked_up(choices: &mut Choices, frames: &[Frame]) -> Option<Frame> {
     });
     let pairs: Vec<(Frame, &Frame)> = pairs.collect();
     if pairs.is_empty() {
-        return None;
+        return vec![];
     }
     let (frame, into) = recent(choices, &pairs);
     let key = into.unique_key().expect("it was found above");
@@ -398,7 +455,53 @@ fn looked_up(choices: &mut Choices, frames: &[Frame]) -> Option<Frame> {
     });
     let at: Vec<Name> = at.collect();
     let index = format!("at{}", frame.fields().count());
-    Some(frame.lookup(&at, into, &index).expect("a well-typed key"))
+    let asking = frame.lookup(&at, into, &index).expect("a well-typed key");
+    if choices.one_in(4) {
+        return vec![asking];
+    }
+    let read = found(choices, &asking, &index, into);
+    vec![asking, read]
+}
+
+/// Values computed from a frame and from what its index field points to.
+fn found(choices: &mut Choices, asking: &Frame, index: &str, into: &Frame) -> Frame {
+    let (role, over) = asking.only_role().expect("a Lookup has one");
+    let (key, _) = into.only_role().expect("a frame with a key has one");
+    let here: BTreeMap<_, _> = [(role.clone(), Subscript::Var("a".into()))].into();
+    let inputs = vec![
+        Input {
+            name: "A".into(),
+            frame: asking.clone(),
+            at: here.clone(),
+        },
+        Input {
+            name: "I".into(),
+            frame: into.clone(),
+            at: [(key.clone(), through("A", index))].into(),
+        },
+    ];
+    let there = value_fields("I", into);
+    let both = [value_fields("A", asking), there.clone()].concat();
+    let value = |choices: &mut Choices| {
+        if choices.below(2) == 1 {
+            return term([Expr::Field(choices.pick(&there).0.clone())]);
+        }
+        let ty = choices.pick(&there).1.clone();
+        term([exprs::expr(choices, &both, &ty, SHAPE)])
+    };
+    let count = 1 + choices.below(2);
+    let values = (0..count).map(|_| value(choices)).collect();
+    Frame::index(Statement {
+        outputs: (0..count).map(|i| (format!("x{i}").into(), None)).collect(),
+        branches: vec![Branch {
+            vars: vec![("a".into(), over.clone())],
+            inputs,
+            clauses: vec![],
+            values,
+            to: here,
+        }],
+    })
+    .expect("a well-typed statement")
 }
 
 /// The last one half of the time, so that programs build on what they have.

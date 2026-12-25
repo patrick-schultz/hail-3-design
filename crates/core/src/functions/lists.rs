@@ -1,12 +1,16 @@
 //! Functions over the lists that hold nested variables.
 
+use std::cmp::Ordering;
 use std::sync::{Arc, LazyLock};
 
-use arrow::array::{Array, ArrayRef, AsArray, ListArray, NullBufferBuilder, UInt64Array};
+use arrow::array::{
+    Array, ArrayRef, AsArray, Int64Array, ListArray, NullBufferBuilder, UInt64Array,
+    make_comparator,
+};
 use arrow::buffer::OffsetBuffer;
-use arrow::compute::{take, take_arrays};
+use arrow::compute::{SortOptions, take, take_arrays};
 use arrow::datatypes::{DataType, Field, FieldRef, Int64Type};
-use datafusion_common::{Result, exec_datafusion_err, exec_err, plan_err};
+use datafusion_common::{Result, ScalarValue, exec_datafusion_err, exec_err, plan_err};
 use datafusion_expr::expr::{HigherOrderFunction, LambdaVariable};
 use datafusion_expr::expr_fn::lambda;
 use datafusion_expr::{
@@ -160,7 +164,8 @@ impl ScalarUDFImpl for TakePlaces {
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        let list = args.args[0].to_array(args.number_rows)?;
+        let (rows, is_constant) = rows_of(&args);
+        let list = args.args[0].to_array(rows)?;
         let list = list.as_list::<i32>();
         // One list of places for every row is the usual case.
         let one = match &args.args[1] {
@@ -223,6 +228,210 @@ impl ScalarUDFImpl for TakePlaces {
             values,
             Some(nulls.into()),
         )?;
-        Ok(ColumnarValue::Array(Arc::new(taken)))
+        returned(Arc::new(taken), is_constant)
+    }
+}
+
+/// How many rows to compute, and whether that is one row for all because every argument is a constant.
+fn rows_of(args: &ScalarFunctionArgs) -> (usize, bool) {
+    let mut each = args.args.iter();
+    match each.all(|arg| matches!(arg, ColumnarValue::Scalar(_))) {
+        true => (1, true),
+        false => (args.number_rows, false),
+    }
+}
+
+fn returned(values: ArrayRef, is_constant: bool) -> Result<ColumnarValue> {
+    Ok(if is_constant {
+        ColumnarValue::Scalar(ScalarValue::try_from_array(&values, 0)?)
+    } else {
+        ColumnarValue::Array(values)
+    })
+}
+
+/// Lists on the rows, or one list for all of them, which is not copied.
+struct Lists {
+    lists: ArrayRef,
+    is_one: bool,
+}
+
+impl Lists {
+    fn new(arg: &ColumnarValue) -> Result<Lists> {
+        Ok(match arg {
+            ColumnarValue::Scalar(list) => Lists {
+                lists: list.to_array()?,
+                is_one: true,
+            },
+            ColumnarValue::Array(lists) => Lists {
+                lists: Arc::clone(lists),
+                is_one: false,
+            },
+        })
+    }
+
+    fn elements(&self) -> &ArrayRef {
+        self.lists.as_list::<i32>().values()
+    }
+
+    /// Where the list of a row starts in the elements, and its length. `None` if it is `NA`.
+    fn at(&self, row: usize) -> Option<(usize, usize)> {
+        let row = if self.is_one { 0 } else { row };
+        let lists = self.lists.as_list::<i32>();
+        let start = lists.value_offsets()[row].cast_unsigned() as usize;
+        let length = lists.value_length(row).cast_unsigned() as usize;
+        lists.is_valid(row).then_some((start, length))
+    }
+}
+
+/// The element of a list at a place, which is an int64 that counts from 0. It is `NA` at an `NA`
+/// place.
+///
+/// DataFusion's `array_element` copies a list that is the same for every row to each of them.
+pub fn take_place(list: DfExpr, place: DfExpr) -> DfExpr {
+    take_place_udf().call(vec![list, place])
+}
+
+pub(super) fn take_place_udf() -> Arc<ScalarUDF> {
+    static TAKE: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+        Arc::new(ScalarUDF::new_from_impl(TakePlace {
+            signature: Signature::any(2, Volatility::Immutable),
+        }))
+    });
+    Arc::clone(&TAKE)
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct TakePlace {
+    signature: Signature,
+}
+
+impl ScalarUDFImpl for TakePlace {
+    fn name(&self) -> &'static str {
+        "take_place"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, args: &[DataType]) -> Result<DataType> {
+        match &args[0] {
+            DataType::List(element) => Ok(element.data_type().clone()),
+            other => plan_err!("take_place takes a list, and got {other}"),
+        }
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let (rows, is_constant) = rows_of(&args);
+        let lists = Lists::new(&args.args[0])?;
+        let places = args.args[1].to_array(rows)?;
+        let places = places.as_primitive::<Int64Type>();
+        let mut indices = Vec::with_capacity(rows);
+        for (row, place) in places.iter().enumerate() {
+            let (Some((start, length)), Some(place)) = (lists.at(row), place) else {
+                indices.push(None);
+                continue;
+            };
+            let inside = usize::try_from(place).ok().filter(|place| *place < length);
+            let Some(place) = inside else {
+                return exec_err!("place {place} in a list of {length}");
+            };
+            indices.push(Some((start + place) as u64));
+        }
+        returned(
+            take(lists.elements(), &UInt64Array::from(indices), None)?,
+            is_constant,
+        )
+    }
+}
+
+/// The place of some values in the lists of a key, which are sorted by it with `NA` last. There is a
+/// list for each part of the key, and a value. It is `NA` if the key does not have them, or if one is
+/// `NA`.
+pub fn search(keys: Vec<DfExpr>, values: Vec<DfExpr>) -> DfExpr {
+    search_udf().call(keys.into_iter().chain(values).collect())
+}
+
+pub(super) fn search_udf() -> Arc<ScalarUDF> {
+    static SEARCH: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+        Arc::new(ScalarUDF::new_from_impl(Search {
+            signature: Signature::variadic_any(Volatility::Immutable),
+        }))
+    });
+    Arc::clone(&SEARCH)
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Search {
+    signature: Signature,
+}
+
+impl ScalarUDFImpl for Search {
+    fn name(&self) -> &'static str {
+        "search"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, args: &[DataType]) -> Result<DataType> {
+        let (keys, values) = args.split_at(args.len() / 2);
+        let has = |(key, value): (&DataType, &DataType)| match key {
+            DataType::List(element) => element.data_type() == value,
+            _ => false,
+        };
+        if keys.is_empty() || keys.len() != values.len() || !keys.iter().zip(values).all(has) {
+            return plan_err!("search takes a list and a value for each part of a key");
+        }
+        Ok(DataType::Int64)
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let (rows, is_constant) = rows_of(&args);
+        let (keys, values) = args.args.split_at(args.args.len() / 2);
+        let keys = keys.iter().map(Lists::new).collect::<Result<Vec<_>>>()?;
+        let order = SortOptions {
+            descending: false,
+            nulls_first: false,
+        };
+        let mut parts = Vec::with_capacity(keys.len());
+        for (key, value) in keys.iter().zip(values) {
+            let values = value.to_array(rows)?;
+            let compare = make_comparator(key.elements(), &values, order)?;
+            parts.push((key, values, compare));
+        }
+        let place = |row: usize| -> Result<Option<i64>> {
+            let mut starts = Vec::with_capacity(parts.len());
+            let mut length = None;
+            for (key, values, _) in &parts {
+                let (Some((start, count)), true) = (key.at(row), values.is_valid(row)) else {
+                    return Ok(None);
+                };
+                if *length.get_or_insert(count) != count {
+                    return exec_err!("the lists of a key have different lengths");
+                }
+                starts.push(start);
+            }
+            let compare = |place: usize| {
+                let mut each = parts.iter().zip(&starts);
+                let differs = each.find_map(|((_, _, compare), start)| {
+                    Some(compare(start + place, row)).filter(|order| order.is_ne())
+                });
+                differs.unwrap_or(Ordering::Equal)
+            };
+            let (mut low, mut high) = (0, length.unwrap_or(0));
+            while low < high {
+                let middle = usize::midpoint(low, high);
+                match compare(middle) {
+                    Ordering::Less => low = middle + 1,
+                    Ordering::Equal => return Ok(i64::try_from(middle).ok()),
+                    Ordering::Greater => high = middle,
+                }
+            }
+            Ok(None)
+        };
+        let places = (0..rows).map(place).collect::<Result<Int64Array>>()?;
+        returned(Arc::new(places), is_constant)
     }
 }

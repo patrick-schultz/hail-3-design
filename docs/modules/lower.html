@@ -229,6 +229,20 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
     <p>
       Several aggregates in one statement can read the same gather, and DataFusion computes it once <em>(run on 56.0.0)</em>.
     </p>
+    <p id="search">
+      A <a href="schedule.html#lookup-in-a-small-frame">Lookup into such a frame</a> is a binary search in the lists of its key, which are sorted:
+    </p>
+    <pre><code>at[v]    = lookup(F.gene[v], T1.name)      π[…, at    = search(T1.name, gene)](F)
+score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, at)](F1)</code></pre>
+    <ul>
+      <li><strong>It is cheap.</strong>
+      In a list of 100,000 strings a search took about 0.14&nbsp;µs for each row, and taking the element 0.01&nbsp;µs <em>(run)</em>.</li>
+      <li><strong>A filter on what was found becomes part of the scan.</strong>
+      Both functions are ordinary ones, so DataFusion moves <code>score &gt; 0.5</code> into the Parquet scan, and the entries of a row that it drops are not decoded <em>(run on 56.0.0)</em>.
+      The search then runs a second time for the rows that are left.</li>
+      <li><strong>Taking the element needs a function of ours.</strong>
+      DataFusion’s <code>array_element</code> copies a constant list to every row of the batch first, which took 240&nbsp;µs for each row of the same list <em>(run on 56.0.0)</em>.</li>
+    </ul>
     <p>
       Column fields too large for every task to hold are joined.
       The boxes then have to be cut by <code>cb</code> on both sides, and the join needs no exchange.
@@ -319,7 +333,7 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
           <tr>
             <td>Lookup and gather</td>
             <td>Left join on the key; with ties on the looked-up side, <code>γ[key; first]</code> or <code>γ[key; collect]</code> under the join.
-            Into <a href="#small-frames-are-values">a small frame</a>, a <code>π</code> that searches the value</td>
+            Into a small frame, <a href="#search">a <code>π</code> that searches the value</a></td>
           </tr>
           <tr>
             <td>Join</td>
@@ -390,6 +404,7 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
       One general statement moves work from a list of node kinds into this module’s dispatch on form.
       The dense forms that need no join are built, and give what the model gives on generated scheduled actions.
       Each plan followed from its statement and the layouts of its inputs, with one exception: padding needs the length of a packed dimension, which comes from the frame that packed it.
+      That includes a Lookup into a small table, for rows and for columns.
       Joins, aggregates with keys, and every sparse form are still a bet.
       The plan for raising confidence is the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>

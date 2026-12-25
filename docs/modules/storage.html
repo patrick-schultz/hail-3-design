@@ -101,7 +101,7 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
     <p>
       The prototype starts with something simpler, in which rows and their entries share files:
     </p>
-    <pre><code>mt/dataset.json                  # the frames, their types and dimensions, and a version
+    <pre><code>mt/dataset.json                  # the frames, their types, sizes and dimensions, and a version
 mt/row/part-00000.parquet        # row, locus, AF, …, GT and DP as a list on each row
 mt/col/part-00000.parquet        # col, s, pop, …</code></pre>
     <p>

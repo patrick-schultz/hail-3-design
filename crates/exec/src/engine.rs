@@ -19,7 +19,7 @@ use datafusion::prelude::{SessionConfig, SessionContext};
 use hail_core::frames::{Action, FrameError, FrameKind};
 use hail_core::layout::Layout;
 use hail_core::restrict::restrict;
-use hail_core::schedule::{Metadata, ScheduleError, schedule};
+use hail_core::schedule::{Limits, Metadata, ScheduleError, schedule};
 
 use crate::df_ext::{BufferLastMerge, Codec, ColumnsFirst, NumberParametersLast, register};
 use crate::distributed::processes::answer;
@@ -60,7 +60,7 @@ pub fn plan(
     metadata: &dyn Metadata,
     source: &dyn Source,
 ) -> Result<Lowered, PlanError> {
-    let scheduled = schedule(&restrict(action)?, metadata)?;
+    let scheduled = schedule(&restrict(action)?, metadata, Limits::default())?;
     Ok(lower(&scheduled, source)?)
 }
 

@@ -166,7 +166,7 @@ driver:              scan 0/*, merge, final each(mean)</code></pre>
       Most of our joins are of this kind, as a sort-merge join of <a href="../topics/physical-planning.html#range-alignment-rule">two sorted inputs</a>.</li>
       <li><strong>One side is copied to every task: allowed if each row of the result comes from one row of the other side.</strong>
       With the copied side on the left, those are the inner, right, right semi, right anti and right mark joins.
-      A lookup in a small table is one of them.</li>
+      A lookup in a small table is not a join at all, but <a href="lower.html#search">a search in a value</a>.</li>
       <li><strong>Anything else: an error.</strong>
       Ballista has the same list of safe joins, and rewrites the others to shuffle both sides or to run as one task <em>(read: ballista-scheduler 56.0.0, planner.rs)</em>.
       We do not, because such a join means that <code>schedule</code> or <code>lower</code> chose badly, and a rewrite would hide it.</li>

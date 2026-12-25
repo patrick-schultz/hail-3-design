@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use super::{
-    Action, Body, Branch, Frame, FrameKind, Match, Places, ReadPart, Scheduled, ScheduledAction,
-    ScheduledInput, ScheduledKind, ScheduledStatement, Subscript,
+    Action, Body, Branch, Frame, FrameKind, Lookup, Match, Places, ReadPart, Scheduled,
+    ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledStatement, Subscript,
 };
 use crate::expr::{FieldRef, TypedExpr};
 use crate::types::Name;
@@ -364,6 +364,21 @@ fn write_scheduled_read(
     )
 }
 
+fn write_tuple(
+    f: &mut fmt::Formatter<'_>,
+    fields: &[FieldRef],
+    field: &dyn Fn(&mut fmt::Formatter<'_>, &FieldRef) -> fmt::Result,
+) -> fmt::Result {
+    if let [only] = fields {
+        return field(f, only);
+    }
+    for (i, read) in fields.iter().enumerate() {
+        f.write_str(if i == 0 { "(" } else { ", " })?;
+        field(f, read)?;
+    }
+    f.write_str(")")
+}
+
 fn write_outputs(
     f: &mut fmt::Formatter<'_>,
     this: &str,
@@ -394,9 +409,18 @@ fn write_outputs(
             " = "
         })?;
         match &output.body {
-            Body::Index(Subscript::Var(var)) => f.write_str(var)?,
-            Body::Index(Subscript::Through(read)) => field(f, read)?,
-            Body::Term(term) => {
+            ScheduledBody::Index(Subscript::Var(var)) => f.write_str(var)?,
+            ScheduledBody::Index(Subscript::Through(read)) => field(f, read)?,
+            ScheduledBody::Lookup(Lookup { at, key }) => {
+                f.write_str("lookup(")?;
+                write_tuple(f, at, &field)?;
+                f.write_str(", ")?;
+                write_tuple(f, key, &|f, read| {
+                    write!(f, "{}.{}", names[&input(&read.input).frame], read.field)
+                })?;
+                f.write_str(")")?;
+            }
+            ScheduledBody::Term(term) => {
                 if let Some(aggregator) = &output.aggregator {
                     write!(f, "{aggregator}(")?;
                 }

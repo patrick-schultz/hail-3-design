@@ -138,6 +138,8 @@ struct StoredDimension {
     key: Vec<Name>,
     /// Whether two coordinates have the same key.
     ties: bool,
+    /// What each field of the files takes in memory.
+    bytes: BTreeMap<Name, u64>,
 }
 
 /// What `dataset.json` holds.
@@ -228,6 +230,7 @@ pub async fn write(stores: &dyn Stores, path: &str, dataset: &NewDataset) -> Res
             count: files.iter().map(RecordBatch::num_rows).sum(),
             ties: check_order(dimension, &key, files)?,
             key,
+            bytes: sizes(files)?,
         };
         description.dimensions.insert(dimension.clone(), stored);
     }
@@ -256,6 +259,17 @@ pub async fn write(stores: &dyn Stores, path: &str, dataset: &NewDataset) -> Res
         Err(StoreError::AlreadyExists { .. }) => Err(StorageError::AlreadyExists(path.to_string())),
         written => Ok(written.map(|_| ())?),
     }
+}
+
+fn sizes(files: &[RecordBatch]) -> Result<BTreeMap<Name, u64>> {
+    let mut sizes = BTreeMap::new();
+    for rows in files {
+        for (field, column) in rows.schema().fields().iter().zip(rows.columns()) {
+            let size = column.to_data().get_slice_memory_size()?;
+            *sizes.entry(field.name().as_str().into()).or_default() += size as u64;
+        }
+    }
+    Ok(sizes)
 }
 
 fn check(description: &Description) -> Result<()> {
@@ -463,6 +477,15 @@ impl Metadata for Datasets {
         let (dataset, name) = self.of(dimension);
         let mut frames = dataset.description.frames.values();
         frames.any(|frame| frame.nested.as_ref() == Some(name))
+    }
+
+    fn bytes(&self, frame: &Frame, field: &Name) -> u64 {
+        let FrameKind::Read { source, name } = frame.kind() else {
+            panic!("only a stored frame has a size")
+        };
+        let description = &self.0[source].description;
+        let top = &description.frames[name].top;
+        description.dimensions[top].bytes[field]
     }
 }
 

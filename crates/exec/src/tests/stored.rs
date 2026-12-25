@@ -7,7 +7,7 @@ use arrow::array::RecordBatch;
 use datafusion::object_store::memory::InMemory;
 use datafusion::prelude::SessionConfig;
 use hail_core::frames::{FieldType, Frame, SourceId};
-use hail_core::hail2::MatrixTable;
+use hail_core::hail2::{MatrixTable, Table};
 use hail_core::layout::{Coord, Layout, Level, Rows, Stored, StoredField};
 use hail_core::testing::frames::Dataset;
 use hail_core::testing::stored::materialize;
@@ -132,6 +132,17 @@ pub fn new_dataset(dataset: &Dataset, files: usize) -> NewDataset {
             ("col".into(), vec![cols]),
         ]),
     }
+}
+
+/// The dataset's table, stored next to it.
+pub async fn store_table(
+    engine: &Engine,
+    dataset: &Dataset,
+    files: usize,
+) -> Result<Table, StorageError> {
+    let path = "memory:///some where/ht";
+    engine.write(path, &new_table(dataset, files)).await?;
+    Ok(Table::new(engine.open(path).await?.frame("rows")?))
 }
 
 pub async fn store(

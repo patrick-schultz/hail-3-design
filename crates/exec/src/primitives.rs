@@ -6,11 +6,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use arrow::datatypes::DataType;
 use datafusion::common::{Column, NullHandling, Result, UnnestOptions};
 use datafusion::functions_aggregate::expr_fn::array_agg;
-use datafusion::functions_nested::expr_fn::{
-    array_element, array_length, array_repeat, array_resize, range,
-};
+use datafusion::functions_nested::expr_fn::{array_length, array_repeat, array_resize, range};
 use datafusion::logical_expr::{Expr as DfExpr, ExprFunctionExt, LogicalPlan, LogicalPlanBuilder};
 use datafusion::logical_expr::{cast, lit};
 use hail_core::aggregators::{self, Aggregator, WeightType};
@@ -38,11 +37,6 @@ pub fn length(list: DfExpr) -> DfExpr {
 /// `0..length`, as a list.
 pub fn places(length: DfExpr) -> DfExpr {
     range(int(0), length, int(1))
-}
-
-/// The element of a list at a coordinate.
-pub fn pick(list: DfExpr, coordinate: DfExpr) -> DfExpr {
-    array_element(list, coordinate + int(1))
 }
 
 /// How a statement reads a field: one value on each row, or a list over a variable.
@@ -94,6 +88,31 @@ impl Scope {
             },
         );
         zip_map(lists.into_iter().map(|(_, list)| list).collect(), body)
+    }
+
+    /// A function of some fields, for each row, or for each place of a nested variable that one of them
+    /// is over.
+    pub fn apply(
+        &self,
+        fields: &[(&FieldRef, DataType)],
+        var: Option<&Name>,
+        function: impl FnOnce(Vec<DfExpr>) -> DfExpr,
+    ) -> DfExpr {
+        let mut lists = Vec::new();
+        let args = fields.iter().map(|(field, ty)| {
+            let read = &self.reads[*field];
+            if var.is_none() || read.over.as_ref() != var {
+                return read.expr.clone();
+            }
+            lists.push(read.expr.clone());
+            element(lists.len() - 1, ty)
+        });
+        let value = function(args.collect());
+        if lists.is_empty() {
+            value
+        } else {
+            zip_map(lists, value)
+        }
     }
 
     fn along(&self, expr: &TypedExpr, var: Option<&Name>) -> DfExpr {

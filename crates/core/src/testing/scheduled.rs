@@ -1,12 +1,14 @@
 //! Generated scheduled programs over the small dataset, and what they are written with.
 
+use std::collections::BTreeMap;
+
 use super::exprs::{self, Shape};
 use super::frames::{Dataset, sort_key, term};
 use super::{Choices, values};
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
-    Body, Dimension, FieldType, Frame, Places, ReadPart, Scheduled, ScheduledAction,
-    ScheduledInput, ScheduledOutput, ScheduledStatement, Subscript, THIS, Term,
+    Body, Dimension, FieldType, Frame, Lookup, Places, ReadPart, Scheduled, ScheduledAction,
+    ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement, Subscript, THIS, Term,
 };
 use crate::types::{HailType, Name};
 
@@ -39,7 +41,7 @@ pub fn output<const N: usize>(
     name: &str,
     nested: [(&str, &str); N],
     aggregator: Option<&str>,
-    body: Body<Expr>,
+    body: impl Into<ScheduledBody<Expr>>,
 ) -> ScheduledOutput<Expr> {
     ScheduledOutput {
         name: name.into(),
@@ -48,7 +50,7 @@ pub fn output<const N: usize>(
             .map(|(role, var)| (role.into(), var.into()))
             .collect(),
         aggregator: aggregator.map(Name::from),
-        body,
+        body: body.into(),
     }
 }
 
@@ -247,10 +249,15 @@ pub fn scheduled_action(choices: &mut Choices, dataset: &Dataset) -> ScheduledAc
     let mut f = Scheduled::read(&["row"], parts).expect("stored");
 
     let g = kept(choices, &c);
+    let t = table(choices, dataset);
     for step in 0..choices.below(5) {
         f = filtered(choices, &f, 3);
         if dimension(&f, "col") == dimension(&c, "col") && choices.one_in(3) {
             f = gathered(choices, &f, &g, &format!("g{step}_"));
+            continue;
+        }
+        if choices.one_in(4) {
+            f = looked_up(choices, &f, &k, &t, &format!("t{step}_"));
             continue;
         }
         let over_c = choices.below(4) != 0;
@@ -283,6 +290,93 @@ pub fn scheduled_action(choices: &mut Choices, dataset: &Dataset) -> ScheduledAc
     }
     f = filtered(choices, &f, 2);
     ScheduledAction::Collect(ending(choices, &f, &k, &c))
+}
+
+/// The dataset's table as lists over the role `t`, perhaps without some of its rows.
+fn table(choices: &mut Choices, dataset: &Dataset) -> Scheduled {
+    let fields = dataset.table.fields();
+    let part = ReadPart {
+        frame: dataset.table.clone(),
+        fields: fields.map(|(name, _)| name.clone()).collect(),
+        nested: vec![],
+    };
+    let table = Scheduled::read(&["row"], vec![part]).expect("stored");
+    let table = filtered(choices, &table, 3);
+    let fields = table.fields().iter();
+    // The key can have another name.
+    let name = if choices.below(2) == 1 { "key" } else { "name" };
+    let lists = fields.map(|field| {
+        let to = if *field.name == *"name" {
+            name
+        } else {
+            &field.name
+        };
+        output(to, [("t", "t")], None, copy("T", &table, &field.name))
+    });
+    let lists = lists.collect();
+    let inputs = vec![read_at("T", &table, [("row", "t")])];
+    built(statement(None, ["t"], inputs, [], lists)).materialize()
+}
+
+/// The rows with more fields, from what is found in the table for each row, or for each column.
+fn looked_up(
+    choices: &mut Choices,
+    f: &Scheduled,
+    k: &Scheduled,
+    t: &Scheduled,
+    prefix: &str,
+) -> Scheduled {
+    let key = ["key", "name"]
+        .into_iter()
+        .find(|name| t.field(name).is_some());
+    let key = FieldRef::new("T", key.expect("one of the two"));
+    let found = |input: &str, field: &str| {
+        ScheduledBody::Lookup(Lookup {
+            at: vec![FieldRef::new(input, field)],
+            key: vec![key.clone()],
+        })
+    };
+    let (top, at) = ([("row", "r")], format!("{prefix}at"));
+    let table = |at: BTreeMap<Name, Subscript>| ScheduledInput {
+        name: "T".into(),
+        frame: t.clone(),
+        at,
+    };
+    let through = |input: &str, at: &str| {
+        let through = Subscript::Through(FieldRef::new(input, at));
+        table([("t".into(), through)].into())
+    };
+    let whole = table(BTreeMap::new());
+    let field = *choices.pick(&["s", "pop"]);
+    let of_cols = [("col", "c")];
+    let same_cols = dimension(f, "col") == dimension(k, "col");
+    if same_cols && choices.below(2) == 1 {
+        let new = output("at", of_cols, None, found("K", field));
+        let inputs = vec![read_at("K", k, of_cols), whole];
+        let cols = built(statement(None, ["c"], inputs, [], vec![new])).materialize();
+        let inputs = vec![
+            read_at("F", f, [("row", "r"), ("col", "c")]),
+            read_at("L", &cols, of_cols),
+            through("L", "at"),
+        ];
+        let mut fields = readable("F", f, &["col"]);
+        fields.extend(readable("T", t, &["t"]));
+        let new = match choices.below(3) {
+            0 => outputs(choices, prefix, &fields, of_cols, false),
+            1 => outputs(choices, prefix, &fields, of_cols, true),
+            _ => outputs(choices, prefix, &fields, [], true),
+        };
+        return built(statement(Some("F"), ["r", "c"], inputs, top, new));
+    }
+    // An index field of the rows.
+    let new = output(&at, [], None, found("F", "gene"));
+    let inputs = vec![read_at("F", f, top), whole];
+    let f = built(statement(Some("F"), ["r"], inputs, top, vec![new]));
+    let mut fields = readable("F", &f, &[]);
+    fields.extend(readable("T", t, &["t"]));
+    let new = outputs(choices, prefix, &fields, [], false);
+    let inputs = vec![read_at("F", &f, top), through("F", &at)];
+    built(statement(Some("F"), ["r"], inputs, top, new))
 }
 
 /// Some of the stored columns, perhaps in another order, as lists over the role `kept`. The index

@@ -4,12 +4,13 @@ use proptest::prelude::*;
 
 use crate::expr::{Expr, FieldRef, TypeError};
 use crate::frames::{
-    Body, FrameError, Places, ReadPart, Scheduled, ScheduledStatement, Subscript, THIS,
+    Body, FieldType, Frame, FrameError, Lookup, Places, ReadPart, Scheduled, ScheduledBody,
+    ScheduledInput, ScheduledStatement, Subscript, THIS,
 };
 use crate::layout::{Coord, Stored};
 use crate::model::{OnError, eval};
 use crate::testing::frames::{Dataset, dataset, term};
-use crate::testing::scheduled::{output, read_at, scheduled_action, statement};
+use crate::testing::scheduled::{dimension, output, read_at, scheduled_action, statement};
 use crate::testing::{Choices, generated};
 
 /// `C.{s, w, is_case}[col]`, the cases among them, and those as lists.
@@ -222,9 +223,9 @@ fn a_condition_reads_fields_with_one_value_for_each_row() {
 fn an_expression_reads_values_and_a_subscript_reads_an_index_field() {
     let dataset = stored();
     let cases = columns(&dataset).cases;
-    let with = |body| {
+    let with = |body: Body<Expr>| {
         let mut statement = lists_of(&cases);
-        statement.outputs[0].body = body;
+        statement.outputs[0].body = body.into();
         Scheduled::statement(statement).unwrap_err()
     };
     let up = FieldRef::new("C", "up");
@@ -237,6 +238,57 @@ fn an_expression_reads_values_and_a_subscript_reads_an_index_field() {
         with(Body::Index(Subscript::Through(w.clone()))),
         FrameError::NotAnIndexField(w)
     );
+}
+
+#[test]
+fn a_lookup_is_in_the_lists_of_a_whole_key() {
+    let dataset = stored();
+    let part = |frame: &Frame, fields: &[&str]| ReadPart {
+        frame: frame.clone(),
+        fields: fields.iter().map(|name| (*name).into()).collect(),
+        nested: vec![],
+    };
+    let parts = vec![part(&dataset.rows, &["rid", "gene"])];
+    let rows = Scheduled::read(&["row"], parts).unwrap();
+    let parts = vec![part(&dataset.table, &["name", "score"])];
+    let table = Scheduled::read(&["row"], parts).unwrap();
+    // Under other names. The key is still known.
+    let copy = |to, from| {
+        let value = term([Expr::field("T", from)]);
+        output(to, [("t", "t")], None, value)
+    };
+    let of_table = vec![read_at("T", &table, [("row", "t")])];
+    let lists = vec![copy("key", "name"), copy("name", "score")];
+    let lists = Scheduled::statement(statement(None, ["t"], of_table, [], lists)).unwrap();
+
+    let looked_up = |asked: &str, key: &[&str], into: ScheduledInput| {
+        let lookup = Lookup {
+            at: key.iter().map(|_| FieldRef::new("R", asked)).collect(),
+            key: key.iter().map(|name| FieldRef::new("T", name)).collect(),
+        };
+        let found = output("at", [], None, ScheduledBody::Lookup(lookup));
+        let row = [("row", "r")];
+        let inputs = vec![read_at("R", &rows, row), into];
+        Scheduled::statement(statement(Some("R"), ["r"], inputs, row, vec![found]))
+    };
+    let whole = || read_at("T", &lists, []);
+    let found = looked_up("gene", &["key"], whole()).unwrap();
+    let at = found.field("at").unwrap();
+    assert!(matches!(&at.ty, FieldType::Index(ty) if ty.into == dimension(&lists, "t")));
+
+    let rejected = |asked, key: &[&str], into| looked_up(asked, key, into).unwrap_err();
+    let not_the_key = rejected("gene", &["name"], whole());
+    assert!(matches!(not_the_key, FrameError::NoKey(_)), "{not_the_key}");
+    let wrong_type = rejected("rid", &["key"], whole());
+    assert!(matches!(wrong_type, FrameError::WrongKey { .. }));
+    assert!(looked_up("gene", &[], whole()).is_err());
+    let not_lists = |key: &str| FrameError::NotAKey(FieldRef::new("T", key));
+    let relation = read_at("T", &table, [("row", "r")]);
+    assert_eq!(rejected("gene", &["name"], relation), not_lists("name"));
+    let mut one_place = whole();
+    let place = Subscript::Var("r".into());
+    one_place.at.insert("t".into(), place);
+    assert_eq!(rejected("gene", &["key"], one_place), not_lists("key"));
 }
 
 proptest! {

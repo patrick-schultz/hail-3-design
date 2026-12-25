@@ -7,8 +7,7 @@
 //! [`ScheduledAction::meaning`] gives the model to evaluate.
 //!
 //! Not built yet: missing rows, with `else` and `for every`; loop orders, blocks and boxes; joins
-//! through an index field; several branches; writing through an index field; reading through an
-//! index field that is itself read through one.
+//! through an index field; several branches; writing through an index field.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -149,7 +148,35 @@ pub struct ScheduledOutput<E = TypedExpr> {
     /// The second bracket: a role, and the variable it is.
     pub nested: Vec<(Name, Name)>,
     pub aggregator: Option<Name>,
-    pub body: Body<E>,
+    pub body: ScheduledBody<E>,
+}
+
+/// What an output holds at each combination of its variables.
+#[derive(Clone, Debug)]
+pub enum ScheduledBody<E = TypedExpr> {
+    Term(Term<E>),
+    /// The output is an index field.
+    Index(Subscript),
+    /// The output is an index field, to where a key has some values.
+    Lookup(Lookup),
+}
+
+/// Where the unique key of a dimension has the values of some fields. It is `NA` if there is no such
+/// place, or if one of the values is.
+#[derive(Clone, Debug)]
+pub struct Lookup {
+    pub at: Vec<FieldRef>,
+    /// The key, in its order: fields of an input that has no subscript for their role.
+    pub key: Vec<FieldRef>,
+}
+
+impl<E> From<Body<E>> for ScheduledBody<E> {
+    fn from(body: Body<E>) -> ScheduledBody<E> {
+        match body {
+            Body::Term(term) => ScheduledBody::Term(term),
+            Body::Index(at) => ScheduledBody::Index(at),
+        }
+    }
 }
 
 impl ScheduledField {
@@ -323,14 +350,19 @@ impl Scheduled {
         let coords = numbering(&statement)?;
         let mut fields = extended(&statement)?;
         let erased = Erased::new(&statement);
-        // Outputs with the same nested variables are fields of one unscheduled frame.
+        // Outputs with the same nested variables are fields of one unscheduled frame. A Lookup is one
+        // by itself.
         let mut made: Vec<(&[(Name, Name)], Frame)> = Vec::new();
         for output in &statement.outputs {
             let known = made.iter().find(|(nested, _)| *nested == output.nested);
-            let meaning = if let Some((_, frame)) = known {
+            let meaning = if let ScheduledBody::Lookup(lookup) = &output.body {
+                erased.lookup(&statement, output, lookup)?
+            } else if let Some((_, frame)) = known {
                 frame.clone()
             } else {
-                let same = |other: &&ScheduledOutput<Expr>| other.nested == output.nested;
+                let same = |other: &&ScheduledOutput<Expr>| {
+                    other.nested == output.nested && !matches!(other.body, ScheduledBody::Lookup(_))
+                };
                 let together: Vec<_> = statement.outputs.iter().filter(same).collect();
                 let frame = erased.frame(&statement, &together)?;
                 made.push((&output.nested, frame.clone()));
@@ -728,13 +760,15 @@ fn numbering(statement: &ScheduledStatement<Expr>) -> Result<BTreeMap<Name, Coor
 /// How the coordinates that an output holds are numbered, if it is an index field.
 fn held(
     statement: &ScheduledStatement<Expr>,
-    body: &Body<Expr>,
+    body: &ScheduledBody<Expr>,
     coords: &BTreeMap<Name, Coord>,
 ) -> Option<Coord> {
     match body {
-        Body::Term(_) => None,
-        Body::Index(Subscript::Var(var)) => coords.get(var).copied(),
-        Body::Index(Subscript::Through(index)) => statement.field(index).ok()?.into,
+        ScheduledBody::Term(_) => None,
+        ScheduledBody::Index(Subscript::Var(var)) => coords.get(var).copied(),
+        ScheduledBody::Index(Subscript::Through(index)) => statement.field(index).ok()?.into,
+        // The key is in lists.
+        ScheduledBody::Lookup(_) => Some(Coord::Position),
     }
 }
 
@@ -857,6 +891,80 @@ impl Erased {
         self.rename(field)
     }
 
+    /// The unscheduled Lookup that an output means.
+    fn lookup(
+        &self,
+        statement: &ScheduledStatement<Expr>,
+        output: &ScheduledOutput<Expr>,
+        lookup: &Lookup,
+    ) -> Result<Frame, FrameError> {
+        // Every field under the name it has in the key, whatever it was called.
+        let mut into: Option<(&Name, &Dimension)> = None;
+        let mut inputs = Vec::new();
+        for (i, field) in lookup.key.iter().enumerate() {
+            let not_a_key = || FrameError::NotAKey(field.clone());
+            let held = statement.field(field)?;
+            let ([], [(role, over)]) =
+                (statement.input(&field.input)?.frame.top(), &held.nested[..])
+            else {
+                return Err(not_a_key());
+            };
+            let (_, dimension) = *into.get_or_insert((role, over));
+            if dimension != over || statement.input(&field.input)?.at.contains_key(role) {
+                return Err(not_a_key());
+            }
+            inputs.push(Input {
+                name: format!("{i}").into(),
+                frame: held.meaning.clone(),
+                at: [(role.clone(), Subscript::Var(THIS.into()))].into(),
+            });
+        }
+        let copy = |input: &str, field: &Name| {
+            Body::Term(Term {
+                args: vec![Expr::field(input, field)],
+                weight: None,
+            })
+        };
+        let Some((role, over)) = into else {
+            return Err(FrameError::NoKey(output.name.to_string()));
+        };
+        let key = lookup.key.iter().zip(&inputs);
+        let values = key.map(|(field, input)| copy(&input.name, &field.field));
+        let values = values.collect();
+        let names = inputs[0].frame.key_names().iter();
+        let names: Vec<_> = names.map(|name| (name.clone(), None)).collect();
+        let into = Frame::index(Statement {
+            branches: vec![Branch {
+                vars: vec![(THIS.into(), over.clone())],
+                inputs,
+                clauses: vec![],
+                values,
+                to: [(role.clone(), Subscript::Var(THIS.into()))].into(),
+            }],
+            outputs: names,
+        })?;
+
+        // No output has a name with a space.
+        let names = (0..lookup.at.len()).map(|i| Name::from(format!("key {i}")));
+        let names: Vec<Name> = names.collect();
+        let asked = lookup
+            .at
+            .iter()
+            .zip(&names)
+            .map(|(field, name)| ScheduledOutput {
+                name: name.clone(),
+                nested: output.nested.clone(),
+                aggregator: None,
+                body: ScheduledBody::Term(Term {
+                    args: vec![Expr::Field(field.clone())],
+                    weight: None,
+                }),
+            });
+        let asked: Vec<_> = asked.collect();
+        let asking = self.frame(statement, &asked.iter().collect::<Vec<_>>())?;
+        asking.lookup(&names, &into, &output.name)
+    }
+
     /// The unscheduled frame that some outputs with the same nested variables mean.
     fn frame(
         &self,
@@ -884,7 +992,7 @@ impl Erased {
             .iter()
             .map(|output| {
                 Ok(match &output.body {
-                    Body::Term(term) => Body::Term(Term {
+                    ScheduledBody::Term(term) => Body::Term(Term {
                         args: term
                             .args
                             .iter()
@@ -895,10 +1003,13 @@ impl Erased {
                             None => None,
                         },
                     }),
-                    Body::Index(Subscript::Var(var)) => Body::Index(Subscript::Var(var.clone())),
-                    Body::Index(Subscript::Through(field)) => {
+                    ScheduledBody::Index(Subscript::Var(var)) => {
+                        Body::Index(Subscript::Var(var.clone()))
+                    }
+                    ScheduledBody::Index(Subscript::Through(field)) => {
                         Body::Index(Subscript::Through(self.rename_index(field)?))
                     }
+                    ScheduledBody::Lookup(_) => unreachable!("it is a frame by itself"),
                 })
             })
             .collect::<Result<_, FrameError>>()?;
@@ -930,7 +1041,7 @@ impl Erased {
             .into_iter()
             .map(|output| {
                 let body = match output.body {
-                    Body::Term(term) => Body::Term(Term {
+                    ScheduledBody::Term(term) => ScheduledBody::Term(Term {
                         args: term
                             .args
                             .iter()
@@ -938,7 +1049,8 @@ impl Erased {
                             .collect::<Result<_, _>>()?,
                         weight: term.weight.map(|weight| check(&weight, &env)).transpose()?,
                     }),
-                    Body::Index(subscript) => Body::Index(subscript),
+                    ScheduledBody::Index(subscript) => ScheduledBody::Index(subscript),
+                    ScheduledBody::Lookup(lookup) => ScheduledBody::Lookup(lookup),
                 };
                 Ok(ScheduledOutput {
                     name: output.name,

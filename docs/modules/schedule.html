@@ -595,10 +595,11 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
       A frame is small if its stored size bounds it below one limit, <code>max_small</code>.
       A Compact, Group, Sort or Lookup of a small frame has no more rows than that frame, so it is small too.
       So is any frame whose dimensions are short enough, whatever it was computed from, if its fields have a fixed size: 20 numbers for each of 100,000 samples are 16&nbsp;MB.
+      Only the fields that are read count, and 64&nbsp;MiB of them is the prototype’s limit, which is a guess.
       A small frame is <a href="lower.html#small-frames-are-values">a value in the plan</a>, and that settles two choices:
     </p>
     <ul>
-      <li><strong>A Lookup into a small frame is a search in a value.</strong>
+      <li><strong>A Lookup into a small frame is <a href="#lookup-in-a-small-frame">a search in a value</a>.</strong>
       Into any other it is a join.
       The same goes for finding the interval that contains a point.</li>
       <li><strong>A group’s variable goes where its key is:</strong></li>
@@ -631,6 +632,22 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
         </tbody>
       </table>
     </div>
+
+    <h4 id="lookup-in-a-small-frame">A Lookup into a small frame</h4>
+    <p>
+      The table becomes lists in the order of its key.
+      The Lookup is then an output like any other, which adds its index field to the frame that asks:
+    </p>
+    <pre><code>T1.{name, score}[][t]  = T.{name, score}[t]              # materialize
+F1 = F + at[v]         = lookup(F.gene[v], T1.name)      # a search in the list of names, NA if it is not there
+F2 = F1 + score[v]     = T1.score[][F1.at[v]]            # the element at that place</code></pre>
+    <ul>
+      <li><strong><code>lookup</code> names two things:</strong> the fields asked for, and the lists that hold the key.
+      The key has to be unique, and the type checker proves that the lists are the whole key.</li>
+      <li><strong>For columns the same line has nested variables:</strong> <code>P.at[][s] = lookup(C.pop[][s], T1.name)</code>.</li>
+      <li><strong>Any number of statements can read through <code>at</code>.</strong>
+      A filter between them carries it along, as it does every field.</li>
+    </ul>
 
     <h3 id="special-cases">Special cases</h3>
 

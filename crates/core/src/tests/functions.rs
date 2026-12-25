@@ -10,7 +10,7 @@ use datafusion_expr::{Expr as DfExpr, col};
 use proptest::prelude::*;
 use serde_json::Value as Json;
 
-use crate::functions::lists::take_places;
+use crate::functions::lists::{search, take_place, take_places};
 use crate::functions::{ScalarFunction, evaluate, literal, registry, resolve};
 use crate::testing::{Choices, generated, values};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
@@ -273,4 +273,127 @@ proptest! {
             prop_assert_eq!(taken.map(|taken| from_arrow(&list_type, taken.as_ref())), expected);
         }
     }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    /// The list is one for every row, or one on each.
+    #[test]
+    fn take_place_reads_one_place_of_the_list(
+        (lists, places, before) in generated(200, |c| {
+            let ty = HailType::array(HailType::Int32);
+            let lists: Vec<Value> = (0..c.below(5)).map(|_| values::value(c, &ty)).collect();
+            let place = |c: &mut Choices| match c.below(16) {
+                0 => Value::Int64(3),
+                1 => Value::Int64(-1),
+                2..5 => Value::NA,
+                place => Value::Int64(i64::try_from(place % 2).unwrap()),
+            };
+            let places: Vec<Value> = lists.iter().map(|_| place(c)).collect();
+            (lists, places, c.below(3))
+        })
+    ) {
+        let list_type = HailType::array(HailType::Int32);
+        let shared = vec![lists.first().cloned().unwrap_or(Value::NA); lists.len()];
+        for (is_shared, lists) in [(true, &shared), (false, &lists)] {
+            // `None` is a place outside its list, which raises.
+            let expected: Option<Vec<Value>> = lists.iter().zip(&places).map(|row| match row {
+                (Value::Array(list), Value::Int64(place)) => {
+                    list.get(usize::try_from(*place).ok()?).cloned()
+                }
+                _ => Some(Value::NA),
+            }).collect();
+            let batch = batch_after(before, &[(&list_type, lists), (&HailType::Int64, &places)]);
+            let list = if is_shared && !lists.is_empty() {
+                literal(&list_type, &lists[0])
+            } else {
+                col("c0")
+            };
+            let taken = evaluate(&take_place(list, col("c1")), &batch).ok();
+            let taken = taken.map(|taken| from_arrow(&HailType::Int32, taken.as_ref()));
+            prop_assert_eq!(taken, expected);
+        }
+    }
+
+    /// The key has one or two parts, and its lists are one for every row, or on each.
+    #[test]
+    fn a_search_finds_the_place_of_a_key(
+        (types, keys, asked, before) in generated(300, |c| {
+            let sortable = [HailType::Str, HailType::Int32, HailType::Int64, HailType::Bool];
+            let count = 1 + c.below(2);
+            let types: Vec<HailType> = (0..count).map(|_| c.pick(&sortable).clone()).collect();
+            // Few values, so that some are found.
+            let part = |c: &mut Choices, ty: &HailType| {
+                let small = c.below(5);
+                match ty {
+                    _ if small == 4 => Value::NA,
+                    HailType::Str => Value::Str(["", "a", "ab", "b"][small].into()),
+                    HailType::Int32 => Value::Int32([i32::MIN, -1, 0, 7][small]),
+                    HailType::Int64 => Value::Int64([-1, 0, 7, i64::MAX][small]),
+                    _ => Value::Bool(small.is_multiple_of(2)),
+                }
+            };
+            let key = |c: &mut Choices| types.iter().map(|ty| part(c, ty)).collect::<Vec<_>>();
+            let rows = 1 + c.below(4);
+            let keys: Vec<Vec<Vec<Value>>> = (0..rows).map(|_| {
+                let mut keys: Vec<_> = (0..c.below(8)).map(|_| key(c)).collect();
+                let order = |a: &Vec<Value>, b: &Vec<Value>| {
+                    let mut parts = a.iter().zip(b).map(|(a, b)| a.sort_order(b));
+                    parts.find(|order| order.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
+                };
+                keys.sort_by(order);
+                keys.dedup();
+                keys
+            }).collect();
+            let asked: Vec<Vec<Value>> = (0..rows).map(|_| key(c)).collect();
+            (types, keys, asked, c.below(3))
+        })
+    ) {
+        let shared = vec![keys[0].clone(); keys.len()];
+        for (is_shared, keys) in [(true, &shared), (false, &keys)] {
+            let expected: Vec<Value> = keys.iter().zip(&asked).map(|(keys, asked)| {
+                let known = !asked.contains(&Value::NA);
+                let place = keys.iter().position(|key| known && key == asked);
+                place.map_or(Value::NA, |place| Value::Int64(i64::try_from(place).unwrap()))
+            }).collect();
+            let list_types: Vec<_> = types.iter().map(|ty| HailType::array(ty.clone())).collect();
+            let lists: Vec<Vec<Value>> = (0..types.len()).map(|part| {
+                let list = |keys: &Vec<Vec<Value>>| {
+                    Value::Array(keys.iter().map(|key| key[part].clone()).collect())
+                };
+                keys.iter().map(list).collect()
+            }).collect();
+            let values: Vec<Vec<Value>> = (0..types.len()).map(|part| {
+                asked.iter().map(|key| key[part].clone()).collect()
+            }).collect();
+            let columns: Vec<_> = list_types.iter().zip(&lists).chain(types.iter().zip(&values))
+                .map(|(ty, values)| (ty, &values[..]))
+                .collect();
+            let batch = batch_after(before, &columns);
+            let list = |part: usize| if is_shared {
+                literal(&list_types[part], &lists[part][0])
+            } else {
+                col(format!("c{part}"))
+            };
+            let value = |part: usize| col(format!("c{}", types.len() + part));
+            let parts = 0..types.len();
+            let found = search(parts.clone().map(list).collect(), parts.map(value).collect());
+            let found = evaluate(&found, &batch).unwrap();
+            prop_assert_eq!(from_arrow(&HailType::Int64, found.as_ref()), expected);
+        }
+    }
+}
+
+/// Columns `c0`, `c1` and so on, which do not start at the start of their buffers.
+fn batch_after(before: usize, columns: &[(&HailType, &[Value])]) -> RecordBatch {
+    let fields = columns.iter().enumerate();
+    let fields = fields.map(|(i, (ty, _))| Field::new(format!("c{i}"), ty.arrow(), true));
+    let schema = Schema::new(fields.collect::<Vec<_>>());
+    let columns = columns.iter().map(|(ty, values)| {
+        let first = values.first().cloned().unwrap_or(Value::NA);
+        let values = [&vec![first; before][..], values].concat();
+        to_arrow(ty, &values).slice(before, values.len() - before)
+    });
+    RecordBatch::try_new(Arc::new(schema), columns.collect()).unwrap()
 }

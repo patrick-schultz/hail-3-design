@@ -45,6 +45,11 @@ proptest! {
             let datasets = Datasets::open(&engine, &sources).await.unwrap();
             assert_eq!(datasets.coordinates(row), dataset.extent("row"));
             assert_eq!(datasets.coordinates(col), dataset.extent("col"));
+            // Without the few bytes that say which values are missing, and where strings start.
+            let numbers = 4 * dataset.extent("row") as u64;
+            assert!(datasets.bytes(&rows, &"rid".into()) >= numbers);
+            let depths = numbers * dataset.extent("col") as u64;
+            assert!(datasets.bytes(&entries, &"DP".into()) >= depths);
             assert!(datasets.is_in_lists(col) && !datasets.is_in_lists(row));
 
             let part = |frame, fields: &[Name], nested| ReadPart {

@@ -44,7 +44,7 @@ pub fn restrict(action: &Action) -> Result<Action, FrameError> {
         place: &Place::source,
         list: &|cell, var| lister(&cell, var).map(&Place::source),
         // A frame of copies may have become one filter's fields.
-        moves: &|made, of| !whole.contains(made) && only_copies(of),
+        moves: &|made, of| !whole.contains(made) && are_copies(of),
         ..Edit::NONE
     };
     prune(&fold.apply(&action)?)
@@ -377,9 +377,11 @@ fn carriers(action: &Action) -> HashSet<Frame> {
     carriers
 }
 
-fn only_copies(frame: &Frame) -> bool {
+/// Whether the fields of a frame are copies, or a constructor carries copies. That one moves to where
+/// they are from, which can have other names for them, so one that is made from it has to move too.
+fn are_copies(frame: &Frame) -> bool {
     let FrameKind::Index(statement) = frame.kind() else {
-        return false;
+        return frame.given().is_some_and(are_copies);
     };
     let mut outputs = statement.outputs.iter();
     outputs.all(|(name, _)| {

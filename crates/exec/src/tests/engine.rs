@@ -16,7 +16,7 @@ use hail_core::testing::stored::denote;
 use proptest::prelude::*;
 
 use super::source::five_by_four;
-use super::stored::{block_on, engine, matrix_table, store};
+use super::stored::{block_on, engine, matrix_table, store, store_table};
 use crate::engine::{EngineError, PlanError};
 use crate::lower::LowerError;
 
@@ -41,7 +41,8 @@ fn a_pipeline_gives_what_hail_2_defines() {
     )| {
         let engine = engine(partitions, batch_size);
         let stored = block_on(store(&engine, &dataset, files)).unwrap();
-        let call = |mt: MatrixTable, method: &Method| method.call(&mt).unwrap();
+        let ht = block_on(store_table(&engine, &dataset, files)).unwrap();
+        let call = |mt: MatrixTable, method: &Method| method.in_table(&ht).call(&mt).unwrap();
         let mt = methods.iter().fold(matrix_table(&stored), call);
         let reference = methods.iter().fold(Reference::new(&dataset), |on, method| on.call(method));
         for (axis, table) in [(Axis::Rows, mt.rows()), (Axis::Cols, mt.cols().unwrap())] {
@@ -169,4 +170,37 @@ fn the_tracer_reads_the_entries_once_and_joins_nothing() {
         1,
         "{result}"
     );
+}
+
+/// A filter on what is found in a table is part of the scan, so the entries of a row that it drops are
+/// not decoded.
+#[test]
+fn a_small_table_is_searched_and_not_joined() {
+    let (engine, dataset) = (engine(3, 2), five_by_four());
+    let stored = block_on(store(&engine, &dataset, 3)).unwrap();
+    let ht = block_on(store_table(&engine, &dataset, 1)).unwrap();
+    let found = |key: &str, name: &str| Named::lookup(ht.clone(), field(key), name);
+    let known = Expr::apply("is_defined", [field("score")]);
+    let sized = Expr::apply("*", [field("DP"), field("size")]);
+    let methods = [
+        annotate(Axis::Rows, "score", found("gene", "score")),
+        annotate(Axis::Rows, "size", found("gene", "size")),
+        keep(Axis::Rows, known),
+        annotate(Axis::Rows, "m", Named::aggregate("mean", [sized], None)),
+    ];
+    let call = |mt: MatrixTable, method: &Method| method.call(&mt).unwrap();
+    let mt = methods.iter().fold(matrix_table(&stored), call);
+    let plans = block_on(async {
+        let lowered = engine.lower(&mt.rows().collect()).await.unwrap();
+        engine.physical_plans(&lowered).await.unwrap()
+    });
+    let plan = plans.last().unwrap();
+    let plan = displayable(plan.as_ref()).indent(false).to_string();
+    for operator in ["Join", "Repartition", "SortExec", "FilterExec"] {
+        assert!(!plan.contains(operator), "{plan}");
+    }
+    let (computed, predicate) = plan.split_once("predicate=").unwrap();
+    assert!(predicate.starts_with("take_place("), "{plan}");
+    // Two lookups of one key are one search.
+    assert_eq!(computed.matches("search(").count(), 1, "{plan}");
 }

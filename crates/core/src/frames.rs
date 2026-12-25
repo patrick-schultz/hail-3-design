@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 pub(crate) use cells::{Cell, Place, Rewrite, rebuild, rebuild_made};
 pub use scheduled::{
-    Places, ReadPart, Scheduled, ScheduledAction, ScheduledField, ScheduledInput, ScheduledKind,
-    ScheduledOutput, ScheduledStatement, TopLevel,
+    Lookup, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody, ScheduledField,
+    ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement, TopLevel,
 };
 pub use statement::{Body, Branch, Clause, Input, Statement, Subscript, Term};
 
@@ -285,6 +285,8 @@ pub enum FrameError {
     NotStored,
     #[error("a read takes the places of {0} from a small materialized frame, held as lists")]
     NotAValue(Name),
+    #[error("{0} is not one of the lists along a dimension that hold its key")]
+    NotAKey(FieldRef),
     #[error("what extends {0} has a row for each of its rows, at the same variables")]
     NotItsRows(Name),
     #[error(
@@ -580,22 +582,28 @@ impl Frame {
         let (_, dimension) = self.only_role().ok()?;
         let DimensionKind::Discrete { key, ties } = dimension.kind();
         match key {
-            Key::Fields(key) if key.iter().all(|name| self.holds_key(name)) => Some((key, *ties)),
+            Key::Fields(key) if key.iter().all(|name| self.key_in(name) == Some(name)) => {
+                Some((key, *ties))
+            }
             _ => None,
         }
     }
 
-    /// Whether a field is the one of this name in the key. A computed field can have the name and other
-    /// values.
-    fn holds_key(&self, name: &Name) -> bool {
-        match self.kind() {
-            FrameKind::Read { .. } => self.key_names().contains(name) && self.field(name).is_some(),
-            FrameKind::Sort { by, .. } | FrameKind::Group { by, .. } => by.contains(name),
-            FrameKind::Compact { of, .. } | FrameKind::Lookup { of, .. } => of.holds_key(name),
-            FrameKind::Index(statement) => statement
-                .copies(name)
-                .is_some_and(|input| input.holds_key(name)),
-        }
+    /// The field of the key whose values a field has. It can have another name, and a computed field
+    /// can have the name and other values.
+    fn key_in(&self, field: &Name) -> Option<&Name> {
+        let mut key = match self.kind() {
+            FrameKind::Read { .. } => self.key_names().iter(),
+            FrameKind::Sort { by, .. } | FrameKind::Group { by, .. } => by.iter(),
+            FrameKind::Compact { of, .. } | FrameKind::Lookup { of, .. } => {
+                return of.key_in(field);
+            }
+            FrameKind::Index(statement) => {
+                let (input, copied) = statement.copies(field)?;
+                return input.key_in(copied);
+            }
+        };
+        key.find(|name| *name == field && self.field(name).is_some())
     }
 
     /// The frame that a dimension constructor was given, and what it calls the index field into its

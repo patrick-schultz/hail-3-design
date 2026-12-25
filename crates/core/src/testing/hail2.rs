@@ -85,6 +85,15 @@ impl Named {
         }
     }
 
+    /// The same, with its lookups in another table that has the fields.
+    fn in_table(&self, table: &Table) -> Named {
+        let mut named = self.clone();
+        for lookup in &mut named.lookups {
+            lookup.table = table.clone();
+        }
+        named
+    }
+
     /// # Errors
     ///
     /// If the matrix table does not have a field, or it has another type.
@@ -142,6 +151,26 @@ pub enum Method {
 }
 
 impl Method {
+    /// The same, with its lookups in another table that has the fields. A generated method looks up in
+    /// the dataset's, and one that is run needs it stored.
+    #[must_use]
+    pub fn in_table(&self, table: &Table) -> Method {
+        let of = |fields: &[(Name, Named)]| {
+            let fields = fields.iter();
+            fields
+                .map(|(name, value)| (name.clone(), value.in_table(table)))
+                .collect()
+        };
+        match self {
+            Method::Annotate(axis, fields) => Method::Annotate(*axis, of(fields)),
+            Method::Filter(axis, keep, matches) => {
+                Method::Filter(*axis, keep.in_table(table), *matches)
+            }
+            Method::KeyColsBy(key) => Method::KeyColsBy(key.clone()),
+            Method::GroupRows(key, entries) => Method::GroupRows(of(key), of(entries)),
+        }
+    }
+
     /// # Errors
     ///
     /// If the pipeline is not one that Hail 2 accepts, or it is not built yet.
@@ -510,25 +539,25 @@ const SHAPE: Shape = Shape {
     may_raise: false,
 };
 
-/// A pipeline of up to six methods, all of them accepted. It has those that can be run so far, so no
-/// lookup and no groups.
+/// A pipeline of up to six methods, all of them accepted, which can look up in the dataset's table. It
+/// has those that can be run so far, so no groups.
 pub fn pipeline(choices: &mut Choices, dataset: &Dataset) -> Vec<Method> {
     methods(choices, dataset, false)
 }
 
-/// A pipeline that can also look up in the dataset's table, and group the rows.
-pub fn joining_pipeline(choices: &mut Choices, dataset: &Dataset) -> Vec<Method> {
+/// A pipeline that can also group the rows.
+pub fn grouping_pipeline(choices: &mut Choices, dataset: &Dataset) -> Vec<Method> {
     methods(choices, dataset, true)
 }
 
-fn methods(choices: &mut Choices, dataset: &Dataset, joins: bool) -> Vec<Method> {
+fn methods(choices: &mut Choices, dataset: &Dataset, groups: bool) -> Vec<Method> {
     let mut reference = Reference::new(dataset);
     let mut methods = Vec::new();
     for step in 0..=choices.below(6) {
-        let method = if joins && choices.one_in(6) {
+        let method = if groups && choices.one_in(6) {
             group_rows(choices, &reference, step)
         } else {
-            method(choices, &reference, step, joins)
+            method(choices, &reference, step)
         };
         reference = reference.call(&method);
         methods.push(method);
@@ -539,26 +568,26 @@ fn methods(choices: &mut Choices, dataset: &Dataset, joins: bool) -> Vec<Method>
 fn group_rows(choices: &mut Choices, on: &Reference, step: usize) -> Method {
     let key = |choices: &mut Choices, i: usize| {
         let ty = choices.pick(&[HailType::Str, HailType::Bool, HailType::Int32]);
-        let key = value(choices, on, Axis::Rows, ty, true);
+        let key = value(choices, on, Axis::Rows, ty);
         (Name::from(format!("k{step}_{i}")), key)
     };
     let key = (0..=choices.below(2)).map(|i| key(choices, i)).collect();
     let entry = |choices: &mut Choices, i: usize| {
         let ty = values::hail_type(choices, 0);
-        let entry = value(choices, on, Axis::Cols, &ty, true);
+        let entry = value(choices, on, Axis::Cols, &ty);
         (Name::from(format!("x{step}_{i}")), entry)
     };
     let entries = (0..=choices.below(2)).map(|i| entry(choices, i)).collect();
     Method::GroupRows(key, entries)
 }
 
-fn method(choices: &mut Choices, on: &Reference, step: usize, joins: bool) -> Method {
+fn method(choices: &mut Choices, on: &Reference, step: usize) -> Method {
     if choices.one_in(6) {
         return Method::KeyColsBy(sort_key(choices, on.fields(Axis::Cols)));
     }
     if choices.below(2) == 1 {
         let axis = *choices.pick(&[Axis::Rows, Axis::Cols]);
-        let keep = value(choices, on, axis, &HailType::Bool, joins);
+        let keep = value(choices, on, axis, &HailType::Bool);
         return Method::Filter(axis, keep, !choices.one_in(4));
     }
     let axis = *choices.pick(&[Axis::Rows, Axis::Cols, Axis::Entries]);
@@ -577,7 +606,7 @@ fn method(choices: &mut Choices, on: &Reference, step: usize, joins: bool) -> Me
         } else {
             values::hail_type(choices, 0)
         };
-        (name, value(choices, on, axis, &ty, joins))
+        (name, value(choices, on, axis, &ty))
     };
     Method::Annotate(
         axis,
@@ -585,9 +614,9 @@ fn method(choices: &mut Choices, on: &Reference, step: usize, joins: bool) -> Me
     )
 }
 
-/// An expression at a row, a column or an entry, with up to three aggregations, some the same. If it
-/// `joins`, it can have up to two lookups.
-fn value(choices: &mut Choices, on: &Reference, axis: Axis, ty: &HailType, joins: bool) -> Named {
+/// An expression at a row, a column or an entry, with up to three aggregations, some the same, and up
+/// to two lookups.
+fn value(choices: &mut Choices, on: &Reference, axis: Axis, ty: &HailType) -> Named {
     let read = |axes: &[Axis]| -> Vec<(FieldRef, HailType)> {
         let fields = axes.iter().flat_map(|axis| on.fields(*axis));
         fields
@@ -597,7 +626,7 @@ fn value(choices: &mut Choices, on: &Reference, axis: Axis, ty: &HailType, joins
     let mut every = read(&[Axis::Entries, Axis::Rows, Axis::Cols]);
     let mut scope = read(&[axis]);
     let mut lookups = Vec::new();
-    let count = if joins { choices.below(3) } else { 0 };
+    let count = choices.below(3);
     for _ in 0..count {
         let of = *choices.pick(&[Axis::Rows, Axis::Cols]);
         let keys = read(&[of]).into_iter();

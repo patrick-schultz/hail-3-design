@@ -7,15 +7,16 @@ use proptest::prelude::*;
 use crate::expr;
 use crate::frames::{Action, Frame, THIS};
 use crate::hail2::{Axis, MatrixTable, Table};
-use crate::model::{ModelFrame, OnError, eval};
+use crate::model::{ModelField, ModelFrame, OnError, eval};
 use crate::restrict::restrict;
-use crate::schedule::{ScheduleError, schedule};
+use crate::schedule::{Limits, Metadata, ScheduleError, schedule};
 use crate::testing::Choices;
 use crate::testing::frames::{
-    Dataset, action, at, dataset, dimension, input, same, statement, term, var,
+    Dataset, action, at, dataset, dimension, input, same, statement, term, through, var,
 };
 use crate::testing::generated;
 use crate::testing::hail2::{Method, Named, annotate, field, keep, pipeline, run, tracer};
+use crate::types::Value;
 
 fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
     let read = |source: &_, frame: &_| dataset.read(source, frame);
@@ -24,7 +25,7 @@ fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
 
 /// Schedule an action and compare the results. Whether it was one that is built.
 fn check(action: &Action, dataset: &Dataset) -> Result<bool, TestCaseError> {
-    let scheduled = match schedule(action, dataset) {
+    let scheduled = match schedule(action, dataset, Limits::default()) {
         Err(ScheduleError::NotBuilt { .. }) => return Ok(false),
         Err(ScheduleError::Frame(error)) => {
             prop_assert!(false, "{}\n{}", error, action);
@@ -95,7 +96,9 @@ fn a_scheduled_action_means_the_same() {
 fn scheduled(table: &Table) -> String {
     let dataset = dataset(&mut Choices::new(vec![4, 3]));
     let action = restrict(&table.collect()).unwrap();
-    schedule(&action, &dataset).unwrap().to_string()
+    schedule(&action, &dataset, Limits::default())
+        .unwrap()
+        .to_string()
 }
 
 fn after(methods: &[Method]) -> MatrixTable {
@@ -269,6 +272,121 @@ collect F11
     assert_eq!(scheduled(&mt.rows()), rows);
 }
 
+/// Of rows it is one step of the pass, and of columns a small frame.
+#[test]
+fn a_lookup_in_a_small_table_is_a_search_in_its_lists() {
+    let dataset = dataset(&mut Choices::new(vec![1; 300]));
+    let ht = Table::new(dataset.table.clone());
+    let score = |key: &str| Named::lookup(ht.clone(), field(key), "score");
+    let known = expr::Expr::apply("is_defined", [field("score")]);
+    let product = expr::Expr::apply("*", [field("y"), field("by_pop")]);
+    let mt = after(&[
+        annotate(Axis::Rows, "score", score("gene")),
+        annotate(Axis::Cols, "by_pop", score("pop")),
+        keep(Axis::Rows, known),
+        annotate(Axis::Rows, "x", Named::aggregate("sum", [product], None)),
+    ]);
+    let rows = "\
+F0[row] = read R.{rid, AF, gene}[row], E.{y}[row][col]
+F1[row] = read T.{name, score}[row]
+F2.name[][row] = F1.name[row]    # materialize
+F2.score[][row] = F1.score[row]
+F2.at[][row] = row
+F3 = F0 + at[row] = lookup(F0.gene[row], F2.name)
+F4 = F3 + score[row] = F2.score[][F3.at[row]]
+F5 = compact(F4, is_defined(score))    # with up
+F6[col] = read C.{pop}[col]
+F7.pop[][col] = F6.pop[col]    # materialize
+F7.at[][col] = col
+F8.at[][col] = lookup(F7.pop[][col], F2.name)    # materialize
+F9 = F5 + a0[row] += sum((F5.y[row][col] * F2.score[][F8.at[][col]])) over col
+F10 = F9 + score_2[row] = F2.score[][F9.at[row]]
+F11.rid[row] = F10.rid[row]
+F11.AF[row] = F10.AF[row]
+F11.gene[row] = F10.gene[row]
+F11.score[row] = F10.score_2[row]
+F11.x[row] = F10.a0[row]
+collect F11
+";
+    assert_eq!(scheduled(&mt.rows()), rows);
+
+    // Nothing has entries, so the columns are the rows of a table, which is not made into lists.
+    let cols = after(&[annotate(Axis::Cols, "score", score("pop"))]);
+    let cols = scheduled(&cols.cols().unwrap());
+    assert_eq!(cols.matches("materialize").count(), 1, "{cols}");
+    assert!(cols.contains("at[col] = lookup(F0.pop[col]"), "{cols}");
+
+    // The size is of the fields that are read: the key and the score.
+    let bytes = 8 * 2 * dataset.coordinates(dataset.table.only_role().unwrap().1) as u64;
+    let action = restrict(&mt.rows().collect()).unwrap();
+    let within = |max_small| schedule(&action, &dataset, Limits { max_small });
+    assert!(bytes > 0 && within(bytes).is_ok());
+    let error = within(bytes - 1).unwrap_err().to_string();
+    let form = "a lookup in a table that is not small is not built yet";
+    assert!(error.ends_with(form), "{error}");
+}
+
+/// A table and a part of it are read as one, so its key counts once towards the limit.
+#[test]
+fn a_field_that_is_held_for_two_lookups_has_one_size() {
+    let dataset = dataset(&mut Choices::new(vec![1; 300]));
+    let known = expr::Expr::apply("is_defined", [expr::Expr::field(THIS, "score")]);
+    let some = dataset.table.compact(&known, "up").unwrap();
+    let gene = ["gene".into()];
+    let one = dataset.rows.lookup(&gene, &dataset.table, "at").unwrap();
+    let both = one.lookup(&gene, &some, "at_some").unwrap();
+    let score = |input| term([expr::Expr::field(input, "score")]);
+    let inputs = vec![
+        input("A", &both, [("row", var("r"))]),
+        input("T", &dataset.table, [("row", through("A", "at"))]),
+        input("S", &some, [("row", through("A", "at_some"))]),
+    ];
+    let rows = [("r", dimension(&dataset.rows, "row"))];
+    let outputs = [("x", None, score("T")), ("y", None, score("S"))];
+    let found = statement(rows, inputs, at([("row", var("r"))]), outputs);
+    let action = Action::Collect(Frame::index(found).unwrap());
+    let bytes = 8 * 2 * dataset.coordinates(dataset.table.only_role().unwrap().1) as u64;
+    let within = |max_small| schedule(&action, &dataset, Limits { max_small }).is_ok();
+    assert!(within(bytes) && !within(bytes - 1));
+    assert!(check(&action, &dataset).unwrap());
+}
+
+/// The frame that is looked up in has one value for all, which is not found where no key is.
+#[test]
+fn what_is_the_same_in_a_whole_table_is_missing_where_nothing_is_found() {
+    let dataset = dataset(&mut Choices::new(vec![5, 4]));
+    let table = &dataset.table;
+    let number = || dimension(table, "row");
+    let read = |frame: &Frame| input("T", frame, [("row", var("t"))]);
+    let count = [("n", Some("count"), term([]))];
+    let count = statement([("t", number())], vec![read(table)], at([]), count);
+    let count = Frame::index(count).unwrap();
+    let copies = [
+        ("name", None, term([expr::Expr::field("T", "name")])),
+        ("n", None, term([expr::Expr::field("N", "n")])),
+    ];
+    let inputs = vec![read(table), input("N", &count, [])];
+    let to = at([("row", var("t"))]);
+    let counted = Frame::index(statement([("t", number())], inputs, to, copies)).unwrap();
+    let asking = dataset
+        .rows
+        .lookup(&["gene".into()], &counted, "at")
+        .unwrap();
+    let inputs = vec![
+        input("A", &asking, [("row", var("r"))]),
+        input("T", &counted, [("row", through("A", "at"))]),
+    ];
+    let found = [("n", None, term([expr::Expr::field("T", "n")]))];
+    let rows = [("r", dimension(&dataset.rows, "row"))];
+    let found = statement(rows, inputs, at([("row", var("r"))]), found);
+    let action = Action::Collect(Frame::index(found).unwrap());
+    assert!(check(&action, &dataset).unwrap());
+    let ModelField::Values(values) = &evaluate(&action, &dataset).fields["n"] else {
+        panic!("it is a count")
+    };
+    assert!(values.contains(&Value::NA), "{values:?}");
+}
+
 #[test]
 fn columns_can_be_filtered_by_a_value_that_is_the_same_for_all() {
     let dataset = dataset(&mut Choices::new(vec![4, 3]));
@@ -304,7 +422,7 @@ fn columns_can_be_filtered_by_a_value_that_is_the_same_for_all() {
 fn a_form_that_is_not_built_is_an_error_that_names_it() {
     let dataset = dataset(&mut Choices::new(vec![4, 3]));
     let sorted = dataset.rows.sort(&["gene".into()], "up").unwrap();
-    let error = schedule(&Action::Collect(sorted), &dataset).unwrap_err();
+    let error = schedule(&Action::Collect(sorted), &dataset, Limits::default()).unwrap_err();
     let expected = "(row).{rid, AF, gene, up}: returning an index field is not built yet";
     assert_eq!(error.to_string(), expected);
 }

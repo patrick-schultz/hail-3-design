@@ -106,17 +106,32 @@ impl Cell {
 
     /// A field of this cell, read from where it was computed if the frames between only copy it.
     pub fn source(self, field: &Name) -> (Cell, Name) {
+        self.source_if(field, &|_| true)
+    }
+
+    /// The same, but a copy of what a Lookup finds is where that was computed.
+    pub fn found(self, field: &Name) -> (Cell, Name) {
+        self.source_if(field, &|from| {
+            let mut at = from.at.values();
+            at.all(|at| at.source().filtered().is_some())
+        })
+    }
+
+    /// Copies are followed if what they read passes, where the places are those of the copying
+    /// statement.
+    fn source_if(self, field: &Name, follows: &dyn Fn(&Cell) -> bool) -> (Cell, Name) {
         let cell = self.map(&Place::source).unfold(field);
         if let Some((statement, vars)) = cell.computed()
             && let Some(i) = statement.outputs.iter().position(|(name, _)| name == field)
             && let (None, Body::Term(term)) =
                 (&statement.outputs[i].1, &statement.branches[0].values[i])
             && let TypedKind::Field(read) = term.args[0].kind()
+            && let from = Cell::of(&statement.branches[0], &read.input)
+            && follows(&from)
         {
-            let from = Cell::of(&statement.branches[0], &read.input);
             return from
                 .substitute(&|var| vars[var].clone())
-                .source(&read.field);
+                .source_if(&read.field, follows);
         }
         (cell, field.clone())
     }

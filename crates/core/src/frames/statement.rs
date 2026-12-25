@@ -86,9 +86,9 @@ impl Body {
 }
 
 impl Statement {
-    /// The frame whose field of the same name an output is, at the same coordinate, if the statement is
-    /// over one dimension and copies it.
-    pub(super) fn copies(&self, output: &Name) -> Option<&Frame> {
+    /// The field that an output is, at the same coordinate, if the statement is over one dimension and
+    /// copies it.
+    pub(super) fn copies(&self, output: &Name) -> Option<(&Frame, &Name)> {
         let ([branch], i) = (
             &self.branches[..],
             self.outputs.iter().position(|(name, _)| name == output)?,
@@ -105,7 +105,7 @@ impl Statement {
         let at_same = branch.to.len() == 1
             && matches!(branch.to.values().next(), Some(Subscript::Var(_)))
             && input.at.values().eq(branch.to.values());
-        (at_same && read.field == *output).then_some(&input.frame)
+        at_same.then_some((&input.frame, &read.field))
     }
 }
 

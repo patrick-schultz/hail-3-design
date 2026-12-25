@@ -107,6 +107,9 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       Lists from one entry group always do; lists from different groups are aligned first by the rule in <a href="combine.html#design-detail">fills and combining</a> (for a sparse fiber against a dense list, one gather by <code>idx</code>).</li>
       <li><code>take(list, idx)</code>: gathers elements within a list.
       A <code>NULL</code> index yields a <code>NULL</code> element—giving <code>trio_matrix</code> missing-parent semantics for free.</li>
+      <li><code>take_place(list, i)</code> and <code>search(keys, values)</code>: one element, and the place of a key in sorted lists, one list for each part of the key.
+      They are how a statement reads <a href="lower.html#search">a small table that is a value in the plan</a>.
+      A constant list is used as it is, and not copied to each row.</li>
       <li><code>fold</code>, <code>let</code>, and <code>iterate(init, state -&gt; struct(done, next), max_iter)</code>: higher-order control flow as plain functions.
       <code>iterate</code> steps only the rows that are not yet <code>done</code>, supporting <code>hl.experimental.loop</code> without adding a loop node to the IR.
       It works through a batch a few rows at a time, because the state of a loop can be much larger than the row it started from.</li>

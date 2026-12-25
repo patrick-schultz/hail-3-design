@@ -6,12 +6,14 @@ use datafusion::logical_expr::{LogicalPlan, LogicalPlanBuilder, lit};
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::SessionConfig;
 use hail_core::expr::{Expr, FieldRef};
-use hail_core::frames::{Body, Frame, Places, ReadPart, Scheduled, ScheduledAction, Subscript};
+use hail_core::frames::{
+    Body, Frame, Lookup, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody, Subscript,
+};
 use hail_core::functions::lists::{element, zip_map};
 use hail_core::layout::{Layout, Rows};
 use hail_core::testing::frames::{Dataset, dataset, same, term};
-use hail_core::testing::generated;
 use hail_core::testing::scheduled::{output, read_at, scheduled_action, statement};
+use hail_core::testing::{Choices, generated};
 use hail_core::types::{HailType, Value, from_arrow};
 use proptest::prelude::*;
 
@@ -167,6 +169,85 @@ fn columns_can_be_sorted_by_a_field_that_a_filter_compared() {
         batch_size: 8,
     };
     same(&memory.expected(&action), &memory.run(&action).unwrap()).unwrap();
+}
+
+/// `at[][c] = lookup(K.pop[], T.name)`, where the key is one value and not one for each column.
+#[test]
+fn a_lookup_of_one_value_is_the_same_in_every_place() {
+    let dataset = dataset(&mut Choices::new(vec![4; 300]));
+    let read = |frame: &Frame, role: &str, fields: &[&str]| {
+        let part = ReadPart {
+            frame: frame.clone(),
+            fields: fields.iter().map(|name| (*name).into()).collect(),
+            nested: vec![],
+        };
+        Scheduled::read(&[role], vec![part]).unwrap()
+    };
+    let small = |statement| Scheduled::statement(statement).unwrap().materialize();
+    let copy = |to, nested, field| output(to, nested, None, term([Expr::field("I", field)]));
+    let t = read(&dataset.table, "row", &["name", "size"]);
+    let inputs = vec![read_at("I", &t, [("row", "t")])];
+    let lists = vec![
+        copy("name", [("t", "t")], "name"),
+        copy("size", [("t", "t")], "size"),
+    ];
+    let t = small(statement(None, ["t"], inputs, [], lists));
+    let c = read(&dataset.cols, "col", &["s", "pop"]);
+    let count = output("n", [], Some("count"), term([]));
+    let inputs = vec![read_at("I", &c, [("col", "c")])];
+    let k = small(statement(
+        None,
+        ["c"],
+        inputs,
+        [],
+        vec![copy("s", [("col", "c")], "s")],
+    ));
+    let inputs = vec![read_at("I", &c, [("col", "c")])];
+    let n = small(statement(None, ["c"], inputs, [], vec![count]));
+    let text = Expr::Literal(HailType::Str, Value::Str("EUR".into()));
+    let is_any = Expr::apply(">=", [Expr::field("I", "n"), Expr::field("I", "n")]);
+    let one = output(
+        "key",
+        [],
+        None,
+        term([Expr::if_else(is_any, text.clone(), text)]),
+    );
+    let one = small(statement(
+        None,
+        [],
+        vec![read_at("I", &n, [])],
+        [],
+        vec![one],
+    ));
+
+    let lookup = ScheduledBody::Lookup(Lookup {
+        at: vec![FieldRef::new("O", "key")],
+        key: vec![FieldRef::new("T", "name")],
+    });
+    let of_cols = [("col", "c")];
+    let inputs = vec![
+        read_at("K", &k, of_cols),
+        read_at("O", &one, []),
+        read_at("T", &t, []),
+    ];
+    let found = small(statement(
+        None,
+        ["c"],
+        inputs,
+        [],
+        vec![output("at", of_cols, None, lookup)],
+    ));
+    let mut there = read_at("T", &t, []);
+    let through = Subscript::Through(FieldRef::new("L", "at"));
+    there.at.insert("t".into(), through);
+    let size = output("size", [], None, term([Expr::field("T", "size")]));
+    let inputs = vec![read_at("L", &found, of_cols), there];
+    let sizes = Scheduled::statement(statement(None, ["c"], inputs, of_cols, vec![size]));
+    let action = ScheduledAction::Collect(sizes.unwrap());
+    let memory = in_threes(&dataset);
+    let expected = memory.expected(&action);
+    assert!(expected.extents["col"] > 1, "{expected:?}");
+    same(&expected, &memory.run(&action).unwrap()).unwrap();
 }
 
 /// Each time at other columns: `sum(F.DP[r][up[d]] * F.DP[r][at[d]]) over d`.

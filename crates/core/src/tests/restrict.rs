@@ -8,7 +8,7 @@ use crate::hail2::Axis;
 use crate::model::{OnError, eval};
 use crate::restrict::restrict;
 use crate::testing::frames::{
-    Dataset, at, dataset, dimension, input, joining_action, statement, term, through, var,
+    Dataset, at, dataset, dimension, grouping_action, input, statement, term, through, var,
 };
 use crate::testing::hail2::{Method, Named, annotate, field, keep, run, tracer};
 use crate::testing::{Choices, generated};
@@ -22,7 +22,7 @@ proptest! {
     fn a_restricted_action_gives_the_same_result(
         (dataset, action) in generated(600, |c| {
             let dataset = dataset(c);
-            let action = joining_action(c, &dataset);
+            let action = grouping_action(c, &dataset);
             (dataset, action)
         })
     ) {
@@ -190,6 +190,32 @@ fn assert_same_result(action: &Action, dataset: &Dataset) {
 }
 
 /// What a Lookup needs of filtered columns is copied, and here it is one field.
+/// The lookup keeps the filters where they are until it is pruned. Then the first one moves to the rows,
+/// where `x` is called `AF`, and the second one has to follow.
+#[test]
+fn filters_move_together_once_no_lookup_needs_their_key() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let row = || at([("row", var("r"))]);
+    let copy = |from: &Frame, fields: [(&'static str, &str); 2]| {
+        let outputs = fields.map(|(to, field)| (to, None, term([expr::Expr::field("F", field)])));
+        let inputs = vec![input("F", from, [("row", var("r"))])];
+        Frame::index(statement(
+            [("r", dimension(from, "row"))],
+            inputs,
+            row(),
+            outputs,
+        ))
+        .unwrap()
+    };
+    let known = |field| expr::Expr::apply("is_defined", [expr::Expr::field(THIS, field)]);
+    let copies = copy(&dataset.rows, [("rid", "rid"), ("x", "AF")]);
+    let first = copies.compact(&known("rid"), "up").unwrap();
+    let second = first.compact(&known("x"), "up_2").unwrap();
+    let asking = second.lookup(&["rid".into()], &second, "at").unwrap();
+    let result = copy(&asking, [("rid", "rid"), ("x", "x")]);
+    assert_same_result(&Action::Collect(result), &dataset);
+}
+
 #[test]
 fn a_field_can_be_looked_up_twice() {
     let dataset = dataset(&mut Choices::new(vec![4, 3]));
