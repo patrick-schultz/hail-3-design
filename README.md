@@ -29,6 +29,7 @@ Built so far, for dense data:
 - `crates/core`: types, scalar functions, expressions, aggregators, layouts, the frame IR, the model that defines what a frame means, and the passes from Hail 2 methods to scheduled frames;
 - `crates/exec`: stored datasets, scheduled frames as DataFusion plans, and running them. Nothing joins yet.
 - `crates/py` and `python/hail`: the bridge, and the Python package over it.
+- `benchmarks/hail2`: a comparison with Hail 2 and a hand-written loop.
 
 To try it, with [uv](https://docs.astral.sh/uv/):
 

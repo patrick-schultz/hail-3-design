@@ -170,6 +170,72 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       Writing a dataset needs no merge.
     </p>
 
+    <h3 id="against-hail-2">Against Hail 2 and a plain loop</h3>
+    <p>
+      The dense pipelines the prototype runs were compared with Hail&nbsp;2, and with a hand-written Rust loop over the same Parquet files.
+      The data is 49,152 rows by 4,000 columns of generated <code>GT</code>, <code>DP</code> and <code>GQ</code>, in 96 files: 287&nbsp;MB in our format and 323&nbsp;MB in Hail&nbsp;2’s.
+      The times are medians after a first run, with the files in the page cache, and all the results were equal <em>(run on 56.0.0 and Hail 0.2.139, Apple M5 Max)</em>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Pipeline</th>
+            <th>Prototype, 1 thread</th>
+            <th>Loop</th>
+            <th>Hail&nbsp;2</th>
+            <th>Prototype, 18 threads</th>
+            <th>Loop</th>
+            <th>Hail&nbsp;2</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Call rate for each row</td>
+            <td>0.54&nbsp;s</td>
+            <td>0.52&nbsp;s</td>
+            <td>2.24&nbsp;s</td>
+            <td>0.048&nbsp;s</td>
+            <td>0.040&nbsp;s</td>
+            <td>0.36&nbsp;s</td>
+          </tr>
+          <tr>
+            <td>Mean depth for each column</td>
+            <td>0.67&nbsp;s</td>
+            <td>0.63&nbsp;s</td>
+            <td>2.56&nbsp;s</td>
+            <td>0.060&nbsp;s</td>
+            <td>0.051&nbsp;s</td>
+            <td>0.39&nbsp;s</td>
+          </tr>
+          <tr>
+            <td>Filter rows by call rate, then mean depth for each column</td>
+            <td>1.21&nbsp;s</td>
+            <td>1.15&nbsp;s</td>
+            <td>3.06&nbsp;s</td>
+            <td>0.106&nbsp;s</td>
+            <td>0.093&nbsp;s</td>
+            <td>0.42&nbsp;s</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>DataFusion’s operators cost little here.</strong>
+      The prototype takes 3 to 5% longer than the loop on one thread, and 14 to 20% longer on 18.</li>
+      <li><strong>It is 2.5 to 4 times as fast as Hail&nbsp;2 on one thread,</strong> and 4 to 7 times on 18.</li>
+      <li><strong>What is left is reading.</strong>
+      On one thread the loop spends more than 90% of its time decoding Parquet, so a faster pipeline needs a faster format, not a better plan.</li>
+      <li><strong>Reading unused fields explains little of the difference.</strong>
+      Hail&nbsp;2 reads every entry field from disk, but the call rate still took 0.30&nbsp;s on a dataset with <code>GT</code> alone.</li>
+    </ul>
+    <p>
+      Hail&nbsp;2 ran on its Spark backend and Java&nbsp;21, although it is built for Java&nbsp;11.
+      Without its native library, which macOS lacks, Hadoop starts a <code>chmod</code> process for each file it writes, which made Hail&nbsp;2’s column means take 1.7&nbsp;s on 18 threads.
+      The runs in the table use a file system class without that process.
+      The scripts are in <code>benchmarks/hail2</code>.
+    </p>
+
     <h3 id="run-report">The report after a run</h3>
     <p>
       For each stage a user sees the number of tasks, the work per task, the median and longest time, the peak memory, and the time lost to tasks that failed.
@@ -182,6 +248,8 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
+      <li><strong>The <a href="#against-hail-2">comparison with Hail&nbsp;2</a> covers three simple pipelines.</strong>
+      It has no aggregation by group within a row, no join and nothing sparse, and it ran on one machine with a local disk.</li>
       <li><strong>The size of a batch counts entries, not bytes.</strong>
       It was measured on one machine, with 4-byte entry fields.
       An entry that holds an array or a string is larger, and a slower kernel may prefer another size.

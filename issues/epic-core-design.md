@@ -14,24 +14,20 @@ The parts most likely to change the design are joins, sparse data, products and 
 
 In order. Each step adds as few new parts as it can, so that a failure points at one of them.
 
-1. **Compare with Hail 2**, on the dense pipelines the prototype already runs.
-   This is experiment 1 of `issues/run-the-first-experiments.md`.
-   It is cheap, and a bad result would change every step after it.
-   - Would change the design: a pipeline slower than Hail 2 for a reason that is not local to a kernel or the file format.
-2. **Joins on dense data:** `issues/dense-joins-in-the-prototype.md`.
+1. **Joins on dense data:** `issues/dense-joins-in-the-prototype.md`.
    This tests whether `lower` stays mechanical, without sparse data in the way, and brings the first exchange that repartitions.
    - Would change the design: a join that cannot be read off the scheduled frame (`docs/modules/lower.html#joins-are-visible`).
-3. **Dense calls from a VDS:** `issues/dense-calls-from-a-vds.md`.
+2. **Dense calls from a VDS:** `issues/dense-calls-from-a-vds.md`.
    This tests sparse layouts, continuous dimensions, and statements with several branches.
    - Would change the design: a form that needs a node of its own, or a plan much slower than a hand-written sweep.
-4. **A matrix product:** `issues/matrix-product-in-the-prototype.md`.
+3. **A matrix product:** `issues/matrix-product-in-the-prototype.md`.
    This tests blocks, boxes and tiles.
    - Would change the design: DataFusion's aggregates or exchanges not coping with tiles as values.
-5. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
-   This comes last because steps 3 and 4 show what the format has to support.
+4. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
+   This comes last because steps 2 and 3 show what the format has to support.
    - Would change the design: Vortex not giving the scans what they need (`docs/modules/storage.html#zipped-scan`).
 
-After step 4, look at the design as a whole again, starting from `docs/topics/risks.html`: do we still believe in it?
+After step 3, look at the design as a whole again, starting from `docs/topics/risks.html`: do we still believe in it?
 
 ## Phase 2: settle what cuts across modules
 

@@ -25,5 +25,9 @@ hail-core = { workspace = true, features = ["testing"] }
 proptest = { version = "1.7", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
+[[example]]
+name = "plain_loop"
+path = "../../benchmarks/hail2/plain_loop.rs"
+
 [lints]
 workspace = true

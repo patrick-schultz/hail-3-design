@@ -6,9 +6,9 @@ Several choices rest on performance we have not measured (`docs/topics/risks.htm
 Most need layouts or kernels that the prototype does not have yet, and can run on hand-built plans before it does.
 Cheapest and highest signal first:
 
-1. **Canary 1 on a dense MatrixTable** (full-width order with `zip_map`, `over`, `by` and `each`), against Hail 2 and a hand-written Rust loop.
-   Tests the central bet: are stock DataFusion operators over struct-of-lists fast enough?
-   The prototype has no `by` yet, so start with what it runs: a call rate per row, a mean per column, and a mean per column after a filter on the call rate.
+1. **The rest of Canary 1 on a dense MatrixTable**, against Hail 2 and a hand-written Rust loop.
+   `over` and `each` are measured (`docs/modules/engine.html#against-hail-2`); `zip_map` and `by` are not, and `by` is not built.
+   Tests whether stock DataFusion operators over struct-of-lists stay fast enough with a function on the entries and with groups.
 2. **GT-only VDS densification on chr22**, using `searchsorted` and the `runs` aggregate, against a hand-written sweep.
    Measures the gap that determines whether `docs/topics/optimizations.html#opt-6` is worth building early.
 3. **Order and box comparison:** the same Canary 1 plan in the full-width and the blocked order at large *N*, and a per-column statistic with boxes of different heights.
