@@ -31,7 +31,7 @@ pub struct Memory<'a> {
 
 impl Source for Memory<'_> {
     fn scan(&self, frame: &Scheduled) -> Result<LogicalPlan, DataFusionError> {
-        let ScheduledKind::Read(parts) = frame.kind() else {
+        let ScheduledKind::Read { parts, .. } = frame.kind() else {
             panic!("only a read is scanned")
         };
         let mut layout = Layout {

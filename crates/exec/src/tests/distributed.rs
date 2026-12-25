@@ -38,7 +38,7 @@ use proptest::prelude::*;
 use url::Url;
 
 use super::source::five_by_four;
-use super::stored::{PATH, block_on, engine_on, matrix_table, store, store_table};
+use super::stored::{PATH, block_on, engine_on, matrix_table, store, store_tables};
 use crate::df_ext::Codec;
 use crate::distributed::{Cluster, Executor, Task, TaskError, TaskOutput, execute};
 use crate::engine::Engine;
@@ -168,8 +168,8 @@ fn a_pipeline_gives_the_same_as_tasks() {
         let memory = Arc::new(InMemory::new());
         let alone = engine_on(&memory, partitions, batch_size);
         let stored = block_on(store(&alone, &dataset, files)).unwrap();
-        let ht = block_on(store_table(&alone, &dataset, files)).unwrap();
-        let call = |mt: MatrixTable, method: &Method| method.in_table(&ht).call(&mt).unwrap();
+        let tables = block_on(store_tables(&alone, &dataset, files)).unwrap();
+        let call = |mt: MatrixTable, method: &Method| method.in_tables(&tables).call(&mt).unwrap();
         let mt = methods.iter().fold(matrix_table(&stored), call);
         for table in [mt.rows(), mt.cols().unwrap()] {
             let action = table.collect();

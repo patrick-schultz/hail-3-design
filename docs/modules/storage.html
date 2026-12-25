@@ -101,7 +101,7 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
     <p>
       The prototype starts with something simpler, in which rows and their entries share files:
     </p>
-    <pre><code>mt/dataset.json                  # the frames, their types, sizes and dimensions, and a version
+    <pre><code>mt/dataset.json                  # the frames, their types, sizes and dimensions, the first and last key of each file, and a version
 mt/row/part-00000.parquet        # row, locus, AF, …, GT and DP as a list on each row
 mt/col/part-00000.parquet        # col, s, pop, …</code></pre>
     <p>
@@ -116,6 +116,12 @@ mt/col/part-00000.parquet        # col, s, pop, …</code></pre>
       <li>takes the kept columns out of each list, because DataFusion moves that projection into the scan.
       The whole list is still decoded first, which only column blocks can avoid.</li>
     </ul>
+    <p id="cut-scans">
+      <strong>A read that <a href="schedule.html#lookup-in-a-large-frame"><code>schedule</code></a> has cut has one partition for each range of the key.</strong>
+      A partition opens the files that have keys in its range, and <a href="df_ext.html#ranges-of-a-key"><code>RangesExec</code></a> gives the scan that range as a filter.
+      So a file that a cut goes through is not read twice: each side skips the row groups outside its range, by the statistics in the file.
+      Only a row group with a cut in it is read for both sides, and its rows are filtered before their other columns are decoded.
+    </p>
 
     <h3 id="small-strips">Small strips after a filter</h3>
     <p>

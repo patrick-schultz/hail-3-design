@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::{InRow, Named, OverRows, aggregate_udf, failed, in_row_udf};
 
 /// Sends what [`aggregate_udf`] and [`in_row_udf`] make. A session has every other function by name,
-/// once [`register`](super::register) has given it ours. We have no plan nodes yet.
+/// once [`register`](super::register) has given it ours. Our plan node is not sent yet.
 #[derive(Debug)]
 pub struct Codec;
 
@@ -70,7 +70,7 @@ impl PhysicalExtensionCodec for Codec {
         _: &TaskContext,
         _: &dyn PhysicalProtoConverterExtension,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        internal_err!("there are no plan nodes of ours")
+        internal_err!("no plan node of ours was sent")
     }
 
     fn try_encode(

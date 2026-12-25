@@ -600,7 +600,7 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
     </p>
     <ul>
       <li><strong>A Lookup into a small frame is <a href="#lookup-in-a-small-frame">a search in a value</a>.</strong>
-      Into any other it is a join.
+      Into any other it is <a href="#lookup-in-a-large-frame">a join</a>.
       The same goes for finding the interval that contains a point.</li>
       <li><strong>A group’s variable goes where its key is:</strong></li>
     </ul>
@@ -648,6 +648,40 @@ F2 = F1 + score[v]     = T1.score[][F1.at[v]]            # the element at that p
       <li><strong>Any number of statements can read through <code>at</code>.</strong>
       A filter between them carries it along, as it does every field.</li>
     </ul>
+
+    <h4 id="lookup-in-a-large-frame">A Lookup into a large frame</h4>
+    <p>
+      The table stays a relation, and the read is where the rows are matched.
+      This is <code>mt.annotate_rows(depth = sites[mt.rid].depth, alt = sites[mt.rid].alt)</code>:
+    </p>
+    <pre><code>F0[v] = read R.{rid, AF}[v], E.{DP}[v][s]              # cut into 3 by rid
+F1[p] = read S.{pos, depth, alt}[p]                    # cut into 3 by pos
+F2    = F0 + depth[v] = F1.depth[F0.rid[v]] else NA    # one join, for both fields
+           + alt[v]   = F1.alt[F0.rid[v]]   else NA</code></pre>
+    <ul>
+      <li><strong>An index field holds what identifies a row of its target, in the form the target is held in:</strong> a position for lists, and the key for a relation.
+      The rows have the key already, so nothing is added to them.</li>
+      <li><strong>All reads through one Lookup go in one statement.</strong>
+      The first statement that needs a field takes every field that a later one needs, and filters carry them along.
+      Two Lookups that ask for the same fields of the same rows count as one, also when a filter is between them.
+      A missed case is an extra join, never a wrong answer.</li>
+      <li><strong>Whether a row was found is one more read,</strong> of a constant with <code>else false</code>, in the same join.</li>
+      <li><strong>Both reads are cut at the same keys,</strong> so that <a href="../topics/physical-planning.html#range-alignment-rule">the join needs no exchange</a>.
+      The cuts are keys that files start with, on the side that has the entries, so no entries are read twice.
+      If the rows are joined to one table by <code>locus</code> and to another by <code>locus, alleles</code>, all three reads are cut by <code>locus</code>, the part that the keys share.</li>
+      <li><strong>The fields asked for have to start the key that the rows are stored by.</strong>
+      Any other lookup needs <a href="distributed.html#sort-across-tasks">a sort across tasks</a>, and is an error until that is decided.</li>
+    </ul>
+    <p>
+      Rows that have entries are always a relation, however few they are.
+    </p>
+    <p id="split-the-read">
+      <strong>Planned: read the entries after the join.</strong>
+      A filter on the table alone, such as <code>depth &gt; 10</code>, <a href="lower.html#large-tables-are-joined">moves into the table’s scan</a>.
+      One that needs both sides, such as <code>AF &gt; S.max_af</code>, runs after the join, when the entries of every row have been read.
+      This pass could split the read: join the row fields, filter, and then read the entries of the rows that are left.
+      That needs a scan that skips rows by their key, and no change to either form of the IR or to <code>lower</code>.
+    </p>
 
     <h3 id="special-cases">Special cases</h3>
 

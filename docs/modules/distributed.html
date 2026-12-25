@@ -157,7 +157,7 @@ driver:              scan 0/*, merge, final each(mean)</code></pre>
 
     <h4 id="joins-as-tasks">Planned: joins</h4>
     <p>
-      The prototype refuses every join in a stage, because it does not produce any yet.
+      The prototype refuses every join in a stage, so a <a href="schedule.html#lookup-in-a-large-frame">lookup in a large table</a> runs in one process only.
       The rule for them looks at how a join gets its two sides:
     </p>
     <ul>

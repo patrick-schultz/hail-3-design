@@ -265,10 +265,10 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
       <li><strong>What a frame means:</strong> <code>types</code>, <code>layout</code>, <code>functions</code>, <code>aggregators</code>, <code>expr</code>, <code>frames</code>, <code>model</code> and the generators, in <code>crates/core</code>.</li>
       <li><strong>From Hail&nbsp;2 methods to scheduled frames:</strong> <code>hail2</code>, <code>restrict</code> and <code>schedule</code>, in <code>crates/core</code>.
       They take annotations and filters of a matrix table, with aggregations, to one schedule: full-width rows.
-      A lookup in a table is scheduled if the table is small.
+      A lookup in a table is scheduled if the table is small, or if the rows are stored by the key it asks for.
       Grouped rows go as far as <code>restrict</code>, and <code>schedule</code> does not take them yet.</li>
       <li><strong>Scheduled frames as plans:</strong> <code>df_ext</code>, <code>primitives</code>, <code>lower</code> and <code>engine</code>, in <code>crates/exec</code>.
-      They run without joins.</li>
+      The one join they run is a lookup in a large table, in one process.</li>
       <li><strong>Several processes:</strong> <code>distributed</code>, in <code>crates/exec</code>.
       It cuts a plan into stages, and runs their tasks again when a worker is lost.</li>
       <li><strong>The two ends:</strong> <code>storage</code> in <code>crates/exec</code>, <code>bridge</code> in <code>crates/py</code>, and the package in <code>python/hail</code>.

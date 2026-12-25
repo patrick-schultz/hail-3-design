@@ -5,24 +5,35 @@ use std::cell::Cell;
 
 use datafusion::physical_plan::displayable;
 use hail_core::expr::Expr;
+use hail_core::frames::{DimensionKind, Key};
 use hail_core::hail2::{Axis, MatrixTable, Table};
 use hail_core::schedule::ScheduleError;
-use hail_core::testing::frames::{dataset, same};
+use hail_core::testing::Choices;
+use hail_core::testing::frames::{Dataset, dataset, same, with_sites};
 use hail_core::testing::generated;
 use hail_core::testing::hail2::{
     Method, Named, Reference, annotate, field, keep, pipeline, tracer,
 };
 use hail_core::testing::stored::denote;
+use hail_core::types::{HailType, Value};
 use proptest::prelude::*;
 
 use super::source::five_by_four;
-use super::stored::{block_on, engine, matrix_table, store, store_table};
-use crate::engine::{EngineError, PlanError};
-use crate::lower::LowerError;
+use super::stored::{block_on, engine, matrix_table, new_table, store, store_tables};
+use crate::engine::{Engine, EngineError, PlanError};
+use crate::lower::{LowerError, Lowered};
+
+/// How many plans of an action have a join.
+fn joins(lowered: &Lowered) -> usize {
+    let steps = lowered.materialized.iter().map(|(step, _)| step);
+    let plans = steps.chain([&lowered.action]);
+    let plans = plans.map(|step| step.plan.display_indent().to_string());
+    plans.filter(|plan| plan.contains("Left Join")).count()
+}
 
 #[test]
 fn a_pipeline_gives_what_hail_2_defines() {
-    let (ran, not_built) = (Cell::new(0), Cell::new(0));
+    let (ran, not_built, joined) = (Cell::new(0), Cell::new(0), Cell::new(0));
     let programs = generated(500, |c| {
         let dataset = dataset(c);
         let methods = if c.one_in(20) {
@@ -38,11 +49,12 @@ fn a_pipeline_gives_what_hail_2_defines() {
         files in 1..4_usize,
         partitions in 1..4_usize,
         batch_size in 1..4_usize,
+        max_small in prop::sample::select(vec![0, 0, 60, 1 << 20]),
     )| {
-        let engine = engine(partitions, batch_size);
+        let engine = engine(partitions, batch_size).with_max_small(max_small);
         let stored = block_on(store(&engine, &dataset, files)).unwrap();
-        let ht = block_on(store_table(&engine, &dataset, files)).unwrap();
-        let call = |mt: MatrixTable, method: &Method| method.in_table(&ht).call(&mt).unwrap();
+        let tables = block_on(store_tables(&engine, &dataset, files)).unwrap();
+        let call = |mt: MatrixTable, method: &Method| method.in_tables(&tables).call(&mt).unwrap();
         let mt = methods.iter().fold(matrix_table(&stored), call);
         let reference = methods.iter().fold(Reference::new(&dataset), |on, method| on.call(method));
         for (axis, table) in [(Axis::Rows, mt.rows()), (Axis::Cols, mt.cols().unwrap())] {
@@ -61,10 +73,13 @@ fn a_pipeline_gives_what_hail_2_defines() {
             let checked = found.and_then(|found| same(&reference.table(axis), &found));
             prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
             ran.set(ran.get() + 1);
+            joined.set(joined.get() + joins(&block_on(engine.lower(&action)).unwrap()));
         }
     });
     let (ran, not_built) = (ran.get(), not_built.get());
-    assert!(ran > 49 * not_built, "{ran} ran, and {not_built} did not");
+    assert!(ran > 9 * not_built, "{ran} ran, and {not_built} did not");
+    let joined = joined.get();
+    assert!(joined > 20, "{joined} of {ran} joined");
 }
 
 /// The entries are read once and at every column. The aggregates of fewer columns share one gather.
@@ -178,7 +193,7 @@ fn the_tracer_reads_the_entries_once_and_joins_nothing() {
 fn a_small_table_is_searched_and_not_joined() {
     let (engine, dataset) = (engine(3, 2), five_by_four());
     let stored = block_on(store(&engine, &dataset, 3)).unwrap();
-    let ht = block_on(store_table(&engine, &dataset, 1)).unwrap();
+    let [ht, _] = block_on(store_tables(&engine, &dataset, 1)).unwrap();
     let found = |key: &str, name: &str| Named::lookup(ht.clone(), field(key), name);
     let known = Expr::apply("is_defined", [field("score")]);
     let sized = Expr::apply("*", [field("DP"), field("size")]);
@@ -203,4 +218,140 @@ fn a_small_table_is_searched_and_not_joined() {
     assert!(predicate.starts_with("take_place("), "{plan}");
     // Two lookups of one key are one search.
     assert_eq!(computed.matches("search(").count(), 1, "{plan}");
+}
+
+/// The last plan of the rows with fields of the sites, which are too large to hold.
+fn joined_plan(
+    partitions: usize,
+    of_sites: impl Fn(&dyn Fn(&str) -> Named) -> Vec<Method>,
+) -> String {
+    let (engine, dataset) = (engine(partitions, 2).with_max_small(0), with_sites());
+    let stored = block_on(store(&engine, &dataset, 3)).unwrap();
+    let [_, sites] = block_on(store_tables(&engine, &dataset, 2)).unwrap();
+    let methods = of_sites(&|name| Named::site(sites.clone(), vec![field("rid")], name));
+    let call = |mt: MatrixTable, method: &Method| method.call(&mt).unwrap();
+    let mt = methods.iter().fold(matrix_table(&stored), call);
+    let plans = block_on(async {
+        let lowered = engine.lower(&mt.rows().collect()).await.unwrap();
+        engine.physical_plans(&lowered).await.unwrap()
+    });
+    let plan = plans.last().unwrap();
+    displayable(plan.as_ref()).indent(false).to_string()
+}
+
+/// Both scans have the same ranges, and each row's entries are read once.
+#[test]
+fn a_large_table_is_merged_in_the_order_it_is_stored_in() {
+    let depth = |site: &dyn Fn(&str) -> Named| annotate(Axis::Rows, "depth", site("depth"));
+    let sized = || Expr::apply("*", [field("y"), field("depth")]);
+    let sum = || annotate(Axis::Rows, "x", Named::aggregate("sum", [sized()], None));
+    let filtered = |partitions: usize, condition: Expr| {
+        let kept = || keep(Axis::Rows, condition.clone());
+        joined_plan(partitions, |site| vec![depth(site), kept(), sum()])
+    };
+    let one = Expr::Literal(HailType::Float64, Value::Float64(1.0));
+    let every = [1, 3].map(|partitions| joined_plan(partitions, |site| vec![depth(site), sum()]));
+    let known = filtered(3, Expr::apply("is_defined", [field("depth")]));
+    let deep = filtered(3, Expr::apply(">", [field("depth"), one]));
+    let both = filtered(3, Expr::apply(">", [field("depth"), field("AF")]));
+    for plan in every.iter().chain([&known, &deep, &both]) {
+        assert_eq!(plan.matches("SortMergeJoinExec").count(), 1, "{plan}");
+        assert_eq!(plan.matches("RangesExec").count(), 2, "{plan}");
+        assert_eq!(plan.matches("file_type=parquet").count(), 2, "{plan}");
+        for operator in ["Repartition", "SortExec", "HashJoin"] {
+            assert!(!plan.contains(operator), "{plan}");
+        }
+    }
+    assert!(every[1].contains("RangesExec: 3 of rid"), "{}", every[1]);
+    assert!(every[1].contains("RangesExec: 3 of pos"), "{}", every[1]);
+    // A condition on the table alone is part of its scan, and then a row has to be found.
+    for (plan, predicate) in [(&known, "depth@3 IS NOT NULL"), (&deep, "depth@3 > 1")] {
+        assert!(plan.contains("join_type=Inner"), "{plan}");
+        assert!(plan.contains(&format!("predicate={predicate}")), "{plan}");
+        assert!(!plan.contains("FilterExec"), "{plan}");
+    }
+    // One on both is a filter of the rows, once their entries are read.
+    for plan in every.iter().chain([&both]) {
+        assert!(plan.contains("join_type=Left"), "{plan}");
+    }
+    let (filter, _) = both.split_once("SortMergeJoinExec").unwrap();
+    assert!(filter.contains("FilterExec"), "{both}");
+}
+
+/// The first keys of a matrix table and two tables, of which one has the whole key of the rows, and the
+/// other its first field.
+fn with_two_tables(c: &mut Choices) -> Option<[Dataset; 2]> {
+    let (short, whole) = (dataset(c), dataset(c));
+    let lengths = [&short.rows, &short.sites, &whole.sites].map(|frame| {
+        let (_, dimension) = frame.only_role().unwrap();
+        let DimensionKind::Discrete { key, .. } = dimension.kind();
+        matches!(key, Key::Fields(key) if key.len() == 2)
+    });
+    (lengths == [true, false, true]).then_some([short, whole])
+}
+
+/// Both joins are merges in the ranges that the scans have, though DataFusion takes them only for
+/// ranges of the whole key of a join.
+#[test]
+fn joins_by_keys_of_different_lengths_move_no_rows() {
+    let ran = Cell::new(0);
+    let programs = generated(700, |c| {
+        let methods = [c.below(2) == 1, c.below(2) == 1, c.below(2) == 1];
+        (with_two_tables(c), methods)
+    });
+    proptest!(ProptestConfig::with_cases(3000), |(
+        (datasets, [short_first, filters, of_cols]) in programs,
+        files in 1..5_usize,
+        partitions in 1..5_usize,
+    )| {
+        let Some([dataset, other]) = datasets else { return Ok(()) };
+        let engine = engine(partitions, 2);
+        let table = |path: &str, of: &Dataset| {
+            let path = format!("memory:///{path}");
+            let new = new_table(of, "S", &of.sites, files);
+            block_on(engine.write(&path, &new)).unwrap();
+            Table::new(block_on(engine.open(&path)).unwrap().frame("rows").unwrap())
+        };
+        let (short, whole) = (table("short", &dataset), table("whole", &other));
+        let mut methods = vec![
+            annotate(Axis::Rows, "a", Named::site(short, vec![field("rid")], "depth")),
+            annotate(Axis::Rows, "b", Named::site(whole, vec![field("rid"), field("gene")], "depth")),
+        ];
+        if !short_first {
+            methods.swap(0, 1);
+        }
+        if filters {
+            methods.insert(1, keep(Axis::Rows, Expr::apply("is_defined", [field("AF")])));
+        }
+        if of_cols {
+            let either = Expr::apply("coalesce", [field("a"), field("b")]);
+            methods.push(annotate(Axis::Cols, "x", Named::aggregate("sum", [either], None)));
+        }
+        let stored = block_on(store(&engine, &dataset, files)).unwrap();
+        let call = |mt: MatrixTable, method: &Method| method.call(&mt).unwrap();
+        let mt = methods.iter().fold(matrix_table(&stored), call);
+        let action = if of_cols { mt.cols().unwrap() } else { mt.rows() }.collect();
+
+        let run = |engine: &Engine| {
+            let output = block_on(engine.collect(&action)).unwrap();
+            denote(&output.batches, &output.layout).unwrap()
+        };
+        let expected = run(&engine);
+        let engine = engine.with_max_small(0);
+        let checked = same(&expected, &run(&engine));
+        prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
+        let plans = block_on(async {
+            let lowered = engine.lower(&action).await.unwrap();
+            engine.physical_plans(&lowered).await.unwrap()
+        });
+        let plans = plans.iter().map(|plan| displayable(plan.as_ref()).indent(false).to_string());
+        // The columns are sorted after they are unpacked, in another plan.
+        let plans = plans.filter(|plan| plan.contains("Join")).collect::<Vec<_>>().join("\n");
+        for operator in ["Repartition", "HashJoin", "SortExec"] {
+            prop_assert!(!plans.contains(operator), "{}", plans);
+        }
+        ran.set(ran.get() + usize::from(plans.matches("SortMergeJoinExec").count() == 2));
+    });
+    let ran = ran.get();
+    assert!(ran > 50, "{ran} had two joins");
 }

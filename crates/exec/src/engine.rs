@@ -21,7 +21,9 @@ use hail_core::layout::Layout;
 use hail_core::restrict::restrict;
 use hail_core::schedule::{Limits, Metadata, ScheduleError, schedule};
 
-use crate::df_ext::{BufferLastMerge, Codec, ColumnsFirst, NumberParametersLast, register};
+use crate::df_ext::{
+    BufferLastMerge, Codec, ColumnsFirst, MergeSorted, NumberParametersLast, register,
+};
 use crate::distributed::processes::answer;
 use crate::distributed::{Cluster, Executor, Task, TaskOutput, Worker, execute};
 use crate::lower::{LowerError, Lowered, Source, Step, lower};
@@ -59,8 +61,9 @@ pub fn plan(
     action: &Action,
     metadata: &dyn Metadata,
     source: &dyn Source,
+    limits: Limits,
 ) -> Result<Lowered, PlanError> {
-    let scheduled = schedule(&restrict(action)?, metadata, Limits::default())?;
+    let scheduled = schedule(&restrict(action)?, metadata, limits)?;
     Ok(lower(&scheduled, source)?)
 }
 
@@ -72,6 +75,7 @@ const ENTRIES_IN_A_BATCH: usize = 128_000;
 /// system, unless a store is added for others.
 pub struct Engine {
     context: SessionContext,
+    max_small: u64,
     cluster: Option<Cluster>,
     /// Runs the tasks of other engines.
     worker: Arc<Worker>,
@@ -95,6 +99,7 @@ impl Engine {
         let mut rules = PhysicalOptimizer::new().rules;
         rules.insert(0, Arc::new(NumberParametersLast));
         rules.insert(1, Arc::new(ColumnsFirst));
+        rules.insert(2, Arc::new(MergeSorted));
         rules.push(Arc::new(BufferLastMerge));
         let state = SessionStateBuilder::new()
             .with_config(config)
@@ -106,9 +111,17 @@ impl Engine {
         let worker = Arc::new(Worker::new(context.clone(), Arc::new(Codec)));
         Engine {
             context,
+            max_small: Limits::default().max_small,
             cluster: None,
             worker,
         }
+    }
+
+    /// The most bytes of a table that is held in memory as a whole. A larger one is joined.
+    #[must_use]
+    pub fn with_max_small(mut self, bytes: u64) -> Engine {
+        self.max_small = bytes;
+        self
     }
 
     /// Run plans as tasks of this executor, which exchange files in a scratch directory. Every
@@ -173,7 +186,11 @@ impl Engine {
             })
             .collect();
         let datasets = Datasets::open(self, &sources).await?;
-        Ok(plan(action, &datasets, &datasets)?)
+        let limits = Limits {
+            max_small: self.max_small,
+            partitions: self.context.state().config().target_partitions(),
+        };
+        Ok(plan(action, &datasets, &datasets, limits)?)
     }
 
     /// Run the materialized frames, each after those it reads, and then the action. The result has

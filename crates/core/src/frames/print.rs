@@ -7,10 +7,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use super::{
-    Action, Body, Branch, Frame, FrameKind, Lookup, Match, Places, ReadPart, Scheduled,
-    ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledStatement, Subscript,
+    Action, Body, Branch, Cuts, Frame, FrameKind, Lookup, Match, Places, ReadPart, Scheduled,
+    ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledStatement,
+    ScheduledSubscript, Subscript,
 };
-use crate::expr::{FieldRef, TypedExpr};
+use crate::expr::{FieldRef, TypedExpr, TypedKind};
 use crate::types::Name;
 
 type Names<'a> = HashMap<&'a Frame, String>;
@@ -271,12 +272,15 @@ fn write_scheduled(
         ""
     };
     match frame.kind() {
-        ScheduledKind::Read(parts) => {
+        ScheduledKind::Read { parts, cuts } => {
             let top = join(frame.top().iter().map(|top| &top.role));
             write!(f, "{this}[{top}] = read ")?;
             for (i, part) in parts.iter().enumerate() {
                 f.write_str(if i == 0 { "" } else { ", " })?;
                 write_part(f, &top, part, names)?;
+            }
+            if let Some(Cuts { by, at }) = cuts {
+                write!(f, "    # cut into {} by {}", at.len() + 1, join(by))?;
             }
             writeln!(f, "{mark}")
         }
@@ -333,8 +337,16 @@ fn write_places<'a>(
     for (i, role) in roles.enumerate() {
         f.write_str(if i == 0 { "" } else { ", " })?;
         match &input.at[role] {
-            Subscript::Var(var) => f.write_str(var)?,
-            Subscript::Through(index) => write_scheduled_read(f, statement, index, names)?,
+            ScheduledSubscript::Var(var) => f.write_str(var)?,
+            ScheduledSubscript::Through(index) => {
+                write_scheduled_read(f, statement, index, names)?;
+            }
+            ScheduledSubscript::Lookup(Lookup { at, .. }) => {
+                for (i, read) in at.iter().enumerate() {
+                    f.write_str(if i == 0 { "" } else { ", " })?;
+                    write_scheduled_read(f, statement, read, names)?;
+                }
+            }
         }
     }
     f.write_str("]")
@@ -352,16 +364,14 @@ fn write_scheduled_read(
     write!(f, "{}.{}", names[&input.frame], read.field)?;
     let top = input.frame.top().iter().map(|top| &top.role);
     write_places(f, statement, input, top, names)?;
-    if nested.is_empty() {
-        return Ok(());
+    if !nested.is_empty() {
+        let nested = nested.iter().map(|(role, _)| role);
+        write_places(f, statement, input, nested, names)?;
     }
-    write_places(
-        f,
-        statement,
-        input,
-        nested.iter().map(|(role, _)| role),
-        names,
-    )
+    if input.lookup().is_some() {
+        f.write_str(" else NA")?;
+    }
+    Ok(())
 }
 
 fn write_tuple(
@@ -393,6 +403,19 @@ fn write_outputs(
     };
     let field = |f: &mut fmt::Formatter<'_>, read: &FieldRef| {
         write_scheduled_read(f, statement, read, names)
+    };
+    // A read that may find nothing says so, which takes brackets inside an expression.
+    let part = |f: &mut fmt::Formatter<'_>, read: &FieldRef| {
+        if input(&read.input).lookup().is_none() {
+            return field(f, read);
+        }
+        f.write_str("(")?;
+        field(f, read)?;
+        f.write_str(")")
+    };
+    let write_value = |f: &mut fmt::Formatter<'_>, value: &TypedExpr| match value.kind() {
+        TypedKind::Field(read) => field(f, read),
+        _ => value.write(f, &part),
     };
     let top: Vec<&Name> = statement.top.iter().map(|(_, var)| var).collect();
     for (i, output) in statement.outputs.iter().enumerate() {
@@ -426,7 +449,7 @@ fn write_outputs(
                 }
                 for (i, arg) in term.args.iter().enumerate() {
                     f.write_str(if i == 0 { "" } else { ", " })?;
-                    arg.write(f, &field)?;
+                    write_value(f, arg)?;
                 }
                 f.write_str(if output.aggregator.is_some() { ")" } else { "" })?;
                 let kept = |var: &Name| {
@@ -439,7 +462,7 @@ fn write_outputs(
                 }
                 if let Some(weight) = &term.weight {
                     f.write_str("  weight ")?;
-                    weight.write(f, &field)?;
+                    write_value(f, weight)?;
                 }
             }
         }

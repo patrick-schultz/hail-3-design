@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arrow::array::RecordBatch;
 use datafusion::object_store::memory::InMemory;
 use datafusion::prelude::SessionConfig;
-use hail_core::frames::{FieldType, Frame, SourceId};
+use hail_core::frames::{DimensionKind, FieldType, Frame, Key, SourceId};
 use hail_core::hail2::{MatrixTable, Table};
 use hail_core::layout::{Coord, Layout, Level, Rows, Stored, StoredField};
 use hail_core::testing::frames::Dataset;
@@ -85,17 +85,29 @@ fn split(rows: &RecordBatch, files: usize) -> Vec<RecordBatch> {
     (0..files).map(file).collect()
 }
 
-/// The dataset's table in this many files, with its key.
-pub fn new_table(dataset: &Dataset, files: usize) -> NewDataset {
-    let rows = columns(dataset, "T", &dataset.table, "row", None);
+/// The fields that a frame is sorted by.
+fn key(frame: &Frame) -> Vec<Name> {
+    let (_, dimension) = frame.only_role().unwrap();
+    match dimension.kind() {
+        DimensionKind::Discrete {
+            key: Key::Fields(key),
+            ..
+        } => key.clone(),
+        DimensionKind::Discrete { .. } => vec![],
+    }
+}
+
+/// A frame of the dataset, as a table in this many files.
+pub fn new_table(dataset: &Dataset, stored: &str, table: &Frame, files: usize) -> NewDataset {
+    let rows = columns(dataset, stored, table, "row", None);
     let frame = StoredFrame {
         top: "row".into(),
         nested: None,
-        fields: fields(&dataset.table),
+        fields: fields(table),
     };
     NewDataset {
         frames: [("rows".into(), frame)].into(),
-        keys: [("row".into(), vec!["name".into()])].into(),
+        keys: [("row".into(), key(table))].into(),
         col_key: vec![],
         files: [("row".into(), split(&rows, files))].into(),
     }
@@ -125,7 +137,7 @@ pub fn new_dataset(dataset: &Dataset, files: usize) -> NewDataset {
                 frame(&dataset.entries, "row", Some("col")),
             ),
         ]),
-        keys: BTreeMap::from([("row".into(), vec!["rid".into()])]),
+        keys: BTreeMap::from([("row".into(), key(&dataset.rows))]),
         col_key: vec![],
         files: BTreeMap::from([
             ("row".into(), split(&rows, files)),
@@ -134,15 +146,20 @@ pub fn new_dataset(dataset: &Dataset, files: usize) -> NewDataset {
     }
 }
 
-/// The dataset's table, stored next to it.
-pub async fn store_table(
+/// The dataset's table and sites, stored next to it.
+pub async fn store_tables(
     engine: &Engine,
     dataset: &Dataset,
     files: usize,
-) -> Result<Table, StorageError> {
-    let path = "memory:///some where/ht";
-    engine.write(path, &new_table(dataset, files)).await?;
-    Ok(Table::new(engine.open(path).await?.frame("rows")?))
+) -> Result<[Table; 2], StorageError> {
+    let mut tables = Vec::new();
+    for (stored, table) in [("T", &dataset.table), ("S", &dataset.sites)] {
+        let path = format!("memory:///some where/{stored}");
+        let new = new_table(dataset, stored, table, files);
+        engine.write(&path, &new).await?;
+        tables.push(Table::new(engine.open(&path).await?.frame("rows")?));
+    }
+    Ok(tables.try_into().expect("there are two"))
 }
 
 pub async fn store(

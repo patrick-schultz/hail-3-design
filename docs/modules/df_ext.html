@@ -40,6 +40,7 @@ pub struct Codec { /* sends aggregators to another process, by name with the typ
 pub fn aggregate_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; AggregateUDF;   // over the rows of a group; also the window form
 pub fn in_row_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; ScalarUDF;         // over the lists on a row; volatile, so that it runs once
 pub struct Materialized { /* a table whose rows are filled in after the plans that read it are built */ }
+pub struct RangesExec { /* operator: the rows of each partition that are in its range of the key */ }
 pub struct OrderedIntervalJoin { /* logical node, with its operator driving interval_merge */ }
 pub struct AssertOrdered { /* logical node and operator */ }
 pub struct OrderedUnion { /* logical node and operator: merges sorted inputs, one range of keys per partition */ }
@@ -52,6 +53,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       Each registered item, run through a DataFusion plan, equals its tier 0 definition.
       The weight reaches an aggregator as its last argument column.
       <code>OrderedIntervalJoin</code> declares the output ordering it produces.
+      <code>RangesExec</code> returns each row of its input in the partition that has the row’s key in its range, in order, and declares both.
       <code>AssertOrdered</code> passes sorted input through and fails on unsorted input.
       <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs, and declares that order and the inputs’ partitioning.
       <code>WriteThrough</code> writes what a plain sink would and returns its input unchanged, in order.
@@ -71,6 +73,29 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       The three entry points of an aggregator are on <a href="aggregators.html#design-detail"><code>aggregators</code></a>.
       The plan nodes and the physical rule are described under <a href="../topics/physical-planning.html#remaining-physical-pieces">the remaining physical pieces</a>.
     </p>
+
+    <h3 id="ranges-of-a-key">Ranges of a key</h3>
+    <p>
+      Two inputs that are sorted by the join key, and cut into the same ranges of it, can be merged where they are.
+      DataFusion 56.0.0 has the merge join, and needs two pieces from us to use it that way:
+    </p>
+    <ul>
+      <li><strong><code>RangesExec</code> makes the ranges true.</strong>
+      A file can cross a cut, so a partition of the scan can have rows of its neighbours.
+      DataFusion has one filter for all partitions of a scan, so the operator adds the range of a partition when it starts that partition, and Parquet skips the row groups outside it.
+      In a file of 64 row groups and 16 ranges, the last range read 142&nbsp;KB of 2.25&nbsp;MB <em>(run)</em>.
+      What the scan returns is cut to the range as well, by binary search in each batch, for scans that take no filter.</li>
+      <li><strong>A physical rule chooses the join.</strong>
+      DataFusion always plans a merge for rows whose missing keys are first, while ours are last, so it would sort both sides again.
+      With a single partition it plans a hash join, and holds one side in memory <em>(both read: physical_planner.rs:1866)</em>.
+      The rule replaces either one by a merge in our order if both inputs already have that order.</li>
+      <li><strong>The same rule writes ranges in the key of each join.</strong>
+      DataFusion uses the ranges its inputs have only if they are ranges of the whole key of the join.
+      Otherwise it hashes and sorts the rows of both sides, entries included <em>(run)</em>.
+      So the cut <code>500</code> of <code>locus</code> becomes the cut <code>500, ""</code> of <code>locus, alleles</code>.
+      Both are in the same place, because <code>""</code> is the least string.
+      After the join the ranges are written as before, for the next one.</li>
+    </ul>
 
     <h3 id="ordered-union"><code>OrderedUnion</code></h3>
     <p>
@@ -131,6 +156,10 @@ then:  F, partial aggregate, exchange, GroupJoin with K</code></pre>
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
+      <li><strong>Ranges need a least value for each type in a key.</strong>
+      The key types of the prototype have one: booleans, integers and strings.
+      A key type without one would make joins by keys of different lengths shuffle.
+      The fallback is a change in DataFusion: accepting the ranges of two inputs if they are the same ranges of the first fields of the join’s key.</li>
       <li><strong>DataFusion can move a lambda onto a wider input, and the query then fails.</strong>
       It numbers a lambda’s parameters after the columns of its input, and does not renumber them when it merges two projections (<a href="https://github.com/apache/datafusion/issues/24372">apache/datafusion#24372</a>).
       A generated program hit this on 56.0.0 <em>(run)</em>.

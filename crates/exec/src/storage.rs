@@ -12,25 +12,33 @@
 //! So the frames that share rows are read by one scan of one table. This is a format to start with,
 //! and not the one on the storage page.
 //!
-//! Not built yet: writing the result of an action; boxes, and partitions that are not files;
-//! entries in column blocks, so a scan reads every column of a row; everything sparse.
+//! Not built yet: writing the result of an action; boxes; entries in column blocks, so a scan reads every column of a row;
+//! everything sparse.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, AsArray, Int64Array, RecordBatch};
 use arrow::compute::SortOptions;
+use arrow::datatypes::SchemaRef;
 use arrow::error::ArrowError;
 use arrow::row::{OwnedRow, RowConverter, SortField};
-use datafusion::catalog::TableProvider;
-use datafusion::common::DataFusionError;
+use async_trait::async_trait;
+use datafusion::catalog::{Session, TableProvider};
+use datafusion::common::{
+    DataFusionError, Result as DfResult, ScalarValue, exec_err, internal_err,
+};
 use datafusion::config::TableParquetOptions;
 use datafusion::datasource::file_format::parquet::ParquetFormat;
 use datafusion::datasource::listing::{
-    ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
+    ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl, PartitionedFile,
 };
+use datafusion::datasource::physical_plan::{FileGroup, FileScanConfig, FileScanConfigBuilder};
 use datafusion::datasource::provider_as_source;
-use datafusion::logical_expr::{LogicalPlan, LogicalPlanBuilder};
+use datafusion::datasource::source::DataSourceExec;
+use datafusion::logical_expr::{
+    Expr, LogicalPlan, LogicalPlanBuilder, TableProviderFilterPushDown, TableType,
+};
 use datafusion::object_store::{
     Error as StoreError, ObjectStore, ObjectStoreExt, PutMode, PutPayload,
 };
@@ -38,17 +46,22 @@ use datafusion::parquet::arrow::ArrowWriter;
 use datafusion::parquet::basic::{Compression, ZstdLevel};
 use datafusion::parquet::errors::ParquetError;
 use datafusion::parquet::file::properties::WriterProperties;
+use datafusion::physical_expr::expressions::Column;
+use datafusion::physical_plan::ExecutionPlan;
+use datafusion::physical_plan::projection::{ProjectionExec, ProjectionExpr};
 use hail_core::frames::{
-    Dimension, DimensionKind, Frame, FrameError, FrameKind, Key, Scheduled, ScheduledKind, SourceId,
+    Cuts, Dimension, DimensionKind, Frame, FrameError, FrameKind, Key, Scheduled, ScheduledKind,
+    SourceId,
 };
 use hail_core::layout::{
     self, Coord, Layout, LayoutError, Level, Rows, Stored, StoredField, schema,
 };
 use hail_core::schedule::Metadata;
-use hail_core::types::{HailType, Name};
+use hail_core::types::{HailType, Name, Value, from_arrow, key_order, to_arrow};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::df_ext::RangesExec;
 use crate::lower::Source;
 use crate::primitives::column;
 
@@ -82,6 +95,8 @@ pub enum StorageError {
     },
     #[error("{0} is not sorted by its key")]
     NotSorted(Name),
+    #[error("{0} is not a key of type {1}")]
+    BadKey(String, HailType),
     #[error("the description of the dataset cannot be read: {0}")]
     BadDescription(#[from] serde_json::Error),
     #[error(transparent)]
@@ -140,7 +155,12 @@ struct StoredDimension {
     ties: bool,
     /// What each field of the files takes in memory.
     bytes: BTreeMap<Name, u64>,
+    /// The keys of the first and the last row of each file, or nothing if it has no rows.
+    files: Vec<Option<[Vec<serde_json::Value>; 2]>>,
 }
+
+/// The first and the last key of a file.
+type Ends = [Vec<Value>; 2];
 
 /// What `dataset.json` holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +194,60 @@ impl Description {
             fields: fields.collect(),
         }
     }
+
+    /// The type of each field of the key of a dimension.
+    fn key_types(&self, dimension: &Name) -> Result<Vec<HailType>> {
+        let fields = self.layout(dimension).fields;
+        let key = self.dimensions[dimension].key.iter().map(|name| {
+            let mut fields = fields.iter();
+            let field = fields.find(|field| field.name == *name);
+            let field = field.ok_or_else(|| StorageError::MissingColumn(name.clone()))?;
+            Ok(field.value.clone())
+        });
+        key.collect()
+    }
+
+    /// The ends of each file of a dimension.
+    fn ends(&self, dimension: &Name) -> Result<Vec<Option<Ends>>> {
+        let types = self.key_types(dimension)?;
+        let key = |key: &Vec<serde_json::Value>| {
+            let fields = types.iter().zip(key);
+            let key = fields.map(|(ty, value)| from_json(ty, value));
+            key.collect::<Result<Vec<Value>>>()
+        };
+        let ends = |ends: &Option<[Vec<serde_json::Value>; 2]>| {
+            let ends = ends.as_ref();
+            ends.map(|[first, last]| Ok([key(first)?, key(last)?]))
+                .transpose()
+        };
+        self.dimensions[dimension].files.iter().map(ends).collect()
+    }
+}
+
+/// A value of a type that a key can have.
+fn to_json(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Bool(value) => (*value).into(),
+        Value::Int32(value) => (*value).into(),
+        Value::Int64(value) => (*value).into(),
+        Value::Str(value) => value.as_ref().into(),
+        _ => serde_json::Value::Null,
+    }
+}
+
+fn from_json(ty: &HailType, value: &serde_json::Value) -> Result<Value> {
+    let read = match ty {
+        _ if value.is_null() => Some(Value::NA),
+        HailType::Bool => value.as_bool().map(Value::Bool),
+        HailType::Int32 => {
+            let value = value.as_i64().and_then(|value| i32::try_from(value).ok());
+            value.map(Value::Int32)
+        }
+        HailType::Int64 => value.as_i64().map(Value::Int64),
+        HailType::Str => value.as_str().map(|value| Value::Str(value.into())),
+        _ => None,
+    };
+    read.ok_or_else(|| StorageError::BadKey(value.to_string(), ty.clone()))
 }
 
 /// A dataset to write.
@@ -231,8 +305,14 @@ pub async fn write(stores: &dyn Stores, path: &str, dataset: &NewDataset) -> Res
             ties: check_order(dimension, &key, files)?,
             key,
             bytes: sizes(files)?,
+            files: vec![],
         };
         description.dimensions.insert(dimension.clone(), stored);
+        let types = description.key_types(dimension)?;
+        let stored = description.dimensions.get_mut(dimension);
+        let stored = stored.expect("it was inserted");
+        let files = files.iter().map(|rows| ends(rows, &stored.key, &types));
+        stored.files = files.collect::<Result<_>>()?;
     }
     check(&description)?;
 
@@ -270,6 +350,25 @@ fn sizes(files: &[RecordBatch]) -> Result<BTreeMap<Name, u64>> {
         }
     }
     Ok(sizes)
+}
+
+/// The keys of the first and the last row of a file, if it has rows.
+fn ends(
+    rows: &RecordBatch,
+    key: &[Name],
+    types: &[HailType],
+) -> Result<Option<[Vec<serde_json::Value>; 2]>> {
+    let Some(last) = rows.num_rows().checked_sub(1) else {
+        return Ok(None);
+    };
+    let key_of = |row: usize| {
+        let fields = key.iter().zip(types).map(|(name, ty)| {
+            let value = named(rows, name)?.slice(row, 1);
+            Ok(to_json(&from_arrow(ty, value.as_ref())[0]))
+        });
+        fields.collect::<Result<_>>()
+    };
+    Ok(Some([key_of(0)?, key_of(last)?]))
 }
 
 fn check(description: &Description) -> Result<()> {
@@ -369,6 +468,8 @@ pub struct StoredDataset {
     source: SourceId,
     url: ListingTableUrl,
     description: Description,
+    /// The ends of the files of each dimension.
+    ends: BTreeMap<Name, Vec<Option<Ends>>>,
 }
 
 impl StoredDataset {
@@ -383,6 +484,9 @@ impl StoredDataset {
         };
         let description: Description = serde_json::from_slice(&found.bytes().await?)?;
         check(&description)?;
+        let dimensions = description.dimensions.keys();
+        let ends = dimensions.map(|name| Ok((name.clone(), description.ends(name)?)));
+        let ends = ends.collect::<Result<_>>()?;
         let source = SourceId {
             path: url.as_str().into(),
             version: description.version.clone(),
@@ -391,6 +495,7 @@ impl StoredDataset {
             source,
             url,
             description,
+            ends,
         })
     }
 
@@ -437,6 +542,125 @@ impl StoredDataset {
             .with_listing_options(options)
             .with_schema(schema(&self.description.layout(dimension)).into());
         Ok(Arc::new(ListingTable::try_new(config)?))
+    }
+}
+
+/// The files of a dimension, read as ranges of its key.
+#[derive(Debug)]
+struct InRanges {
+    /// All of them, in order.
+    table: Arc<dyn TableProvider>,
+    ends: Vec<Option<Ends>>,
+    /// The whole key, with its types. The cuts are by its first fields.
+    key: Vec<(Name, HailType)>,
+    cuts: Cuts,
+}
+
+impl InRanges {
+    /// Which files have rows in the range of each partition. A file that crosses a cut is in both.
+    fn files(&self) -> Vec<Vec<usize>> {
+        let cuts = &self.cuts.at;
+        let is_in = |partition: usize, [first, last]: &Ends| {
+            let from = partition.checked_sub(1).map(|cut| &cuts[cut]);
+            let to = cuts.get(partition);
+            from.is_none_or(|from| key_order(last, from).is_ge())
+                && to.is_none_or(|to| key_order(first, to).is_lt())
+        };
+        let of = |partition: usize| {
+            let ends = self.ends.iter().enumerate();
+            let ends = ends.filter_map(|(i, ends)| Some((i, ends.as_ref()?)));
+            let within = ends.filter(|(_, ends)| is_in(partition, ends));
+            within.map(|(i, _)| i).collect()
+        };
+        (0..=cuts.len()).map(of).collect()
+    }
+
+    /// The scan of all files with those of each partition in its place.
+    fn regrouped(&self, scan: &Arc<dyn ExecutionPlan>) -> DfResult<Arc<dyn ExecutionPlan>> {
+        let source = scan.downcast_ref::<DataSourceExec>();
+        let source = source.and_then(|scan| scan.data_source().downcast_ref::<FileScanConfig>());
+        let Some(source) = source else {
+            return internal_err!("the scan of a dimension is not of files");
+        };
+        let files = source.file_groups.iter().flat_map(FileGroup::iter);
+        let mut files: Vec<&PartitionedFile> = files.collect();
+        files.sort_by_key(|file| &file.object_meta.location);
+        if files.len() != self.ends.len() {
+            let (found, expected) = (files.len(), self.ends.len());
+            return exec_err!("a dimension has {found} files, and was written with {expected}");
+        }
+        let group = |of: Vec<usize>| {
+            let files = of.into_iter().map(|i| files[i].clone());
+            FileGroup::new(files.collect())
+        };
+        let groups = self.files().into_iter().map(group).collect();
+        let source = FileScanConfigBuilder::from(source.clone()).with_file_groups(groups);
+        Ok(DataSourceExec::from_data_source(source.build()))
+    }
+}
+
+#[async_trait]
+impl TableProvider for InRanges {
+    fn schema(&self) -> SchemaRef {
+        self.table.schema()
+    }
+
+    fn table_type(&self) -> TableType {
+        self.table.table_type()
+    }
+
+    fn supports_filters_pushdown(
+        &self,
+        filters: &[&Expr],
+    ) -> DfResult<Vec<TableProviderFilterPushDown>> {
+        self.table.supports_filters_pushdown(filters)
+    }
+
+    async fn scan(
+        &self,
+        state: &dyn Session,
+        projection: Option<&[usize]>,
+        filters: &[Expr],
+        _: Option<usize>,
+    ) -> DfResult<Arc<dyn ExecutionPlan>> {
+        let schema = self.schema();
+        let every: Vec<usize> = (0..schema.fields().len()).collect();
+        let asked = projection.unwrap_or(&every);
+        // The fields that are cut by say where a partition ends, whether or not anything else reads them.
+        let mut columns = asked.to_vec();
+        let mut key = Vec::new();
+        for (i, (name, _)) in self.key.iter().enumerate() {
+            let column = schema.index_of(name)?;
+            let place = columns.iter().position(|other| *other == column);
+            if place.is_none() && i >= self.cuts.by.len() {
+                break;
+            }
+            key.push(place.unwrap_or_else(|| {
+                columns.push(column);
+                columns.len() - 1
+            }));
+        }
+        let scan = self
+            .table
+            .scan(state, Some(&columns), filters, None)
+            .await?;
+        let value = |((_, ty), value): (&(Name, HailType), &Value)| {
+            let one = to_arrow(ty, std::slice::from_ref(value));
+            ScalarValue::try_from_array(&one, 0)
+        };
+        let cuts = self.cuts.at.iter();
+        let cuts = cuts.map(|cut| self.key.iter().zip(cut).map(value).collect());
+        let cuts = cuts.collect::<DfResult<_>>()?;
+        let ranges = RangesExec::try_new(self.regrouped(&scan)?, key, cuts)?;
+        if columns.len() == asked.len() {
+            return Ok(Arc::new(ranges));
+        }
+        let asked = (0..asked.len()).map(|i| {
+            let name = ranges.schema().field(i).name().clone();
+            ProjectionExpr::new(Arc::new(Column::new(&name, i)), name)
+        });
+        let asked: Vec<_> = asked.collect();
+        Ok(Arc::new(ProjectionExec::try_new(asked, Arc::new(ranges))?))
     }
 }
 
@@ -487,11 +711,16 @@ impl Metadata for Datasets {
         let top = &description.frames[name].top;
         description.dimensions[top].bytes[field]
     }
+
+    fn files(&self, dimension: &Dimension) -> Vec<Ends> {
+        let (dataset, name) = self.of(dimension);
+        dataset.ends[name].iter().flatten().cloned().collect()
+    }
 }
 
 impl Source for Datasets {
     fn scan(&self, frame: &Scheduled) -> Result<LogicalPlan, DataFusionError> {
-        let ScheduledKind::Read(parts) = frame.kind() else {
+        let ScheduledKind::Read { parts, cuts } = frame.kind() else {
             panic!("only a read is scanned")
         };
         let not_stored = || {
@@ -519,6 +748,20 @@ impl Source for Datasets {
         let columns = [&top.role].into_iter().chain(fields);
         let columns = columns.map(|name| schema.index_of(name));
         let columns = columns.collect::<Result<Vec<_>, _>>()?;
+        let table = match cuts {
+            None => table,
+            Some(cuts) => {
+                let types = dataset.description.key_types(dimension);
+                let types = types.map_err(|error| DataFusionError::External(Box::new(error)))?;
+                let key = dataset.description.dimensions[dimension].key.iter();
+                Arc::new(InRanges {
+                    table,
+                    ends: dataset.ends[dimension].clone(),
+                    key: key.cloned().zip(types).collect(),
+                    cuts: cuts.clone(),
+                })
+            }
+        };
         let name = dataset.url.prefix().filename().unwrap_or("dataset");
         let name = format!("{name}.{dimension}");
         LogicalPlanBuilder::scan(name, provider_as_source(table), Some(columns))?.build()

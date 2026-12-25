@@ -239,7 +239,7 @@ fn a_lookup_of_one_value_is_the_same_in_every_place() {
     ));
     let mut there = read_at("T", &t, []);
     let through = Subscript::Through(FieldRef::new("L", "at"));
-    there.at.insert("t".into(), through);
+    there.at.insert("t".into(), through.into());
     let size = output("size", [], None, term([Expr::field("T", "size")]));
     let inputs = vec![read_at("L", &found, of_cols), there];
     let sizes = Scheduled::statement(statement(None, ["c"], inputs, of_cols, vec![size]));
@@ -272,7 +272,7 @@ fn one_relation_can_be_read_twice_with_no_join() {
     let through = |name: &str, field| {
         let mut read = read_at(name, &f, [("row", "r")]);
         let at = Subscript::Through(FieldRef::new("K", field));
-        read.at.insert("col".into(), at);
+        read.at.insert("col".into(), at.into());
         read
     };
     let inputs = vec![

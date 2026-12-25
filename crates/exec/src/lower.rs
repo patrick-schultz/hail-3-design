@@ -3,7 +3,9 @@
 //! Each frame becomes one relation, whose columns are those of its layout. A small materialized
 //! frame is a value in the plans that read it, as an uncorrelated scalar subquery.
 //!
-//! A form that is not built is an error that names the frame. Not built yet: joins; aggregates with
+//! A Lookup in a subscript is a left join on the key.
+//!
+//! A form that is not built is an error that names the frame. Not built yet: other joins; aggregates with
 //! keys; more than one nested variable in a field or an aggregate; giving the scan the places of a
 //! gather. That is a projection after it, which DataFusion moves into a Parquet scan but still runs
 //! on whole lists.
@@ -11,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use datafusion::common::DataFusionError;
+use datafusion::common::{DataFusionError, JoinType};
 use datafusion::datasource::provider_as_source;
 use datafusion::functions_window::expr_fn::row_number;
 use datafusion::logical_expr::{
@@ -20,8 +22,8 @@ use datafusion::logical_expr::{
 use hail_core::expr::FieldRef;
 use hail_core::frames::{
     Dimension, FrameError, Lookup, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody,
-    ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement, Subscript,
-    THIS,
+    ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement,
+    ScheduledSubscript, Subscript, THIS,
 };
 use hail_core::functions::lists::{search, take_place, take_places};
 use hail_core::layout::{COORDINATE, Layout, Stored, schema};
@@ -123,7 +125,7 @@ fn width(frame: &Scheduled) -> usize {
         .filter(|input| !input.is_materialized())
         .map(width);
     let read = match frame.kind() {
-        ScheduledKind::Read(parts) => &parts[..],
+        ScheduledKind::Read { parts, .. } => &parts[..],
         _ => &[],
     };
     let nested = read.iter().flat_map(|part| &part.nested);
@@ -143,7 +145,7 @@ struct Lowering<'a> {
 impl<'a> Lowering<'a> {
     fn frame(&mut self, frame: &'a Scheduled) -> Result<(), LowerError> {
         let plan = match frame.kind() {
-            ScheduledKind::Read(parts) => self.read(frame, parts)?,
+            ScheduledKind::Read { parts, .. } => self.read(frame, parts)?,
             ScheduledKind::Compact { of, keep, .. } => {
                 let mut scope = Scope::default();
                 for field in of.fields().iter().filter(|field| field.nested.is_empty()) {
@@ -305,6 +307,11 @@ fn sorted(
     Ok(project(plan, columns)?)
 }
 
+/// The column that a field has once its input was joined. No other column has a space in its name.
+fn found(input: &ScheduledInput, field: &ScheduledField) -> Name {
+    format!("{} {}", input.name, field.name).into()
+}
+
 /// A field of a relation, as an expression over its columns.
 fn stored(frame: &Scheduled, field: &ScheduledField) -> DfExpr {
     match &field.stored {
@@ -342,7 +349,7 @@ fn check_columns(frame: &Scheduled, plan: &LogicalPlan) -> Result<(), LowerError
     })
 }
 
-/// One statement, over at most one relation. Every other input is a value.
+/// One statement, over at most one relation. Every other input is a value, or its rows are looked up.
 struct Lines<'l, 'a> {
     lowering: &'l Lowering<'a>,
     frame: &'l Scheduled,
@@ -359,7 +366,7 @@ impl<'l> Lines<'l, '_> {
             .statement
             .inputs
             .iter()
-            .filter(|input| !input.frame.is_value());
+            .filter(|input| !input.frame.is_value() && input.lookup().is_none());
         let relation = relations.next();
         // The variables that are columns of an input: the role each is, and the variable.
         let rows = |input: &'l ScheduledInput| -> Result<Vec<(&'l Name, &'l Name)>, LowerError> {
@@ -383,6 +390,7 @@ impl<'l> Lines<'l, '_> {
             Some(input) => self.lowering.relations[&input.frame].clone(),
             None => LogicalPlanBuilder::empty(true).build()?,
         };
+        let plan = self.joined(plan, relation)?;
         let scope = self.scope(&from)?;
 
         let is_column = |var: &Name| from.iter().any(|(_, column)| *column == var);
@@ -396,6 +404,44 @@ impl<'l> Lines<'l, '_> {
             (None, _, false) => Err(self.not_built("a reduction that keeps a top-level variable")),
             _ => Err(self.not_built("moving two variables between brackets")),
         }
+    }
+
+    /// `⟕`: the rows, with those of each input that a Lookup finds.
+    fn joined(
+        &self,
+        rows: LogicalPlan,
+        relation: Option<&ScheduledInput>,
+    ) -> Result<LogicalPlan, LowerError> {
+        let mut plan = rows;
+        for input in &self.statement.inputs {
+            let Some(Lookup { at, key }) = input.lookup() else {
+                continue;
+            };
+            let asked = at.iter().map(|field| {
+                let read = self.statement.field(field)?;
+                match relation {
+                    Some(rows) if rows.name == field.input && read.nested.is_empty() => {
+                        Ok(stored(&rows.frame, read))
+                    }
+                    _ => Err(self.not_built("a lookup in a relation by what is not on the rows")),
+                }
+            });
+            let asked = asked.collect::<Result<Vec<_>, LowerError>>()?;
+            let fields = input.frame.fields().iter();
+            let fields = fields.filter(|field| field.nested.is_empty());
+            let fields = fields.map(|field| (found(input, field), stored(&input.frame, field)));
+            let table = self.lowering.relations[&input.frame].clone();
+            let table = project(table, fields.collect())?;
+            let key = key.iter().map(|field| {
+                let field = self.statement.field(field)?;
+                Ok(column(&found(input, field)))
+            });
+            let key = key.collect::<Result<Vec<_>, LowerError>>()?;
+            plan = LogicalPlanBuilder::from(plan)
+                .join_with_expr_keys(table, JoinType::Left, (asked, key), None)?
+                .build()?;
+        }
+        Ok(plan)
     }
 
     fn scope(&self, from: &[(&Name, &Name)]) -> Result<Scope, LowerError> {
@@ -427,6 +473,11 @@ impl<'l> Lines<'l, '_> {
     ) -> Result<Option<Read>, LowerError> {
         let expr = if input.frame.is_value() {
             self.lowering.value(&input.frame, field)?
+        } else if input.lookup().is_some() {
+            if !field.nested.is_empty() {
+                return Ok(None);
+            }
+            column(&found(input, field))
         } else {
             stored(&input.frame, field)
         };
@@ -436,8 +487,8 @@ impl<'l> Lines<'l, '_> {
             _ => return Err(self.not_built("a field with two nested variables")),
         };
         Ok(match input.at.get(role) {
-            None => None,
-            Some(Subscript::Var(var)) => {
+            None | Some(ScheduledSubscript::Lookup(_)) => None,
+            Some(ScheduledSubscript::Var(var)) => {
                 let mut columns = from.iter();
                 Some(match columns.find(|(_, column)| *column == var) {
                     Some((role, _)) => Read {
@@ -450,7 +501,7 @@ impl<'l> Lines<'l, '_> {
                     },
                 })
             }
-            Some(Subscript::Through(index)) => {
+            Some(ScheduledSubscript::Through(index)) => {
                 let through = self.statement.input(&index.input)?;
                 let places = self.read(from, through, self.statement.field(index)?)?;
                 places.map(|places| Read {

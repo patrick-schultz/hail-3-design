@@ -25,8 +25,9 @@ use std::sync::Arc;
 
 pub(crate) use cells::{Cell, Place, Rewrite, rebuild, rebuild_made};
 pub use scheduled::{
-    Lookup, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody, ScheduledField,
-    ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement, TopLevel,
+    Cuts, Lookup, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody, ScheduledField,
+    ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement, ScheduledSubscript,
+    TopLevel,
 };
 pub use statement::{Body, Branch, Clause, Input, Statement, Subscript, Term};
 
@@ -287,6 +288,10 @@ pub enum FrameError {
     NotAValue(Name),
     #[error("{0} is not one of the lists along a dimension that hold its key")]
     NotAKey(FieldRef),
+    #[error(
+        "the rows along {0} are cut at rising values of the first fields of their key, which are read"
+    )]
+    BadCuts(Name),
     #[error("what extends {0} has a row for each of its rows, at the same variables")]
     NotItsRows(Name),
     #[error(

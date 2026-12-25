@@ -199,8 +199,8 @@
           </tr>
           <tr>
             <td>Merge joins on inputs that are already sorted</td>
-            <td><a href="physical-planning.html#session-settings"><code>engine</code> settings</a></td>
-            <td>Sort-merge is chosen only by the session-wide <code>prefer_hash_join = false</code></td>
+            <td><a href="physical-planning.html#session-settings"><code>engine</code> settings</a>, and <a href="../modules/df_ext.html#ranges-of-a-key">a physical rule</a></td>
+            <td>Sort-merge is chosen only by the session-wide <code>prefer_hash_join = false</code>, and only for rows whose missing keys are first <em>(read in 56.0.0)</em></td>
             <td>A per-join choice from input order</td>
           </tr>
           <tr>

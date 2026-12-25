@@ -30,7 +30,9 @@ pub struct Named {
 #[derive(Clone, Debug)]
 struct Lookup {
     table: Table,
-    key: expr::Expr,
+    /// Which one it is of the dataset's.
+    place: usize,
+    key: Vec<expr::Expr>,
     field: Name,
 }
 
@@ -72,24 +74,34 @@ impl Named {
         }
     }
 
-    /// `table[key].field`
+    /// `table[key].field`, where the table is that of the dataset
     pub fn lookup(table: Table, key: expr::Expr, field: &str) -> Named {
+        Named::found(table, 0, vec![key], field)
+    }
+
+    /// `sites[key].field`, where the table is that of the dataset
+    pub fn site(sites: Table, key: Vec<expr::Expr>, field: &str) -> Named {
+        Named::found(sites, 1, key, field)
+    }
+
+    fn found(table: Table, place: usize, key: Vec<expr::Expr>, field: &str) -> Named {
         Named {
             value: expr::Expr::Field(looked_up(0)),
             aggregations: vec![],
             lookups: vec![Lookup {
                 table,
+                place,
                 key,
                 field: field.into(),
             }],
         }
     }
 
-    /// The same, with its lookups in another table that has the fields.
-    fn in_table(&self, table: &Table) -> Named {
+    /// The same, with its lookups in other tables that have the fields.
+    fn in_tables(&self, tables: &[Table; 2]) -> Named {
         let mut named = self.clone();
         for lookup in &mut named.lookups {
-            lookup.table = table.clone();
+            lookup.table = tables[lookup.place].clone();
         }
         named
     }
@@ -99,8 +111,9 @@ impl Named {
     /// If the matrix table does not have a field, or it has another type.
     pub fn of(&self, mt: &MatrixTable) -> Result<Expr, Hail2Error> {
         let lookups = self.lookups.iter().map(|lookup| {
-            let key = over(mt, &lookup.key, &[], &[])?;
-            lookup.table.lookup(vec![key], &lookup.field)
+            let key = lookup.key.iter().map(|key| over(mt, key, &[], &[]));
+            let key = key.collect::<Result<_, _>>()?;
+            lookup.table.lookup(key, &lookup.field)
         });
         let lookups = lookups.collect::<Result<Vec<_>, _>>()?;
         let aggregated = self.aggregations.iter().map(|aggregation| {
@@ -151,20 +164,20 @@ pub enum Method {
 }
 
 impl Method {
-    /// The same, with its lookups in another table that has the fields. A generated method looks up in
-    /// the dataset's, and one that is run needs it stored.
+    /// The same, with its lookups in other tables that have the fields: the table and the sites. A
+    /// generated method looks up in the dataset's, and one that is run needs them stored.
     #[must_use]
-    pub fn in_table(&self, table: &Table) -> Method {
+    pub fn in_tables(&self, tables: &[Table; 2]) -> Method {
         let of = |fields: &[(Name, Named)]| {
             let fields = fields.iter();
             fields
-                .map(|(name, value)| (name.clone(), value.in_table(table)))
+                .map(|(name, value)| (name.clone(), value.in_tables(tables)))
                 .collect()
         };
         match self {
             Method::Annotate(axis, fields) => Method::Annotate(*axis, of(fields)),
             Method::Filter(axis, keep, matches) => {
-                Method::Filter(*axis, keep.in_table(table), *matches)
+                Method::Filter(*axis, keep.in_tables(tables), *matches)
             }
             Method::KeyColsBy(key) => Method::KeyColsBy(key.clone()),
             Method::GroupRows(key, entries) => Method::GroupRows(of(key), of(entries)),
@@ -223,10 +236,16 @@ pub struct Reference {
     entries: Vec<Vec<Fields>>,
     row_key: Vec<Name>,
     col_key: Vec<Name>,
-    /// The table that is looked up in, which no method changes.
+    /// The tables that are looked up in, which no method changes.
+    tables: [Stored; 2],
+}
+
+#[derive(Clone, Debug)]
+struct Stored {
     table: Table,
-    table_types: Vec<(Name, HailType)>,
-    table_rows: Vec<Fields>,
+    types: Vec<(Name, HailType)>,
+    key: Vec<Name>,
+    rows: Vec<Fields>,
 }
 
 fn place(axis: Axis) -> usize {
@@ -263,6 +282,15 @@ impl Reference {
         let [rows, cols, entries] =
             ["R", "C", "E"].map(|name| dataset.read(&source, &Name::from(name)));
         let (n_rows, n_cols) = (dataset.extent("row"), dataset.extent("col"));
+        let stored = |name: &str, frame: &Frame| {
+            let table = dataset.read(&source, &Name::from(name));
+            Stored {
+                table: Table::new(frame.clone()),
+                types: types(frame),
+                key: frame.key_names().to_vec(),
+                rows: (0..table.extents["row"]).map(|t| cell(&table, t)).collect(),
+            }
+        };
         Reference {
             types: [
                 types(&dataset.rows),
@@ -279,14 +307,9 @@ impl Reference {
                         .collect()
                 })
                 .collect(),
-            row_key: vec!["rid".into()],
+            row_key: dataset.rows.key_names().to_vec(),
             col_key: vec![],
-            table: Table::new(dataset.table.clone()),
-            table_types: types(&dataset.table),
-            table_rows: {
-                let table = dataset.read(&source, &"T".into());
-                (0..table.extents["row"]).map(|t| cell(&table, t)).collect()
-            },
+            tables: [stored("T", &dataset.table), stored("S", &dataset.sites)],
         }
     }
 
@@ -318,7 +341,7 @@ impl Reference {
     fn check(&self, expr: &expr::Expr, results: &[HailType], of: &Named) -> TypedExpr {
         let mut env = Env::default();
         for (i, lookup) in of.lookups.iter().enumerate() {
-            env.bind(looked_up(i), self.type_in_table(&lookup.field), [].into());
+            env.bind(looked_up(i), self.type_in_table(lookup), [].into());
         }
         for (name, ty) in self.types.iter().flatten() {
             env.bind(FieldRef::new(THIS, name), ty.clone(), [].into());
@@ -329,18 +352,22 @@ impl Reference {
         check(expr, &env).expect("a well-typed expression")
     }
 
-    fn type_in_table(&self, field: &Name) -> HailType {
-        let mut fields = self.table_types.iter();
-        let found = fields.find(|(name, _)| name == field);
+    fn type_in_table(&self, lookup: &Lookup) -> HailType {
+        let mut fields = self.tables[lookup.place].types.iter();
+        let found = fields.find(|(name, _)| *name == lookup.field);
         found.expect("a field of the table").1.clone()
     }
 
     /// The row of the table that has the key, if there is one and the key is not `NA`.
     fn look_up(&self, lookup: &Lookup, of: &Named, at: &Fields) -> Value {
-        let key = self.check(&lookup.key, &[], of);
-        let key = eval(&key, &|field| at[&field.field].clone()).expect("nothing raises");
-        let mut rows = self.table_rows.iter().filter(|_| key != Value::NA);
-        let found = rows.find(|row| row["name"] == key);
+        let key = lookup.key.iter().map(|key| {
+            let key = self.check(key, &[], of);
+            eval(&key, &|field| at[&field.field].clone()).expect("nothing raises")
+        });
+        let key: Vec<Value> = key.collect();
+        let table = &self.tables[lookup.place];
+        let mut rows = table.rows.iter().filter(|_| !key.contains(&Value::NA));
+        let found = rows.find(|row| table.key.iter().map(|name| &row[name]).eq(&key));
         found.map_or(Value::NA, |row| row[&lookup.field].clone())
     }
 
@@ -554,7 +581,11 @@ fn methods(choices: &mut Choices, dataset: &Dataset, groups: bool) -> Vec<Method
     let mut reference = Reference::new(dataset);
     let mut methods = Vec::new();
     for step in 0..=choices.below(6) {
-        let method = if groups && choices.one_in(6) {
+        let found = step == 0 && choices.one_in(3);
+        let found = found.then(|| annotate_sites(choices, &reference)).flatten();
+        let method = if let Some(method) = found {
+            method
+        } else if groups && choices.one_in(6) {
             group_rows(choices, &reference, step)
         } else {
             method(choices, &reference, step)
@@ -614,6 +645,43 @@ fn method(choices: &mut Choices, on: &Reference, step: usize) -> Method {
     )
 }
 
+/// Fields of the sites, for the methods after this one to use.
+fn annotate_sites(choices: &mut Choices, on: &Reference) -> Option<Method> {
+    let key = site_key(choices, on)?;
+    let sites = &on.tables[1];
+    let fields = (0..=choices.below(2)).map(|i| {
+        let field = &choices.pick(&sites.types).0;
+        let value = Named::site(sites.table.clone(), key.clone(), field);
+        (Name::from(format!("x0_{i}")), value)
+    });
+    Some(Method::Annotate(Axis::Rows, fields.collect()))
+}
+
+/// What the sites are looked up by: mostly the first fields of the row key.
+fn site_key(choices: &mut Choices, on: &Reference) -> Option<Vec<expr::Expr>> {
+    let sites = &on.tables[1];
+    let types = sites.key.iter().map(|name| {
+        let mut types = sites.types.iter();
+        &types.find(|(other, _)| other == name).expect("its key").1
+    });
+    let other = choices.one_in(6);
+    let key = types.enumerate().map(|(i, ty)| {
+        let of_type = on
+            .fields(Axis::Rows)
+            .iter()
+            .filter(|(_, other)| other == ty);
+        let names: Vec<&Name> = of_type.map(|(name, _)| name).collect();
+        let own = on.row_key.get(i).filter(|name| names.contains(name));
+        let name = match own {
+            Some(name) if !other => name,
+            _ if names.is_empty() => return None,
+            _ => *choices.pick(&names),
+        };
+        Some(expr::Expr::field(THIS, name))
+    });
+    key.collect()
+}
+
 /// An expression at a row, a column or an entry, with up to three aggregations, some the same, and up
 /// to two lookups.
 fn value(choices: &mut Choices, on: &Reference, axis: Axis, ty: &HailType) -> Named {
@@ -629,6 +697,24 @@ fn value(choices: &mut Choices, on: &Reference, axis: Axis, ty: &HailType) -> Na
     let count = choices.below(3);
     for _ in 0..count {
         let of = *choices.pick(&[Axis::Rows, Axis::Cols]);
+        if of == Axis::Rows && choices.below(2) == 1 {
+            let Some(key) = site_key(choices, on) else {
+                break;
+            };
+            let (field, ty) = choices.pick(&on.tables[1].types).clone();
+            let found = (looked_up(lookups.len()), ty);
+            every.extend([found.clone(), found.clone(), found.clone()]);
+            if of == axis {
+                scope.extend([found.clone(), found.clone(), found]);
+            }
+            lookups.push(Lookup {
+                table: on.tables[1].table.clone(),
+                place: 1,
+                key,
+                field,
+            });
+            continue;
+        }
         let keys = read(&[of]).into_iter();
         let keys: Vec<FieldRef> = keys
             .filter(|(_, ty)| *ty == HailType::Str)
@@ -644,7 +730,7 @@ fn value(choices: &mut Choices, on: &Reference, axis: Axis, ty: &HailType) -> Na
         } else {
             key
         };
-        let (field, ty) = choices.pick(&on.table_types).clone();
+        let (field, ty) = choices.pick(&on.tables[0].types).clone();
         // Often, so that an expression is likely to use it.
         let found = (looked_up(lookups.len()), ty);
         every.extend([found.clone(), found.clone(), found.clone()]);
@@ -652,8 +738,9 @@ fn value(choices: &mut Choices, on: &Reference, axis: Axis, ty: &HailType) -> Na
             scope.extend([found.clone(), found.clone(), found]);
         }
         lookups.push(Lookup {
-            table: on.table.clone(),
-            key,
+            table: on.tables[0].table.clone(),
+            place: 0,
+            key: vec![key],
             field,
         });
     }

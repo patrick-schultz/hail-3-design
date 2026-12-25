@@ -5,18 +5,18 @@ use std::cell::Cell;
 use proptest::prelude::*;
 
 use crate::expr;
-use crate::frames::{Action, Frame, THIS};
+use crate::frames::{Action, Dimension, Frame, ScheduledKind, THIS};
 use crate::hail2::{Axis, MatrixTable, Table};
 use crate::model::{ModelField, ModelFrame, OnError, eval};
 use crate::restrict::restrict;
 use crate::schedule::{Limits, Metadata, ScheduleError, schedule};
 use crate::testing::Choices;
 use crate::testing::frames::{
-    Dataset, action, at, dataset, dimension, input, same, statement, term, through, var,
+    Dataset, action, at, dataset, dimension, input, same, statement, term, through, var, with_sites,
 };
 use crate::testing::generated;
 use crate::testing::hail2::{Method, Named, annotate, field, keep, pipeline, run, tracer};
-use crate::types::Value;
+use crate::types::{Name, Value};
 
 fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
     let read = |source: &_, frame: &_| dataset.read(source, frame);
@@ -25,7 +25,11 @@ fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
 
 /// Schedule an action and compare the results. Whether it was one that is built.
 fn check(action: &Action, dataset: &Dataset) -> Result<bool, TestCaseError> {
-    let scheduled = match schedule(action, dataset, Limits::default()) {
+    check_within(action, dataset, Limits::default())
+}
+
+fn check_within(action: &Action, dataset: &Dataset, limits: Limits) -> Result<bool, TestCaseError> {
+    let scheduled = match schedule(action, dataset, limits) {
         Err(ScheduleError::NotBuilt { .. }) => return Ok(false),
         Err(ScheduleError::Frame(error)) => {
             prop_assert!(false, "{}\n{}", error, action);
@@ -59,38 +63,56 @@ impl Share {
     }
 }
 
+/// Limits by which most tables are not small.
+fn tight() -> impl Strategy<Value = Limits> {
+    let limits = |(max_small, partitions)| Limits {
+        max_small,
+        partitions,
+    };
+    (prop::sample::select(vec![0, 0, 20, 60]), 1..5_usize).prop_map(limits)
+}
+
 #[test]
 fn a_scheduled_pipeline_means_the_same() {
-    let share = Share::default();
+    let (share, joining) = (Share::default(), Share::default());
     let programs = generated(500, |c| {
         let dataset = dataset(c);
         let methods = pipeline(c, &dataset);
         (dataset, methods)
     });
-    proptest!(ProptestConfig::with_cases(500), |((dataset, methods) in programs)| {
+    let config = ProptestConfig::with_cases(500);
+    proptest!(config, |((dataset, methods) in programs, tight in tight())| {
         let mt = run(&methods, &dataset);
         for table in [mt.rows(), mt.cols().unwrap()] {
             // It does not count on what `restrict` did.
             share.count(check(&table.collect(), &dataset)?);
-            share.count(check(&restrict(&table.collect()).unwrap(), &dataset)?);
+            let restricted = restrict(&table.collect()).unwrap();
+            share.count(check(&restricted, &dataset)?);
+            joining.count(check_within(&restricted, &dataset, tight)?);
         }
     });
     share.assert_above(98);
+    joining.assert_above(50);
 }
 
 #[test]
 fn a_scheduled_action_means_the_same() {
-    let share = Share::default();
+    let (share, joining) = (Share::default(), Share::default());
     let programs = generated(600, |c| {
         let dataset = dataset(c);
         let action = action(c, &dataset);
         (dataset, action)
     });
-    proptest!(ProptestConfig::with_cases(1000), |((dataset, action) in programs)| {
+    let config = ProptestConfig::with_cases(1000);
+    proptest!(config, |((dataset, action) in programs, tight in tight())| {
+        let restricted = restrict(&action).unwrap();
         share.count(check(&action, &dataset)?);
-        share.count(check(&restrict(&action).unwrap(), &dataset)?);
+        share.count(check(&restricted, &dataset)?);
+        joining.count(check_within(&action, &dataset, tight)?);
+        joining.count(check_within(&restricted, &dataset, tight)?);
     });
     share.assert_above(40);
+    joining.assert_above(30);
 }
 
 fn scheduled(table: &Table) -> String {
@@ -319,11 +341,114 @@ collect F11
     // The size is of the fields that are read: the key and the score.
     let bytes = 8 * 2 * dataset.coordinates(dataset.table.only_role().unwrap().1) as u64;
     let action = restrict(&mt.rows().collect()).unwrap();
-    let within = |max_small| schedule(&action, &dataset, Limits { max_small });
+    let within = |max_small| {
+        let limits = Limits {
+            max_small,
+            ..Limits::default()
+        };
+        schedule(&action, &dataset, limits)
+    };
     assert!(bytes > 0 && within(bytes).is_ok());
     let error = within(bytes - 1).unwrap_err().to_string();
-    let form = "a lookup in a table that is not small is not built yet";
+    let form = "by another key than its rows are stored by is not built yet";
     assert!(error.ends_with(form), "{error}");
+}
+
+/// Every field that is needed of the table comes along with the first that is.
+#[test]
+fn a_lookup_in_a_large_table_is_one_join_of_rows_that_are_cut_alike() {
+    let dataset = with_sites();
+    let sites = Table::new(dataset.sites.clone());
+    let site = |name: &str| Named::site(sites.clone(), vec![field("rid")], name);
+    let known = expr::Expr::apply("is_defined", [field("depth")]);
+    let product = expr::Expr::apply("*", [field("y"), field("depth")]);
+    let methods = [
+        annotate(Axis::Rows, "depth", site("depth")),
+        keep(Axis::Rows, known),
+        annotate(Axis::Rows, "x", Named::aggregate("sum", [product], None)),
+        annotate(Axis::Rows, "alt", site("alt")),
+    ];
+    let action = restrict(&run(&methods, &dataset).rows().collect()).unwrap();
+    let within = |partitions| {
+        let limits = Limits {
+            max_small: 0,
+            partitions,
+        };
+        schedule(&action, &dataset, limits).unwrap().to_string()
+    };
+    let rows = "\
+F0[row] = read R.{rid, AF, gene}[row], E.{y}[row][col]    # cut into 3 by rid
+F1[row] = read S.{pos, alt, depth}[row]    # cut into 3 by pos
+F2 = F0 + depth[row] = F1.depth[F0.rid[row]] else NA
+        + alt[row] = F1.alt[F0.rid[row]] else NA
+F3 = compact(F2, is_defined(depth))    # with up
+F4 = F3 + a0[row] += sum((F3.y[row][col] * F3.depth[row])) over col
+F5.rid[row] = F4.rid[row]
+F5.AF[row] = F4.AF[row]
+F5.gene[row] = F4.gene[row]
+F5.depth[row] = F4.depth[row]
+F5.x[row] = F4.a0[row]
+F5.alt[row] = F4.alt[row]
+collect F5
+";
+    assert_eq!(within(3), rows);
+    assert_eq!(within(1).matches("# cut into 1 by").count(), 2);
+}
+
+/// A dataset whose dimensions are all in files with these first and last keys.
+struct InFiles<'a>(&'a Dataset, Vec<[Value; 2]>);
+
+impl Metadata for InFiles<'_> {
+    fn coordinates(&self, dimension: &Dimension) -> usize {
+        self.0.coordinates(dimension)
+    }
+
+    fn is_in_lists(&self, dimension: &Dimension) -> bool {
+        self.0.is_in_lists(dimension)
+    }
+
+    fn bytes(&self, frame: &Frame, field: &Name) -> u64 {
+        self.0.bytes(frame, field)
+    }
+
+    fn files(&self, _: &Dimension) -> Vec<[Vec<Value>; 2]> {
+        let files = self.1.iter().cloned();
+        files.map(|ends| ends.map(|end| vec![end])).collect()
+    }
+}
+
+/// Rows with one key are in one range, and those with none are not in a range of their own.
+#[test]
+fn a_cut_is_where_a_file_starts_with_another_key() {
+    let dataset = with_sites();
+    let sites = Table::new(dataset.sites.clone());
+    let depth = Named::site(sites, vec![field("rid")], "depth");
+    let methods = [annotate(Axis::Rows, "depth", depth)];
+    let action = restrict(&run(&methods, &dataset).rows().collect()).unwrap();
+    let number = |of: [i32; 2]| of.map(Value::Int32);
+    let numbers = [[0, 1], [2, 2], [2, 3], [3, 3], [4, 5], [6, 7]].map(number);
+    let files = [&numbers[..], &[[Value::NA, Value::NA]]].concat();
+    let files = InFiles(&dataset, files);
+    let cuts = |partitions| {
+        let limits = Limits {
+            max_small: 0,
+            partitions,
+        };
+        let action = schedule(&action, &files, limits).unwrap();
+        let reads = action.frames().into_iter().map(|frame| match frame.kind() {
+            ScheduledKind::Read { cuts, .. } => cuts.clone(),
+            _ => None,
+        });
+        let reads: Vec<_> = reads.flatten().collect();
+        assert_eq!(reads.len(), 2);
+        assert_eq!(reads[0].at, reads[1].at);
+        reads[0].at.concat()
+    };
+    assert_eq!(cuts(1), []);
+    assert_eq!(cuts(2), [Value::Int32(4)]);
+    for partitions in [4, 9] {
+        assert_eq!(cuts(partitions), [2, 4, 6].map(Value::Int32));
+    }
 }
 
 /// A table and a part of it are read as one, so its key counts once towards the limit.
@@ -346,7 +471,13 @@ fn a_field_that_is_held_for_two_lookups_has_one_size() {
     let found = statement(rows, inputs, at([("row", var("r"))]), outputs);
     let action = Action::Collect(Frame::index(found).unwrap());
     let bytes = 8 * 2 * dataset.coordinates(dataset.table.only_role().unwrap().1) as u64;
-    let within = |max_small| schedule(&action, &dataset, Limits { max_small }).is_ok();
+    let within = |max_small| {
+        let limits = Limits {
+            max_small,
+            ..Limits::default()
+        };
+        schedule(&action, &dataset, limits).is_ok()
+    };
     assert!(within(bytes) && !within(bytes - 1));
     assert!(check(&action, &dataset).unwrap());
 }

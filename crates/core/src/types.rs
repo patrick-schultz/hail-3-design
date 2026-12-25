@@ -312,6 +312,16 @@ impl fmt::Display for Value {
     }
 }
 
+/// The order of two keys, or of the first fields of two, by [`Value::sort_order`].
+///
+/// # Panics
+///
+/// If they are not of the same sortable types.
+pub fn key_order(a: &[Value], b: &[Value]) -> Ordering {
+    let fields = a.iter().zip(b).map(|(a, b)| a.sort_order(b));
+    fields.fold(Ordering::Equal, Ordering::then)
+}
+
 /// Store values of `ty` in an Arrow array.
 ///
 /// # Panics

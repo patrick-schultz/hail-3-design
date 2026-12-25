@@ -89,7 +89,7 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       On a map it is joined first, and on a reduction <a href="#group-join">after the aggregate</a>.</li>
       <li><strong>An index field in a subscript belongs to one of the inputs,</strong> so its join is already counted.
       The join is on what the field holds: a unique key or a row id.
-      A Lookup in a subscript is a left join on the key.</li>
+      A Lookup in a subscript is <a href="#large-tables-are-joined">a left join on the key</a>.</li>
       <li><strong>A Join constructor is one DataFusion join,</strong> and its two index fields are the two sides’ columns in the output.
       A reduce-by is an aggregate grouped by the index field, over the rows where it is not <code>NA</code>.</li>
       <li><strong>Branches make a union and not a join.</strong>
@@ -243,8 +243,21 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
       <li><strong>Taking the element needs a function of ours.</strong>
       DataFusion’s <code>array_element</code> copies a constant list to every row of the batch first, which took 240&nbsp;µs for each row of the same list <em>(run on 56.0.0)</em>.</li>
     </ul>
+    <h4 id="large-tables-are-joined">Large tables are joined</h4>
     <p>
-      Column fields too large for every task to hold are joined.
+      A <a href="schedule.html#lookup-in-a-large-frame">Lookup into any other frame</a> is written in the subscript of the read, and is one left join for all fields that are read through it:
+    </p>
+    <pre><code>depth[v] = F1.depth[F0.rid[v]] else NA     π[…, depth](F0 ⟕[rid = pos] F1)</code></pre>
+    <ul>
+      <li><strong>It is a merge, with no sort and no exchange,</strong> because both scans declare the order of the key and <a href="df_ext.html#ranges-of-a-key">the same ranges of it</a> <em>(run on 56.0.0)</em>.</li>
+      <li><strong>A filter on the table alone moves into the table’s scan.</strong>
+      With <code>is_defined(depth)</code> or <code>depth &gt; 1</code> above it, DataFusion makes the join an inner one <em>(run on 56.0.0)</em>.
+      The entries of the rows it drops are still read.</li>
+      <li><strong>It costs little next to reading the entries.</strong>
+      A sum for each of 48,000 rows of 4,000 took 47&nbsp;ms in 8 partitions, and 51&nbsp;ms with a join that finds a row for each <em>(run)</em>.</li>
+    </ul>
+    <p>
+      Column fields too large for every task to hold are joined too.
       The boxes then have to be cut by <code>cb</code> on both sides, and the join needs no exchange.
     </p>
 
@@ -402,10 +415,10 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
     <ul>
       <li><strong>This is the module the frame IR bets on, and only its simplest part is built.</strong>
       One general statement moves work from a list of node kinds into this module’s dispatch on form.
-      The dense forms that need no join are built, and give what the model gives on generated scheduled actions.
+      The dense forms with one relation are built, and give what the model gives on generated scheduled actions.
       Each plan followed from its statement and the layouts of its inputs, with one exception: padding needs the length of a packed dimension, which comes from the frame that packed it.
-      That includes a Lookup into a small table, for rows and for columns.
-      Joins, aggregates with keys, and every sparse form are still a bet.
+      So is a Lookup, as a search in a small table and as a join with a large one.
+      Other joins, aggregates with keys, and every sparse form are still a bet.
       The plan for raising confidence is the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
       <li><strong>Our logical nodes and DataFusion’s optimizer.</strong>
@@ -434,7 +447,7 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
       On 150 small random tables, 56.0.0 gave the same results for the aggregate, left join and flag as for a correlated subquery and a direct count <em>(run)</em>.
       It lowers the subquery the same way.
       Padding a result that no row reached works on lists <em>(run)</em>.
-      Lists under the left join, and whether it keeps the order of the entries, were not tried.</li>
+      Lists on the side that may be missing were not tried.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>

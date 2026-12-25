@@ -1,13 +1,14 @@
 //! Our DataFusion extensions: an aggregator as a DataFusion function, in two forms, a table that is
-//! filled after the plan that reads it is built, three physical rules, and sending our functions to
-//! another process.
+//! filled after the plan that reads it is built, partitions that are ranges of a key, four physical
+//! rules, and sending our functions to another process.
 //!
 //! The weight of an aggregator is its last argument.
 //!
-//! Not built yet: a `GroupsAccumulator` for aggregates with keys, windows, memory accounting, and
-//! the plan nodes.
+//! Not built yet: a `GroupsAccumulator` for aggregates with keys, windows, memory accounting, the
+//! other plan nodes, and sending ours to another process.
 
 mod codec;
+mod ranges;
 
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
@@ -40,6 +41,7 @@ use hail_core::aggregators::{Aggregator, GroupedState, Groups};
 use hail_core::functions;
 
 pub use codec::Codec;
+pub use ranges::{MergeSorted, RangesExec};
 
 /// Give a session our functions, so that a plan sent to it finds them by name.
 pub fn register(context: &SessionContext) {

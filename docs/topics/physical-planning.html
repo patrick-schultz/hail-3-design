@@ -271,7 +271,7 @@
       <li><strong><code>OrderedIntervalJoinExec</code>:</strong> a streaming sweep over two inputs sorted by start coordinate, supporting <code>Clip</code> (for <code>filter_intervals</code> on a run level and <code>interval_coverage</code>) and <code>FirstMatch</code> / <code>AllMatches</code> modes (for <code>ht[mt.locus]</code>, indexing a run level at discrete sites, and LD band joins).
       Planned directly from our custom <code>OrderedIntervalJoin</code> logical node.
       A <code>Split</code> mode, which cuts two run groups at each other’s boundaries so they can be combined point-wise, is not built; no existing Hail operation needs it.</li>
-      <li><strong>Ordered join selection:</strong> choosing sort-merge join from input orderings, plus an ordered full outer join (already listed in sandbox <code>#318</code>).</li>
+      <li><strong>Ordered join selection:</strong> choosing sort-merge join from input orderings (<a href="../modules/df_ext.html#ranges-of-a-key"><code>df_ext</code></a>), plus an ordered full outer join (already listed in sandbox <code>#318</code>).</li>
       <li><strong>Ordered union:</strong> merging the matching partitions of several sorted inputs, for <code>union_rows</code> (<a href="../modules/df_ext.html#ordered-union"><code>df_ext</code></a>).</li>
       <li><strong>Column &amp; site-list context:</strong> small <code>K</code> is <a href="../modules/lower.html#small-frames-are-values">a value in the plan</a>, and dictionary-encoded so that using it does not copy list buffers onto every strip; wide <code>K</code> (e.g., deep phenotypes) stays partitioned by <code>cb</code> so each task reads only its own block slice(s) (<a class="opt-ref" href="optimizations.html#opt-4">Opt 4 →</a>).</li>
     </ul>

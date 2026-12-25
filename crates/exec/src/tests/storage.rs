@@ -5,19 +5,22 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, AsArray, Int32Array, Int64Array, ListArray, RecordBatch};
 use arrow::compute::{concat_batches, take_record_batch};
 use arrow::datatypes::Int64Type;
-use hail_core::frames::{Action, FrameError, Places, ReadPart, Scheduled};
+use datafusion::logical_expr::{LogicalPlanBuilder, ident};
+use datafusion::physical_plan::collect_partitioned;
+use datafusion::physical_plan::metrics::MetricValue;
+use hail_core::frames::{Action, Cuts, FrameError, Places, ReadPart, Scheduled};
 use hail_core::schedule::Metadata;
 use hail_core::testing::frames::dataset;
 use hail_core::testing::stored::denote;
 use hail_core::testing::{Choices, generated};
-use hail_core::types::{HailType, Name};
+use hail_core::types::{HailType, Name, Value, from_arrow, key_order};
 use proptest::prelude::*;
 
 use super::source::five_by_four;
 use super::stored::{PATH, block_on, engine, fields, new_dataset, new_table, store};
 use crate::engine::EngineError;
 use crate::lower::{Source, Step};
-use crate::storage::{Datasets, NewDataset, StorageError};
+use crate::storage::{Datasets, NewDataset, StorageError, StoredFrame};
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
@@ -99,7 +102,7 @@ proptest! {
     ) {
         let engine = engine(partitions, 2);
         let (table, found) = block_on(async {
-            engine.write(PATH, &new_table(&dataset, files)).await.unwrap();
+            engine.write(PATH, &new_table(&dataset, "T", &dataset.table, files)).await.unwrap();
             let table = engine.open(PATH).await.unwrap().frame("rows").unwrap();
             let found = engine.collect(&Action::Collect(table.clone())).await.unwrap();
             (table, denote(&found.batches, &found.layout).unwrap())
@@ -111,11 +114,151 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    /// A partition has the rows of its range and no others, whatever files they are in.
+    #[test]
+    fn a_scan_in_ranges_returns_each_row_in_its_range(
+        (dataset, at) in generated(300, |c| {
+            let dataset = dataset(c);
+            // Some of the cuts are keys that rows have.
+            let written = new_dataset(&dataset, 1);
+            let (rows, key) = (&written.files["row"][0], &written.keys["row"]);
+            let length = 1 + c.below(key.len());
+            let mut cut = || -> Vec<Value> {
+                let row = c.below(2 * rows.num_rows() + 1);
+                if row < rows.num_rows() {
+                    let types = [HailType::Int32, HailType::Str];
+                    let fields = key[..length].iter().zip(types);
+                    let field = |(name, ty): (&Name, _)| {
+                        let column = rows.column_by_name(name).unwrap().slice(row, 1);
+                        from_arrow(&ty, column.as_ref())[0].clone()
+                    };
+                    return fields.map(field).collect();
+                }
+                let number = Value::Int32(i32::try_from(c.below(7)).unwrap());
+                let text = c.pick(&["", "a", "b"]);
+                [number, Value::Str((*text).into())][..length].to_vec()
+            };
+            let mut at: Vec<_> = (0..4).map(|_| cut()).collect();
+            at.sort_by(|a, b| key_order(a, b));
+            at.dedup();
+            (dataset, at)
+        }),
+        files in 1..7_usize,
+        batch_size in 1..4_usize,
+        reads_key in any::<bool>(),
+    ) {
+        let engine = engine(2, batch_size);
+        let written = new_dataset(&dataset, 1).files["row"][0].clone();
+        let part = |frame| ReadPart {
+            frame,
+            fields: vec!["rid".into(), "gene".into()],
+            nested: vec![],
+        };
+        let found = block_on(async {
+            let stored = store(&engine, &dataset, files).await.unwrap();
+            let rows = stored.frame("rows").unwrap();
+            let sources = [rows.roles()["row"].stored().unwrap().0.clone()].into();
+            let datasets = Datasets::open(&engine, &sources).await.unwrap();
+            let read = Scheduled::read(&["row"], vec![part(rows)]).unwrap();
+            let length = at[0].len();
+            let by = ["rid", "gene"][..length].iter().map(|name| (*name).into()).collect();
+            let cuts = Cuts { by, at: at.clone() };
+            let plan = datasets.scan(&read.cut(cuts).unwrap()).unwrap();
+            // The operator needs the key, whether or not the plan reads it.
+            let columns = if reads_key { vec!["row", "gene", "rid"] } else { vec!["row", "gene"] };
+            let plan = LogicalPlanBuilder::from(plan)
+                .project(columns.into_iter().map(ident)).unwrap().build().unwrap();
+            engine.frame(&Step { plan, width: 1 }).collect_partitioned().await.unwrap()
+        });
+        prop_assert_eq!(found.len(), at.len() + 1);
+        let ids = from_arrow(&HailType::Int32, written.column_by_name("rid").unwrap());
+        let texts = from_arrow(&HailType::Str, written.column_by_name("gene").unwrap());
+        let mut rows = Vec::new();
+        for (i, partition) in found.iter().enumerate() {
+            for batch in partition {
+                let numbers = batch.column(0).as_primitive::<Int64Type>().values();
+                for number in numbers {
+                    let row = usize::try_from(*number).unwrap();
+                    let key = [ids[row].clone(), texts[row].clone()];
+                    let key = &key[..at[0].len()];
+                    let is_after = i == 0 || key_order(key, &at[i - 1]).is_ge();
+                    let is_before = i == at.len() || key_order(key, &at[i]).is_lt();
+                    prop_assert!(is_after && is_before, "{key:?} is in {i}");
+                }
+                rows.extend_from_slice(numbers);
+            }
+        }
+        let every = i64::try_from(written.num_rows()).unwrap();
+        prop_assert_eq!(rows, (0..every).collect::<Vec<_>>());
+    }
+}
+
+/// One file of 5 row groups in 5 ranges, each with a cut through it. A range is in two of the groups.
+#[test]
+fn a_range_reads_the_row_groups_it_is_in() {
+    let engine = engine(5, 8192);
+    let numbers = Int32Array::from_iter_values(0..5 * 4096);
+    let column = ("x", Arc::new(numbers) as ArrayRef, true);
+    let rows = RecordBatch::try_from_iter_with_nullable([column]).unwrap();
+    let frame = StoredFrame {
+        top: "row".into(),
+        nested: None,
+        fields: vec![("x".into(), HailType::Int32)],
+    };
+    let new = NewDataset {
+        frames: [("rows".into(), frame)].into(),
+        keys: [("row".into(), vec!["x".into()])].into(),
+        col_key: vec![],
+        files: [("row".into(), vec![rows])].into(),
+    };
+    let read = block_on(async {
+        engine.write(PATH, &new).await.unwrap();
+        let frame = engine.open(PATH).await.unwrap().frame("rows").unwrap();
+        let sources = [frame.roles()["row"].stored().unwrap().0.clone()].into();
+        let datasets = Datasets::open(&engine, &sources).await.unwrap();
+        let part = ReadPart {
+            frame,
+            fields: vec!["x".into()],
+            nested: vec![],
+        };
+        let at = (1..5).map(|i| vec![Value::Int32(i * 4096 + 1000)]);
+        let cuts = Cuts {
+            by: vec!["x".into()],
+            at: at.collect(),
+        };
+        let read = Scheduled::read(&["row"], vec![part]).unwrap();
+        let plan = datasets.scan(&read.cut(cuts).unwrap()).unwrap();
+        let frame = engine.frame(&Step { plan, width: 1 });
+        let context = Arc::new(frame.task_ctx());
+        let plan = frame.create_physical_plan().await.unwrap();
+        let found = collect_partitioned(Arc::clone(&plan), context)
+            .await
+            .unwrap();
+        let rows = found.iter().flatten().map(RecordBatch::num_rows);
+        assert_eq!(rows.sum::<usize>(), 5 * 4096);
+        let metrics = plan.children()[0].metrics().unwrap();
+        let metrics = metrics.iter().map(|metric| metric.value());
+        let groups = metrics.filter_map(|metric| match metric {
+            MetricValue::PruningMetrics {
+                name,
+                pruning_metrics,
+            } if name == "row_groups_pruned_statistics" => Some(pruning_metrics.matched()),
+            _ => None,
+        });
+        groups.sum::<usize>()
+    });
+    // The last range is in one of them, and the others are in two.
+    assert_eq!(read, 9);
+}
+
 /// Whether a key repeats is found when the table is written.
 #[test]
 fn a_table_that_repeats_a_key_cannot_be_looked_up_in() {
     let dataset = dataset(&mut Choices::new(vec![1; 300]));
-    let mut table = new_table(&dataset, 1);
+    let mut table = new_table(&dataset, "T", &dataset.table, 1);
     let rows = table.files["row"][0].clone();
     let last = rows.slice(rows.num_rows() - 1, 1);
     table.files.insert("row".into(), vec![rows, last]);

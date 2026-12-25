@@ -3,7 +3,12 @@
 //! There is one schedule so far, for dense entries stored as a list for each row. The rows are read
 //! at full width, so what is computed from the entries of a row joins its row with no join. A frame
 //! over the columns alone is small: it is materialized as lists, and is a value to its readers. So is
-//! a table that something is looked up in, and the lookup is a search in the list of its key.
+//! a small table that something is looked up in, and the lookup is a search in the list of its key.
+//!
+//! A lookup in a table that is not small is a join of rows in the order of one key, and so is one in the
+//! rows of the entries. It has no statement of its own. The first statement that needs a field of a row
+//! that it finds takes all that are needed from then on. The scans of both sides are cut at the same
+//! keys, which are where files of the side with the entries end.
 //!
 //! - A pass over the rows is one relation that grows. It has every field its reader needs, at every
 //!   filter on the way, and a statement over the rows adds to it.
@@ -15,19 +20,20 @@
 //!
 //! Anything else is an error that names the frame. Not built yet: the blocked order; boxes and their
 //! limits; missing rows; sparse layouts; reductions of the rows at two sets of columns in one pass; a
-//! lookup in a table that is not small, or in the rows of the entries; groups, other joins, products,
-//! and everything else on the design page.
+//! lookup in a large table by another key than that of the rows, or from the columns; lookups by keys of
+//! different lengths in one pass; groups, other joins, products, and everything else on the design page.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
-use crate::expr::{Expr, FieldRef, TypedExpr};
+use crate::expr::{Expr, FieldRef, TypedExpr, TypedKind};
 use crate::frames::{
-    Action, Body, Cell, Dimension, FieldType, Frame, FrameError, FrameKind, Lookup, Place, Places,
-    ReadPart, Scheduled, ScheduledAction, ScheduledBody, ScheduledInput, ScheduledOutput,
-    ScheduledStatement, Statement, Subscript, THIS, Term,
+    Action, Body, Cell, Cuts, Dimension, DimensionKind, FieldType, Frame, FrameError, FrameKind,
+    Key, Lookup, Place, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody,
+    ScheduledInput, ScheduledOutput, ScheduledStatement, ScheduledSubscript, Statement, Subscript,
+    THIS, Term,
 };
-use crate::types::Name;
+use crate::types::{Name, Value, key_order};
 
 /// What is known of the stored datasets.
 pub trait Metadata {
@@ -37,18 +43,24 @@ pub trait Metadata {
     fn is_in_lists(&self, dimension: &Dimension) -> bool;
     /// The bytes that a field of a stored frame takes in memory.
     fn bytes(&self, frame: &Frame, field: &Name) -> u64;
+    /// The keys of the first and the last row of each file of a stored dimension, in order. A file with
+    /// no rows is left out.
+    fn files(&self, dimension: &Dimension) -> Vec<[Vec<Value>; 2]>;
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// The most bytes of a table that every task may hold a copy of.
     pub max_small: u64,
+    /// The most ranges of keys that the two sides of a join are cut into.
+    pub partitions: usize,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
             max_small: 64 << 20,
+            partitions: 16,
         }
     }
 }
@@ -102,14 +114,20 @@ impl Read {
     fn here(of: Field) -> Read {
         Read { of, at: At::Here }
     }
+}
 
-    /// The field that is read at the variables of the statement: this one, or the index field that
-    /// leads to it.
-    fn first(self) -> Field {
-        match self.at {
-            At::Here => self.of,
-            At::Found(_, by) => by.first(),
-        }
+/// A field that the rows of a pass hold.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Held {
+    of: Field,
+    /// If the field is not over the rows: the Lookups that lead to it from them, each of which is a
+    /// join.
+    by: Vec<Frame>,
+}
+
+impl From<Field> for Held {
+    fn from(of: Field) -> Held {
+        Held { of, by: vec![] }
     }
 }
 
@@ -118,17 +136,39 @@ impl Read {
 #[derive(Clone)]
 struct Columns {
     frame: Scheduled,
-    names: HashMap<Field, Name>,
+    names: HashMap<Held, Name>,
     /// The sets of columns that the lists of a pass over the rows are over, and the role of each.
     sets: Vec<(Dimension, Name)>,
+}
+
+impl Columns {
+    fn name(&self, field: &Field) -> &Name {
+        &self.names[&Held::from(field.clone())]
+    }
 }
 
 /// A field that a pass over the rows has to have.
 #[derive(Clone, PartialEq, Eq)]
 struct Want {
-    of: Field,
+    held: Held,
     /// The columns it is needed at, if it varies along them.
     cols: Option<Dimension>,
+}
+
+impl Want {
+    fn on_rows(of: Field) -> Want {
+        Want {
+            held: of.into(),
+            cols: None,
+        }
+    }
+}
+
+/// What a pass does with the rows of one filter: the outputs of a frame that it computes, or the fields
+/// that it takes from where a Lookup points.
+enum Step {
+    Compute(Vec<Name>),
+    Join(Vec<Want>),
 }
 
 /// A statement over the rows, the columns, or both. A Lookup is one with no lines of its own.
@@ -173,9 +213,15 @@ struct Scheduler<'a> {
     frames: Vec<&'a Frame>,
     /// The filter or the sort that made each dimension that is not stored.
     made: HashMap<Dimension, &'a Frame>,
-    /// The stored dimensions that are held as lists: the columns, and tables that something is looked
-    /// up in.
+    /// The stored dimensions that are held as lists: the columns, and small tables that something is
+    /// looked up in.
     cols: Vec<Dimension>,
+    /// The stored dimensions where a lookup is a join.
+    joined: Vec<Dimension>,
+    /// For each Lookup that asks what another did, at the same rows or some of them, that one.
+    asked_before: HashMap<Frame, &'a Frame>,
+    /// Where a pass that joins cuts its scans of a stored dimension.
+    cuts: HashMap<Dimension, Cuts>,
     /// The fields that are read at each set of columns, but computed at another or stored.
     carried: HashMap<Dimension, Vec<Field>>,
     /// The reductions over rows that share a pass.
@@ -222,10 +268,14 @@ impl<'a> Scheduler<'a> {
         let frames = action.frames();
         let mut stored: Vec<Dimension> = Vec::new();
         let mut looked_up: Vec<(&Frame, Dimension)> = Vec::new();
+        let mut with_entries: Vec<Dimension> = Vec::new();
         let mut scheduler = Scheduler {
             metadata,
             made: HashMap::new(),
             cols: vec![],
+            joined: vec![],
+            asked_before: HashMap::new(),
+            cuts: HashMap::new(),
             carried: HashMap::new(),
             together: vec![],
             values: RefCell::default(),
@@ -238,6 +288,9 @@ impl<'a> Scheduler<'a> {
                     for dimension in frame.roles().values() {
                         if !stored.contains(dimension) {
                             stored.push(dimension.clone());
+                        }
+                        if frame.roles().len() > 1 && !metadata.is_in_lists(dimension) {
+                            with_entries.push(dimension.clone());
                         }
                     }
                 }
@@ -253,25 +306,175 @@ impl<'a> Scheduler<'a> {
                 FrameKind::Index(_) => {}
             }
         }
-        stored.retain(|dimension| !looked_up.iter().any(|(_, into)| into == dimension));
+        for (i, (lookup, _)) in looked_up.iter().enumerate() {
+            let mut before = looked_up[..i].iter().map(|(before, _)| *before);
+            if let Some(same) = before.find(|before| scheduler.asks_the_same(lookup, before)) {
+                scheduler.asked_before.insert((*lookup).clone(), same);
+            }
+        }
+        let is_table = |dimension: &Dimension| {
+            let mut found = looked_up.iter().map(|(_, into)| into);
+            !with_entries.contains(dimension) && found.any(|into| into == dimension)
+        };
+        stored.retain(|dimension| !is_table(dimension));
         // Columns alone are the rows of a table.
         if stored.len() > 1 {
             stored.retain(|dimension| metadata.is_in_lists(dimension));
-            scheduler.cols = stored;
+        } else {
+            stored.clear();
         }
-        for (_, into) in &looked_up {
-            if !scheduler.cols.contains(into) {
+        // Which tables are small follows from what is read of them, and that from which are lists. So
+        // take all that can be for small first.
+        loop {
+            scheduler.cols.clone_from(&stored);
+            for (_, into) in &looked_up {
+                if with_entries.contains(into) && !scheduler.joined.contains(into) {
+                    scheduler.joined.push(into.clone());
+                }
+                if scheduler.joined.contains(into) || scheduler.cols.contains(into) {
+                    continue;
+                }
                 scheduler.cols.push(into.clone());
             }
-        }
-        scheduler.carry(action)?;
-        for (frame, into) in looked_up {
-            if scheduler.bytes(&into) > limits.max_small {
-                return not_built(frame, "a lookup in a table that is not small");
+            scheduler.carried.clear();
+            scheduler.carry(action)?;
+            let is_large = |into: &&Dimension| {
+                scheduler.cols.contains(into) && scheduler.bytes(into) > limits.max_small
+            };
+            let found = looked_up.iter().map(|(_, into)| into);
+            let Some(large) = found.into_iter().find(is_large) else {
+                break;
+            };
+            if stored.contains(large) {
+                let mut frames = looked_up.iter();
+                let (frame, _) = frames.find(|(_, into)| into == large).expect("it is one");
+                return not_built(frame, "a lookup in columns that are not small");
             }
+            let large = large.clone();
+            scheduler.joined.push(large);
         }
+        let looked_up = looked_up.into_iter().map(|(frame, _)| frame);
+        scheduler.cut(looked_up.collect(), &with_entries, limits.partitions);
         scheduler.group()?;
         Ok(scheduler)
+    }
+
+    /// Choose where to cut the scans of what is joined. All that is joined with each other, directly or
+    /// not, is cut at the same keys: where files end that something is looked up from, with its entries
+    /// if there are any.
+    fn cut(&mut self, lookups: Vec<&Frame>, with_entries: &[Dimension], partitions: usize) {
+        // Those that are asked from, with the number of fields of the key.
+        type Asking = Vec<(Dimension, usize)>;
+        let mut together: Vec<(Vec<Dimension>, Asking)> = Vec::new();
+        for lookup in lookups {
+            let Ok(length) = self.join_on(lookup) else {
+                continue;
+            };
+            let (from, into) = self.ends(lookup);
+            let (from, into) = (self.stored(from), self.stored(into));
+            let mut one = (vec![from.clone(), into.clone()], vec![(from, length)]);
+            let mut apart = Vec::new();
+            for (dimensions, asking) in together {
+                if dimensions.iter().any(|dimension| one.0.contains(dimension)) {
+                    one.0.extend(dimensions);
+                    one.1.splice(0..0, asking);
+                } else {
+                    apart.push((dimensions, asking));
+                }
+            }
+            apart.push(one);
+            together = apart;
+        }
+        for (dimensions, asking) in together {
+            // The shortest key is part of the others.
+            let length = asking.iter().map(|(_, length)| *length).min();
+            let length = length.expect("there is a lookup");
+            let is_found = |from: &Dimension| self.joined.contains(from);
+            let of = asking.iter().map(|(from, _)| from);
+            let of = of.max_by_key(|from| (with_entries.contains(from), !is_found(from)));
+            let files = self.metadata.files(of.expect("there is a lookup"));
+            let at = edges(&files, length, partitions);
+            for dimension in dimensions {
+                let by = stored_key(&dimension)[..length].to_vec();
+                let at = at.clone();
+                self.cuts.insert(dimension, Cuts { by, at });
+            }
+        }
+    }
+
+    /// The dimensions that a Lookup is from and into.
+    fn ends<'f>(&self, lookup: &'f Frame) -> (&'f Dimension, &'f Dimension) {
+        let FrameKind::Lookup { into, .. } = lookup.kind() else {
+            unreachable!("it is a Lookup")
+        };
+        let one = |frame: &'f Frame| frame.only_role().expect("a Lookup is from one to one").1;
+        (one(lookup), one(into))
+    }
+
+    /// Whether a Lookup finds what an earlier one did, which was at the same rows or before a filter.
+    fn asks_the_same(&self, lookup: &Frame, before: &Frame) -> bool {
+        let (from, into) = self.ends(lookup);
+        let (from_before, into_before) = self.ends(before);
+        let asked = |lookup: &Frame| -> Vec<Field> {
+            let needs = self.needs(lookup);
+            let FrameKind::Lookup { at, .. } = lookup.kind() else {
+                unreachable!("it is a Lookup")
+            };
+            at.iter().map(|name| needs[name].clone()).collect()
+        };
+        into == into_before
+            && self.lineage(from).contains(from_before)
+            && asked(lookup) == asked(before)
+    }
+
+    /// How many fields the key of a Lookup has, if it can be a join of rows in the order they are stored:
+    /// they are looked up by the first fields of their own key, or by all of it.
+    fn join_on(&self, lookup: &Frame) -> Result<usize> {
+        let FrameKind::Lookup { at, into, .. } = lookup.kind() else {
+            unreachable!("it is a Lookup")
+        };
+        let (from, to) = self.ends(lookup);
+        if self.is_cols(from) {
+            return not_built(lookup, "a lookup from the columns in what is not small");
+        }
+        let is_stored = |dimension: &Dimension, fields: Vec<Field>| {
+            let made = self.lineage(dimension);
+            let mut made = made.iter().filter_map(|dimension| self.made.get(dimension));
+            let in_order = made.all(|frame| matches!(frame.kind(), FrameKind::Compact { .. }));
+            let is_read = |(frame, _): &Field| matches!(frame.kind(), FrameKind::Read { .. });
+            let names = fields.iter().map(|(_, name)| name);
+            let stored = self.stored(dimension);
+            let key = stored_key(&stored);
+            in_order && fields.iter().all(is_read) && names.eq(key.iter().take(fields.len()))
+        };
+        let needs = self.needs(lookup);
+        let asked = at.iter().map(|name| needs[name].clone()).collect();
+        let key = into.key_names().iter().map(|name| whole(into, name));
+        if !is_stored(from, asked) || !is_stored(to, key.collect()) {
+            let form = "a lookup in what is not small, by another key than its rows are stored by";
+            return not_built(lookup, form);
+        }
+        Ok(at.len())
+    }
+
+    /// Whether a lookup in a dimension is a join.
+    fn is_joined(&self, into: &Dimension) -> bool {
+        self.joined.contains(&self.stored(into))
+    }
+
+    /// The field that a statement reads from its rows: the one it reads, or the index field that leads to
+    /// it.
+    fn held(&self, read: &Read) -> Held {
+        match &read.at {
+            At::Here => read.of.clone().into(),
+            At::Found(into, by) if self.is_joined(into) => {
+                let mut held = self.held(by);
+                let (lookup, _) = std::mem::replace(&mut held.of, read.of.clone());
+                held.by.push(lookup);
+                held
+            }
+            At::Found(_, by) => self.held(by),
+        }
     }
 
     /// Find the fields that are read at each set of columns.
@@ -290,7 +493,7 @@ impl<'a> Scheduler<'a> {
                 }
                 FrameKind::Lookup { into, .. } => {
                     let (_, over) = into.only_role()?;
-                    let key = into.key_names().iter();
+                    let key = into.key_names().iter().filter(|_| !self.is_joined(over));
                     found.extend(key.map(|name| (over.clone(), whole(into, name))));
                     let form = self.form(frame)?;
                     for need in self.needs(frame).into_values() {
@@ -334,7 +537,9 @@ impl<'a> Scheduler<'a> {
         match at {
             At::Found(into, by) => {
                 let mut found = self.at_cols(col, *by);
-                found.push((into, of));
+                if !self.is_joined(&into) {
+                    found.push((into, of));
+                }
                 found
             }
             At::Here => {
@@ -500,22 +705,28 @@ impl<'a> Scheduler<'a> {
     fn read(&self, frame: &Frame, statement: &Statement, field: &FieldRef) -> Result<Read> {
         let cell = Cell::of(&statement.branches[0], &field.input);
         let (cell, name) = cell.found(&field.field);
-        let read = self.located(&cell, &name);
-        read.map_or_else(
-            || {
-                not_built(
-                    frame,
-                    "a gather that is not a filter's, a sort's or a Lookup's",
-                )
-            },
-            Ok,
-        )
+        let Some(read) = self.located(&cell, &name) else {
+            let form = "a gather that is not a filter's, a sort's or a Lookup's";
+            return not_built(frame, form);
+        };
+        // Before anything counts on having the rows that a join is of.
+        for lookup in self.held(&read).by {
+            self.join_on(&lookup)?;
+        }
+        Ok(read)
     }
 
     /// The field of a cell, if its place is one of the statement or one that a Lookup found.
     fn located(&self, cell: &Cell, name: &Name) -> Option<Read> {
         if cell.at.values().all(|at| at.filtered().is_some()) {
-            return Some(Read::here((cell.frame.clone(), name.clone())));
+            let of = match self.asked_before.get(&cell.frame) {
+                Some(before) if cell.frame.own_index() == Some(name) => {
+                    let index = before.own_index().expect("a Lookup has one");
+                    ((*before).clone(), index.clone())
+                }
+                _ => (cell.frame.clone(), name.clone()),
+            };
+            return Some(Read::here(of));
         }
         let mut places = cell.at.values();
         let (mut place, None) = (places.next()?, places.next()) else {
@@ -567,7 +778,7 @@ impl<'a> Scheduler<'a> {
     fn make(&self, made: &Frame, columns: &Columns) -> Result<(Scheduled, Name)> {
         let frame = &columns.frame;
         let needs = self.needs(made);
-        let named = |name: &Name| columns.names[&needs[name]].clone();
+        let named = |name: &Name| columns.name(&needs[name]).clone();
         let index = unused(frame, "up");
         let new = match made.kind() {
             FrameKind::Compact { keep, .. } => {
@@ -589,16 +800,36 @@ impl<'a> Scheduler<'a> {
 
     // The passes over the rows.
 
-    /// The relation over some rows, with these fields and any that were needed on the way.
-    fn relation(&self, over: &Dimension, wanted: Vec<Want>) -> Result<Columns> {
+    /// The relation over some rows, with these fields and any that were needed on the way. Its scan is
+    /// `cut` if something on the way joins.
+    fn relation(&self, over: &Dimension, wanted: Vec<Want>, cut: bool) -> Result<Columns> {
         let mut stored: Vec<Want> = Vec::new();
         let mut computed: Vec<(&Frame, Vec<Name>)> = Vec::new();
+        let mut joins: Vec<(&Frame, Vec<Want>)> = Vec::new();
         let mut before: Vec<Want> = Vec::new();
         let mut open = wanted;
         while let Some(want) = open.pop() {
-            let (frame, name) = &want.of;
-            if !self.is_over(frame, over) {
+            let (frame, name) = &want.held.of;
+            let on_rows = want.held.by.first().unwrap_or(frame);
+            if !self.is_over(on_rows, over) {
                 before.push(want);
+                continue;
+            }
+            if let Some((lookup, rest)) = want.held.by.split_first() {
+                let found = Want {
+                    held: Held {
+                        of: want.held.of.clone(),
+                        by: rest.to_vec(),
+                    },
+                    cols: None,
+                };
+                let fields = of_frame(&mut joins, self.of_action(lookup));
+                if fields.is_empty() {
+                    open.extend(self.needs(lookup).into_values().map(Want::on_rows));
+                }
+                if !fields.contains(&found) {
+                    fields.push(found);
+                }
                 continue;
             }
             if !is_computed(frame) {
@@ -607,34 +838,146 @@ impl<'a> Scheduler<'a> {
                 }
                 continue;
             }
-            let known = computed.iter_mut().find(|(other, _)| *other == frame);
-            let outputs = if let Some((_, outputs)) = known {
-                outputs
-            } else {
-                let mut frames = self.frames.iter();
-                let frame = frames.find(|other| **other == frame);
-                computed.push((frame.expect("a frame of the action"), vec![]));
-                &mut computed.last_mut().expect("it was pushed").1
-            };
+            let outputs = of_frame(&mut computed, self.of_action(frame));
             if !outputs.contains(name) {
                 outputs.push(name.clone());
                 open.extend(self.wants(frame, [name])?);
             }
         }
 
+        let cut = cut || !joins.is_empty();
         let mut columns = match self.made.get(over) {
-            None => self.stored_rows(over, &stored)?,
-            Some(made) => self.made_rows(made, before)?,
+            None => self.stored_rows(over, &stored, cut)?,
+            Some(made) => self.made_rows(made, before, cut)?,
         };
+        let computed = computed.into_iter();
+        let computed = computed.map(|(frame, outputs)| (frame, Step::Compute(outputs)));
+        let joins = joins.into_iter();
+        let joins = joins.map(|(frame, wanted)| (frame, Step::Join(wanted)));
+        let mut steps: Vec<(&Frame, Step)> = computed.chain(joins).collect();
         let order = |frame: &Frame| self.frames.iter().position(|other| *other == frame);
-        computed.sort_by_key(|(frame, _)| order(frame));
-        for (frame, mut outputs) in computed {
-            in_order(frame, &mut outputs);
-            let grown = self.compute(&[(frame, outputs)], Some(&columns), true)?;
+        steps.sort_by_key(|(frame, _)| order(frame));
+        for (frame, step) in steps {
+            let grown = match step {
+                Step::Join(wanted) => self.join(frame, wanted, &columns)?,
+                Step::Compute(mut outputs) => {
+                    // A copy of a field that a join took is that field.
+                    outputs.retain(|name| match self.taken(frame, name, &columns) {
+                        Some(column) => {
+                            let copy = Held::from((frame.clone(), name.clone()));
+                            columns.names.insert(copy, column);
+                            false
+                        }
+                        None => true,
+                    });
+                    if outputs.is_empty() {
+                        continue;
+                    }
+                    in_order(frame, &mut outputs);
+                    self.compute(&[(frame, outputs)], Some(&columns), true)?
+                }
+            };
             columns.frame = grown.frame;
             columns.names.extend(grown.names);
             columns.sets = grown.sets;
         }
+        Ok(columns)
+    }
+
+    fn of_action(&self, frame: &Frame) -> &'a Frame {
+        let mut frames = self.frames.iter();
+        let known = frames.find(|other| **other == frame);
+        known.expect("a frame of the action")
+    }
+
+    /// The column that has what an output copies, if a join took it.
+    fn taken(&self, frame: &Frame, output: &Name, rows: &Columns) -> Option<Name> {
+        let form = self.form(frame).ok().filter(|form| form.col.is_none())?;
+        let (Body::Term(term), None) = line(form.lines?, output) else {
+            return None;
+        };
+        let ([value], None) = (&term.args[..], &term.weight) else {
+            return None;
+        };
+        let TypedKind::Field(field) = value.kind() else {
+            return None;
+        };
+        let read = self.read(frame, form.lines?, field).ok()?;
+        let held = self.held(&read);
+        let is_it = held.of == read.of && !held.by.is_empty();
+        is_it.then(|| rows.names[&held].clone())
+    }
+
+    /// The rows with some fields of those that a Lookup finds.
+    fn join(&self, lookup: &Frame, wanted: Vec<Want>, rows: &Columns) -> Result<Columns> {
+        let FrameKind::Lookup { at, into, .. } = lookup.kind() else {
+            unreachable!("it is a Lookup")
+        };
+        self.join_on(lookup)?;
+        let (_, to) = self.ends(lookup);
+        let key: Vec<Field> = into
+            .key_names()
+            .iter()
+            .map(|key| whole(into, key))
+            .collect();
+        let mut needed = wanted.clone();
+        needed.extend(key.iter().cloned().map(Want::on_rows));
+        let table = self.relation(to, needed, true)?;
+
+        const TABLE: &str = "T";
+        let needs = self.needs(lookup);
+        let asked = at.iter().map(|name| rows.name(&needs[name]));
+        let key = key.iter().map(|field| table.name(field));
+        let found = Lookup {
+            at: asked.map(|name| FieldRef::new(ROWS, name)).collect(),
+            key: key.map(|name| FieldRef::new(TABLE, name)).collect(),
+        };
+        let top = |frame: &Scheduled| {
+            (
+                frame.top()[0].role.clone(),
+                frame.top()[0].dimension.clone(),
+            )
+        };
+        let ((var, over), (role, _)) = (top(&rows.frame), top(&table.frame));
+        let mut columns = Columns {
+            frame: rows.frame.clone(),
+            names: HashMap::new(),
+            sets: rows.sets.clone(),
+        };
+        let mut outputs: Vec<ScheduledOutput<Expr>> = Vec::new();
+        for Want { mut held, .. } in wanted {
+            let known = rows.frame.fields().iter().map(|field| &field.name);
+            let new = outputs.iter().map(|output| &output.name);
+            let taken: Vec<&Name> = known.chain(new).chain([&var]).collect();
+            let name = unused_name(&taken, &held.of.1);
+            outputs.push(ScheduledOutput {
+                name: name.clone(),
+                nested: vec![],
+                aggregator: None,
+                body: copy(&held.of, FieldRef::new(TABLE, &table.names[&held])),
+            });
+            held.by.insert(0, lookup.clone());
+            columns.names.insert(held, name);
+        }
+        let own = ScheduledSubscript::Var(var.clone());
+        columns.frame = Scheduled::statement(ScheduledStatement {
+            extends: Some(ROWS.into()),
+            vars: vec![(var.clone(), over)],
+            inputs: vec![
+                ScheduledInput {
+                    name: ROWS.into(),
+                    frame: rows.frame.clone(),
+                    at: [(var.clone(), own)].into(),
+                },
+                ScheduledInput {
+                    name: TABLE.into(),
+                    frame: table.frame,
+                    at: [(role, ScheduledSubscript::Lookup(found))].into(),
+                },
+            ],
+            top: vec![(var.clone(), var)],
+            outputs,
+        })?;
         Ok(columns)
     }
 
@@ -646,32 +989,33 @@ impl<'a> Scheduler<'a> {
     ) -> Result<Vec<Want>> {
         let form = self.form(frame)?;
         let cols = form.col.as_ref().map(|(_, cols)| cols);
-        let reads = self.reads(frame, outputs)?.into_iter().map(Read::first);
+        let reads = self.reads(frame, outputs)?;
+        let reads = reads.iter().map(|read| self.held(read));
         reads
-            .filter(|(frame, _)| !self.is_small(frame))
-            .map(|read| self.want(read, cols))
+            .filter(|held| !held.by.is_empty() || !self.is_small(&held.of.0))
+            .map(|held| self.want(held, cols))
             .collect()
     }
 
-    fn want(&self, of: Field, cols: Option<&Dimension>) -> Result<Want> {
-        let varies = self.role(&of.0, true)?.is_some();
+    fn want(&self, held: Held, cols: Option<&Dimension>) -> Result<Want> {
+        let varies = held.by.is_empty() && self.role(&held.of.0, true)?.is_some();
         Ok(Want {
-            of,
+            held,
             cols: cols.filter(|_| varies).cloned(),
         })
     }
 
     /// The rows that a filter or a sort makes.
-    fn made_rows(&self, made: &Frame, mut wanted: Vec<Want>) -> Result<Columns> {
+    fn made_rows(&self, made: &Frame, mut wanted: Vec<Want>, cut: bool) -> Result<Columns> {
         let (of, _) = made.made_from().expect("a filter or a sort");
         let (_, parent) = of.only_role()?;
         for of in self.needs(made).into_values() {
             if self.is_small(&of.0) {
                 return not_built(made, "a filter of rows by a value that is the same for all");
             }
-            wanted.push(Want { of, cols: None });
+            wanted.push(Want::on_rows(of));
         }
-        let mut columns = self.relation(parent, wanted)?;
+        let mut columns = self.relation(parent, wanted, cut)?;
         if columns.frame.rows().is_none() {
             return not_built(made, ONLY_ENTRIES);
         }
@@ -679,11 +1023,11 @@ impl<'a> Scheduler<'a> {
         Ok(columns)
     }
 
-    fn stored_rows(&self, over: &Dimension, wanted: &[Want]) -> Result<Columns> {
+    fn stored_rows(&self, over: &Dimension, wanted: &[Want], cut: bool) -> Result<Columns> {
         let mut frames: Vec<&Frame> = Vec::new();
         for want in wanted {
-            if !frames.contains(&&want.of.0) {
-                frames.push(&want.of.0);
+            if !frames.contains(&&want.held.of.0) {
+                frames.push(&want.held.of.0);
             }
         }
         // The entries list the rows only together with the columns.
@@ -700,12 +1044,12 @@ impl<'a> Scheduler<'a> {
         let mut sets = Vec::new();
         for frame in frames {
             let mut fields = Vec::new();
-            for want in wanted.iter().filter(|want| want.of.0 == *frame) {
-                let name = &want.of.1;
+            for want in wanted.iter().filter(|want| want.held.of.0 == *frame) {
+                let name = &want.held.of.1;
                 if !fields.contains(name) {
                     fields.push(name.clone());
                 }
-                names.insert(want.of.clone(), name.clone());
+                names.insert(want.held.clone(), name.clone());
             }
             in_order(frame, &mut fields);
             let nested = match self.role(frame, true)? {
@@ -725,11 +1069,13 @@ impl<'a> Scheduler<'a> {
                 nested,
             });
         }
-        Ok(Columns {
-            frame: Scheduled::read(&[&role], parts)?,
-            names,
-            sets,
-        })
+        let read = Scheduled::read(&[&role], parts)?;
+        let cuts = self.cuts.get(over).filter(|_| cut);
+        let frame = match cuts {
+            Some(cuts) => read.cut(cuts.clone())?,
+            None => read,
+        };
+        Ok(Columns { frame, names, sets })
     }
 
     /// The stored frame over the fewest dimensions that has these coordinates.
@@ -810,7 +1156,8 @@ impl<'a> Scheduler<'a> {
                         .map(|f| &f.name),
                 );
                 let column = unused_name(&taken, name);
-                names.insert(((*frame).clone(), name.clone()), column.clone());
+                let own = ((*frame).clone(), name.clone());
+                names.insert(own.into(), column.clone());
                 outputs.push(ScheduledOutput {
                     name: column,
                     nested: match (&inputs.col, &cols) {
@@ -852,7 +1199,7 @@ impl<'a> Scheduler<'a> {
             let field = whole(into, name);
             let columns = self.small(&field, Some(over))?;
             let input = inputs.add(&columns.frame, BTreeMap::new());
-            Ok(FieldRef::new(&input, &columns.names[&field]))
+            Ok(FieldRef::new(&input, columns.name(&field)))
         });
         let key = key.collect::<Result<_>>()?;
         Ok(ScheduledBody::Lookup(Lookup { at, key }))
@@ -895,7 +1242,7 @@ impl<'a> Scheduler<'a> {
                 for (frame, outputs) in &frames {
                     wanted.extend(self.wants(frame, outputs)?);
                 }
-                Some(self.relation(&over, wanted)?)
+                Some(self.relation(&over, wanted, false)?)
             }
             None => None,
         };
@@ -945,8 +1292,8 @@ impl<'a> Scheduler<'a> {
         let mut names = HashMap::new();
         let mut outputs = Vec::new();
         for field in carried {
-            let name = &rows.names[field];
-            names.insert(field.clone(), name.clone());
+            let name = rows.name(field);
+            names.insert(field.clone().into(), name.clone());
             outputs.push((name.clone(), copy(field, FieldRef::new(ROWS, name))));
         }
         let mut places: Vec<_> = places
@@ -976,7 +1323,7 @@ impl<'a> Scheduler<'a> {
             inputs: vec![ScheduledInput {
                 name: ROWS.into(),
                 frame: rows.frame.clone(),
-                at: [(var.clone(), Subscript::Var(var.clone()))].into(),
+                at: [(var.clone(), ScheduledSubscript::Var(var.clone()))].into(),
             }],
             top: vec![],
             outputs: outputs.collect(),
@@ -1033,7 +1380,7 @@ impl<'a> Scheduler<'a> {
             frame: Scheduled::read(&[&role], parts)?,
             names: fields
                 .iter()
-                .map(|field| (field.clone(), field.1.clone()))
+                .map(|field| (field.clone().into(), field.1.clone()))
                 .collect(),
             sets: vec![],
         })
@@ -1087,7 +1434,7 @@ impl<'a> Scheduler<'a> {
             let taken: Vec<&Name> = outputs.iter().map(|output| &output.name).collect();
             let name = unused_name(&taken, &field.1);
             outputs.push(output(&name, copy(field, inputs.here(field)?)));
-            names.insert(field.clone(), name);
+            names.insert(field.clone().into(), name);
         }
         let lists = self.lists(cols)?;
         let of_lists = inputs.add_here(&lists.columns.frame);
@@ -1119,8 +1466,8 @@ impl<'a> Scheduler<'a> {
         let rows = match &row {
             Some((_, over)) => {
                 let fields = result.fields();
-                let wanted = fields.map(|(name, _)| self.want(whole(result, name), cols));
-                Some(self.relation(over, wanted.collect::<Result<_>>()?)?)
+                let wanted = fields.map(|(name, _)| self.want(whole(result, name).into(), cols));
+                Some(self.relation(over, wanted.collect::<Result<_>>()?, false)?)
             }
             None => None,
         };
@@ -1168,6 +1515,45 @@ fn whole(frame: &Frame, field: &Name) -> Field {
 }
 
 const ONLY_ENTRIES: &str = "a dimension that only the entries list";
+
+/// The key that the coordinates of a stored dimension are sorted by.
+fn stored_key(dimension: &Dimension) -> &[Name] {
+    match dimension.kind() {
+        DimensionKind::Discrete {
+            key: Key::Fields(key),
+            ..
+        } => key,
+        _ => &[],
+    }
+}
+
+/// Up to one key less than `partitions`, spread evenly over those that a file starts with. The first
+/// `length` fields of each are not those of a row before it, and none is `NA`.
+fn edges(files: &[[Vec<Value>; 2]], length: usize, partitions: usize) -> Vec<Vec<Value>> {
+    let pairs = files.windows(2);
+    let edges = pairs.filter_map(|pair| {
+        let (before, from) = (&pair[0][1][..length], &pair[1][0][..length]);
+        let is_edge = key_order(before, from).is_lt() && !from.contains(&Value::NA);
+        is_edge.then(|| from.to_vec())
+    });
+    let edges: Vec<_> = edges.collect();
+    let count = edges.len().min(partitions.saturating_sub(1));
+    let place = |i: usize| (i * (edges.len() + 1)).div_ceil(count + 1) - 1;
+    (1..=count).map(|i| edges[place(i)].clone()).collect()
+}
+
+/// What is known of a frame in a list, which starts empty.
+fn of_frame<'l, 'a, T>(
+    known: &'l mut Vec<(&'a Frame, Vec<T>)>,
+    frame: &'a Frame,
+) -> &'l mut Vec<T> {
+    let place = known.iter().position(|(other, _)| *other == frame);
+    let place = place.unwrap_or_else(|| {
+        known.push((frame, vec![]));
+        known.len() - 1
+    });
+    &mut known[place].1
+}
 
 /// Put some fields of a frame in the order it has them.
 fn in_order(frame: &Frame, fields: &mut [Name]) {
@@ -1243,7 +1629,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
         if let Some(rows) = rows {
             let mut at = inputs.at_cols(&rows.frame);
             let (var, _) = inputs.row.as_ref().expect("there are rows");
-            at.insert(var.clone(), Subscript::Var(var.clone()));
+            at.insert(var.clone(), ScheduledSubscript::Var(var.clone()));
             inputs.inputs.push(ScheduledInput {
                 name: ROWS.into(),
                 frame: rows.frame.clone(),
@@ -1254,11 +1640,11 @@ impl<'s, 'a> Inputs<'s, 'a> {
     }
 
     /// Where the lists of a frame are read if that is at the column variable.
-    fn at_cols(&self, frame: &Scheduled) -> BTreeMap<Name, Subscript> {
+    fn at_cols(&self, frame: &Scheduled) -> BTreeMap<Name, ScheduledSubscript> {
         let nested = frame.fields().iter().flat_map(|field| &field.nested);
         let at = nested.filter_map(|(role, dimension)| {
             let (var, cols) = self.col.as_ref()?;
-            (dimension == cols).then(|| (role.clone(), Subscript::Var(var.clone())))
+            (dimension == cols).then(|| (role.clone(), ScheduledSubscript::Var(var.clone())))
         });
         at.collect()
     }
@@ -1269,7 +1655,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
         self.add(frame, at)
     }
 
-    fn add(&mut self, frame: &Scheduled, at: BTreeMap<Name, Subscript>) -> Name {
+    fn add(&mut self, frame: &Scheduled, at: BTreeMap<Name, ScheduledSubscript>) -> Name {
         let mut inputs = self.inputs.iter();
         if let Some(input) = inputs.find(|input| input.frame == *frame && input.at == at) {
             return input.name.clone();
@@ -1287,22 +1673,27 @@ impl<'s, 'a> Inputs<'s, 'a> {
         let At::Found(into, by) = &read.at else {
             return self.here(&read.of);
         };
+        if self.scheduler.is_joined(into) {
+            let held = self.scheduler.held(read);
+            let rows = self.rows.expect("a join is of rows");
+            return Ok(FieldRef::new(ROWS, &rows.names[&held]));
+        }
         let by = self.field(by)?;
         let columns = self.scheduler.small(&read.of, Some(into))?;
         let lists = columns.frame.fields().iter();
         let roles = lists.flat_map(|field| &field.nested).map(|(role, _)| {
-            let through = Subscript::Through(by.clone());
+            let through = ScheduledSubscript::Through(by.clone());
             (role.clone(), through)
         });
         let input = self.add(&columns.frame, roles.collect());
-        Ok(FieldRef::new(&input, &columns.names[&read.of]))
+        Ok(FieldRef::new(&input, columns.name(&read.of)))
     }
 
     /// A field at the variables of the statement.
     fn here(&mut self, read: &Field) -> Result<FieldRef> {
         match self.rows {
             Some(rows) if !self.scheduler.is_small(&read.0) => {
-                let name = &rows.names[read];
+                let name = rows.name(read);
                 let field = rows.frame.field(name).expect("it has the field");
                 if let [(role, _)] = &field.nested[..] {
                     let mut sets = rows.sets.iter();
@@ -1323,7 +1714,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
         let cols = self.cols.expect("only these have entries");
         let lists = self.scheduler.lists(cols)?;
         let input = self.add_here(&lists.columns.frame);
-        let through = Subscript::Through(FieldRef::new(&input, lists.place(set)));
+        let through = ScheduledSubscript::Through(FieldRef::new(&input, lists.place(set)));
         self.inputs[0].at.insert(role.clone(), through);
         self.gathered.push(set.clone());
         Ok(())
@@ -1332,7 +1723,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
     fn small(&mut self, field: &Field) -> Result<FieldRef> {
         let columns = self.scheduler.small(field, self.cols)?;
         let input = self.add_here(&columns.frame);
-        Ok(FieldRef::new(&input, &columns.names[field]))
+        Ok(FieldRef::new(&input, columns.name(field)))
     }
 
     fn statement(
@@ -1346,7 +1737,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
                 input
                     .at
                     .values()
-                    .any(|at| *at == Subscript::Var(var.clone()))
+                    .any(|at| *at == ScheduledSubscript::Var(var.clone()))
             };
             if !self.inputs.iter().any(lists) {
                 let lists = self.scheduler.lists(cols)?;

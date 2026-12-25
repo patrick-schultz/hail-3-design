@@ -4,14 +4,17 @@ use proptest::prelude::*;
 
 use crate::expr::{Expr, FieldRef, TypeError};
 use crate::frames::{
-    Body, FieldType, Frame, FrameError, Lookup, Places, ReadPart, Scheduled, ScheduledBody,
-    ScheduledInput, ScheduledStatement, Subscript, THIS,
+    Body, Cuts, FieldType, Frame, FrameError, Lookup, Places, ReadPart, Scheduled, ScheduledBody,
+    ScheduledInput, ScheduledKind, ScheduledStatement, Subscript, THIS,
 };
 use crate::layout::{Coord, Stored};
 use crate::model::{OnError, eval};
-use crate::testing::frames::{Dataset, dataset, term};
-use crate::testing::scheduled::{dimension, output, read_at, scheduled_action, statement};
+use crate::testing::frames::{Dataset, dataset, term, with_sites};
+use crate::testing::scheduled::{
+    dimension, found_by, output, read_at, scheduled_action, sites, statement,
+};
 use crate::testing::{Choices, generated};
+use crate::types::Value;
 
 /// `C.{s, w, is_case}[col]`, the cases among them, and those as lists.
 struct Columns {
@@ -178,7 +181,7 @@ fn a_gather_is_by_the_numbers_that_the_lists_have() {
         let k = Scheduled::statement(statement(None, ["d"], inputs, [], up)).unwrap();
         let mut rows = read_at("F", &f, [("row", "r")]);
         let through = Subscript::Through(FieldRef::new("K", "up2"));
-        rows.at.insert("col".into(), through);
+        rows.at.insert("col".into(), through.into());
         let inputs = vec![rows, read_at("K", &k, [("kept", "d")])];
         let dp = output("x", [(role, "d")], None, term([Expr::field("F", "DP")]));
         let row = [("row", "r")];
@@ -287,8 +290,81 @@ fn a_lookup_is_in_the_lists_of_a_whole_key() {
     assert_eq!(rejected("gene", &["name"], relation), not_lists("name"));
     let mut one_place = whole();
     let place = Subscript::Var("r".into());
-    one_place.at.insert("t".into(), place);
+    one_place.at.insert("t".into(), place.into());
     assert_eq!(rejected("gene", &["key"], one_place), not_lists("key"));
+}
+
+#[test]
+fn a_row_is_found_by_its_whole_key_and_by_fields_of_the_rows() {
+    let dataset = with_sites();
+    let every = Places::Every(dataset.extent("col"));
+    let part = ReadPart {
+        frame: dataset.rows.clone(),
+        fields: vec!["rid".into(), "gene".into()],
+        nested: vec![],
+    };
+    let entries = ReadPart {
+        frame: dataset.entries.clone(),
+        fields: vec!["DP".into()],
+        nested: vec![("col".into(), every)],
+    };
+    let f = Scheduled::read(&["row"], vec![part, entries]).unwrap();
+    let sites = sites(&dataset);
+    let looked_up = |asked: &str, key: &str| {
+        let found = found_by(&sites, vec![FieldRef::new("F", asked)], &[key]);
+        let inputs = vec![read_at("F", &f, [("row", "r"), ("col", "c")]), found];
+        let depth = term([Expr::field("S", "depth")]);
+        let new = vec![output("x", [("col", "c")], None, depth)];
+        let row = [("row", "r")];
+        Scheduled::statement(statement(Some("F"), ["r", "c"], inputs, row, new))
+    };
+    assert!(looked_up("rid", "pos").is_ok());
+    let wrong_type = looked_up("gene", "pos").unwrap_err();
+    assert!(
+        matches!(wrong_type, FrameError::WrongKey { .. }),
+        "{wrong_type:?}"
+    );
+    let not_the_key = looked_up("rid", "depth").unwrap_err();
+    assert!(matches!(not_the_key, FrameError::NoKey(_)), "{not_the_key}");
+    assert!(looked_up("rid", "none").is_err());
+}
+
+#[test]
+fn a_read_is_cut_by_rising_values_of_its_key() {
+    let sites = sites(&with_sites());
+    let number = |number| vec![Value::Int32(number)];
+    let cut = |by: &[&str], at: Vec<Vec<Value>>| {
+        let by = by.iter().map(|name| (*name).into()).collect();
+        sites.cut(Cuts { by, at })
+    };
+    let read = cut(&["pos"], vec![number(1), number(3)]).unwrap();
+    assert!(
+        matches!(read.kind(), ScheduledKind::Read { cuts: Some(cuts), .. } if cuts.at.len() == 2)
+    );
+    assert!(cut(&["pos"], vec![]).is_ok());
+
+    let bad = FrameError::BadCuts("row".into());
+    let one = || vec![number(1)];
+    let twice = vec![number(1), number(1)];
+    let falls = vec![number(3), number(1)];
+    let longer = vec![vec![Value::Int32(1), Value::NA]];
+    for (by, at) in [
+        (&["depth"][..], one()),
+        (&["pos", "depth"], longer.clone()),
+        (&[], vec![]),
+        (&["pos"], twice),
+        (&["pos"], falls),
+        (&["pos"], longer),
+    ] {
+        assert_eq!(cut(by, at.clone()).unwrap_err(), bad, "{by:?} {at:?}");
+    }
+    let kept = Expr::apply("is_defined", [Expr::field(THIS, "depth")]);
+    let kept = sites.compact(&kept, "up").unwrap();
+    let cuts = Cuts {
+        by: vec!["pos".into()],
+        at: one(),
+    };
+    assert_eq!(kept.cut(cuts).unwrap_err(), FrameError::NotStored);
 }
 
 proptest! {

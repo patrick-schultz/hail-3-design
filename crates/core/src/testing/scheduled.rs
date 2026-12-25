@@ -8,7 +8,8 @@ use super::{Choices, values};
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
     Body, Dimension, FieldType, Frame, Lookup, Places, ReadPart, Scheduled, ScheduledAction,
-    ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement, Subscript, THIS, Term,
+    ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement, ScheduledSubscript,
+    Subscript, THIS, Term,
 };
 use crate::types::{HailType, Name};
 
@@ -32,7 +33,7 @@ pub fn read_at<const N: usize>(
         frame: frame.clone(),
         at: at
             .into_iter()
-            .map(|(role, var)| (role.into(), Subscript::Var(var.into())))
+            .map(|(role, var)| (role.into(), ScheduledSubscript::Var(var.into())))
             .collect(),
     }
 }
@@ -66,7 +67,7 @@ pub fn statement<const V: usize, const T: usize>(
         let roles = inputs
             .iter()
             .flat_map(|input| input.at.iter().map(move |at| (input, at)));
-        let mut read = roles.filter(|(_, (_, at))| **at == Subscript::Var(var.into()));
+        let mut read = roles.filter(|(_, (_, at))| **at == ScheduledSubscript::Var(var.into()));
         let (input, (role, _)) = read.next().expect("an input is read at every variable");
         dimension(&input.frame, role)
     };
@@ -250,6 +251,7 @@ pub fn scheduled_action(choices: &mut Choices, dataset: &Dataset) -> ScheduledAc
 
     let g = kept(choices, &c);
     let t = table(choices, dataset);
+    let s = filtered(choices, &sites(dataset), 3);
     for step in 0..choices.below(5) {
         f = filtered(choices, &f, 3);
         if dimension(&f, "col") == dimension(&c, "col") && choices.one_in(3) {
@@ -258,6 +260,11 @@ pub fn scheduled_action(choices: &mut Choices, dataset: &Dataset) -> ScheduledAc
         }
         if choices.one_in(4) {
             f = looked_up(choices, &f, &k, &t, &format!("t{step}_"));
+            continue;
+        }
+        if choices.one_in(5) {
+            let key = dataset.sites.unique_key().expect("no two are the same");
+            f = joined(choices, &f, &s, &key, &format!("s{step}_"));
             continue;
         }
         let over_c = choices.below(4) != 0;
@@ -337,13 +344,13 @@ fn looked_up(
         })
     };
     let (top, at) = ([("row", "r")], format!("{prefix}at"));
-    let table = |at: BTreeMap<Name, Subscript>| ScheduledInput {
+    let table = |at: BTreeMap<Name, ScheduledSubscript>| ScheduledInput {
         name: "T".into(),
         frame: t.clone(),
         at,
     };
     let through = |input: &str, at: &str| {
-        let through = Subscript::Through(FieldRef::new(input, at));
+        let through = ScheduledSubscript::Through(FieldRef::new(input, at));
         table([("t".into(), through)].into())
     };
     let whole = table(BTreeMap::new());
@@ -379,6 +386,64 @@ fn looked_up(
     built(statement(Some("F"), ["r"], inputs, top, new))
 }
 
+/// The dataset's sites, as rows.
+pub fn sites(dataset: &Dataset) -> Scheduled {
+    let fields = dataset.sites.fields();
+    let part = ReadPart {
+        frame: dataset.sites.clone(),
+        fields: fields.map(|(name, _)| name.clone()).collect(),
+        nested: vec![],
+    };
+    Scheduled::read(&["row"], vec![part]).expect("stored")
+}
+
+/// The rows of `s` that are found by these fields of an input.
+pub fn found_by(s: &Scheduled, asked: Vec<FieldRef>, key: &[&str]) -> ScheduledInput {
+    let lookup = Lookup {
+        at: asked,
+        key: key.iter().map(|name| FieldRef::new("S", name)).collect(),
+    };
+    ScheduledInput {
+        name: "S".into(),
+        frame: s.clone(),
+        at: [("row".into(), ScheduledSubscript::Lookup(lookup))].into(),
+    }
+}
+
+/// The rows with more fields, from the row of the sites that is found for each.
+fn joined(
+    choices: &mut Choices,
+    f: &Scheduled,
+    s: &Scheduled,
+    key: &[(Name, HailType)],
+    prefix: &str,
+) -> Scheduled {
+    let on_rows = readable("F", f, &[]);
+    let asked = key.iter().map(|(_, ty)| {
+        let of_type: Vec<_> = on_rows.iter().filter(|(_, other)| other == ty).collect();
+        choices.pick(&of_type).0.clone()
+    });
+    let asked = asked.collect();
+    let key: Vec<&str> = key.iter().map(|(name, _)| &**name).collect();
+    let sites = found_by(s, asked, &key);
+    let (row, col) = (("row", "r"), ("col", "c"));
+    let of_sites = readable("S", s, &[]);
+    if choices.below(2) == 1 {
+        let fields = [on_rows, of_sites].concat();
+        let new = outputs(choices, prefix, &fields, [], false);
+        let inputs = vec![read_at("F", f, [row]), sites];
+        return built(statement(Some("F"), ["r"], inputs, [row], new));
+    }
+    let fields = [readable("F", f, &["col"]), of_sites].concat();
+    let new = match choices.below(3) {
+        0 => outputs(choices, prefix, &fields, [col], false),
+        1 => outputs(choices, prefix, &fields, [col], true),
+        _ => outputs(choices, prefix, &fields, [], true),
+    };
+    let inputs = vec![read_at("F", f, [row, col]), sites];
+    built(statement(Some("F"), ["r", "c"], inputs, [row], new))
+}
+
 /// Some of the stored columns, perhaps in another order, as lists over the role `kept`. The index
 /// field `at` is into the stored columns.
 fn kept(choices: &mut Choices, c: &Scheduled) -> Scheduled {
@@ -401,11 +466,11 @@ fn kept(choices: &mut Choices, c: &Scheduled) -> Scheduled {
 /// The rows with more fields, computed from the entries at the columns of `g`.
 fn gathered(choices: &mut Choices, f: &Scheduled, g: &Scheduled, prefix: &str) -> Scheduled {
     let mut rows = read_at("F", f, [("row", "r")]);
-    let at = Subscript::Through(FieldRef::new("G", "at"));
+    let at = ScheduledSubscript::Through(FieldRef::new("G", "at"));
     rows.at.insert("col".into(), at);
     let mut nested = f.fields().iter().flat_map(|field| &field.nested);
     if nested.any(|(role, _)| **role == *"kept") {
-        let var = Subscript::Var("d".into());
+        let var = ScheduledSubscript::Var("d".into());
         rows.at.insert("kept".into(), var);
     }
     let mut fields = readable("F", f, &["col", "kept"]);

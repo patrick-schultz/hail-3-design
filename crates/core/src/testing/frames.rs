@@ -9,7 +9,7 @@ use crate::frames::{
 };
 use crate::model::{ModelField, ModelFrame};
 use crate::schedule::Metadata;
-use crate::types::{HailType, Name, Value};
+use crate::types::{HailType, Name, Value, key_order};
 
 use super::exprs::{self, Shape};
 use super::{Choices, values};
@@ -99,7 +99,7 @@ pub fn weighted(args: impl Into<Vec<Expr>>, weight: Expr) -> Body<Expr> {
     })
 }
 
-/// A dense stored dataset of a few rows and columns, and a table, with their values.
+/// A dense stored dataset of a few rows and columns, and two tables, with their values.
 #[derive(Clone, Debug)]
 pub struct Dataset {
     pub rows: Frame,
@@ -107,6 +107,8 @@ pub struct Dataset {
     pub entries: Frame,
     /// Another dataset, with a key that some of the strings of this one are in.
     pub table: Frame,
+    /// And one with the first field of the row key as its key, or with two fields that are like it.
+    pub sites: Frame,
     data: BTreeMap<Name, ModelFrame>,
 }
 
@@ -124,8 +126,8 @@ impl Dataset {
 
 impl Metadata for Dataset {
     fn coordinates(&self, dimension: &Dimension) -> usize {
-        let frames = [("E", &self.entries), ("T", &self.table)].into_iter();
-        let mut roles = frames.flat_map(|(name, frame)| {
+        let frames = [("E", &self.entries), ("T", &self.table), ("S", &self.sites)];
+        let mut roles = frames.into_iter().flat_map(|(name, frame)| {
             let roles = frame.roles().iter();
             roles.map(move |(role, dimension)| (name, role, dimension))
         });
@@ -147,6 +149,28 @@ impl Metadata for Dataset {
         };
         8 * values.len() as u64
     }
+
+    /// Two rows are a file.
+    fn files(&self, dimension: &Dimension) -> Vec<[Vec<Value>; 2]> {
+        let frames = [("R", &self.rows), ("T", &self.table), ("S", &self.sites)];
+        let mut frames = frames.into_iter();
+        let frame = frames.find(|(_, frame)| frame.roles()["row"] == *dimension);
+        let (name, frame) = frame.expect("a dimension that has a key");
+        let data = &self.data[name];
+        let keys = (0..data.extents["row"]).map(|row| {
+            let key = frame
+                .key_names()
+                .iter()
+                .map(|name| match &data.fields[name] {
+                    ModelField::Values(values) => values[row].clone(),
+                    ModelField::Index(_) => panic!("{name} is an index field"),
+                });
+            key.collect()
+        });
+        let keys: Vec<Vec<Value>> = keys.collect();
+        let ends = |file: &[Vec<Value>]| [file[0].clone(), file[file.len() - 1].clone()];
+        keys.chunks(2).map(ends).collect()
+    }
 }
 
 /// A dataset with up to 5 rows and 5 columns, either of which may be 0. Every float is a small
@@ -156,17 +180,14 @@ pub fn dataset(choices: &mut Choices) -> Dataset {
         path: "mt".into(),
         version: "1".into(),
     };
-    let row_kind = DimensionKind::Discrete {
-        key: Key::Fields(vec!["rid".into()]),
-        ties: false,
-    };
     let col_kind = DimensionKind::Discrete {
         key: Key::None,
         ties: false,
     };
+    let (rows, cols) = (choices.below(6), choices.below(6));
+    let (row_kind, row_keys) = row_keys(choices, rows);
     let row = Dimension::read(&source, "row", row_kind);
     let col = Dimension::read(&source, "col", col_kind);
-    let (rows, cols) = (choices.below(6), choices.below(6));
 
     let mut data = BTreeMap::new();
     let mut frame = |name: &str, roles: Vec<(&str, &Dimension, usize)>, fields: Vec<(&str, _)>| {
@@ -178,9 +199,9 @@ pub fn dataset(choices: &mut Choices) -> Dataset {
         let values = fields
             .iter()
             .map(|(field, ty)| {
-                let mut value = |cell| match *field {
-                    // The row key has no `NA`, and is sorted.
-                    "rid" => Value::Int32(i32::try_from(cell).expect("small")),
+                let mut value = |cell: usize| match (*field, &row_keys[..]) {
+                    ("rid", keys) => keys[cell][0].clone(),
+                    ("gene", [first, ..]) if first.len() > 1 => row_keys[cell][1].clone(),
                     _ => values::exact_value(choices, ty),
                 };
                 let field_values = (0..cells).map(&mut value).collect();
@@ -231,13 +252,91 @@ pub fn dataset(choices: &mut Choices) -> Dataset {
         ],
     );
     let table = table(choices, &mut data);
+    let sites = sites(choices, &mut data);
     Dataset {
         rows: rows_frame,
         cols: cols_frame,
         entries,
         table,
+        sites,
         data,
     }
+}
+
+/// The key of some rows, in order: their numbers, or numbers with gaps and perhaps an `NA`, or two
+/// fields that can repeat.
+fn row_keys(choices: &mut Choices, rows: usize) -> (DimensionKind, Vec<Vec<Value>>) {
+    let shape = choices.below(4);
+    let mut last = -1;
+    let mut number = |step: usize| {
+        last += i32::try_from(step).expect("small");
+        Value::Int32(last)
+    };
+    let mut keys: Vec<Vec<Value>> = match shape {
+        0 | 1 => (0..rows).map(|_| vec![number(1)]).collect(),
+        2 => (0..rows)
+            .map(|_| vec![number(1 + choices.below(2))])
+            .collect(),
+        _ => (0..rows).map(|_| two_fields(choices)).collect(),
+    };
+    if shape == 2 && choices.below(2) == 1 && rows > 0 {
+        keys[rows - 1] = vec![Value::NA];
+    }
+    keys.sort_by(|a, b| key_order(a, b));
+    let fields = ["rid".into(), "gene".into()];
+    let kind = DimensionKind::Discrete {
+        key: Key::Fields(fields[..if shape == 3 { 2 } else { 1 }].to_vec()),
+        ties: keys.windows(2).any(|pair| pair[0] == pair[1]),
+    };
+    (kind, keys)
+}
+
+fn two_fields(choices: &mut Choices) -> Vec<Value> {
+    let number = match choices.below(6) {
+        5 => Value::NA,
+        number => Value::Int32(i32::try_from(number).expect("small")),
+    };
+    vec![number, values::exact_value(choices, &HailType::Str)]
+}
+
+/// A table of up to 7 rows, whose key is `pos`, or `pos` and `alt`. Either can be `NA`.
+fn sites(choices: &mut Choices, data: &mut BTreeMap<Name, ModelFrame>) -> Frame {
+    let source = SourceId {
+        path: "sites".into(),
+        version: "1".into(),
+    };
+    let length = 1 + choices.below(2);
+    let count = choices.below(8);
+    let mut keys: Vec<Vec<Value>> = (0..count).map(|_| two_fields(choices)).collect();
+    keys.sort_by(|a, b| key_order(a, b));
+    keys.dedup_by(|a, b| a[..length] == b[..length]);
+    let of_key = |i: usize| ModelField::Values(keys.iter().map(|key| key[i].clone()).collect());
+    let depths = keys
+        .iter()
+        .map(|_| values::exact_value(choices, &HailType::Float64));
+    let depths = ModelField::Values(depths.collect());
+    let values = ModelFrame {
+        extents: [("row".into(), keys.len())].into(),
+        fields: [
+            ("pos".into(), of_key(0)),
+            ("alt".into(), of_key(1)),
+            ("depth".into(), depths),
+        ]
+        .into(),
+    };
+    data.insert("S".into(), values);
+    let fields = [
+        ("pos".into(), HailType::Int32),
+        ("alt".into(), HailType::Str),
+        ("depth".into(), HailType::Float64),
+    ];
+    let key = fields[..length].iter().map(|(name, _)| Name::clone(name));
+    let kind = DimensionKind::Discrete {
+        key: Key::Fields(key.collect()),
+        ties: false,
+    };
+    let roles = [("row".into(), Dimension::read(&source, "row", kind))];
+    Frame::read(&source, "S", roles.into(), fields.into()).expect("the fields have different names")
 }
 
 /// A table with a string as its key, which can be `NA`, and up to 5 rows.
@@ -295,6 +394,7 @@ fn program(choices: &mut Choices, dataset: &Dataset, groups: bool) -> Action {
         dataset.rows.clone(),
         dataset.cols.clone(),
         dataset.table.clone(),
+        dataset.sites.clone(),
     ];
     for _ in 0..=choices.below(8) {
         if choices.one_in(3) {
@@ -741,4 +841,21 @@ pub fn same(expected: &ModelFrame, found: &ModelFrame) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A dataset with 5 rows, and sites that have the key of the rows.
+pub fn with_sites() -> Dataset {
+    let datasets = (1..).map(|step| {
+        let numbers = (0..300).map(|i| if i == 0 { 5 } else { i * step });
+        dataset(&mut Choices::new(numbers.collect()))
+    });
+    let mut suited = datasets.filter(|dataset| {
+        let keys = [&dataset.rows, &dataset.sites].map(|frame| frame.unique_key());
+        let [Ok(rows), Ok(sites)] = keys else {
+            return false;
+        };
+        let (_, sites_row) = dataset.sites.only_role().expect("it has rows only");
+        rows.len() == 1 && sites.len() == 1 && dataset.coordinates(sites_row) > 2
+    });
+    suited.next().expect("the steps are not bounded")
 }
