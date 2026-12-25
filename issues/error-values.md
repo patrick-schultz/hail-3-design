@@ -7,8 +7,8 @@ Decides: `docs/modules/expr.html#error-value-form`
 In the first version only conditionals are guards, so a pipeline that filters and then uses an expression that can raise may fail depending on the plan and the data.
 The plan is to carry failures as values, so that filters and logical connectives can be guards without limiting the optimizer.
 The design is sketched at `docs/modules/expr.html#error-values`.
-This has to be done before Hail 3 is released to users.
-It does not block building the first version.
+This has to be done before the rest of the functions, aggregators and methods are added, since it changes every one that can raise, and so before Hail 3 is released to users.
+It does not block proving the core design in the prototype (`issues/epic-core-design.md`).
 
 ## Steps
 

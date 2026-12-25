@@ -46,6 +46,8 @@ The design it replaced, about twenty whole-dataset nodes with a demand side tabl
 
 ## Finding work
 
+`issues/epic-core-design.md` is the top-level plan: what comes next, and why.
+
 `python3 tools/check.py --work docs` lists everything there is to pick from:
 
 - the open decisions, each a block on the page it concerns;

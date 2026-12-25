@@ -22,6 +22,7 @@
     <p>
       <strong>Status:</strong> proposal for discussion.
       Only a <a href="topics/code-structure.html#built">prototype of the first modules</a> is built.
+      What comes next, and why, is in <a href="../issues/epic-core-design.md">the plan</a>.
     </p>
 
     <h2 id="what-changes">What changes, and what does not</h2>
@@ -192,9 +193,11 @@ mean_dp[r1] = mean over c of E.DP[R1.up_r[r1], c]       # one value for each kep
     <ul>
       <li><strong><code>lower</code> may not stay mechanical.</strong>
       One general statement replaces a long list of node kinds, so <code>lower</code> has to recognize its many forms.
-      We are <a href="../issues/raise-confidence-in-lower.md">lowering real pipelines by hand</a> to find out, and the fallback is <a href="modules/frames.html#frames-first">fewer, more specific nodes</a>.</li>
-      <li><strong>Speed and memory are not measured.</strong>
-      The <a href="../issues/run-the-first-experiments.md">first experiments</a> need only hand-built plans.</li>
+      It does for the dense forms without joins, which are built.
+      <a href="../issues/dense-joins-in-the-prototype.md">Joins</a> are the next test, and the fallback is <a href="modules/frames.html#frames-first">fewer, more specific nodes</a>.</li>
+      <li><strong>Speed and memory are only partly measured.</strong>
+      The prototype’s dense pipelines were timed, but not against Hail&nbsp;2, and nothing sparse was.
+      The <a href="../issues/run-the-first-experiments.md">first experiments</a> cover the rest.</li>
       <li><strong>DataFusion has to keep our tasks and sort orders.</strong>
       It did in <a href="topics/physical-planning.html#plans-built">small plans we built on release 56</a>.
       Larger ones, and joins cut into distributed stages, are not tested.</li>

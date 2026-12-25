@@ -62,6 +62,10 @@ The shape matches an ADR on purpose, so the blocks can be extracted into ADRs wh
 
 ## Work
 
+`issues/epic-core-design.md` is the top-level plan: the order of the work, and why.
+Start there to find what comes next. No page says in what order the work is done.
+An epic only orders and links other issues, so a step's details go in its own issue. When a step is done, remove it from the epic.
+
 Planned work is recorded in two places, and each item in only one. `tools/check.py --work docs` lists both.
 
 | Kind | Where | When |
