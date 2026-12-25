@@ -175,7 +175,7 @@ driver:              scan 0/*, merge, final each(mean)</code></pre>
     <h3 id="next-to-ballista">Next to Ballista and <code>datafusion-distributed</code></h3>
     <p>
       The cuts are those of Ballista’s static planner.
-      The rest differs, because Hail runs on machines that can be taken away at any time <em>(read: ballista 56.0.0, and 55 for its adaptive planner; datafusion-distributed 6.0.0)</em>:
+      The rest differs, because Hail runs on machines that can be taken away at any time <em>(read: ballista 56.0.0; datafusion-distributed 6.0.0)</em>:
     </p>
     <div class="table-wrap">
       <table>
@@ -203,13 +203,22 @@ driver:              scan 0/*, merge, final each(mean)</code></pre>
             <td>Each stage takes a copy of <a href="#values-in-a-stage">the subqueries it is under</a>.</td>
           </tr>
           <tr>
-            <td>Ballista’s adaptive planner repartitions both sides of most joins by hash.</td>
-            <td>Inputs already cut at the same keys are sent for nothing.</td>
-            <td>The plan is not changed after DataFusion made it.</td>
+            <td>Ballista’s adaptive planner repartitions both sides of a join by hash, to measure them.
+            It leaves them only if both already meet the join with exactly <code>target_partitions</code> partitions <em>(read: ballista-scheduler 56.0.0, dynamic_join.rs:564)</em>.</td>
+            <td>Our boxes are as many as the data needs, so inputs already cut at the same keys are mostly sent for nothing.</td>
+            <td>The plan is not changed after DataFusion made it.
+            <code>schedule</code> may plan the next step from measured sizes (<a href="schedule.html#schedule-in-steps-decision">open</a>).</td>
           </tr>
         </tbody>
       </table>
     </div>
+    <p>
+      Ballista’s adaptive planner runs most of DataFusion’s physical optimizer again after each stage, with the statistics the finished stages measured <em>(read: ballista-scheduler 56.0.0, aqe/planner.rs:796)</em>.
+      Its own rules merge small partitions of an exchange, choose between broadcasting and shuffling a join’s build side from its measured size, split a skewed bucket, drop stages with no rows, reuse an exchange that already ran, and pass filters learned in one stage to the scans of later ones.
+      Most of them act at exchanges by hash, which our plans mostly do not have.
+      The idea we keep is one level up: <code>schedule</code> could plan what is left of an action from the measured sizes of a materialized frame (<a href="schedule.html#schedule-in-steps">scheduling again</a>).
+      Uneven work within a stage is for the <a href="#one-dynamic-dimension">queue along the dynamic dimension</a>, which needs no buckets to split.
+    </p>
 
     <div class="opt-note">
       <a class="opt-ref" href="../topics/optimizations.html#opt-7">Opt 7 →</a>
@@ -515,7 +524,8 @@ from the worker:  {"Ok":{"bytes":48216}}   or   {"Err":"Arrow error: Divide by z
         <strong>Alternatives.</strong>
         There are several.
         Ballista’s own runtime, whose shuffle is served from executor-local storage over Flight.
-        An adaptive planner, perhaps modelled on Ballista’s, that plans later stages from what earlier ones produced.
+        An adaptive planner, perhaps modelled on Ballista’s, that changes later stages from what earlier ones produced.
+        Planning the next step from measured sizes one level up, in <code>schedule</code>, is <a href="schedule.html#schedule-in-steps-decision">open</a>.
         Exchange files in our own dataset format, which would need to describe partial states.
         Cutting the plan into distributed tasks before DataFusion’s physical planning, so that the task boundaries are ours.
       </p>

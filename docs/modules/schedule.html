@@ -683,6 +683,49 @@ F2    = F0 + depth[v] = F1.depth[F0.rid[v]] else NA    # one join, for both fiel
       That needs a scan that skips rows by their key, and no change to either form of the IR or to <code>lower</code>.
     </p>
 
+    <h3 id="schedule-in-steps">Later: scheduling again after a materialized frame</h3>
+    <p>
+      Every choice above is made before anything runs.
+      For a computed frame the pass works from a bound, and the bound after a filter or a group can be far above what is there.
+      <a href="engine.html#design-detail"><code>engine</code></a> already schedules once more in one case: it stores the sorted rows of a reordering, counts them, and schedules what is left.
+      The candidate is to do the same after every materialized frame (<a href="#schedule-in-steps-decision">open</a>).
+      A materialized frame is then one more stored input, and <code>Metadata</code> describes it with exact counts and bytes, so neither interface changes.
+    </p>
+    <p>
+      Exact sizes would change four choices:
+    </p>
+    <ul>
+      <li><strong>Value or join.</strong>
+      A frame whose bound passes <code>max_small</code> may be small after all.
+      It then becomes a value, and a Lookup into it a search.
+      This is where the two plans differ most: one joins the entries, the other does not.</li>
+      <li><strong>Which strips are read.</strong>
+      When the kept rows are materialized anyway, they name the strips that hold any, and a read of the entries skips the others, as <a href="#folding-a-gather">a gather on a read</a> does.
+      This is the <a href="#split-the-read">split read</a>, with the rows known before the entries are planned.</li>
+      <li><strong>Where the cuts fall.</strong>
+      <a href="#cut-by-bytes">Cuts follow stored bytes</a>, which do not show what a filter removed.
+      The kept rows of each strip place them by what is left.</li>
+      <li><strong>Layout.</strong>
+      The stored entries of a sparse frame give its density, from which <a href="../topics/optimizations.html#opt-8">Opt&nbsp;8</a> would choose a layout.</li>
+    </ul>
+    <p>
+      Each step is printed and lowered as now, so a person can still follow every plan that runs.
+      DataFusion plans each step from scratch, and a scan of a materialized frame can declare its exact row count.
+      DataFusion’s own choices, such as which side of a hash join is built, then rest on a measurement too <em>(not checked)</em>.
+    </p>
+    <p>
+      The pass could also materialize a frame only to measure it, where a choice hinges on its size and the two plans are far apart.
+      Ballista’s adaptive planner does this for a join whose build side may be small: it runs that side as a stage of its own, then broadcasts or shuffles it by its measured size <em>(read: ballista-scheduler 56.0.0, dynamic_join.rs:383)</em>.
+      It costs writing the frame and reading it back, and the pass over the data it was part of becomes two.
+      The mark is in the IR, as every Materialize is.
+    </p>
+    <p>
+      Two things stay out.
+      A plan is not changed after DataFusion made it, which is what Ballista’s adaptive planner does (<a href="distributed.html#next-to-ballista">next to Ballista</a>).
+      And measured times are not used here: kernels differ too much from one statement to the next for one’s time per cell to predict another’s.
+      They belong to the <a href="distributed.html#one-dynamic-dimension">queue along the dynamic dimension</a>, which adapts within a stage.
+    </p>
+
     <h3 id="special-cases">Special cases</h3>
 
     <h4 id="folding-a-gather">A gather on a read</h4>
@@ -952,7 +995,7 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
       <p>
         <strong>Alternatives.</strong>
         Estimating what a filter keeps or how many groups there are, which needs statistics and can be far off.
-        Running each frame first and then deciding: more exact, and possible later, because small frames run before the rest anyway.
+        Running each frame first and then deciding: more exact, and <a href="#schedule-in-steps-decision">open</a>.
       </p>
       <p>
         <strong>Would reverse it.</strong>
@@ -1065,6 +1108,21 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
       <p>
         <strong>Would reverse it.</strong>
         Two plans we need to choose between that have the same brackets and the same aggregator.
+      </p>
+    </div>
+
+    <div class="decision open" id="schedule-in-steps-decision">
+      <div class="decision-title">Open: schedule the rest of an action again after each materialized frame</div>
+      <p>
+        A choice that depends on the size of a computed frame is made from a bound, and a bound after a filter or a group can be far off.
+        The candidate is to <a href="#schedule-in-steps">schedule what is left after each materialized frame</a>, from its exact sizes, and to materialize a frame only to measure it where the plans to choose between are far apart.
+        Whether it pays depends on how often bounds are wrong in real pipelines, and on what a materialization costs next to the join it removes (<a href="../../issues/schedule-from-measured-sizes.md">the issue</a>).
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Ballista’s adaptive planner, which runs DataFusion’s physical optimizer again between stages, with measured statistics.
+        The plan that runs is then not the one the IR shows, and it adapts at exchanges by hash, which our joins mostly do not have.
+        Estimating what a filter keeps from statistics, which can be far off.
       </p>
     </div>
 

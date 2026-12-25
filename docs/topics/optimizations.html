@@ -242,7 +242,9 @@
           Neither paper covers sparse data.
           The dynamic program is exact only when each intermediate has one consumer.</li>
         <li><strong>Put exchanges behind one interface with three tiers:</strong> (1) in-memory driver/worker broadcast for tiny tables (<code>K</code>, site lists, small partial states); (2) a cheap fast codec (e.g., LZ4/uncompressed) for ephemeral object-store shuffle datasets; and (3) direct worker-to-worker transfer when running on non-preemptible clusters.</li>
-        <li><strong>Use exact inter-stage stats:</strong> the file table left between stages gives exact row counts and byte sizes—enabling adaptive partition coalescing and broadcast-vs-merge join switching with zero runtime speculation.</li>
+        <li><strong>Use exact sizes between steps:</strong> a materialized frame has exact row counts and bytes, so <code>schedule</code> can plan what is left of the action from them, not from a bound.
+        A frame that turns out small becomes a value instead of a join, and cuts after a filter follow the rows that are left (<a href="../modules/schedule.html#schedule-in-steps">scheduling again</a>, <a href="../modules/schedule.html#schedule-in-steps-decision">open</a>).
+        It replaces switching join kinds inside a DataFusion plan between stages, as Ballista does, which would leave the IR showing a plan that does not run.</li>
       </ul>
     </div>
 

@@ -86,6 +86,7 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       The sorted rows are computed and stored first.
       This module then counts them, hands the counts to <code>schedule</code> through its <code>Metadata</code> seam, and schedules what is left.
       Each step is planned in full before it runs.
+      Doing the same after every materialized frame is <a href="schedule.html#schedule-in-steps-decision">open</a>.
     </p>
 
     <h3 id="rows-in-a-batch">Rows in a batch</h3>
