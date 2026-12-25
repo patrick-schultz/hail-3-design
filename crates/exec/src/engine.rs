@@ -94,6 +94,7 @@ impl Engine {
         let options = config.options_mut();
         options.optimizer.enable_round_robin_repartition = false;
         options.optimizer.preserve_file_partitions = 1;
+        options.optimizer.subset_repartition_threshold = 1;
         options.optimizer.prefer_hash_join = false;
         options.execution.enable_file_stream_work_stealing = false;
         let mut rules = PhysicalOptimizer::new().rules;

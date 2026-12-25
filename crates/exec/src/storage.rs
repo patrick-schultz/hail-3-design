@@ -46,6 +46,7 @@ use datafusion::parquet::arrow::ArrowWriter;
 use datafusion::parquet::basic::{Compression, ZstdLevel};
 use datafusion::parquet::errors::ParquetError;
 use datafusion::parquet::file::properties::WriterProperties;
+use datafusion::physical_expr::Partitioning;
 use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::projection::{ProjectionExec, ProjectionExpr};
@@ -593,8 +594,13 @@ impl InRanges {
             let files = of.into_iter().map(|i| files[i].clone());
             FileGroup::new(files.collect())
         };
-        let groups = self.files().into_iter().map(group).collect();
-        let source = FileScanConfigBuilder::from(source.clone()).with_file_groups(groups);
+        let groups: Vec<_> = self.files().into_iter().map(group).collect();
+        // DataFusion would divide large files evenly between the partitions, but for a scan that
+        // declares what they are.
+        let as_they_are = Partitioning::UnknownPartitioning(groups.len());
+        let source = FileScanConfigBuilder::from(source.clone())
+            .with_file_groups(groups)
+            .with_output_partitioning(Some(as_they_are));
         Ok(DataSourceExec::from_data_source(source.build()))
     }
 }

@@ -89,6 +89,14 @@ impl RangesExec {
         })
     }
 
+    pub(super) fn key(&self) -> &[usize] {
+        &self.key
+    }
+
+    pub(super) fn cuts(&self) -> &[Vec<ScalarValue>] {
+        &self.cuts
+    }
+
     /// The cuts that a partition is between.
     fn ends(&self, partition: usize) -> [Option<&Vec<ScalarValue>>; 2] {
         let from = partition.checked_sub(1).map(|cut| &self.cuts[cut]);

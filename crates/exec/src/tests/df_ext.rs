@@ -7,10 +7,15 @@ use arrow::array::{ArrayRef, AsArray, BooleanArray, Int64Array, RecordBatch};
 use arrow::compute::concat_batches;
 use arrow::datatypes::{DataType, Field, Int64Type, Schema};
 use datafusion::catalog::MemTable;
+use datafusion::common::ScalarValue;
 use datafusion::logical_expr::{Expr as DfExpr, ExprFunctionExt, lit};
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
+use datafusion::physical_plan::empty::EmptyExec;
 use datafusion::physical_plan::{ExecutionPlan, collect};
 use datafusion::prelude::{SessionConfig, SessionContext};
+use datafusion_proto::bytes::{
+    physical_plan_from_bytes_with_extension_codec, physical_plan_to_bytes_with_extension_codec,
+};
 use datafusion_proto::physical_plan::PhysicalExtensionCodec;
 use hail_core::aggregators::{Aggregator, Groups, each, over, registry, resolve};
 use hail_core::testing::values::exact_value;
@@ -19,7 +24,7 @@ use hail_core::types::{HailType, Value, from_arrow, to_arrow};
 use proptest::prelude::*;
 
 use super::stored::block_on;
-use crate::df_ext::{Codec, aggregate_udf, in_row_udf};
+use crate::df_ext::{Codec, RangesExec, aggregate_udf, in_row_udf};
 use crate::primitives::column;
 
 /// An aggregator of the registry with arguments it takes, over rows that hold lists of one length.
@@ -363,4 +368,32 @@ fn an_aggregator_can_be_sent() {
         prop_assert_eq!(one.as_ref(), &over_rows);
         prop_assert_eq!(other.as_ref(), &in_row);
     });
+}
+
+/// Another process has the ranges with their cuts, which can be by fewer fields than the key has.
+#[test]
+fn ranges_can_be_sent() {
+    let fields = [
+        Field::new("a", DataType::Utf8, true),
+        Field::new("b", DataType::Boolean, true),
+        Field::new("c", DataType::Int64, true),
+        Field::new("d", DataType::Int32, true),
+    ];
+    let schema = Arc::new(Schema::new(fields.to_vec()));
+    let input = Arc::new(EmptyExec::new(schema));
+    let cut = |a: &str, b: bool, c: i64, d: i32| {
+        let (a, b) = (ScalarValue::from(a), ScalarValue::from(b));
+        vec![d.into(), c.into(), b, a]
+    };
+    let cuts = [cut("", true, i64::MIN, -1), cut("é", false, 7, 5)];
+    let context = SessionContext::new().task_ctx();
+    for (count, length) in [(0, 0), (1, 1), (2, 2), (2, 4)] {
+        let cuts = cuts[..count].iter().map(|cut| cut[..length].to_vec());
+        let ranges = RangesExec::try_new(Arc::clone(&input) as _, vec![3, 2, 1, 0], cuts.collect());
+        let ranges: Arc<dyn ExecutionPlan> = Arc::new(ranges.unwrap());
+        let sent =
+            physical_plan_to_bytes_with_extension_codec(Arc::clone(&ranges), &Codec).unwrap();
+        let found = physical_plan_from_bytes_with_extension_codec(&sent, &context, &Codec).unwrap();
+        assert_eq!(format!("{found:?}"), format!("{ranges:?}"));
+    }
 }

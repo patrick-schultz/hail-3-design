@@ -237,7 +237,7 @@ struct Scheduler<'a> {
     joined: Vec<Dimension>,
     /// For each Lookup that asks what another did, at the same rows or some of them, that one.
     asked_before: HashMap<Frame, &'a Frame>,
-    /// Where a pass that joins cuts its scans of a stored dimension.
+    /// Where a pass that joins cuts its scans of a stored dimension, or one that groups by its key.
     cuts: HashMap<Dimension, Cuts>,
     /// The fields that are read at each set of columns, but computed at another or stored.
     carried: HashMap<Dimension, Vec<Field>>,
@@ -424,6 +424,43 @@ impl<'a> Scheduler<'a> {
                 self.cuts.insert(dimension, Cuts { by, at });
             }
         }
+        self.cut_between_groups(partitions);
+    }
+
+    /// Cut the scans of rows that are grouped by the first fields of their key where those change, so
+    /// that no group is in two partitions. A key with few values would leave few partitions, and then
+    /// they stay as they are.
+    fn cut_between_groups(&mut self, partitions: usize) {
+        for frame in &self.frames {
+            let FrameKind::Group { .. } = frame.kind() else {
+                continue;
+            };
+            let (length, rows) = self.grouped_on(frame);
+            if length == 0 || self.is_cols(&rows) || self.cuts.contains_key(&rows) {
+                continue;
+            }
+            let files = self.metadata.files(&rows);
+            let at = edges(&files, length, partitions);
+            if at.len() + 1 >= files.len().min(partitions) {
+                let by = stored_key(&rows)[..length].to_vec();
+                self.cuts.insert(rows, Cuts { by, at });
+            }
+        }
+    }
+
+    /// How many of the first fields of a stored key some rows are grouped by, if they are in the order
+    /// of it, and the stored rows.
+    fn grouped_on(&self, groups: &Frame) -> (usize, Dimension) {
+        let of = groups.given().expect("a Group is of a frame");
+        let (_, rows) = of.only_role().expect("a Group is of rows");
+        let stored = self.stored(rows);
+        if !self.is_as_stored(rows) {
+            return (0, stored);
+        }
+        let by: Vec<Field> = self.needs(groups).into_values().collect();
+        let is_by = |name: &&Name| by.iter().any(|field| is_read(field) && field.1 == **name);
+        let length = stored_key(&stored).iter().take_while(is_by).count();
+        (length, stored)
     }
 
     /// The dimensions that a Lookup is from and into.
@@ -462,14 +499,10 @@ impl<'a> Scheduler<'a> {
             return not_built(lookup, "a lookup from the columns in what is not small");
         }
         let is_stored = |dimension: &Dimension, fields: Vec<Field>| {
-            let made = self.lineage(dimension);
-            let mut made = made.iter().filter_map(|dimension| self.made.get(dimension));
-            let in_order = made.all(|frame| matches!(frame.kind(), FrameKind::Compact { .. }));
-            let is_read = |(frame, _): &Field| matches!(frame.kind(), FrameKind::Read { .. });
             let names = fields.iter().map(|(_, name)| name);
             let stored = self.stored(dimension);
-            let key = stored_key(&stored);
-            in_order && fields.iter().all(is_read) && names.eq(key.iter().take(fields.len()))
+            let key = stored_key(&stored).iter().take(fields.len());
+            self.is_as_stored(dimension) && fields.iter().all(is_read) && names.eq(key)
         };
         let needs = self.needs(lookup);
         let asked = at.iter().map(|name| needs[name].clone()).collect();
@@ -479,6 +512,13 @@ impl<'a> Scheduler<'a> {
             return not_built(lookup, form);
         }
         Ok(at.len())
+    }
+
+    /// Whether these are stored coordinates, or some of them, in the order they are stored in.
+    fn is_as_stored(&self, dimension: &Dimension) -> bool {
+        let made = self.lineage(dimension);
+        let mut made = made.iter().filter_map(|dimension| self.made.get(dimension));
+        made.all(|frame| matches!(frame.kind(), FrameKind::Compact { .. }))
     }
 
     /// Whether a lookup in a dimension is a join.
@@ -871,7 +911,7 @@ impl<'a> Scheduler<'a> {
     // The passes over the rows.
 
     /// The relation over some rows, with these fields and any that were needed on the way. Its scan is
-    /// `cut` if something on the way joins.
+    /// also `cut` if something on the way joins.
     fn relation(&self, over: &Dimension, wanted: Vec<Want>, cut: bool) -> Result<Columns> {
         let mut stored: Vec<Want> = Vec::new();
         let mut computed: Vec<(&Frame, Vec<Name>)> = Vec::new();
@@ -1128,7 +1168,10 @@ impl<'a> Scheduler<'a> {
             in_order(frame, outputs);
             wanted.extend(self.wants(frame, &*outputs)?);
         }
-        let rows = self.relation(of.only_role()?.1, wanted, false)?;
+        let (length, stored) = self.grouped_on(groups);
+        let cuts = self.cuts.get(&stored);
+        let cut = cuts.is_some_and(|cuts| cuts.by.len() <= length);
+        let rows = self.relation(of.only_role()?.1, wanted, cut)?;
         self.compute(&frames, Some(&rows), Gives::Groups(groups))
     }
 
@@ -1648,6 +1691,10 @@ fn whole(frame: &Frame, field: &Name) -> Field {
     };
     let (cell, name) = cell.found(field);
     (cell.frame, name)
+}
+
+fn is_read((frame, _): &Field) -> bool {
+    matches!(frame.kind(), FrameKind::Read { .. })
 }
 
 const ONLY_ENTRIES: &str = "a dimension that only the entries list";

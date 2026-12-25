@@ -318,6 +318,43 @@ fn groups_are_one_aggregate_and_join_nothing() {
     assert!(!plan.contains("Join") && !plan.contains("DP"), "{plan}");
 }
 
+/// A group is in one partition, as the scan is cut where the key changes.
+#[test]
+fn groups_by_the_stored_key_move_no_rows() {
+    let (dataset, mean) = (with_sites(), Named::aggregate("mean", [field("DP")], None));
+    let group = |key: &[&str]| {
+        let key = key
+            .iter()
+            .map(|name| (format!("k_{name}").into(), field(name).into()));
+        Method::GroupRows(key.collect(), vec![("dp".into(), mean.clone())])
+    };
+    let plan = |partitions: usize, key: &[&str]| {
+        let engine = engine(partitions, 2);
+        let stored = block_on(store(&engine, &dataset, 3)).unwrap();
+        let mt = group(key).call(&matrix_table(&stored)).unwrap();
+        let plans = block_on(async {
+            let lowered = engine.lower(&mt.rows().collect()).await.unwrap();
+            engine.physical_plans(&lowered).await.unwrap()
+        });
+        displayable(plans.last().unwrap().as_ref())
+            .indent(false)
+            .to_string()
+    };
+    for (partitions, key) in [(1, vec!["rid"]), (3, vec!["rid"]), (3, vec!["rid", "gene"])] {
+        let plan = plan(partitions, &key);
+        assert_eq!(plan.matches("AggregateExec").count(), 1, "{plan}");
+        assert!(
+            plan.contains(&format!("RangesExec: {partitions} of rid")),
+            "{plan}"
+        );
+        for operator in ["Repartition", "Join"] {
+            assert!(!plan.contains(operator), "{plan}");
+        }
+        // Only the genes of each `rid` are not in order.
+        assert_eq!(plan.contains("SortExec"), key.len() > 1, "{plan}");
+    }
+}
+
 /// The first keys of a matrix table and two tables, of which one has the whole key of the rows, and the
 /// other its first field.
 fn with_two_tables(c: &mut Choices) -> Option<[Dataset; 2]> {

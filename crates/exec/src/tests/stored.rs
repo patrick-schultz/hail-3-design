@@ -28,6 +28,9 @@ pub fn engine_on(store: &Arc<InMemory>, partitions: usize, batch_size: usize) ->
         .with_target_partitions(partitions)
         .with_batch_size(batch_size);
     let url = Url::parse("memory:///").unwrap();
+    // As large files are, these are divided between partitions wherever that is allowed.
+    let mut config = config;
+    config.options_mut().optimizer.repartition_file_min_size = 0;
     Engine::new(config).with_store(&url, Arc::<InMemory>::clone(store))
 }
 

@@ -58,7 +58,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs, and declares that order and the inputs’ partitioning.
       <code>WriteThrough</code> writes what a plain sink would and returns its input unchanged, in order.
       A plan with a physical rule applied returns the same rows as the plan without it.
-      A function sent through <code>Codec</code> and back is equal to the one that was sent.
+      A function sent through <code>Codec</code> and back is equal to the one that was sent, and so is a <code>RangesExec</code>.
     </p>
 
     <h2 id="suite">Suite</h2>
@@ -106,6 +106,10 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       DataFusion has one filter for all partitions of a scan, so the operator adds the range of a partition when it starts that partition, and Parquet skips the row groups outside it.
       In a file of 64 row groups and 16 ranges, the last range read 142&nbsp;KB of 2.25&nbsp;MB <em>(run)</em>.
       What the scan returns is cut to the range as well, by binary search in each batch, for scans that take no filter.</li>
+      <li><strong>The scan below it declares its partitions, though as unknown ones.</strong>
+      DataFusion otherwise divides files of more than 1&nbsp;MB evenly between the partitions (<code>repartition_file_scans</code>).
+      A partition would then have rows that are not in its range, and lose them <em>(run)</em>.
+      The test engine divides files of any size, so that small test data shows this.</li>
       <li><strong>A physical rule chooses the join.</strong>
       DataFusion always plans a merge for rows whose missing keys are first, while ours are last, so it would sort both sides again.
       With a single partition it plans a hash join, and holds one side in memory <em>(both read: physical_planner.rs:1866)</em>.

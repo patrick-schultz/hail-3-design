@@ -590,7 +590,11 @@ pub fn pipeline(choices: &mut Choices, dataset: &Dataset) -> Vec<Method> {
 fn group_rows(choices: &mut Choices, on: &Reference, step: usize) -> Method {
     let key = |choices: &mut Choices, i: usize| {
         let ty = choices.pick(&[HailType::Str, HailType::Bool, HailType::Int32]);
-        let key = value(choices, on, Axis::Rows, ty);
+        // The rows may be in the order of their groups.
+        let key = match on.row_key.get(i) {
+            Some(name) if choices.one_in(3) => field(name).into(),
+            _ => value(choices, on, Axis::Rows, ty),
+        };
         (Name::from(format!("k{step}_{i}")), key)
     };
     let key = (0..=choices.below(2)).map(|i| key(choices, i)).collect();

@@ -268,10 +268,9 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
       A lookup in a table is scheduled if the table is small, or if the rows are stored by the key it asks for.
       Rows can be grouped, and the groups annotated, filtered and grouped again.</li>
       <li><strong>Scheduled frames as plans:</strong> <code>df_ext</code>, <code>primitives</code>, <code>lower</code> and <code>engine</code>, in <code>crates/exec</code>.
-      The one join they run is a lookup in a large table.
-      That, and most groupings, run in one process only.</li>
+      The one join they run is a lookup in a large table.</li>
       <li><strong>Several processes:</strong> <code>distributed</code>, in <code>crates/exec</code>.
-      It cuts a plan into stages, and runs their tasks again when a worker is lost.</li>
+      It cuts a plan into stages, exchanges rows between them, and runs their tasks again when a worker is lost.</li>
       <li><strong>The two ends:</strong> <code>storage</code> in <code>crates/exec</code>, <code>bridge</code> in <code>crates/py</code>, and the package in <code>python/hail</code>.
       A dataset is <a href="../modules/storage.html#first-format">plain Parquet files</a>.</li>
     </ul>

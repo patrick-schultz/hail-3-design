@@ -1,20 +1,23 @@
-//! Sending our aggregators to another process: by name, with the types of their arguments.
+//! Sending our aggregators to another process, by name, with the types of their arguments; and our
+//! operator.
 
 use std::sync::Arc;
 
-use datafusion::common::{DataFusionError, Result, exec_datafusion_err, internal_err};
+use datafusion::common::{DataFusionError, Result, ScalarValue, exec_datafusion_err, internal_err};
 use datafusion::execution::TaskContext;
 use datafusion::logical_expr::{AggregateUDF, ScalarUDF};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion_proto::physical_plan::{PhysicalExtensionCodec, PhysicalProtoConverterExtension};
+use datafusion_proto::protobuf;
 use hail_core::aggregators::{Aggregator, each, over, resolve};
 use hail_core::types::HailType;
+use prost::Message;
 use serde::{Deserialize, Serialize};
 
-use super::{InRow, Named, OverRows, aggregate_udf, failed, in_row_udf};
+use super::{InRow, Named, OverRows, RangesExec, aggregate_udf, failed, in_row_udf};
 
 /// Sends what [`aggregate_udf`] and [`in_row_udf`] make. A session has every other function by name,
-/// once [`register`](super::register) has given it ours. Our plan node is not sent yet.
+/// once [`register`](super::register) has given it ours. The one operator it sends is [`RangesExec`].
 #[derive(Debug)]
 pub struct Codec;
 
@@ -22,6 +25,21 @@ pub struct Codec;
 struct Sent {
     args: Vec<String>,
     weighted: bool,
+}
+
+/// A [`RangesExec`] without its input.
+#[derive(Message)]
+struct SentRanges {
+    #[prost(uint64, repeated, tag = "1")]
+    key: Vec<u64>,
+    #[prost(message, repeated, tag = "2")]
+    cuts: Vec<SentCut>,
+}
+
+#[derive(Message)]
+struct SentCut {
+    #[prost(message, repeated, tag = "1")]
+    values: Vec<protobuf::ScalarValue>,
 }
 
 fn encode(named: &Named, to: &mut Vec<u8>) -> Result<()> {
@@ -65,21 +83,44 @@ fn by_name(name: &str, args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
 impl PhysicalExtensionCodec for Codec {
     fn try_decode(
         &self,
-        _: &[u8],
-        _: &[Arc<dyn ExecutionPlan>],
+        from: &[u8],
+        inputs: &[Arc<dyn ExecutionPlan>],
         _: &TaskContext,
         _: &dyn PhysicalProtoConverterExtension,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        internal_err!("no plan node of ours was sent")
+        let [input] = inputs else {
+            return internal_err!("ranges of {} inputs", inputs.len());
+        };
+        let sent = SentRanges::decode(from).map_err(failed)?;
+        let key = sent.key.iter().map(|&column| usize::try_from(column));
+        let key = key.collect::<Result<_, _>>().map_err(failed)?;
+        let cuts = sent.cuts.iter().map(|cut| {
+            let values = cut.values.iter().map(ScalarValue::try_from);
+            values.collect::<Result<_, _>>().map_err(failed)
+        });
+        let cuts = cuts.collect::<Result<_>>()?;
+        Ok(Arc::new(RangesExec::try_new(Arc::clone(input), key, cuts)?))
     }
 
     fn try_encode(
         &self,
         node: Arc<dyn ExecutionPlan>,
-        _: &mut Vec<u8>,
+        to: &mut Vec<u8>,
         _: &dyn PhysicalProtoConverterExtension,
     ) -> Result<()> {
-        internal_err!("{} cannot be sent", node.name())
+        let Some(ranges) = node.downcast_ref::<RangesExec>() else {
+            return internal_err!("{} cannot be sent", node.name());
+        };
+        let cuts = ranges.cuts().iter().map(|cut| {
+            let values = cut.iter().map(protobuf::ScalarValue::try_from);
+            let values = values.collect::<Result<_, _>>().map_err(failed)?;
+            Ok(SentCut { values })
+        });
+        let sent = SentRanges {
+            key: ranges.key().iter().map(|&column| column as u64).collect(),
+            cuts: cuts.collect::<Result<_>>()?,
+        };
+        sent.encode(to).map_err(failed)
     }
 
     fn try_encode_udf(&self, function: &ScalarUDF, to: &mut Vec<u8>) -> Result<()> {

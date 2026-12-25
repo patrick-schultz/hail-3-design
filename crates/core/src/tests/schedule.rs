@@ -5,7 +5,7 @@ use std::cell::Cell;
 use proptest::prelude::*;
 
 use crate::expr;
-use crate::frames::{Action, Dimension, Frame, FrameKind, ScheduledKind, Subscript, THIS};
+use crate::frames::{Action, Cuts, Dimension, Frame, FrameKind, ScheduledKind, Subscript, THIS};
 use crate::hail2::{Axis, MatrixTable, Table};
 use crate::model::{ModelField, ModelFrame, OnError, eval};
 use crate::restrict::restrict;
@@ -425,6 +425,90 @@ impl Metadata for InFiles<'_> {
     }
 }
 
+/// Files that start and end with these numbers, and one whose rows have none.
+fn in_files<'a>(dataset: &'a Dataset, numbers: &[[i32; 2]]) -> InFiles<'a> {
+    let numbers = numbers.iter().map(|ends| ends.map(Value::Int32));
+    InFiles(dataset, numbers.chain([[Value::NA, Value::NA]]).collect())
+}
+
+/// Where the scans that are cut are.
+fn cuts(action: &Action, files: &InFiles<'_>, partitions: usize) -> Vec<Cuts> {
+    let limits = Limits {
+        max_small: 0,
+        partitions,
+    };
+    let action = schedule(action, files, limits).unwrap();
+    let reads = action.frames().into_iter().map(|frame| match frame.kind() {
+        ScheduledKind::Read { cuts, .. } => cuts.clone(),
+        _ => None,
+    });
+    reads.flatten().collect()
+}
+
+/// A cut is never within a group, and never leaves fewer partitions than the files would.
+#[test]
+fn a_scan_is_cut_between_groups_by_its_key() {
+    let dataset = with_sites();
+    let grouped = |by: &[&str], before: &[Method]| {
+        let by = by
+            .iter()
+            .map(|name| (format!("k_{name}").into(), field(name).into()));
+        let n = Named::aggregate("mean", [field("DP")], None);
+        let group = Method::GroupRows(by.collect(), vec![("n".into(), n)]);
+        let methods = [before, &[group]].concat();
+        restrict(&run(&methods, &dataset).rows().collect()).unwrap()
+    };
+    let apart = in_files(&dataset, &[[0, 1], [2, 3], [4, 5]]);
+    let by_key = grouped(&["rid"], &[]);
+    let cuts_at = |action: &Action, files: &InFiles<'_>, partitions| {
+        let mut cuts = cuts(action, files, partitions);
+        assert!(cuts.len() < 2);
+        cuts.pop().map(|cuts| cuts.at.concat())
+    };
+    let these = |numbers: &[i32]| Some(numbers.iter().copied().map(Value::Int32).collect());
+    assert_eq!(cuts_at(&by_key, &apart, 3), these(&[2, 4]));
+    assert_eq!(cuts_at(&by_key, &apart, 2), these(&[4]));
+    // The rows without a number are not a range of their own, which is one partition less than files.
+    assert_eq!(cuts_at(&by_key, &apart, 4), None);
+    // Rows with one number are in several files.
+    let together = in_files(&dataset, &[[0, 0], [0, 0], [0, 5]]);
+    assert_eq!(cuts_at(&by_key, &together, 3), None);
+    assert_eq!(cuts_at(&by_key, &together, 1), these(&[]));
+
+    // A filter leaves the rows in order, and another field divides the groups further.
+    let known = keep(Axis::Rows, expr::Expr::apply("is_defined", [field("AF")]));
+    let filtered = grouped(&["rid"], &[known]);
+    assert_eq!(cuts_at(&filtered, &apart, 3), these(&[2, 4]));
+    let divided = grouped(&["gene", "rid"], &[]);
+    assert_eq!(cuts_at(&divided, &apart, 3), these(&[2, 4]));
+    assert_eq!(cuts_at(&grouped(&["gene"], &[]), &apart, 3), None);
+    // A computed value is not the key, whatever it is.
+    let same = expr::Expr::apply("coalesce", [field("rid"), field("rid")]);
+    let replaced = [annotate(Axis::Rows, "other", same)];
+    assert_eq!(cuts_at(&grouped(&["other"], &replaced), &apart, 3), None);
+
+    // Nor is one that has the name of the key.
+    let row = dimension(&dataset.rows, "row");
+    let rid = || expr::Expr::field("R", "rid");
+    let other = expr::Expr::apply("coalesce", [rid(), rid()]);
+    let renamed = statement(
+        [("r", row)],
+        vec![input("R", &dataset.rows, [("row", var("r"))])],
+        at([("row", var("r"))]),
+        [("rid", None, term([other]))],
+    );
+    let renamed = Frame::index(renamed).unwrap();
+    let (_, members) = renamed.group(&["rid".into()], "to").unwrap();
+    let count = statement(
+        [("r", dimension(&members, "row"))],
+        vec![input("M", &members, [("row", var("r"))])],
+        at([("row", through("M", "to"))]),
+        [("n", Some("count"), term([]))],
+    );
+    let count = Action::Collect(Frame::index(count).unwrap());
+    assert_eq!(cuts_at(&count, &apart, 3), None);
+}
+
 /// Rows with one key are in one range, and those with none are not in a range of their own.
 #[test]
 fn a_cut_is_where_a_file_starts_with_another_key() {
@@ -433,21 +517,10 @@ fn a_cut_is_where_a_file_starts_with_another_key() {
     let depth = Named::site(sites, vec![field("rid")], "depth");
     let methods = [annotate(Axis::Rows, "depth", depth)];
     let action = restrict(&run(&methods, &dataset).rows().collect()).unwrap();
-    let number = |of: [i32; 2]| of.map(Value::Int32);
-    let numbers = [[0, 1], [2, 2], [2, 3], [3, 3], [4, 5], [6, 7]].map(number);
-    let files = [&numbers[..], &[[Value::NA, Value::NA]]].concat();
-    let files = InFiles(&dataset, files);
+    let numbers = [[0, 1], [2, 2], [2, 3], [3, 3], [4, 5], [6, 7]];
+    let files = in_files(&dataset, &numbers);
     let cuts = |partitions| {
-        let limits = Limits {
-            max_small: 0,
-            partitions,
-        };
-        let action = schedule(&action, &files, limits).unwrap();
-        let reads = action.frames().into_iter().map(|frame| match frame.kind() {
-            ScheduledKind::Read { cuts, .. } => cuts.clone(),
-            _ => None,
-        });
-        let reads: Vec<_> = reads.flatten().collect();
+        let reads = cuts(&action, &files, partitions);
         assert_eq!(reads.len(), 2);
         assert_eq!(reads[0].at, reads[1].at);
         reads[0].at.concat()

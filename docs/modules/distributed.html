@@ -41,7 +41,7 @@
 
 pub struct Cluster {
     pub executor: Arc&lt;dyn Executor&gt;,
-    pub codec: Arc&lt;dyn PhysicalExtensionCodec&gt;,      // sends the functions that a session does not have by name
+    pub codec: Arc&lt;dyn PhysicalExtensionCodec&gt;,      // sends functions and operators that DataFusion does not know
     pub store: ObjectStoreUrl, pub scratch: Path,    // where stages leave their files
 }
 #[async_trait]
@@ -50,6 +50,7 @@ pub trait Executor {
     async fn run(&amp;self, task: &amp;Task) -&gt; Result&lt;TaskOutput, TaskError&gt;;
 }
 pub struct Task { pub store: String, pub stage: Path, pub partition: usize, pub attempt: usize }
+pub struct TaskOutput { pub bytes: Vec&lt;u64&gt; }        // the size of the file for each partition that reads it
 pub enum TaskError { Lost(String), Failed(DataFusionError) }   // only a lost task is run again
 
 impl Worker {                                        // what runs tasks in a worker
@@ -72,6 +73,7 @@ pub mod processes {                                  // an executor of processes
     <p>
       For any physical plan, the result equals running the plan in one process, including when workers are lost and their tasks are run again.
       A plan with an operator that cannot run as separate tasks is an error that names it.
+      The codec says which of the caller’s own operators can, by sending only those.
       No stage reads an exchange file before the stage that writes it has committed.
       A commit records which partitions of its stage it covers, by a label the plan gives them, and never a task number.
       For a scan the label is the <a href="schedule.html#tasks-are-boxes">box</a>, which this module does not interpret.
@@ -80,6 +82,8 @@ pub mod processes {                                  // an executor of processes
     <h2 id="suite">Suite</h2>
     <p>
       Generated pipelines against a run in one process, with workers lost before, within and after a task.
+      They join and group as well.
+      Each kind of join is also run by itself, and gives the same or is refused.
       The workers have a session of their own and share only the store with the driver.
       An attempt that was given up on ends late, and its file must not count.
     </p>
@@ -92,14 +96,20 @@ pub mod processes {                                  // an executor of processes
 
     <h3 id="stages">Stages</h3>
     <p>
-      A plan is cut below each operator that merges partitions, <code>CoalescePartitionsExec</code> or <code>SortPreservingMergeExec</code>.
+      A plan is cut below each operator that merges partitions, <code>CoalescePartitionsExec</code> or <code>SortPreservingMergeExec</code>, and at each <code>RepartitionExec</code>, which moves rows between them.
       What is below is a <strong>stage</strong>, and each of its partitions is a task.
       The mean depth of each sample, over 12 files of rows, is one stage:
     </p>
     <pre><code>stage 0, 12 tasks:   scan part i, partial each(mean), write 0/i
 driver:              scan 0/*, merge, final each(mean)</code></pre>
+    <p>
+      The mean depth of each gene is two, if the rows are not stored by gene (<a href="schedule.html#groups-of-the-rows">groups of the rows</a>):
+    </p>
+    <pre><code>stage 0, 12 tasks:   scan part i, partial each(mean) by gene, write 0/i/j for each j
+stage 1, 4 tasks:    scan 0/*/j, final each(mean) by gene, sort by gene, write 1/j
+driver:              scan 1/*, merge by gene</code></pre>
     <ul>
-      <li><strong>DataFusion decides where the merges are.</strong>
+      <li><strong>DataFusion decides where the cuts are.</strong>
       <a href="schedule.html#tasks-are-boxes"><code>schedule</code></a> chooses the partitions, and joins of inputs cut at the same keys stay inside a stage.</li>
       <li><strong>A stage is run before the plan above it is sent.</strong>
       A scan of the files it wrote takes its place, and names the attempt that counts for each partition.</li>
@@ -125,53 +135,81 @@ driver:              scan 0/*, merge, final each(mean)</code></pre>
 
     <h3 id="exchange-files">The files of an exchange</h3>
     <p>
-      Each task writes one Arrow stream file, and DataFusion’s own scan reads it.
+      A task writes Arrow stream files, one for each partition that reads its rows, and DataFusion’s own scan reads them.
+      Below a merge that is one file.
+      Below a <code>RepartitionExec</code> it is one for each partition the rows move to, and DataFusion’s own partitioner says which.
+      A file without rows is not written.
       So the module has no plan nodes of its own, and rows come back as they were, in the same order.
       It is not a dataset in <a href="storage.html">our format</a>, because a partial state of an aggregate has no dimensions to describe.
       <code>persist</code> does write a dataset.
     </p>
     <p>
-      Every attempt writes a file of its own.
+      A <code>RepartitionExec</code> may promise to keep the order of its input.
+      A partition then reads several files that are each in order, so it sorts them.
+      Merging them would be cheaper, but DataFusion has no operator that does so within a partition.
+    </p>
+    <p>
+      Every attempt writes files of its own.
       One that was given up on may still be running, and nothing it does can change a result.
+    </p>
+
+    <h4 id="one-file-per-task">Planned: one file for each task</h4>
+    <p>
+      An exchange by key between 1,000 tasks and 1,000 partitions writes up to a million files.
+      A task could write one file instead, with the batches of each partition next to each other, and report where each partition’s bytes are.
+      A reader then asks for its range of every file:
+    </p>
+    <ul>
+      <li><strong>DataFusion’s scan can already read a range,</strong> but only of the Arrow file format, and we write the stream format.
+      It reads the footer, and then the batches that start in the range <em>(read, not run, on 56.0.0: datafusion-datasource-arrow/source.rs:138)</em>.
+      So this needs no operator of ours, and changes only this module.</li>
+      <li><strong>A task writes in rounds.</strong>
+      Rows arrive in no order of their partitions, so a task collects them up to a limit, writes what each partition has, and starts again.
+      Its memory is bounded and it needs no local disk, but a reader gets one range for each round.
+      Partial states of an aggregate should mostly fit in one.</li>
+      <li><strong>It saves files, not reads.</strong>
+      A partition still reads from every task, with two more small requests for the footer of each range.
+      With few tasks on object storage it may be slower.</li>
+    </ul>
+    <p>
+      It is worth building once the number of files is shown to limit a run.
+      How much of <a href="#cost-of-tasks">the cost of an exchange</a> comes from it has not been measured.
     </p>
 
     <h3 id="what-can-be-a-task">What can run as a task</h3>
     <p>
       A task cannot see the other partitions of its stage, so the operators in a stage are checked against a list of those that do not need to.
-      Two kinds are not on it:
+      An operator of the caller is allowed if the codec sends it, as ours does <a href="df_ext.html#ranges-of-a-key"><code>RangesExec</code></a>.
     </p>
-    <ul>
-      <li><strong>A join that returns the rows nothing matched,</strong> when all partitions share its build side.
-      The partitions count down as they end, and the last one returns those rows <em>(read on 56.0.0: hash_join/stream.rs:1063)</em>.
-      A task runs one partition, so none would be the last, and the rows would be missing with no error.</li>
-      <li><strong><code>RepartitionExec</code>.</strong>
-      Each task would run its whole input.
-      <a href="schedule.html#groups-of-the-rows">Groups of the rows</a> need it, because their partial results are exchanged by key.
-      It has to become an exchange where a task writes a file for each partition that reads it.</li>
-    </ul>
     <p>
-      An aggregate above a merge is checked as well.
+      An aggregate above a cut is checked as well.
       It returns its groups in order only if DataFusion can show that they arrive in order.
-      The order of the merge is known, but not what follows from facts about the rows below it, such as <code>x = y</code>.
-      An aggregate that relied on one is an error.
+      The order of the files is known, but not what follows from facts about the rows below the cut, such as <code>x = y</code>.
+      If an aggregate relied on one, its groups are sorted.
     </p>
 
-    <h4 id="joins-as-tasks">Planned: joins</h4>
+    <h4 id="joins-as-tasks">Joins</h4>
     <p>
-      The prototype refuses every join in a stage, so a <a href="schedule.html#lookup-in-a-large-frame">lookup in a large table</a> runs in one process only.
-      The rule for them looks at how a join gets its two sides:
+      The rule for a join looks at how it gets its two sides:
     </p>
     <ul>
-      <li><strong>Both sides are cut at the same keys: allowed.</strong>
+      <li><strong>Both sides have the same partitions: allowed.</strong>
       A task then has every row that could match its own.
-      Most of our joins are of this kind, as a sort-merge join of <a href="../topics/physical-planning.html#range-alignment-rule">two sorted inputs</a>.</li>
+      Our joins are of this kind: a <a href="schedule.html#lookup-in-a-large-frame">lookup in a large table</a> is a sort-merge join of <a href="../topics/physical-planning.html#range-alignment-rule">two inputs cut at the same keys</a>.</li>
       <li><strong>One side is copied to every task: allowed if each row of the result comes from one row of the other side.</strong>
       With the copied side on the left, those are the inner, right, right semi, right anti and right mark joins.
+      The others return rows of the left side once all partitions have ended, and the last one to end does so <em>(read on 56.0.0: hash_join/stream.rs:1063)</em>.
+      A task runs one partition, so none would be the last, and the rows would be missing with no error.
       A lookup in a small table is not a join at all, but <a href="lower.html#search">a search in a value</a>.</li>
       <li><strong>Anything else: an error.</strong>
       Ballista has the same list of safe joins, and rewrites the others to shuffle both sides or to run as one task <em>(read: ballista-scheduler 56.0.0, planner.rs)</em>.
       We do not, because such a join means that <code>schedule</code> or <code>lower</code> chose badly, and a rewrite would hide it.</li>
     </ul>
+    <p>
+      A hash join can also tell the scan of its right side which keys the left side has.
+      It waits until every partition has said which it found, and a task would wait forever.
+      So workers turn that off (<code>enable_dynamic_filter_pushdown</code>).
+    </p>
 
     <h3 id="next-to-ballista">Next to Ballista and <code>datafusion-distributed</code></h3>
     <p>
@@ -252,7 +290,7 @@ driver:              scan 0/*, merge, final each(mean)</code></pre>
       Everything else goes through the scratch directory:
     </p>
     <pre><code>to the worker:    {"store":"file:///","stage":"tmp/9f1c…/0","partition":3,"attempt":0}
-from the worker:  {"Ok":{"bytes":48216}}   or   {"Err":"Arrow error: Divide by zero error"}</code></pre>
+from the worker:  {"Ok":{"bytes":[48216]}}   or   {"Err":"Arrow error: Divide by zero error"}</code></pre>
     <ul>
       <li><strong>A worker is lost when its output ends.</strong>
       The error after five losses says how the last one ended, such as <code>signal: 9 (SIGKILL)</code>.
@@ -328,6 +366,10 @@ from the worker:  {"Ok":{"bytes":48216}}   or   {"Err":"Arrow error: Divide by z
       <li><strong>The bytes cost little on a local disk.</strong>
       The 384&nbsp;MB of the last row added 0.02&nbsp;s, about as much as the few MB of the others.
       Object storage will be much slower, and has not been measured.</li>
+      <li><strong>An exchange by key costs more.</strong>
+      Over 96 files with 197M entries in 48 tasks, a mean depth for each of 100 groups takes 0.15&nbsp;s in one process and 0.62&nbsp;s with workers, if every file has rows of every group <em>(run)</em>.
+      About 300&nbsp;MB of partial states then go through up to 2,304 files.
+      If each group is in one or two files, it takes 0.13&nbsp;s and 0.16&nbsp;s.</li>
       <li><strong>Starting the workers takes about 0.1&nbsp;s,</strong> once.</li>
       <li><strong>A worker’s threads cost nothing.</strong>
       It has one for every core, and limiting it to one changed neither time nor memory.
@@ -498,14 +540,16 @@ from the worker:  {"Ok":{"bytes":48216}}   or   {"Err":"Arrow error: Divide by z
       With many more tasks and few for each worker, the scheduler could cut the plan down to the files of a task, as Ballista does.
       That needs a rule for each operator that says which partitions of its inputs a partition reads.</li>
       <li><strong>Cuts have been tried on dense data only.</strong>
-      There DataFusion puts a merge where a stage should end, and every exchange has one reader <em>(run)</em>.
-      Joins, and aggregates by key across partitions, are not tried.
+      There DataFusion puts a merge or a <code>RepartitionExec</code> where a stage should end, also with joins and with aggregates by key <em>(run)</em>.
       In small plans for the canaries their exchanges also fall where we want them, with one partition per <a href="schedule.html#tasks-are-boxes">box</a> (<a href="../topics/physical-planning.html#plans-built">what building the plans showed</a>), but those plans ran in one process.
       If a real pipeline puts an exchange elsewhere, the fallback is to cut tasks ourselves before physical planning.
       That is not a local change, so it is recorded under <a href="../topics/risks.html">cross-cutting risks</a>.</li>
       <li><strong>One merge can be too large.</strong>
       A mean for each of 500,000 samples is 8&nbsp;MB of partial states from each task, so 1,000 tasks send 8&nbsp;GB through one merge.
       Cutting the columns into <a href="schedule.html#tasks-are-boxes">boxes</a> as well divides it.</li>
+      <li><strong>An exchange by key writes many files.</strong>
+      With 1,000 tasks on each side it is up to a million, most of them small, and a task holds a batch for each of its 1,000.
+      The remedy is <a href="#one-file-per-task">one file for each task</a>.</li>
       <li><strong>A file is loaded whole.</strong>
       In 56.0.0 the scan of an Arrow file in object storage reads all of it before the first row <em>(read: datafusion-datasource-arrow/source.rs:83)</em>.
       A merge loads one file from each task, so a stage with large outputs needs a scan that reads in pieces.</li>

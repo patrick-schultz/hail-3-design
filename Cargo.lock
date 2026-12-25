@@ -1476,6 +1476,7 @@ dependencies = [
  "futures",
  "hail-core",
  "proptest",
+ "prost",
  "serde",
  "serde_json",
  "thiserror",

@@ -24,7 +24,7 @@ fn workers(count: usize, script: &str) -> Processes {
 }
 
 /// Answers with its process number.
-const PROCESS: &str = r#"while read task; do echo "{\"Ok\":{\"bytes\":$$}}"; done"#;
+const PROCESS: &str = r#"while read task; do echo "{\"Ok\":{\"bytes\":[$$]}}"; done"#;
 
 #[test]
 fn a_process_is_kept_for_the_next_task() {
@@ -38,7 +38,7 @@ fn a_process_is_kept_for_the_next_task() {
 #[test]
 fn a_worker_that_died_when_idle_gets_no_task() {
     Runtime::new().unwrap().block_on(async {
-        let workers = workers(1, r#"read task; echo '{"Ok":{"bytes":1}}'"#);
+        let workers = workers(1, r#"read task; echo '{"Ok":{"bytes":[1]}}'"#);
         for _ in 0..2 {
             workers.run(&task(0)).await.unwrap();
             sleep(Duration::from_millis(200)).await;
@@ -106,14 +106,14 @@ fn a_task_given_up_on_does_not_answer_the_next() {
         let script = r#"while read task; do
             n=${task#*partition\":}; n=${n%%,*}
             [ $n = 7 ] && sleep 0.3
-            echo "{\"Ok\":{\"bytes\":$n}}"
+            echo "{\"Ok\":{\"bytes\":[$n]}}"
         done"#;
         let workers = workers(1, script);
         let given_up = timeout(Duration::from_millis(100), workers.run(&task(7))).await;
         assert!(given_up.is_err());
         sleep(Duration::from_millis(300)).await;
         let next = workers.run(&task(8)).await.unwrap();
-        assert_eq!(next, TaskOutput { bytes: 8 });
+        assert_eq!(next, TaskOutput { bytes: vec![8] });
     });
 }
 

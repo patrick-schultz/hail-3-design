@@ -697,6 +697,9 @@ F1.dp[F0.gene[v]][s]    += mean(F0.DP[v][s])</code></pre>
       <li><strong>The first line lists the groups.</strong>
       It has no aggregator, because all rows of a group agree on their key.</li>
       <li><strong>All reductions by one Group are one statement,</strong> and a pass goes on from its result as from a read.</li>
+      <li><strong>Rows that are stored by the group’s key are not moved.</strong>
+      Their scan is cut <a href="#cut-between-groups">between groups</a>.
+      For any other key DataFusion exchanges the partial results.</li>
       <li><strong>No group is missing.</strong>
       Each has at least one row, so nothing needs a <code>for every</code>.
       This holds if the rows that are reduced are all those that were grouped.
@@ -841,6 +844,14 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
     <p>
       <strong>When a statement groups by the leading key of a stored frame, the boxes are cut only where that key changes.</strong>
       Each scan declares its partitions as ranges of the key, and the aggregate needs no exchange.
+      It needs no sort either, because the groups arrive in order.
+      This also holds for groups by the leading key and other fields, though the other fields are then sorted within each range.
+    </p>
+    <pre><code>F0[v]                 = read R.{gene, pos}[v], E.DP[v][s]    # cut into 3 by gene</code></pre>
+    <p>
+      The cuts are keys that a file starts with and the file before it does not end with.
+      A key with few values, such as the chromosome, leaves few of those.
+      So the pass cuts between groups only if that gives as many boxes as there would be otherwise, and leaves the exchange to DataFusion if not.
     </p>
     <p>
       <a href="../topics/statistical-methods.html#skat">SKAT</a> depends on this.
@@ -911,13 +922,12 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
       No plan was built with it, except the one for <a href="../topics/physical-planning.html#plans-built">coverage</a>.</li>
       <li><strong>An expensive frame marked recompute is computed twice.</strong>
       The mark shows it in the printout, and writing the frame and reading it back is the way out.</li>
-      <li><strong>Cutting between groups can leave too few boxes.</strong>
-      The cuts are the places where a file starts with a new key.
-      If the rows are grouped by chromosome, or by any leading key with few values, there are few of those or none, and the pass runs in one task.
-      The remedy is to cut between groups only if that leaves about as many boxes as there would be otherwise, and to let DataFusion exchange the partial results if not.</li>
-      <li><strong>Cutting between groups was tried for the key of the rows only.</strong>
-      A scan cut into 3 ranges of the key, grouped by that key, is a single aggregate with no exchange and no sort <em>(run on 56.0.0)</em>.
-      The prototype does not do this yet, so each of its groupings has an exchange and a sort of the groups.
+      <li><strong>The rule for cutting between groups counts boxes only.</strong>
+      It gives up the cuts when one box would be lost, as when a single gene crosses from one file to the next.
+      A mean is cheap to exchange, but the partial results of a <code>collect</code> are as large as its input.
+      The rule should then accept fewer boxes, by the same count of bytes sent that <a href="#tasks-are-boxes">the box rule</a> uses.</li>
+      <li><strong>Cutting between groups was tried on dense rows with their entries only.</strong>
+      Grouped by their key, they are a single aggregate with no exchange and no sort <em>(run on 56.0.0)</em>.
       For SKAT the ranges also have to survive the join of the sorted rows with their entries.
       If they do not, DataFusion adds the exchange, and the result is the same.</li>
     </ul>
