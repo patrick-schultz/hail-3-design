@@ -35,7 +35,8 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>pub fn register(ctx: &amp;SessionContext);               // functions::udfs(), and every aggregator
+    <pre><code>pub fn register(ctx: &amp;SessionContext);               // functions::udfs()
+pub struct Codec { /* sends aggregators to another process, by name with the types of their arguments */ }
 pub fn aggregate_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; AggregateUDF;   // over the rows of a group; also the window form
 pub fn in_row_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; ScalarUDF;         // over the lists on a row; volatile, so that it runs once
 pub struct Materialized { /* a table whose rows are filled in after the plans that read it are built */ }
@@ -55,6 +56,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs, and declares that order and the inputs’ partitioning.
       <code>WriteThrough</code> writes what a plain sink would and returns its input unchanged, in order.
       A plan with a physical rule applied returns the same rows as the plan without it.
+      A function sent through <code>Codec</code> and back is equal to the one that was sent.
     </p>
 
     <h2 id="suite">Suite</h2>

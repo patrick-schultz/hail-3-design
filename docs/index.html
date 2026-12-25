@@ -164,7 +164,7 @@ mean_dp[r1] = mean over c of E.DP[R1.up_r[r1], c]       # one value for each kep
       <li><a href="modules/lower.html"><code>lower</code></a> translates the scheduled frames to a DataFusion logical plan.</li>
       <li>DataFusion does the rest: pushdown into the scans, joins, streaming aggregates, sorts.
       We add <a href="modules/functions.html">functions</a> that work on whole blocks of entries, <a href="modules/aggregators.html">Hail’s aggregators</a>, and a few <a href="modules/df_ext.html">operators</a> it has no equivalent of.</li>
-      <li><a href="modules/distributed.html"><code>distributed</code></a> cuts the finished plan into stages of tasks, which shuffle through object storage.</li>
+      <li><a href="modules/distributed.html"><code>distributed</code></a> cuts the finished plan into stages of tasks, which exchange files through object storage.</li>
     </ul>
     <p>
       We have an IR of our own because DataFusion sees only flat tables.
@@ -197,7 +197,7 @@ mean_dp[r1] = mean over c of E.DP[R1.up_r[r1], c]       # one value for each kep
       The <a href="../issues/run-the-first-experiments.md">first experiments</a> need only hand-built plans.</li>
       <li><strong>DataFusion has to keep our tasks and sort orders.</strong>
       It did in <a href="topics/physical-planning.html#plans-built">small plans we built on release 56</a>.
-      Larger ones, and plans cut into distributed stages, are not tested.</li>
+      Larger ones, and joins cut into distributed stages, are not tested.</li>
     </ul>
     <p>
       The others are on <a href="topics/risks.html">key risks</a> and on each module’s page.

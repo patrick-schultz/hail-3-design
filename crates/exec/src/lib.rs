@@ -3,6 +3,7 @@
 //! The design is under `docs/` in this repository, with one page per module.
 
 pub mod df_ext;
+pub mod distributed;
 pub mod engine;
 pub mod lower;
 mod primitives;

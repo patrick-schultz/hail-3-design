@@ -187,7 +187,7 @@ pub struct NewDataset {
 }
 
 /// A path or a URL, as the URL of a directory.
-fn directory(path: &str) -> Result<ListingTableUrl> {
+pub(crate) fn directory(path: &str) -> Result<ListingTableUrl> {
     let bad = || StorageError::BadPath(path.to_string());
     let url = if path.contains("://") {
         Url::parse(&format!("{}/", path.trim_end_matches('/'))).map_err(|_| bad())?

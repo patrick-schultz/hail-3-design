@@ -17,6 +17,7 @@ datafusion-common = { version = "56.0.0", default-features = false }
 datafusion-expr = { version = "56.0.0", default-features = false }
 datafusion-functions = { version = "56.0.0", default-features = false, features = ["math_expressions"] }
 datafusion-functions-nested = { version = "56.0.0", default-features = false }
+datafusion-proto = { version = "56.0.0", default-features = false, features = ["parquet"] }
 datafusion-physical-expr = { version = "56.0.0", default-features = false }
 
 [workspace.lints.rust]

@@ -7,13 +7,14 @@ use arrow::datatypes::{Field, Schema};
 use datafusion::catalog::MemTable;
 use datafusion::logical_expr::Expr as DfExpr;
 use datafusion::prelude::{SessionConfig, SessionContext};
+use datafusion_proto::physical_plan::PhysicalExtensionCodec;
 use hail_core::aggregators::{Aggregator, Groups, each, over, registry, resolve};
 use hail_core::testing::values::exact_value;
 use hail_core::testing::{Choices, generated};
 use hail_core::types::{HailType, Value, from_arrow, to_arrow};
 use proptest::prelude::*;
 
-use crate::df_ext::{aggregate_udf, in_row_udf};
+use crate::df_ext::{Codec, aggregate_udf, in_row_udf};
 use crate::primitives::column;
 
 /// An aggregator of the registry with arguments it takes, over rows that hold lists of one length.
@@ -173,4 +174,21 @@ proptest! {
             case.rows.iter().map(|row| case.alone(std::slice::from_ref(row))).collect();
         prop_assert_eq!(found, expected);
     }
+}
+
+/// Another process has the name of an aggregator, and the types of its arguments.
+#[test]
+fn an_aggregator_can_be_sent() {
+    proptest!(ProptestConfig::with_cases(200), |(case in generated(100, case))| {
+        let (name, aggregator) = (&case.name, &case.aggregator);
+        let over_rows = aggregate_udf(name.clone(), Arc::clone(aggregator), case.weighted);
+        let in_row = in_row_udf(name.clone(), Arc::clone(aggregator), case.weighted);
+        let (mut one, mut other) = (vec![], vec![]);
+        Codec.try_encode_udaf(&over_rows, &mut one).unwrap();
+        Codec.try_encode_udf(&in_row, &mut other).unwrap();
+        let one = Codec.try_decode_udaf(name, &one).unwrap();
+        let other = Codec.try_decode_udf(name, &other).unwrap();
+        prop_assert_eq!(one.as_ref(), &over_rows);
+        prop_assert_eq!(other.as_ref(), &in_row);
+    });
 }

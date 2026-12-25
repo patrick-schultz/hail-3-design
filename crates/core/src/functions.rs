@@ -16,7 +16,7 @@ use arrow::datatypes::DataType;
 use datafusion_common::{DFSchema, Result, ScalarValue};
 use datafusion_expr::execution_props::ExecutionProps;
 use datafusion_expr::physical_planning_context::PhysicalPlanningContext;
-use datafusion_expr::{Expr as DfExpr, ScalarUDF, cast, lit, when};
+use datafusion_expr::{Expr as DfExpr, HigherOrderUDF, ScalarUDF, cast, lit, when};
 use datafusion_functions::math::expr_fn::isnan;
 use datafusion_functions_nested::expr_fn::{array_element, array_length};
 use datafusion_physical_expr::create_physical_expr;
@@ -278,7 +278,12 @@ pub fn resolve(name: &str, args: &[HailType]) -> Option<(&'static ScalarFunction
 
 /// Our own functions, for registration with a session.
 pub fn udfs() -> Vec<Arc<ScalarUDF>> {
-    vec![call::n_alt_alleles()]
+    vec![call::n_alt_alleles(), lists::take_places_udf()]
+}
+
+/// Our own functions that take a lambda.
+pub fn higher_order_udfs() -> Vec<Arc<HigherOrderUDF>> {
+    vec![lists::zip_map_udf()]
 }
 
 /// A constant.

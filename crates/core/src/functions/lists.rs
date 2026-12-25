@@ -23,14 +23,9 @@ use crate::flat::Flat;
 ///
 /// It is DataFusion's `array_transform` over several lists.
 pub fn zip_map(lists: Vec<DfExpr>, body: DfExpr) -> DfExpr {
-    static ZIP_MAP: LazyLock<Arc<HigherOrderUDF>> = LazyLock::new(|| {
-        Arc::new(HigherOrderUDF::new_from_impl(ZipMap {
-            signature: HigherOrderSignature::variadic_any(Volatility::Immutable),
-        }))
-    });
     let params: Vec<String> = (0..lists.len()).map(|i| format!("x{i}")).collect();
     let args = lists.into_iter().chain([lambda(params, body)]).collect();
-    DfExpr::HigherOrderFunction(HigherOrderFunction::new(Arc::clone(&ZIP_MAP), args))
+    DfExpr::HigherOrderFunction(HigherOrderFunction::new(zip_map_udf(), args))
 }
 
 /// An element of list `i`, in the body of a [`zip_map`].
@@ -38,6 +33,15 @@ pub fn element(i: usize, ty: &DataType) -> DfExpr {
     let name = format!("x{i}");
     let field = Arc::new(Field::new(&name, ty.clone(), true));
     DfExpr::LambdaVariable(LambdaVariable::new(name, Some(field)))
+}
+
+pub(super) fn zip_map_udf() -> Arc<HigherOrderUDF> {
+    static ZIP_MAP: LazyLock<Arc<HigherOrderUDF>> = LazyLock::new(|| {
+        Arc::new(HigherOrderUDF::new_from_impl(ZipMap {
+            signature: HigherOrderSignature::variadic_any(Volatility::Immutable),
+        }))
+    });
+    Arc::clone(&ZIP_MAP)
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -125,12 +129,16 @@ fn rows(offsets: &OffsetBuffer<i32>) -> UInt64Array {
 /// The elements of a list at some places, which are a list of int64 that count from 0. An `NA` place
 /// gives an `NA` element.
 pub fn take_places(list: DfExpr, places: DfExpr) -> DfExpr {
+    take_places_udf().call(vec![list, places])
+}
+
+pub(super) fn take_places_udf() -> Arc<ScalarUDF> {
     static TAKE: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
         Arc::new(ScalarUDF::new_from_impl(TakePlaces {
             signature: Signature::any(2, Volatility::Immutable),
         }))
     });
-    TAKE.call(vec![list, places])
+    Arc::clone(&TAKE)
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]

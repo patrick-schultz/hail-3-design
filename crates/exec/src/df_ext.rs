@@ -1,10 +1,13 @@
 //! Our DataFusion extensions: an aggregator as a DataFusion function, in two forms, a table that is
-//! filled after the plan that reads it is built, and three physical rules.
+//! filled after the plan that reads it is built, three physical rules, and sending our functions to
+//! another process.
 //!
 //! The weight of an aggregator is its last argument.
 //!
 //! Not built yet: a `GroupsAccumulator` for aggregates with keys, windows, memory accounting, and
 //! the plan nodes.
+
+mod codec;
 
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
@@ -32,7 +35,21 @@ use datafusion::physical_plan::scalar_subquery::ScalarSubqueryExec;
 use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::{ExecutionPlan, replace_children_if_necessary};
+use datafusion::prelude::SessionContext;
 use hail_core::aggregators::{Aggregator, GroupedState, Groups};
+use hail_core::functions;
+
+pub use codec::Codec;
+
+/// Give a session our functions, so that a plan sent to it finds them by name.
+pub fn register(context: &SessionContext) {
+    for function in functions::udfs() {
+        context.register_udf(Arc::unwrap_or_clone(function));
+    }
+    for function in functions::higher_order_udfs() {
+        context.register_higher_order_function(function);
+    }
+}
 
 /// An aggregator with the name it is printed by, such as `each(mean)`.
 #[derive(Debug)]

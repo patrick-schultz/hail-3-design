@@ -36,20 +36,34 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>#[async_trait]
-pub trait Executor { async fn run(&amp;self, task: Task) -&gt; Result&lt;TaskOutput&gt;; }
+    <pre><code>pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, context: Arc&lt;TaskContext&gt;, cluster: &amp;Cluster)
+    -&gt; Result&lt;Vec&lt;Vec&lt;RecordBatch&gt;&gt;&gt;;                 // the partitions of the plan
 
-pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn ObjectStore&gt;,
-                     executor: Arc&lt;dyn Executor&gt;, config: &amp;DistConfig) -&gt; Result&lt;SendableRecordBatchStream&gt;;</code></pre>
+pub struct Cluster {
+    pub executor: Arc&lt;dyn Executor&gt;,
+    pub codec: Arc&lt;dyn PhysicalExtensionCodec&gt;,      // sends the functions that a session does not have by name
+    pub store: ObjectStoreUrl, pub scratch: Path,    // where stages leave their files
+}
+#[async_trait]
+pub trait Executor {
+    fn workers(&amp;self) -&gt; usize;                       // how many tasks run at once
+    async fn run(&amp;self, task: &amp;Task) -&gt; Result&lt;TaskOutput, TaskError&gt;;
+}
+pub struct Task { pub store: String, pub stage: Path, pub partition: usize, pub attempt: usize }
+pub enum TaskError { Lost(String), Failed(DataFusionError) }   // only a lost task is run again
+
+pub async fn run_task(task: &amp;Task, context: TaskContext, codec: &amp;dyn PhysicalExtensionCodec)
+    -&gt; Result&lt;TaskOutput&gt;;                             // what a worker does with a task</code></pre>
     <p>
       <strong>Seams.</strong>
       The object store and the executor.
-      Suites use the in-memory store and an in-process executor that can be told to fail chosen tasks.
+      Suites use the in-memory store and an executor inside the process that loses chosen tasks.
     </p>
 
     <h2 id="contract">Contract</h2>
     <p>
-      For any physical plan, the result equals running the plan in one process, including when tasks fail and are retried.
+      For any physical plan, the result equals running the plan in one process, including when workers are lost and their tasks are run again.
+      A plan with an operator that cannot run as separate tasks is an error that names it.
       No stage reads an exchange file before the stage that writes it has committed.
       A commit records which partitions of its stage it covers, by a label the plan gives them, and never a task number.
       For a scan the label is the <a href="schedule.html#tasks-are-boxes">box</a>, which this module does not interpret.
@@ -57,121 +71,126 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
 
     <h2 id="suite">Suite</h2>
     <p>
-      Generated plans against single-process execution, with and without injected failures.
+      Generated pipelines against a run in one process, with workers lost before, within and after a task.
+      The workers have a session of their own and share only the store with the driver.
+      An attempt that was given up on ends late, and its file must not count.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
 
+    <h3 id="stages">Stages</h3>
     <p>
-      To scale Hail&nbsp;3 across preemptible cloud workers (Hail Batch / Kubernetes), we studied Apache DataFusion Ballista (local DataFusion&nbsp;55 checkout) to see what to borrow and what to replace.
-      Ballista actually has <strong>two</strong> planners:
+      A plan is cut below each operator that merges partitions, <code>CoalescePartitionsExec</code> or <code>SortPreservingMergeExec</code>.
+      What is below is a <strong>stage</strong>, and each of its partitions is a task.
+      The mean depth of each sample, over 12 files of rows, is one stage:
     </p>
+    <pre><code>stage 0, 12 tasks:   scan part i, partial each(mean), write 0/i
+driver:              scan 0/*, merge, final each(mean)</code></pre>
     <ul>
-      <li><strong>Static planner (what we adopt as our blueprint):</strong> takes DataFusion’s already-optimized physical plan and cuts it cleanly at exchange operators (<code>CoalescePartitionsExec</code>, <code>SortPreservingMergeExec</code>, hash <code>RepartitionExec</code>, and <code>CollectLeft</code> broadcast build sides).
-      Each cut becomes a writer (computing the input once—e.g., writing a small <code>K</code> to object storage or returning it via the driver) and a reader placeholder in downstream tasks.
-      A plan with no exchanges runs as a single stage—so co-partitioned joins (including <code>E ⋈<sub>cb</sub> K</code> when both are cut by <code>cb</code>) and streaming aggregates stay inlined and never shuffle!</li>
-      <li><strong>Adaptive planner (the default—avoid!):</strong> replans between stages, but wraps every join in a node that hash-shuffles <em>both sides</em> unless both are already key-partitioned with exactly <code>target_partitions</code> partitions.
-      Sorted, range-co-partitioned genomic scans get needlessly shuffled.</li>
+      <li><strong>DataFusion decides where the merges are.</strong>
+      <a href="schedule.html#tasks-are-boxes"><code>schedule</code></a> chooses the partitions, and joins of inputs cut at the same keys stay inside a stage.</li>
+      <li><strong>A stage is run before the plan above it is sent.</strong>
+      A scan of the files it wrote takes its place, and names the attempt that counts for each partition.</li>
+      <li><strong>The driver runs what is above the last cut,</strong> since it holds the result anyway.
+      A plan that ends in several partitions is a stage as a whole, so its work is not done by the driver.</li>
+      <li><strong>A task is small.</strong>
+      It names a stage, a partition and an attempt.
+      The plan is written to storage once for each stage, as <code>datafusion-proto</code> bytes.</li>
+      <li><strong>The settings are sent with the plan.</strong>
+      A plan does not hold the <a href="engine.html#rows-in-a-batch">size of a batch</a>, which is a setting of the driver’s session.</li>
     </ul>
 
-    <div class="callout teal">
-      <div class="callout-title">Recommendation: Adopt Ballista’s Static Planning Model, Replace Its Runtime &amp; Shuffle</div>
-      <p>
-        Ballista’s static planner is only ~1,000 lines of Rust and fits our model like a glove: DataFusion’s physical optimizer decides where exchanges belong, plan fragments travel as <code>datafusion-proto</code> bytes with our physical codec, and each task is simply a slice of a stage’s partitions (so a <a href="schedule.html#tasks-are-boxes">box</a> is just a partition!).
-        Where Ballista’s runtime breaks down for Hail is its executor-local Flight shuffle—which we replace with a single unifying primitive: <strong>write a temporary sorted dataset to object storage, then scan it.</strong>
-      </p>
-    </div>
+    <h3 id="values-in-a-stage">Values that a stage uses</h3>
+    <p>
+      A <a href="lower.html#small-frames-are-values">small frame</a> is a scalar subquery at the root of a plan, and expressions anywhere below refer to it.
+      A stage cut from below cannot be decoded without it, so each stage takes a copy of the subqueries it is under, and each task computes them again.
+      A subquery that merges partitions is cut first, so the copies read the files of its stage.
+      Each task then loads small column fields once, as any plan that needs them would.
+    </p>
 
-    <div class="figure">
-      <div class="figure-title">Static Stage Cutting With Object-Store Exchanges &amp; 2-Phase Prefix Scans</div>
-      <div class="svg-wrap">
-        <svg viewBox="0 0 780 300" width="780" height="300" role="img" aria-label="Distributed execution diagram showing Stage 1 workers writing a sorted range-partitioned temporary dataset to GCS/S3, Stage 2 scanning it while preserving order and split points, and the driver mediating 2-phase prefix merges for hl.scan">
-          <!-- Stage 1 -->
-          <rect x="14" y="18" width="212" height="156" rx="8" fill="rgba(37,99,235,0.07)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
-          <text x="120" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">Stage 1 (Preemptible Workers)</text>
-          <rect x="28" y="52" width="184" height="32" rx="5" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
-          <text x="120" y="72" text-anchor="middle" font-size="10" fill="var(--foreground, #0f172a)">Task 0 (parts 0..k) → DF exec</text>
-          <rect x="28" y="90" width="184" height="32" rx="5" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
-          <text x="120" y="110" text-anchor="middle" font-size="10" fill="var(--foreground, #0f172a)">Task 1 (parts k..2k) → DF exec</text>
-          <text x="120" y="144" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Co-partitioned joins stay inside</text>
-          <text x="120" y="158" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Stage 1 (zero network shuffle!)</text>
+    <h3 id="exchange-files">The files of an exchange</h3>
+    <p>
+      Each task writes one Arrow stream file, and DataFusion’s own scan reads it.
+      So the module has no plan nodes of its own, and rows come back as they were, in the same order.
+      It is not a dataset in <a href="storage.html">our format</a>, because a partial state of an aggregate has no dimensions to describe.
+      <code>persist</code> does write a dataset.
+    </p>
+    <p>
+      Every attempt writes a file of its own.
+      One that was given up on may still be running, and nothing it does can change a result.
+    </p>
 
-          <!-- Arrow 1 -> Object Store -->
-          <line x1="226" y1="96" x2="262" y2="96" stroke="var(--chart-2, #0d9488)" stroke-width="2" />
-          <polygon points="266,96 257,91 257,101" fill="var(--chart-2, #0d9488)" />
+    <h3 id="what-can-be-a-task">What can run as a task</h3>
+    <p>
+      A task cannot see the other partitions of its stage, so the operators in a stage are checked against a list of those that do not need to.
+      Two kinds are not on it:
+    </p>
+    <ul>
+      <li><strong>A join that returns the rows nothing matched,</strong> when all partitions share its build side.
+      The partitions count down as they end, and the last one returns those rows <em>(read on 56.0.0: hash_join/stream.rs:1063)</em>.
+      A task runs one partition, so none would be the last, and the rows would be missing with no error.</li>
+      <li><strong><code>RepartitionExec</code>.</strong>
+      Each task would run its whole input.
+      It has to become an exchange where a task writes a file for each partition that reads it.</li>
+    </ul>
+    <p>
+      An aggregate above a merge is checked as well.
+      It returns its groups in order only if DataFusion can show that they arrive in order.
+      The order of the merge is known, but not what follows from facts about the rows below it, such as <code>x = y</code>.
+      An aggregate that relied on one is an error.
+    </p>
 
-          <!-- Object-Store Exchange -->
-          <rect x="268" y="18" width="244" height="156" rx="8" fill="rgba(13,148,136,0.09)" stroke="var(--chart-2, #0d9488)" stroke-width="1.6" />
-          <text x="390" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">Object-Store Exchange (GCS / S3)</text>
-          <text x="390" y="56" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Temporary dataset in Hail’s own format</text>
-          <rect x="282" y="66" width="216" height="94" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.1" />
-          <text x="292" y="85" font-size="10" fill="var(--foreground, #0f172a)">• <tspan font-weight="700">Preemption-safe:</tspan> outputs survive</text>
-          <text x="292" y="103" font-size="10" fill="var(--foreground, #0f172a)">• <tspan font-weight="700">Preserves order &amp; range splits</tspan></text>
-          <text x="292" y="121" font-size="10" fill="var(--foreground, #0f172a)">• <tspan font-weight="700">Unifies</tspan> shuffle, <tspan class="mono">persist</tspan>,</text>
-          <text x="302" y="136" font-size="10" fill="var(--muted-foreground, #475569)">checkpoint &amp; shared DAG bindings</text>
-          <text x="292" y="152" font-size="9.5" fill="var(--chart-2, #0d9488)">• Exact file-table stats for Stage 2</text>
+    <h4 id="joins-as-tasks">Planned: joins</h4>
+    <p>
+      The prototype refuses every join in a stage, because it does not produce any yet.
+      The rule for them looks at how a join gets its two sides:
+    </p>
+    <ul>
+      <li><strong>Both sides are cut at the same keys: allowed.</strong>
+      A task then has every row that could match its own.
+      Most of our joins are of this kind, as a sort-merge join of <a href="../topics/physical-planning.html#range-alignment-rule">two sorted inputs</a>.</li>
+      <li><strong>One side is copied to every task: allowed if each row of the result comes from one row of the other side.</strong>
+      With the copied side on the left, those are the inner, right, right semi, right anti and right mark joins.
+      A lookup in a small table is one of them.</li>
+      <li><strong>Anything else: an error.</strong>
+      Ballista has the same list of safe joins, and rewrites the others to shuffle both sides or to run as one task <em>(read: ballista-scheduler 56.0.0, planner.rs)</em>.
+      We do not, because such a join means that <code>schedule</code> or <code>lower</code> chose badly, and a rewrite would hide it.</li>
+    </ul>
 
-          <!-- Arrow Object Store -> Stage 2 -->
-          <line x1="512" y1="96" x2="548" y2="96" stroke="var(--chart-1, #2563eb)" stroke-width="2" />
-          <polygon points="552,96 543,91 543,101" fill="var(--chart-1, #2563eb)" />
-
-          <!-- Stage 2 -->
-          <rect x="554" y="18" width="212" height="156" rx="8" fill="rgba(37,99,235,0.07)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
-          <text x="660" y="39" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">Stage 2 (Consuming Workers)</text>
-          <rect x="568" y="52" width="184" height="44" rx="5" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
-          <text x="660" y="70" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">Scan temp dataset</text>
-          <text x="660" y="86" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">Declares sort order &amp; range splits</text>
-          <rect x="568" y="106" width="184" height="52" rx="5" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
-          <text x="660" y="125" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">Downstream joins / aggs /</text>
-          <text x="660" y="142" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">Attach Field Group sink</text>
-
-          <!-- Driver Coordination strip at bottom -->
-          <rect x="14" y="198" width="752" height="88" rx="8" fill="rgba(124,58,237,0.07)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
-          <text x="28" y="220" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">Driver-Mediated Small Results (Globals, Sort Cut-Points &amp; Distributed Prefix Scans)</text>
-          <text x="28" y="240" font-size="10.5" fill="var(--foreground, #1e293b)">• <tspan font-weight="700">Globals &amp; small bindings (skinny K, site lists):</tspan> returned to driver, then inlined/broadcast to downstream stages.</text>
-          <text x="28" y="258" font-size="10.5" fill="var(--foreground, #1e293b)">• <tspan font-weight="700">Distributed <tspan class="mono">hl.scan.*</tspan> &amp; <tspan class="mono">add_index</tspan>:</tspan> Pass 1 returns each partition’s <tspan class="mono">Accumulator::state</tspan> → driver runs exclusive prefix merge</text>
-          <text x="38" y="274" font-size="10.5" fill="var(--muted-foreground, #475569)">→ Pass 2 seeds each partition with its prefix state (exact protocol Ballista hard-wires, generalized here as a binding).</text>
-        </svg>
-      </div>
-      <div class="figure-caption">
-        Replacing executor-local Flight shuffle with temporary datasets in Hail’s own format eliminates preemptible-worker data loss, preserves sort order and range partitioning across stage boundaries, and collapses shuffle, <code>persist</code>, <code>checkpoint</code>, and reused DAG bindings into a single mechanism.
-      </div>
-    </div>
-
+    <h3 id="next-to-ballista">Next to Ballista and <code>datafusion-distributed</code></h3>
+    <p>
+      The cuts are those of Ballista’s static planner.
+      The rest differs, because Hail runs on machines that can be taken away at any time <em>(read: ballista 56.0.0, and 55 for its adaptive planner; datafusion-distributed 6.0.0)</em>:
+    </p>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Ballista Behavior</th>
-            <th>Why It Hurts Hail</th>
-            <th>Hail 3 Replacement</th>
+            <th>What they do</th>
+            <th>What it would cost Hail</th>
+            <th>What we do</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td>Shuffle files on executor-local disk, served via Flight</td>
-            <td>Preempted spot workers lose intermediate outputs</td>
-            <td>Temporary dataset written in our own format to GCS/S3, scanned by next stage</td>
+            <td>Ballista keeps the files of a stage on the disk of the executor that wrote them.</td>
+            <td>A lost machine takes finished work with it.</td>
+            <td>Files go to object storage.</td>
           </tr>
           <tr>
-            <td>Static readers advertise no order; hash is only shuffle partitioning</td>
-            <td>Sort order &amp; genomic range partitioning lost at every stage boundary</td>
-            <td>Temp dataset is a sorted, range-partitioned table with a file table → consuming scan declares both</td>
+            <td><code>datafusion-distributed</code> streams from stage to stage and keeps nothing.</td>
+            <td>Any lost machine restarts the query.</td>
+            <td>A task that is lost is run again by itself.</td>
           </tr>
           <tr>
-            <td>Tree-only stages; repeated subplan runs twice; no <code>persist</code></td>
-            <td>Reused datasets &amp; multi-dimension bindings re-execute</td>
-            <td>Materialized shared DAG node = the exact same temp dataset</td>
+            <td>Ballista turns off scalar subqueries that run once.</td>
+            <td>A small frame would become a join.</td>
+            <td>Each stage takes a copy of <a href="#values-in-a-stage">the subqueries it is under</a>.</td>
           </tr>
           <tr>
-            <td>Scan restriction hard-coded to stock leaf types</td>
-            <td>Wrapped sorted-table sources run unrestricted and duplicate output</td>
-            <td>Our own task builder (~1k-line static stage planner)</td>
-          </tr>
-          <tr>
-            <td>Scalar subqueries disabled across stages</td>
-            <td>Globals &amp; small <code>C</code> reductions cannot cross stages</td>
-            <td>Computed as driver-collected bindings and broadcast/inlined</td>
+            <td>Ballista’s adaptive planner repartitions both sides of most joins by hash.</td>
+            <td>Inputs already cut at the same keys are sent for nothing.</td>
+            <td>The plan is not changed after DataFusion made it.</td>
           </tr>
         </tbody>
       </table>
@@ -179,16 +198,25 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
 
     <div class="opt-note">
       <a class="opt-ref" href="../topics/optimizations.html#opt-7">Opt 7 →</a>
-      <span>Writing every exchange to object storage adds encode/upload/download latency.
-      <strong>Opt&nbsp;7</strong> puts the exchange behind a tiered interface (in-memory for broadcasts/small states, fast cheap codec for temp data, direct transfer on non-preemptible pools) and uses exact inter-stage file-table stats for adaptive coalescing.</span>
+      <span>Writing every exchange to object storage takes time to encode, upload and download.
+      <strong>Opt&nbsp;7</strong> lists faster ways for small results and for machines that stay.</span>
     </div>
 
+    <h3 id="prefix-scans">Later: a scan over a whole dimension</h3>
+    <p>
+      <code>hl.scan</code> and <code>add_index</code> need what all earlier partitions add up to.
+      That takes two passes with the driver between them: each task returns the state of its partition, the driver merges the states before each partition, and the second pass starts each task from that state.
+    </p>
 
     <h3 id="scheduler">The scheduler</h3>
     <p>
       The tasks of a stage are a list, and an idle worker takes the next one.
-      A task that fails is run again from the start.
+      A task whose worker is lost is run again from the start, on up to five workers in all.
       With tasks of a few minutes that loses little.
+      An error that the plan raises ends the run at once, since the plan would raise it again.
+    </p>
+    <p>
+      The stages of a plan run one after another, though some could run at the same time.
     </p>
 
     <h3 id="work-at-run-time">Later: handing out work at run time</h3>
@@ -319,12 +347,20 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
-      <li><strong>Cutting a plan into stages has not been tried.</strong>
-      Stages are cut at the exchanges DataFusion’s physical optimizer inserts.
-      In small plans for the canaries those fall where we want them, with one partition per <a href="schedule.html#tasks-are-boxes">box</a> (<a href="../topics/physical-planning.html#plans-built">what building the plans showed</a>), but the plans ran in one process.
-      A scalar subquery sits at the root of such a plan, and has to be run before the tasks that read it.
+      <li><strong>Cuts have been tried on dense data only.</strong>
+      There DataFusion puts a merge where a stage should end, and every exchange has one reader <em>(run)</em>.
+      Joins, and aggregates by key across partitions, are not tried.
+      In small plans for the canaries their exchanges also fall where we want them, with one partition per <a href="schedule.html#tasks-are-boxes">box</a> (<a href="../topics/physical-planning.html#plans-built">what building the plans showed</a>), but those plans ran in one process.
       If a real pipeline puts an exchange elsewhere, the fallback is to cut tasks ourselves before physical planning.
       That is not a local change, so it is recorded under <a href="../topics/risks.html">cross-cutting risks</a>.</li>
+      <li><strong>One merge can be too large.</strong>
+      A mean for each of 500,000 samples is 8&nbsp;MB of partial states from each task, so 1,000 tasks send 8&nbsp;GB through one merge.
+      Cutting the columns into <a href="schedule.html#tasks-are-boxes">boxes</a> as well divides it.</li>
+      <li><strong>A file is loaded whole.</strong>
+      In 56.0.0 the scan of an Arrow file in object storage reads all of it before the first row <em>(read: datafusion-datasource-arrow/source.rs:83)</em>.
+      A merge loads one file from each task, so a stage with large outputs needs a scan that reads in pieces.</li>
+      <li><strong>A run that is cancelled leaves its files.</strong>
+      The scratch directory needs a rule that deletes old files, or the driver has to delete them when it stops.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
@@ -332,14 +368,15 @@ pub async fn execute(plan: Arc&lt;dyn ExecutionPlan&gt;, store: Arc&lt;dyn Objec
       <div class="decision-title">Plan stages statically, as Ballista does, and exchange through object storage</div>
       <p>
         DataFusion’s physical optimizer decides where exchanges belong.
-        A static planner of about 1,000 lines cuts the plan into stages, and each task is a slice of a stage’s partitions.
-        An exchange writes a temporary sorted dataset to object storage and then scans it.
+        We cut the plan there, and each partition of a stage is a task.
+        An exchange writes Arrow files to object storage and then scans them.
       </p>
       <p>
         <strong>Alternatives.</strong>
         There are several.
         Ballista’s own runtime, whose shuffle is served from executor-local storage over Flight.
         An adaptive planner, perhaps modelled on Ballista’s, that plans later stages from what earlier ones produced.
+        Exchange files in our own dataset format, which would need to describe partial states.
         Cutting the plan into distributed tasks before DataFusion’s physical planning, so that the task boundaries are ours.
       </p>
       <p>

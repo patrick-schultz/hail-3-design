@@ -1,0 +1,391 @@
+//! Running a physical plan as tasks, which workers run without sharing any memory.
+//!
+//! A plan is cut below each operator that merges partitions. What is below is a stage, and each of
+//! its partitions is a task, which writes its rows to a file of its own in a scratch directory. A
+//! scan of those files takes the place of the stage, and the plan goes on from there. The driver runs
+//! what is above the last cut.
+//!
+//! Nothing here is specific to Hail. The functions in a plan are sent by a codec that the caller
+//! gives.
+//!
+//! Not built yet: an exchange that repartitions; stages that run at the same time; deleting the
+//! scratch files of a run that is cancelled.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::mem::take;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use arrow::array::RecordBatch;
+use arrow::ipc::writer::StreamWriter;
+use async_trait::async_trait;
+use datafusion::common::config::ConfigOptions;
+use datafusion::common::{DataFusionError, Result, exec_err, not_impl_err};
+use datafusion::datasource::listing::PartitionedFile;
+use datafusion::datasource::object_store::ObjectStoreUrl;
+use datafusion::datasource::physical_plan::{ArrowSource, FileGroup, FileScanConfigBuilder};
+use datafusion::datasource::source::DataSourceExec;
+use datafusion::execution::TaskContext;
+use datafusion::object_store::buffered::BufWriter;
+use datafusion::object_store::path::Path;
+use datafusion::object_store::{ObjectStore, ObjectStoreExt};
+use datafusion::physical_plan::aggregates::AggregateExec;
+use datafusion::physical_plan::buffer::BufferExec;
+use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
+use datafusion::physical_plan::coop::CooperativeExec;
+use datafusion::physical_plan::empty::EmptyExec;
+use datafusion::physical_plan::filter::FilterExec;
+use datafusion::physical_plan::placeholder_row::PlaceholderRowExec;
+use datafusion::physical_plan::projection::ProjectionExec;
+use datafusion::physical_plan::scalar_subquery::{ScalarSubqueryExec, ScalarSubqueryLink};
+use datafusion::physical_plan::sorts::sort::SortExec;
+use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
+use datafusion::physical_plan::unnest::UnnestExec;
+use datafusion::physical_plan::windows::{BoundedWindowAggExec, WindowAggExec};
+use datafusion::physical_plan::{
+    ExecutionPlan, ExecutionPlanProperties, collect_partitioned, replace_children_if_necessary,
+};
+use datafusion::prelude::SessionConfig;
+use datafusion_proto::bytes::{
+    physical_plan_from_bytes_with_extension_codec, physical_plan_to_bytes_with_extension_codec,
+};
+use datafusion_proto::physical_plan::PhysicalExtensionCodec;
+use futures::future::BoxFuture;
+use futures::{StreamExt, TryStreamExt, stream};
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
+
+/// How often a task is started before its action fails.
+const ATTEMPTS: usize = 5;
+
+const PLAN: &str = "plan";
+const SETTINGS: &str = "settings.json";
+
+/// An attempt at one partition of a stage. It says where everything else is, so it is small.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    /// The URL of the object store.
+    pub store: String,
+    /// The directory of the stage, which holds its plan and what its tasks write.
+    #[serde(with = "path")]
+    pub stage: Path,
+    pub partition: usize,
+    pub attempt: usize,
+}
+
+impl Task {
+    /// The file it writes. No two attempts write the same one, so an attempt that was given up on can
+    /// still be running.
+    pub fn output(&self) -> Path {
+        let name = format!("{}-{}.arrow", self.partition, self.attempt);
+        self.stage.clone().join(name)
+    }
+}
+
+/// A path is sent as it is, which `Path::from` would escape again.
+mod path {
+    use super::Path;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(path: &Path, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(path.as_ref())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Path, D::Error> {
+        Path::parse(String::deserialize(from)?).map_err(D::Error::custom)
+    }
+}
+
+/// What a worker says of a task it finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskOutput {
+    pub bytes: u64,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TaskError {
+    /// The worker is gone, and nobody knows how far it came. The task is run again.
+    #[error("a worker was lost: {0}")]
+    Lost(String),
+    /// The plan raised an error, as it would again.
+    #[error(transparent)]
+    Failed(#[from] DataFusionError),
+}
+
+/// Runs tasks, each by a call to [`run_task`] on some worker.
+#[async_trait]
+pub trait Executor: fmt::Debug + Send + Sync {
+    /// How many tasks run at once.
+    fn workers(&self) -> usize;
+
+    async fn run(&self, task: &Task) -> Result<TaskOutput, TaskError>;
+}
+
+/// Where tasks run, and what they need.
+#[derive(Clone, Debug)]
+pub struct Cluster {
+    pub executor: Arc<dyn Executor>,
+    /// Sends the functions that a session does not have by name.
+    pub codec: Arc<dyn PhysicalExtensionCodec>,
+    pub store: ObjectStoreUrl,
+    /// A directory in the store that every worker can reach. A run deletes what it wrote there.
+    pub scratch: Path,
+}
+
+/// The partitions of a plan, which are those that running it in this process gives.
+pub async fn execute(
+    plan: Arc<dyn ExecutionPlan>,
+    context: Arc<TaskContext>,
+    cluster: &Cluster,
+) -> Result<Vec<Vec<RecordBatch>>> {
+    let run = Run {
+        store: context.runtime_env().object_store(&cluster.store)?,
+        directory: cluster
+            .scratch
+            .clone()
+            .join(uuid::Uuid::new_v4().to_string()),
+        stages: AtomicUsize::new(0),
+        context,
+        cluster,
+    };
+    let result = run.all(plan).await;
+    let cleaned = run.clean().await;
+    let result = result?;
+    cleaned?;
+    Ok(result)
+}
+
+/// Run a task in this process, which is a worker. The functions of `context` are those of the
+/// driver's session, and its settings are not used.
+pub async fn run_task(
+    task: &Task,
+    context: TaskContext,
+    codec: &dyn PhysicalExtensionCodec,
+) -> Result<TaskOutput> {
+    let store = ObjectStoreUrl::parse(&task.store)?;
+    let store = context.runtime_env().object_store(&store)?;
+
+    let settings = store.get(&task.stage.clone().join(SETTINGS)).await?;
+    let settings: HashMap<String, String> = serde_json::from_slice(&settings.bytes().await?)
+        .map_err(|error| DataFusionError::External(Box::new(error)))?;
+    let settings = ConfigOptions::from_string_hash_map(&settings)?;
+    let context = Arc::new(context.with_session_config(SessionConfig::from(settings)));
+
+    let plan = store
+        .get(&task.stage.clone().join(PLAN))
+        .await?
+        .bytes()
+        .await?;
+    let plan = physical_plan_from_bytes_with_extension_codec(&plan, &context, codec)?;
+    let mut rows = plan.execute(task.partition, context)?;
+
+    let mut writer = StreamWriter::try_new(Vec::new(), &rows.schema())?;
+    let mut file = BufWriter::new(store, task.output());
+    let mut bytes = 0;
+    while let Some(batch) = rows.try_next().await? {
+        writer.write(&batch)?;
+        let written = take(writer.get_mut());
+        bytes += written.len() as u64;
+        file.put(written.into()).await?;
+    }
+    writer.finish()?;
+    let written = take(writer.get_mut());
+    bytes += written.len() as u64;
+    file.put(written.into()).await?;
+    file.shutdown().await?;
+    Ok(TaskOutput { bytes })
+}
+
+struct Run<'a> {
+    cluster: &'a Cluster,
+    context: Arc<TaskContext>,
+    store: Arc<dyn ObjectStore>,
+    /// The scratch directory of this run alone.
+    directory: Path,
+    /// How many stages have started.
+    stages: AtomicUsize,
+}
+
+impl Run<'_> {
+    async fn all(&self, plan: Arc<dyn ExecutionPlan>) -> Result<Vec<Vec<RecordBatch>>> {
+        let mut plan = self.run_stages(plan, None).await?;
+        // The driver runs one partition by itself. Several are as many tasks.
+        if partitions(&plan) > 1 {
+            plan = self.stage(&plan, None).await?;
+        }
+        collect_partitioned(plan, Arc::clone(&self.context)).await
+    }
+
+    /// The plan with each stage below it run, and replaced by a scan of what it wrote. The values
+    /// that the expressions of the plan may use are those of `values`.
+    fn run_stages<'b>(
+        &'b self,
+        plan: Arc<dyn ExecutionPlan>,
+        values: Option<&'b ScalarSubqueryExec>,
+    ) -> BoxFuture<'b, Result<Arc<dyn ExecutionPlan>>> {
+        Box::pin(async move {
+            if let Some(node) = plan.downcast_ref::<ScalarSubqueryExec>() {
+                let mut subqueries = Vec::new();
+                for ScalarSubqueryLink { plan, index } in node.subqueries().iter().cloned() {
+                    let plan = self.run_stages(plan, None).await?;
+                    subqueries.push(ScalarSubqueryLink { plan, index });
+                }
+                let input = Arc::clone(node.input());
+                let node = with_values(input, subqueries, node);
+                let input = self.run_stages(Arc::clone(node.input()), Some(&node));
+                let input = input.await?;
+                let subqueries = node.subqueries().to_vec();
+                let plan: Arc<dyn ExecutionPlan> = Arc::new(with_values(input, subqueries, &node));
+                return Ok(plan);
+            }
+            let mut children = Vec::new();
+            for child in plan.children() {
+                children.push(self.run_stages(Arc::clone(child), values).await?);
+            }
+            let merges =
+                plan.is::<CoalescePartitionsExec>() || plan.is::<SortPreservingMergeExec>();
+            if merges && partitions(&children[0]) > 1 {
+                children[0] = self.stage(&children[0], values).await?;
+            }
+            let above = replace_children_if_necessary(Arc::clone(&plan), children)?;
+            // Other operators give rows in the order they get them. This one does so only if it can
+            // tell that its groups are in order. A merge knows by what it merges, and no longer what
+            // the stage knew of its rows.
+            let groups = |plan: &Arc<dyn ExecutionPlan>| {
+                let aggregate = plan.downcast_ref::<AggregateExec>();
+                aggregate.map(|aggregate| aggregate.group_clustering_mode().clone())
+            };
+            if groups(&above) != groups(&plan) {
+                return not_impl_err!("an aggregate that streams, above an exchange");
+            }
+            Ok(above)
+        })
+    }
+
+    /// Run every partition of a plan as a task. The result scans what they wrote, and has the same
+    /// partitions in the same order.
+    async fn stage(
+        &self,
+        plan: &Arc<dyn ExecutionPlan>,
+        values: Option<&ScalarSubqueryExec>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        // A plan is not complete without the values that its expressions use, so each task computes
+        // them again.
+        let complete: Arc<dyn ExecutionPlan> = match values {
+            Some(node) => Arc::new(with_values(
+                Arc::clone(plan),
+                node.subqueries().to_vec(),
+                node,
+            )),
+            None => Arc::clone(plan),
+        };
+        runs_as_tasks(&complete)?;
+
+        let number = self.stages.fetch_add(1, Ordering::Relaxed);
+        let stage = self.directory.clone().join(number.to_string());
+        let codec = self.cluster.codec.as_ref();
+        let sent = physical_plan_to_bytes_with_extension_codec(complete, codec)?;
+        self.store
+            .put(&stage.clone().join(PLAN), sent.into())
+            .await?;
+        let settings = serde_json::to_vec(&self.settings())
+            .map_err(|error| DataFusionError::External(Box::new(error)))?;
+        self.store
+            .put(&stage.clone().join(SETTINGS), settings.into())
+            .await?;
+
+        // Taken in the order they end, since a worker would otherwise wait for an earlier task.
+        let tasks = (0..partitions(plan)).map(|partition| self.task(&stage, partition));
+        let files = stream::iter(tasks).buffer_unordered(self.cluster.executor.workers().max(1));
+        let mut files: Vec<(usize, FileGroup)> = files.try_collect().await?;
+        files.sort_by_key(|(partition, _)| *partition);
+
+        let source = Arc::new(ArrowSource::new_stream_file_source(plan.schema()));
+        let scan = FileScanConfigBuilder::new(self.cluster.store.clone(), source)
+            .with_file_groups(files.into_iter().map(|(_, file)| file).collect())
+            .build();
+        Ok(DataSourceExec::from_data_source(scan))
+    }
+
+    /// Run one partition of a stage, on another worker each time one is lost. The file that counts
+    /// is that of the attempt that finished.
+    async fn task(&self, stage: &Path, partition: usize) -> Result<(usize, FileGroup)> {
+        let mut lost = String::new();
+        for attempt in 0..ATTEMPTS {
+            let task = Task {
+                store: self.cluster.store.as_str().into(),
+                stage: stage.clone(),
+                partition,
+                attempt,
+            };
+            match self.cluster.executor.run(&task).await {
+                Ok(written) => {
+                    let mut file = PartitionedFile::new("", written.bytes);
+                    // `new` would escape the path again.
+                    file.object_meta.location = task.output();
+                    return Ok((partition, FileGroup::new(vec![file])));
+                }
+                Err(TaskError::Lost(why)) => lost = why,
+                Err(TaskError::Failed(error)) => return Err(error),
+            }
+        }
+        exec_err!("a task lost its worker {ATTEMPTS} times, and the last time {lost}")
+    }
+
+    /// The settings of the driver's session, such as the size of a batch.
+    fn settings(&self) -> HashMap<String, String> {
+        let mut options = ConfigOptions::clone(self.context.session_config().options());
+        // A partition reads its own files only, since no task sees what the others have read.
+        options.execution.enable_file_stream_work_stealing = false;
+        let entries = options.entries().into_iter();
+        entries
+            .filter_map(|entry| Some((entry.key, entry.value?)))
+            .collect()
+    }
+
+    async fn clean(&self) -> Result<()> {
+        let files = self.store.list(Some(&self.directory));
+        let files = files.map_ok(|file| file.location).boxed();
+        let deleted = self.store.delete_stream(files);
+        deleted.try_for_each(|_| async { Ok(()) }).await?;
+        Ok(())
+    }
+}
+
+fn partitions(plan: &Arc<dyn ExecutionPlan>) -> usize {
+    plan.output_partitioning().partition_count()
+}
+
+/// `input` below the values of `node`, which are computed by `subqueries`.
+fn with_values(
+    input: Arc<dyn ExecutionPlan>,
+    subqueries: Vec<ScalarSubqueryLink>,
+    node: &ScalarSubqueryExec,
+) -> ScalarSubqueryExec {
+    ScalarSubqueryExec::new(input, subqueries, node.results().clone())
+}
+
+/// Whether a partition of this plan is the same if no other partition runs with it. A join that
+/// returns the rows nothing matched is not, since the last partition to end returns them for all.
+fn runs_as_tasks(plan: &Arc<dyn ExecutionPlan>) -> Result<()> {
+    let known = plan.is::<DataSourceExec>()
+        || plan.is::<EmptyExec>()
+        || plan.is::<PlaceholderRowExec>()
+        || plan.is::<ProjectionExec>()
+        || plan.is::<FilterExec>()
+        || plan.is::<UnnestExec>()
+        || plan.is::<AggregateExec>()
+        || plan.is::<SortExec>()
+        || plan.is::<WindowAggExec>()
+        || plan.is::<BoundedWindowAggExec>()
+        || plan.is::<CoalescePartitionsExec>()
+        || plan.is::<SortPreservingMergeExec>()
+        || plan.is::<ScalarSubqueryExec>()
+        || plan.is::<BufferExec>()
+        || plan.is::<CooperativeExec>();
+    if !known {
+        return not_impl_err!("{} in a plan that runs as tasks", plan.name());
+    }
+    plan.children().into_iter().try_for_each(runs_as_tasks)
+}

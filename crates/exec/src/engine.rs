@@ -11,7 +11,7 @@ use arrow::array::RecordBatch;
 use datafusion::common::{DataFusionError, Result as DfResult};
 use datafusion::dataframe::DataFrame;
 use datafusion::datasource::listing::ListingTableUrl;
-use datafusion::execution::SessionStateBuilder;
+use datafusion::execution::{SessionStateBuilder, TaskContext};
 use datafusion::object_store::ObjectStore;
 use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
 use datafusion::physical_plan::ExecutionPlan;
@@ -21,9 +21,10 @@ use hail_core::layout::Layout;
 use hail_core::restrict::restrict;
 use hail_core::schedule::{Metadata, ScheduleError, schedule};
 
-use crate::df_ext::{BufferLastMerge, ColumnsFirst, NumberParametersLast};
+use crate::df_ext::{BufferLastMerge, Codec, ColumnsFirst, NumberParametersLast, register};
+use crate::distributed::{Cluster, Executor, Task, TaskOutput, execute, run_task};
 use crate::lower::{LowerError, Lowered, Source, Step, lower};
-use crate::storage::{Datasets, NewDataset, StorageError, StoredDataset, Stores, write};
+use crate::storage::{Datasets, NewDataset, StorageError, StoredDataset, Stores, directory, write};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlanError {
@@ -66,10 +67,11 @@ pub fn plan(
 /// memory, and more time once it does not fit in the processor's cache.
 const ENTRIES_IN_A_BATCH: usize = 128_000;
 
-/// A session, which runs in this process. Paths are of the local file system, unless a store is
-/// added for others.
+/// A session, which runs in this process unless it is given workers. Paths are of the local file
+/// system, unless a store is added for others.
 pub struct Engine {
     context: SessionContext,
+    cluster: Option<Cluster>,
 }
 
 impl fmt::Debug for Engine {
@@ -96,9 +98,35 @@ impl Engine {
             .with_default_features()
             .with_physical_optimizer_rules(rules)
             .build();
+        let context = SessionContext::new_with_state(state);
+        register(&context);
         Engine {
-            context: SessionContext::new_with_state(state),
+            context,
+            cluster: None,
         }
+    }
+
+    /// Run plans as tasks of this executor, which exchange files in a scratch directory. Every
+    /// worker has to reach it, and the datasets, by the same paths.
+    pub fn with_workers(
+        mut self,
+        executor: Arc<dyn Executor>,
+        scratch: &str,
+    ) -> Result<Engine, StorageError> {
+        let scratch = directory(scratch)?;
+        self.cluster = Some(Cluster {
+            executor,
+            codec: Arc::new(Codec),
+            store: scratch.object_store(),
+            scratch: scratch.prefix().clone(),
+        });
+        Ok(self)
+    }
+
+    /// Run a task that another engine made. It needs the stores of that engine, and none of its
+    /// settings.
+    pub async fn run_task(&self, task: &Task) -> DfResult<TaskOutput> {
+        run_task(task, TaskContext::from(&self.context.state()), &Codec).await
     }
 
     /// Read and write the URLs that start with this one in `store`.
@@ -140,8 +168,10 @@ impl Engine {
     /// Run the materialized frames, each after those it reads, and then the action. The result has
     /// the columns of the action's layout, in the order of its coordinates.
     pub async fn run(&self, lowered: &Lowered) -> DfResult<Vec<RecordBatch>> {
-        self.materialize(lowered).await?;
-        self.frame(&lowered.action).collect().await
+        for (step, table) in &lowered.materialized {
+            table.fill(self.partitions(step).await?);
+        }
+        Ok(self.partitions(&lowered.action).await?.concat())
     }
 
     /// The physical plan of each materialized frame, and then the action's. The frames are run,
@@ -156,11 +186,13 @@ impl Engine {
         Ok(plans)
     }
 
-    async fn materialize(&self, lowered: &Lowered) -> DfResult<()> {
-        for (step, table) in &lowered.materialized {
-            table.fill(self.frame(step).collect_partitioned().await?);
-        }
-        Ok(())
+    async fn partitions(&self, step: &Step) -> DfResult<Vec<Vec<RecordBatch>>> {
+        let frame = self.frame(step);
+        let Some(cluster) = &self.cluster else {
+            return frame.collect_partitioned().await;
+        };
+        let context = Arc::new(frame.task_ctx());
+        execute(frame.create_physical_plan().await?, context, cluster).await
     }
 
     pub(crate) fn frame(&self, step: &Step) -> DataFrame {

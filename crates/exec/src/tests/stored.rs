@@ -20,11 +20,15 @@ use crate::storage::{NewDataset, StorageError, StoredDataset, StoredFrame};
 pub const PATH: &str = "memory:///some where/mt";
 
 pub fn engine(partitions: usize, batch_size: usize) -> Engine {
+    engine_on(&Arc::new(InMemory::new()), partitions, batch_size)
+}
+
+pub fn engine_on(store: &Arc<InMemory>, partitions: usize, batch_size: usize) -> Engine {
     let config = SessionConfig::new()
         .with_target_partitions(partitions)
         .with_batch_size(batch_size);
     let url = Url::parse("memory:///").unwrap();
-    Engine::new(config).with_store(&url, Arc::new(InMemory::new()))
+    Engine::new(config).with_store(&url, Arc::<InMemory>::clone(store))
 }
 
 pub fn block_on<T>(future: impl Future<Output = T>) -> T {
