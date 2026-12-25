@@ -190,6 +190,36 @@
             <td>Read, in part</td>
           </tr>
           <tr>
+            <td>R. Patel, W. Ahrens, S. Amarasinghe, <em>SySTeC: A Symmetric Sparse Tensor Compiler</em>, <a href="https://arxiv.org/abs/2406.09266">arXiv:2406.09266</a></td>
+            <td>A compiler that reads and computes only one triangle of a symmetric tensor.</td>
+            <td>Two cases it keeps apart: reading one triangle of a symmetric input, and computing one triangle of an output and copying it to the other in a separate pass.
+            Both bear on <a href="../modules/frames.html#symmetry">declaring a field symmetric</a>.</td>
+            <td>Read, in part, on 2026-12-25</td>
+          </tr>
+          <tr>
+            <td>M. Ghorbani, M. Huot, S. Hashemian, A. Shaikhha, <em>Compiling Structured Tensor Algebra</em>, <a href="https://arxiv.org/abs/2211.10482">arXiv:2211.10482</a></td>
+            <td>A compiler that infers the structure of a tensor, such as triangular or symmetric, through an expression.</td>
+            <td>A structure as two parts: a unique set of stored coordinates, and a redundancy map from each other nonzero coordinate to the stored one that holds its value.
+            A constant fill cannot say the second.</td>
+            <td>Read, in part, on 2026-12-25</td>
+          </tr>
+          <tr>
+            <td>S. Kovach et al., <em>Fast Collection Operations from Indexed Stream Fusion</em>, <a href="https://arxiv.org/abs/2507.06456">arXiv:2507.06456</a>;
+            S. Kovach, F. Kjolstad, <em>Correct Compilation of Semiring Contractions</em>, <a href="https://arxiv.org/abs/2207.13291">arXiv:2207.13291</a></td>
+            <td>Joins of sorted collections built from small cursors that can seek, with laws and proofs.
+            The first is a library, in Rust among others, with no code generator of its own.</td>
+            <td>A shape for <a href="../modules/fibers.html#fixed-kernels">kernels</a> that <a href="../modules/combine.html#aligning-nested">align sparse fibers</a>: one cursor per kind of fiber, and one combinator each for intersection and union.
+            It visits one key at a time, so it does not suit a run against a run.</td>
+            <td>Read, in part, on 2026-12-25</td>
+          </tr>
+          <tr>
+            <td>J. Dong, F. Kjolstad, <em>A Compiler for Operations on Relations with Bag Semantics</em>, <a href="https://arxiv.org/abs/2502.06988">arXiv:2502.06988</a></td>
+            <td>A compiler from relational algebra to fused loops over sorted inputs.</td>
+            <td>Which coordinate to skip to when several inputs are aligned and only some are required.
+            <a href="../modules/combine.html"><code>combine</code></a> already says which are.</td>
+            <td>Read, in part, on 2026-12-25</td>
+          </tr>
+          <tr>
             <td>A. Shaikhha et al., <em>Functional Collection Programming with Semi-ring Dictionaries</em> (SDQL), <a href="https://arxiv.org/abs/2103.06376">arXiv:2103.06376</a></td>
             <td>A language in which tables, matrices and tensors are nested dictionaries.</td>
             <td>Aggregators as monoids, and nested reductions as one sum under a compound key.</td>
@@ -200,6 +230,13 @@
             <td>A query optimizer for sparse tensor programs.</td>
             <td>Declared algebraic properties, walk-and-look-up alignment, and the two optimizations in <a href="optimizations.html#opt-8">Opt&nbsp;8</a> and <a href="optimizations.html#opt-9">Opt&nbsp;9</a>.</td>
             <td>From memory</td>
+          </tr>
+          <tr>
+            <td>Y. R. Wang et al., <em>SPORES: Sum-Product Optimization via Relational Equality Saturation for Large Scale Linear Algebra</em>, <a href="https://arxiv.org/abs/2002.07951">arXiv:2002.07951</a></td>
+            <td>An optimizer that rewrites linear algebra as joins, unions and sums.</td>
+            <td>A small set of identities, proved complete for sums of products, against which a rewrite of <a href="optimizations.html#opt-9">Opt&nbsp;9</a> can be checked.
+            Its search is the planning up front that we avoid.</td>
+            <td>Read, in part, on 2026-12-25</td>
           </tr>
           <tr>
             <td>B. Yuan et al., <em>Tensor Relational Algebra for Distributed Machine Learning System Design</em>, VLDB 2021, <a href="https://arxiv.org/abs/2009.00524">arXiv:2009.00524</a></td>
@@ -365,6 +402,48 @@
             It is the same problem as <a href="../modules/schedule.html#missing-rows">missing rows</a> after a reduction.
             The set of outer values, which their algorithm has to find, is a dimension here.</td>
             <td>Not read; from DataFusion’s issue on it and its source</td>
+          </tr>
+          <tr>
+            <td>H. Zhang et al., <em>LpBound: Pessimistic Cardinality Estimation using ℓ<sub>p</sub>-Norms of Degree Sequences</em>, <a href="https://arxiv.org/abs/2502.05912">arXiv:2502.05912</a>;
+            K. Deeds, D. Suciu, M. Balazinska, <em>SafeBound: A Practical System for Generating Cardinality Bounds</em>, <a href="https://arxiv.org/abs/2211.09864">arXiv:2211.09864</a></td>
+            <td>Upper bounds on the size of a query’s result that always hold, from small statistics.</td>
+            <td>Tighter bounds for <a href="../modules/schedule.html#one-small-limit">the limit on small frames</a>: a group has at most as many rows as the product of its keys’ distinct counts.
+            They do not bound a filter on a computed value, such as a call rate.</td>
+            <td>Read, in part, on 2026-12-25</td>
+          </tr>
+          <tr>
+            <td>P. Mu et al., <em>Systematic Evaluation of Plan-based Adaptive Query Processing</em>, <a href="https://arxiv.org/abs/2511.16455">arXiv:2511.16455</a></td>
+            <td>Measurements of running a query in parts and planning each from the sizes before it.</td>
+            <td>What <a href="../modules/schedule.html#schedule-in-steps-decision">scheduling in steps</a> costs and gains.
+            Splitting a plan took time by itself, 0.51 to 0.95 times the unsplit speed in DuckDB and PostgreSQL, and exact sizes did not always win it back.</td>
+            <td>Read, in part, on 2026-12-25</td>
+          </tr>
+          <tr>
+            <td>M. Schleich et al., <em>A Layered Aggregate Engine for Analytics Workloads</em> (LMFAO), <a href="https://arxiv.org/abs/1906.08687">arXiv:1906.08687</a></td>
+            <td>An engine for many aggregates over one join.</td>
+            <td>Computing aggregates with different grouping keys in one scan, which bears on <a href="../modules/schedule.html#several-readers">several readers of one frame</a>.</td>
+            <td>Read, in part, on 2026-12-25</td>
+          </tr>
+          <tr>
+            <td>W. Ahrens, <em>Contiguous Graph Partitioning For Optimal Total Or Bottleneck Communication</em>, <a href="https://arxiv.org/abs/2007.16192">arXiv:2007.16192</a>;
+            A. Chougule et al., <em>Partitioning Unstructured Sparse Tensor Algebra for Load-Balanced Parallel Execution</em>, <a href="https://arxiv.org/abs/2604.17198">arXiv:2604.17198</a></td>
+            <td>Cutting ordered sparse data into parts of even cost.</td>
+            <td>What <a href="../modules/schedule.html#cut-by-bytes">a cut</a> should count: the distinct inputs a part has to fetch (the first), and the stored entries of all operands together (the second).</td>
+            <td>Read, in part, on 2026-12-25</td>
+          </tr>
+          <tr>
+            <td>S. Jesalpura et al., <em>Odyssey: An End-to-End System for Pareto-Optimal Serverless Query Processing</em>, <a href="https://arxiv.org/abs/2510.24307">arXiv:2510.24307</a></td>
+            <td>A planner for queries on cloud functions that exchange data through object storage.</td>
+            <td>A cost for the rate of requests, which <a href="reordering.html#how-many-rounds">the number of rounds</a> does not count.
+            They measured added latency above 5,500 requests per second.</td>
+            <td>Read, in part, on 2026-12-25</td>
+          </tr>
+          <tr>
+            <td>W. Ahrens, J. Demmel, H. D. Nguyen, <em>Algorithms for Efficient Reproducible Floating Point Summation</em>, TOMS 2020, <a href="https://doi.org/10.1145/3389360">doi:10.1145/3389360</a></td>
+            <td>A sum of floating-point numbers that is the same to the last bit in any order.</td>
+            <td>A state for sums that merges in any order, where ours fixes <a href="../modules/aggregators.html#summation-order">the order</a> only within a list.
+            What it would cost us is not measured.</td>
+            <td>Abstract read on 2026-12-25</td>
           </tr>
         </tbody>
       </table>
