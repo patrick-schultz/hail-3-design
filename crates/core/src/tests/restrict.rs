@@ -4,13 +4,13 @@ use proptest::prelude::*;
 
 use crate::expr;
 use crate::frames::{Action, Frame, THIS};
-use crate::hail2::{Axis, Expr};
+use crate::hail2::Axis;
 use crate::model::{OnError, eval};
 use crate::restrict::restrict;
 use crate::testing::frames::{
     action, at, dataset, dimension, input, statement, term, through, var,
 };
-use crate::testing::hail2::{Method, annotate, field, keep, run, tracer};
+use crate::testing::hail2::{Method, Named, annotate, field, keep, run, tracer};
 use crate::testing::{Choices, generated};
 use crate::types::{HailType, Value};
 
@@ -34,8 +34,8 @@ proptest! {
     }
 }
 
-fn mean(name: &str) -> Expr {
-    Expr::aggregate("mean", [field(name)], None)
+fn mean(name: &str) -> Named {
+    Named::aggregate("mean", [field(name)], None)
 }
 
 /// The frames that a pipeline ending in `mt.rows()` computes, without what it only returns.

@@ -57,6 +57,16 @@ impl MatrixTable {
       The layer splits it into statements: one reduction for each leaf aggregator, however deeply <a href="aggregators.html#nests">nested</a>, and a map over the results.
       An aggregation that is written twice in one method is computed once.
     </p>
+    <pre><code>impl MatrixTable { pub fn field(&amp;self, name: &amp;str) -&gt; Result&lt;Expr&gt;; }
+impl Expr {                      // each checks its types, and converts numbers as Hail 2 does
+    pub fn apply(function: &amp;str, args: Vec&lt;Expr&gt;) -&gt; Result&lt;Expr&gt;;
+    pub fn aggregate(aggregator: &amp;str, args: Vec&lt;Expr&gt;) -&gt; Result&lt;Expr&gt;;
+    pub fn filter(&amp;self, condition: &amp;Expr) -&gt; Result&lt;Expr&gt;;      // hl.agg.filter, over every aggregation in it
+    pub fn ty(&amp;self) -&gt; &amp;HailType;
+}</code></pre>
+    <p>
+      An expression has a type from the moment it is made, so a type error is on the line that caused it.
+    </p>
 
     <h2 id="contract">Contract</h2>
     <p>
@@ -211,6 +221,23 @@ impl MatrixTable {
         A library that is not bound to Hail&nbsp;2 could therefore drop entry filtering and offer “mask every entry field” in its place.
       </p>
     </div>
+
+    <h3 id="fields-remember-their-frame">A field remembers its frame</h3>
+    <p>
+      A script can keep an expression and use it after the matrix table has changed:
+    </p>
+    <pre><code>common = mt.AF &gt; 0.01
+mt = mt.annotate_rows(AF = 1 - mt.AF)
+mt.filter_rows(common)                  # which AF?</code></pre>
+    <p>
+      Finding <code>AF</code> by its name would read the new one, and give a wrong answer.
+      So a field holds the frame it was read from, and a method accepts it if that frame is still one of its matrix table’s.
+      Here the rows are another frame, and it is an error.
+    </p>
+    <p>
+      Hail&nbsp;2 rejects any field of an earlier matrix table.
+      This accepts a few of them: after <code>annotate_cols</code> the rows are the same frame, so <code>common</code> still means what it did.
+    </p>
 
     <h3 id="filtering">Filtering rows and columns</h3>
     <p>

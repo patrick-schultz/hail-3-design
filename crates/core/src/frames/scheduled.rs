@@ -740,7 +740,7 @@ impl Erased {
             .filter(|(var, _)| !is_kept(var))
             .map(|(var, _)| (var.clone(), Clause::Reduce))
             .collect();
-        let rename = |field: &FieldRef| self.rename_value(field);
+        let read = |field: &FieldRef| Ok(Expr::Field(self.rename_value(field)?));
         let values = outputs
             .iter()
             .map(|output| {
@@ -749,10 +749,10 @@ impl Erased {
                         args: term
                             .args
                             .iter()
-                            .map(|arg| arg.rename(&rename))
+                            .map(|arg| arg.replace(&read))
                             .collect::<Result<_, FrameError>>()?,
                         weight: match &term.weight {
-                            Some(weight) => Some(weight.rename(&rename)?),
+                            Some(weight) => Some(weight.replace(&read)?),
                             None => None,
                         },
                     }),

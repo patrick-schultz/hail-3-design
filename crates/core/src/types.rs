@@ -7,6 +7,7 @@
 
 use std::cmp::Ordering;
 use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use arrow::array::{
@@ -95,12 +96,104 @@ impl fmt::Display for HailType {
                 f.write_str("struct{")?;
                 for (i, (name, ty)) in fields.iter().enumerate() {
                     let comma = if i == 0 { "" } else { ", " };
-                    write!(f, "{comma}{name}: {ty}")?;
+                    f.write_str(comma)?;
+                    write_name(f, name)?;
+                    write!(f, ": {ty}")?;
                 }
                 f.write_str("}")
             }
         }
     }
+}
+
+/// A name that is not an identifier is written in backticks.
+fn write_name(f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
+    let is_identifier = !name.is_empty() && name.chars().all(in_identifier);
+    if is_identifier {
+        return f.write_str(name);
+    }
+    write!(f, "`{}`", name.replace('\\', r"\\").replace('`', r"\`"))
+}
+
+fn in_identifier(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0} is not a type")]
+pub struct NotAType(String);
+
+/// Reads what [`Display`](fmt::Display) writes.
+impl FromStr for HailType {
+    type Err = NotAType;
+
+    fn from_str(text: &str) -> Result<HailType, NotAType> {
+        let mut rest = text;
+        match read_type(&mut rest) {
+            Some(ty) if rest.trim().is_empty() => Ok(ty),
+            _ => Err(NotAType(text.to_string())),
+        }
+    }
+}
+
+fn read_type(rest: &mut &str) -> Option<HailType> {
+    let word = read_name(rest)?;
+    Some(match word.as_str() {
+        "bool" => HailType::Bool,
+        "int32" => HailType::Int32,
+        "int64" => HailType::Int64,
+        "float32" => HailType::Float32,
+        "float64" => HailType::Float64,
+        "str" => HailType::Str,
+        "call" => HailType::Call,
+        "array" => {
+            read_symbol(rest, '<')?;
+            let element = read_type(rest)?;
+            read_symbol(rest, '>')?;
+            HailType::array(element)
+        }
+        "struct" => {
+            read_symbol(rest, '{')?;
+            let mut fields: Vec<(Name, HailType)> = Vec::new();
+            while read_symbol(rest, '}').is_none() {
+                if !fields.is_empty() {
+                    read_symbol(rest, ',')?;
+                }
+                let name = read_name(rest)?;
+                read_symbol(rest, ':')?;
+                fields.push((name.into(), read_type(rest)?));
+            }
+            HailType::Struct(fields)
+        }
+        _ => return None,
+    })
+}
+
+fn read_symbol(rest: &mut &str, symbol: char) -> Option<()> {
+    *rest = rest.trim_start().strip_prefix(symbol)?;
+    Some(())
+}
+
+/// An identifier, or anything in backticks.
+fn read_name(rest: &mut &str) -> Option<String> {
+    if read_symbol(rest, '`').is_none() {
+        let text = rest.trim_start();
+        let end = text.find(|c| !in_identifier(c)).unwrap_or(text.len());
+        let name;
+        (name, *rest) = text.split_at(end);
+        return (!name.is_empty()).then(|| name.to_string());
+    }
+    let mut name = String::new();
+    let mut chars = rest.chars();
+    loop {
+        match chars.next()? {
+            '`' => break,
+            '\\' => name.push(chars.next()?),
+            c => name.push(c),
+        }
+    }
+    *rest = chars.as_str();
+    Some(name)
 }
 
 /// One value of a [`HailType`], which the caller carries.

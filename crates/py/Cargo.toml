@@ -1,0 +1,29 @@
+[package]
+name = "hail-py"
+description = "The bridge from Python to Hail 3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "bridge"
+crate-type = ["cdylib"]
+# The suite is `python/tests`, which needs the module that maturin builds.
+test = false
+doctest = false
+
+[dependencies]
+arrow = { workspace = true, features = ["pyarrow"] }
+datafusion.workspace = true
+hail-core.workspace = true
+hail-exec = { path = "../exec" }
+# The release that `arrow` uses. Python 3.9 only so that `cargo` can build with the one macOS has.
+pyo3 = { version = "0.29", features = ["abi3-py39"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+
+[build-dependencies]
+pyo3-build-config = "0.29"
+
+[lints]
+workspace = true

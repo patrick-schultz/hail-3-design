@@ -5,7 +5,8 @@
 //!
 //! A form that is not built is an error that names the frame. Not built yet: joins; aggregates with
 //! keys; more than one nested variable in a field or an aggregate; giving the scan the places of a
-//! gather, which is a step after it for now.
+//! gather. That is a projection after it, which DataFusion moves into a Parquet scan but still runs
+//! on whole lists.
 
 use std::collections::HashMap;
 use std::sync::Arc;

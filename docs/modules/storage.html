@@ -27,7 +27,7 @@
       <strong>Tier 2</strong> (plan building).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="layout.html"><code>layout</code></a>, <a href="types.html"><code>types</code></a>, <a href="tiles.html"><code>tiles</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="layout.html"><code>layout</code></a>, <a href="types.html"><code>types</code></a>, <a href="tiles.html"><code>tiles</code></a>, <a href="frames.html"><code>frames</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
@@ -40,7 +40,7 @@ impl StoredDataset {
     pub async fn open(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path) -&gt; Result&lt;StoredDataset&gt;;
     pub async fn open_many(store: Arc&lt;dyn ObjectStore&gt;, paths: &amp;[Path]) -&gt; Result&lt;StoredDataset&gt;;    // the same fields in each; samples one after another
     pub async fn open_gvcfs(store: Arc&lt;dyn ObjectStore&gt;, paths: &amp;[Path]) -&gt; Result&lt;StoredDataset&gt;;   // one sample each; reads headers, and indexes when boxes are chosen
-    pub fn frames(&amp;self) -&gt; &amp;[FrameType];             // the frames it presents, with their dimensions and layouts
+    pub fn frame(&amp;self, name: &amp;str) -&gt; Result&lt;Frame&gt;;       // an unscheduled read, which does not say its layout
     pub fn scan(&amp;self, frames: &amp;[FrameName], request: &amp;ScanRequest) -&gt; Result&lt;Arc&lt;dyn TableProvider&gt;&gt;;
 }
 pub struct ScanRequest {
@@ -58,6 +58,9 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
       The provider also receives the filters DataFusion pushes to it, and turns a predicate on key fields into key ranges and blocks (<a href="../topics/datafusion-delegation.html#what-datafusion-decides">what DataFusion decides</a>).
     </p>
     <p>
+      It supplies the stored adapter of two seams: <a href="schedule.html#interface"><code>Metadata</code></a>, from which <code>schedule</code> learns sizes and layouts, and the <code>Source</code> that <code>lower</code> asks for the relation of a read.
+    </p>
+    <p>
       <strong>Seam.</strong>
       The object store, with the in-memory adapter in every suite.
     </p>
@@ -70,6 +73,8 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
       <code>open_many</code> presents the <a href="frames.html#many-reads">Concat</a> of its datasets, and raises if their fields differ.
       A scan with a request equals the full scan filtered and projected by that request.
       The provider’s declared ordering and partitioning are true of what it returns.
+      A dataset that would not read back is not written: lists of the wrong length and rows that are not sorted by their key are errors.
+      A write that fails leaves no dataset, because the description is written last.
     </p>
 
     <h2 id="suite">Suite</h2>
@@ -91,6 +96,26 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
     <p>
       The format on disk is described in <a href="../background/mt-vds-memory-hierarchy-storage.html">the storage design</a> and <a href="../background/columnar-format-evolution-proposal.md">the format evolution proposal</a>, which are not yet reconciled with this design.
     </p>
+
+    <h3 id="first-format">The first format: plain Parquet</h3>
+    <p>
+      The prototype starts with something simpler, in which rows and their entries share files:
+    </p>
+    <pre><code>mt/dataset.json                  # the frames, their types and dimensions, and a version
+mt/row/part-00000.parquet        # row, locus, AF, …, GT and DP as a list on each row
+mt/col/part-00000.parquet        # col, s, pop, …</code></pre>
+    <p>
+      One table of DataFusion’s own then does what the zipped scan is for <em>(run on 56.0.0)</em>.
+      For <code>filter_cols(pop == 'EUR')</code>, <code>filter_rows(AF &gt; 0.01)</code> and a call rate, its Parquet scan
+    </p>
+    <ul>
+      <li>reads only the columns that are used;</li>
+      <li>skips row groups by the range of <code>AF</code>, then evaluates the filter on the rows that are left, and only then decodes their entries.
+      This is off by default, so <code>storage</code> turns on <code>pushdown_filters</code>.
+      Keeping one row in ten took 0.40&nbsp;s of CPU, and keeping every row 0.95&nbsp;s;</li>
+      <li>takes the kept columns out of each list, because DataFusion moves that projection into the scan.
+      The whole list is still decoded first, which only column blocks can avoid.</li>
+    </ul>
 
     <h3 id="small-strips">Small strips after a filter</h3>
     <p>
@@ -120,12 +145,20 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
       No plan was built with it.</li>
       <li><strong>Reading thousands of files in one task has not been tried.</strong>
       What it would take, and the fallback, are on <a href="../topics/combiner.html#combining-gvcfs">combining gVCFs</a>.</li>
+      <li><strong>The first format is only for dense data of moderate width.</strong>
+      A scan decodes every column of a row it keeps, however few are used, and a task cannot have a part of the columns.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <div class="decision open" id="rows-and-entries-in-one-file">
+      <div class="decision-title">Open: whether row fields and entries share files</div>
+      <p>
+        <a href="#first-format">In one file</a>, DataFusion’s Parquet scan reads both, and we write no zipped scan.
+        In separate files, as <a href="#zipped-scan">planned</a>, a new row field does not rewrite the entries, and the row fields are stored once when entries are cut into column blocks.
+        The second needs a scan of our own, and so does any other layout with column blocks.
+        It is decided with the <a href="../../issues/write-the-format-pages.md">format</a>.
+      </p>
+    </div>
 
   </article>
 </body>

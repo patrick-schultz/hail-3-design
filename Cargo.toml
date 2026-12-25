@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/exec"]
+members = ["crates/core", "crates/exec", "crates/py"]
 
 [workspace.package]
 version = "0.0.0"
@@ -12,7 +12,7 @@ publish = false
 hail-core = { path = "crates/core" }
 arrow = { version = "60.1.0", default-features = false }
 # `core` uses the expression crates only, so it has no optimizer, execution or file IO to call.
-datafusion = { version = "56.0.0", default-features = false, features = ["nested_expressions"] }
+datafusion = { version = "56.0.0", default-features = false, features = ["nested_expressions", "parquet"] }
 datafusion-common = { version = "56.0.0", default-features = false }
 datafusion-expr = { version = "56.0.0", default-features = false }
 datafusion-functions = { version = "56.0.0", default-features = false, features = ["math_expressions"] }

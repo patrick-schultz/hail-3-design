@@ -100,6 +100,11 @@ impl Dimension {
     pub fn kind(&self) -> &DimensionKind {
         &self.0.kind
     }
+
+    /// The dataset that stores the dimension and its name there, unless it was constructed.
+    pub fn stored(&self) -> Option<&(SourceId, Name)> {
+        self.0.stored.as_ref()
+    }
 }
 
 impl PartialEq for Dimension {

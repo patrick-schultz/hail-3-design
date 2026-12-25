@@ -18,6 +18,17 @@ proptest! {
     }
 
     #[test]
+    fn a_type_can_be_read_from_what_it_prints(
+        (ty, name) in generated(60, |c| {
+            let name = *c.pick(&["x", "9", "", "a b", "`", r"\`", "é: int32}"]);
+            (values::hail_type(c, 2), Name::from(name))
+        })
+    ) {
+        let ty = HailType::Struct(vec![(name, ty.clone()), ("y".into(), ty)]);
+        prop_assert_eq!(ty.to_string().parse(), Ok(ty));
+    }
+
+    #[test]
     fn a_generated_value_has_its_type(
         (ty, value) in generated(40, |c| {
             let ty = values::hail_type(c, 2);
@@ -43,4 +54,18 @@ fn a_missing_struct_is_not_a_struct_of_missing_fields() {
 #[should_panic(expected = "is not a value of type int32")]
 fn storing_a_value_of_another_type_panics() {
     to_arrow(&HailType::Int32, &[Value::Bool(true)]);
+}
+
+#[test]
+fn what_is_not_a_type_is_an_error() {
+    for text in [
+        "",
+        "int",
+        "array<int32",
+        "int32 x",
+        "struct{x}",
+        "struct{x: int32 y: str}",
+    ] {
+        assert!(text.parse::<HailType>().is_err(), "{text}");
+    }
 }

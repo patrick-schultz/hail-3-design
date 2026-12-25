@@ -68,28 +68,30 @@ impl Expr {
 }
 
 impl Expr {
-    /// The same expression with another name for each field it reads.
-    pub fn rename<E>(&self, name: &dyn Fn(&FieldRef) -> Result<FieldRef, E>) -> Result<Expr, E> {
+    /// The same expression with another in place of each field it reads.
+    pub fn replace<E>(&self, value: &dyn Fn(&FieldRef) -> Result<Expr, E>) -> Result<Expr, E> {
         let all = |exprs: &[Expr]| -> Result<Vec<Expr>, E> {
-            exprs.iter().map(|expr| expr.rename(name)).collect()
+            exprs.iter().map(|expr| expr.replace(value)).collect()
         };
         Ok(match self {
             Expr::Literal(ty, value) => Expr::Literal(ty.clone(), value.clone()),
-            Expr::Field(field) => Expr::Field(name(field)?),
+            Expr::Field(field) => value(field)?,
             Expr::Apply(function, args) => Expr::Apply(function.clone(), all(args)?),
             Expr::If(condition, then, otherwise) => Expr::if_else(
-                condition.rename(name)?,
-                then.rename(name)?,
-                otherwise.rename(name)?,
+                condition.replace(value)?,
+                then.replace(value)?,
+                otherwise.replace(value)?,
             ),
             Expr::Struct(fields) => {
                 let values = fields
                     .iter()
-                    .map(|(field, value)| Ok((field.clone(), value.rename(name)?)))
+                    .map(|(field, inner)| Ok((field.clone(), inner.replace(value)?)))
                     .collect::<Result<_, E>>()?;
                 Expr::Struct(values)
             }
-            Expr::GetField(base, field) => Expr::GetField(base.rename(name)?.into(), field.clone()),
+            Expr::GetField(base, field) => {
+                Expr::GetField(base.replace(value)?.into(), field.clone())
+            }
         })
     }
 }

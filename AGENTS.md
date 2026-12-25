@@ -94,7 +94,7 @@ A risk whose handling is not local goes on `docs/topics/risks.html`, with the mo
 The prototype is a tracer: a thin pipeline through every module, from Python to a result, which then grows.
 Its code is kept, so a module starts small but with its real interface.
 
-- **Crates.** `crates/core` holds tiers 0 and 1. The other two are on `docs/topics/code-structure.html#crates-or-modules`.
+- **Crates.** `crates/core` holds tiers 0 and 1. The other two are on `docs/topics/code-structure.html#crates-or-modules`. The Python package is in `python/`.
 - **A module starts with a doc comment** that says what it holds and ends with what is not built yet. A form that is not built is an error that names it, never a wrong answer.
 - **The page says what the module will be, the code what it is.** When code shows the design to be wrong, change the page in the same commit.
 - **A suite tests a module through its interface alone,** in `crates/core/src/tests/<module>.rs`. Prefer a law over generated input to a list of cases. Generators are in the `testing` module.
@@ -102,6 +102,7 @@ Its code is kept, so a module starts small but with its real interface.
 - **Scalar functions are checked against Hail 2** by `crates/core/fixtures/scalar_functions.json`. To add a function, extend `generate.py` beside it and run it.
 
 Before finishing, run `cargo fmt`, `cargo clippy --all-targets --all-features` and `cargo test`, and leave no warnings.
+For Python, run these in `python/`: `uv run maturin develop --uv`, `uv run pytest`, `uv run ruff check .` and `uv run ruff format .`.
 
 ## Vocabulary
 

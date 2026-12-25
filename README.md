@@ -27,7 +27,19 @@ The design is being tried out in a prototype, one thin pipeline through every mo
 Built so far, for dense data:
 
 - `crates/core`: types, scalar functions, expressions, aggregators, layouts, the frame IR, the model that defines what a frame means, and the passes from Hail 2 methods to scheduled frames;
-- `crates/exec`: scheduled frames as DataFusion plans, and running them on data in memory. Nothing joins yet.
+- `crates/exec`: stored datasets, scheduled frames as DataFusion plans, and running them. Nothing joins yet.
+- `crates/py` and `python/hail`: the bridge, and the Python package over it.
+
+To try it, with [uv](https://docs.astral.sh/uv/):
+
+```sh
+cd python
+uv sync
+uv run maturin develop --uv
+uv run pytest
+```
+
+`python/tests/test_pipeline.py` writes a small generated dataset and runs a pipeline over it.
 
 The IR is the frame IR: dimensions, fields, frames and one index statement (`docs/modules/frames.html`).
 The design it replaced, about twenty whole-dataset nodes with a demand side table, is kept at the git tag `whole-dataset-nodes` as the fallback.

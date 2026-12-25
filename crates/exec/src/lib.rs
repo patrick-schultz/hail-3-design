@@ -6,6 +6,7 @@ pub mod df_ext;
 pub mod engine;
 pub mod lower;
 mod primitives;
+pub mod storage;
 
 #[cfg(test)]
 mod tests;

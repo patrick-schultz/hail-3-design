@@ -1,0 +1,503 @@
+//! Stored datasets: writing one, opening one, and scanning its frames.
+//!
+//! A dataset is a directory with a `dataset.json`, which describes it, and a directory of Parquet
+//! files for each dimension that has rows:
+//!
+//! ```text
+//! mt/dataset.json
+//! mt/row/part-00000.parquet     the row fields, and each entry field as a list along the columns
+//! mt/col/part-00000.parquet
+//! ```
+//!
+//! So the frames that share rows are read by one scan of one table. This is a format to start with,
+//! and not the one on the storage page.
+//!
+//! Not built yet: writing the result of an action; boxes, and partitions that are not files;
+//! entries in column blocks, so a scan reads every column of a row; everything sparse.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use arrow::array::{Array, ArrayRef, AsArray, Int64Array, RecordBatch};
+use arrow::compute::SortOptions;
+use arrow::error::ArrowError;
+use arrow::row::{OwnedRow, RowConverter, SortField};
+use datafusion::catalog::TableProvider;
+use datafusion::common::DataFusionError;
+use datafusion::config::TableParquetOptions;
+use datafusion::datasource::file_format::parquet::ParquetFormat;
+use datafusion::datasource::listing::{
+    ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl,
+};
+use datafusion::datasource::provider_as_source;
+use datafusion::logical_expr::{LogicalPlan, LogicalPlanBuilder};
+use datafusion::object_store::{
+    Error as StoreError, ObjectStore, ObjectStoreExt, PutMode, PutPayload,
+};
+use datafusion::parquet::arrow::ArrowWriter;
+use datafusion::parquet::basic::{Compression, ZstdLevel};
+use datafusion::parquet::errors::ParquetError;
+use datafusion::parquet::file::properties::WriterProperties;
+use hail_core::frames::{
+    Dimension, DimensionKind, Frame, FrameError, FrameKind, Key, Scheduled, ScheduledKind, SourceId,
+};
+use hail_core::layout::{
+    self, Coord, Layout, LayoutError, Level, Rows, Stored, StoredField, schema,
+};
+use hail_core::schedule::Metadata;
+use hail_core::types::{HailType, Name};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::lower::Source;
+use crate::primitives::column;
+
+const DESCRIPTION: &str = "dataset.json";
+
+/// How many rows are decoded together, and skipped together if a filter drops them all.
+const ROWS_IN_A_GROUP: usize = 4096;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StorageError {
+    #[error("there is no dataset at {0}")]
+    NotFound(String),
+    #[error("there is a dataset at {0} already")]
+    AlreadyExists(String),
+    #[error("the dataset at {0} was replaced since it was read")]
+    Replaced(String),
+    #[error("the dataset has no frame called {0}")]
+    NoSuchFrame(Name),
+    #[error("{0} is not a path or a URL")]
+    BadPath(String),
+    #[error("nothing gives the coordinates of the dimension {0}")]
+    NoCoordinates(Name),
+    #[error("there is no column {0}")]
+    MissingColumn(Name),
+    #[error("a row of {field} has {found}, and the dimension {over} has {expected} coordinates")]
+    WrongLength {
+        field: Name,
+        found: String,
+        over: Name,
+        expected: usize,
+    },
+    #[error("{0} is not sorted by its key")]
+    NotSorted(Name),
+    #[error("the description of the dataset cannot be read: {0}")]
+    BadDescription(#[from] serde_json::Error),
+    #[error(transparent)]
+    Layout(#[from] LayoutError),
+    #[error(transparent)]
+    Frame(#[from] FrameError),
+    #[error(transparent)]
+    Arrow(#[from] ArrowError),
+    #[error(transparent)]
+    Parquet(#[from] ParquetError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    DataFusion(#[from] DataFusionError),
+}
+
+type Result<T, E = StorageError> = std::result::Result<T, E>;
+
+/// A frame, and which files hold it. Its roles have the names of its dimensions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredFrame {
+    /// The dimension whose rows the frame is in.
+    pub top: Name,
+    /// The other dimension of the frame, if it has two. Its fields are then lists along it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested: Option<Name>,
+    #[serde(with = "fields")]
+    pub fields: Vec<(Name, HailType)>,
+}
+
+/// A type is stored as it prints.
+mod fields {
+    use super::{HailType, Name};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(fields: &[(Name, HailType)], to: S) -> Result<S::Ok, S::Error> {
+        let fields = fields.iter().map(|(name, ty)| (name, ty.to_string()));
+        fields.collect::<Vec<_>>().serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Vec<(Name, HailType)>, D::Error> {
+        let fields = Vec::<(Name, String)>::deserialize(from)?.into_iter();
+        let read = |(name, ty): (Name, String)| Ok((name, ty.parse().map_err(D::Error::custom)?));
+        fields.map(read).collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct StoredDimension {
+    count: usize,
+    /// The fields its coordinates are sorted by, or none.
+    key: Vec<Name>,
+    /// Whether two coordinates have the same key.
+    ties: bool,
+}
+
+/// What `dataset.json` holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Description {
+    /// Another one for every dataset written.
+    version: Name,
+    dimensions: BTreeMap<Name, StoredDimension>,
+    frames: BTreeMap<Name, StoredFrame>,
+    /// The column key of a matrix table, which says nothing about the order of the columns.
+    col_key: Vec<Name>,
+}
+
+impl Description {
+    /// The layout of the files of a dimension. The columns of a file are those of its schema.
+    fn layout(&self, top: &Name) -> Layout {
+        let frames = self.frames.values().filter(|frame| frame.top == *top);
+        let fields = frames.flat_map(|frame| {
+            let nested = frame.nested.iter().map(|over| (over.clone(), Level::Dense));
+            let nested: Vec<_> = nested.collect();
+            frame.fields.iter().map(move |(name, ty)| StoredField {
+                name: name.clone(),
+                value: ty.clone(),
+                nested: nested.clone(),
+                fill: None,
+                stored: Stored::Column,
+            })
+        });
+        Layout {
+            top: vec![(top.clone(), Coord::Position)],
+            rows: Rows::Every,
+            fields: fields.collect(),
+        }
+    }
+}
+
+/// A dataset to write.
+#[derive(Clone, Debug)]
+pub struct NewDataset {
+    pub frames: BTreeMap<Name, StoredFrame>,
+    /// The fields that the coordinates of a dimension are sorted by. One with no key is not here.
+    pub keys: BTreeMap<Name, Vec<Name>>,
+    pub col_key: Vec<Name>,
+    /// For each dimension the rows of its frames, one batch for each file. The coordinates are the
+    /// places of the rows, and are not in the batches.
+    pub files: BTreeMap<Name, Vec<RecordBatch>>,
+}
+
+/// A path or a URL, as the URL of a directory.
+fn directory(path: &str) -> Result<ListingTableUrl> {
+    let bad = || StorageError::BadPath(path.to_string());
+    let url = if path.contains("://") {
+        Url::parse(&format!("{}/", path.trim_end_matches('/'))).map_err(|_| bad())?
+    } else {
+        let absolute = std::path::absolute(path).map_err(|_| bad())?;
+        Url::from_directory_path(absolute).map_err(|()| bad())?
+    };
+    Ok(ListingTableUrl::try_new(url, None)?)
+}
+
+/// The object store that has a path.
+pub trait Stores: Send + Sync {
+    fn store(&self, url: &ListingTableUrl) -> Result<Arc<dyn ObjectStore>, DataFusionError>;
+}
+
+/// Write a dataset where there is none.
+///
+/// The files are complete before `dataset.json` is written, so a write that fails leaves no dataset.
+pub async fn write(stores: &dyn Stores, path: &str, dataset: &NewDataset) -> Result<()> {
+    let url = directory(path)?;
+    let store = stores.store(&url)?;
+    let at = url.prefix().clone().join(DESCRIPTION);
+    match store.head(&at).await {
+        Ok(_) => return Err(StorageError::AlreadyExists(path.to_string())),
+        Err(StoreError::NotFound { .. }) => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let mut description = Description {
+        version: uuid::Uuid::new_v4().to_string().into(),
+        dimensions: BTreeMap::new(),
+        frames: dataset.frames.clone(),
+        col_key: dataset.col_key.clone(),
+    };
+    for (dimension, files) in &dataset.files {
+        let key = dataset.keys.get(dimension).cloned().unwrap_or_default();
+        let stored = StoredDimension {
+            count: files.iter().map(RecordBatch::num_rows).sum(),
+            ties: check_order(dimension, &key, files)?,
+            key,
+        };
+        description.dimensions.insert(dimension.clone(), stored);
+    }
+    check(&description)?;
+
+    let properties = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(ROWS_IN_A_GROUP))
+        .set_compression(Compression::ZSTD(ZstdLevel::default()))
+        .build();
+    for (dimension, files) in &dataset.files {
+        let layout = description.layout(dimension);
+        let mut first = 0;
+        for (i, rows) in files.iter().enumerate() {
+            let batch = numbered(&description, &layout, first, rows)?;
+            first += rows.num_rows();
+            let mut writer =
+                ArrowWriter::try_new(Vec::new(), batch.schema(), Some(properties.clone()))?;
+            writer.write(&batch)?;
+            let file = url.prefix().clone().join(dimension.as_ref());
+            let file = file.join(format!("part-{i:05}.parquet"));
+            store.put(&file, writer.into_inner()?.into()).await?;
+        }
+    }
+    let json = PutPayload::from(serde_json::to_vec_pretty(&description)?);
+    match store.put_opts(&at, json, PutMode::Create.into()).await {
+        Err(StoreError::AlreadyExists { .. }) => Err(StorageError::AlreadyExists(path.to_string())),
+        written => Ok(written.map(|_| ())?),
+    }
+}
+
+fn check(description: &Description) -> Result<()> {
+    for frame in description.frames.values() {
+        for dimension in [&frame.top].into_iter().chain(&frame.nested) {
+            if !description.dimensions.contains_key(dimension) {
+                return Err(StorageError::NoCoordinates(dimension.clone()));
+            }
+        }
+    }
+    for dimension in description.dimensions.keys() {
+        layout::validate(&description.layout(dimension))?;
+    }
+    Ok(())
+}
+
+/// Whether two rows have the same key. It is an error if they are not sorted by it.
+fn check_order(dimension: &Name, key: &[Name], files: &[RecordBatch]) -> Result<bool> {
+    if key.is_empty() {
+        return Ok(false);
+    }
+    // `NA` is last, as in Hail 2.
+    let options = SortOptions {
+        descending: false,
+        nulls_first: false,
+    };
+    let mut ties = false;
+    let mut last: Option<OwnedRow> = None;
+    for rows in files {
+        let columns = key.iter().map(|name| named(rows, name));
+        let columns = columns.collect::<Result<Vec<_>>>()?;
+        let sorted = columns
+            .iter()
+            .map(|column| SortField::new_with_options(column.data_type().clone(), options));
+        let converter = RowConverter::new(sorted.collect())?;
+        for row in &converter.convert_columns(&columns)? {
+            if let Some(last) = &last {
+                match last.row().cmp(&row) {
+                    std::cmp::Ordering::Less => {}
+                    std::cmp::Ordering::Equal => ties = true,
+                    std::cmp::Ordering::Greater => {
+                        return Err(StorageError::NotSorted(dimension.clone()));
+                    }
+                }
+            }
+            last = Some(row.owned());
+        }
+    }
+    Ok(ties)
+}
+
+fn named(rows: &RecordBatch, name: &Name) -> Result<ArrayRef> {
+    let column = rows.column_by_name(name);
+    column
+        .cloned()
+        .ok_or_else(|| StorageError::MissingColumn(name.clone()))
+}
+
+/// The columns of a file, with the coordinates of its rows. Every list has to have an element for
+/// each coordinate of the dimension it is along.
+fn numbered(
+    description: &Description,
+    layout: &Layout,
+    first: usize,
+    rows: &RecordBatch,
+) -> Result<RecordBatch> {
+    let places = (first..first + rows.num_rows()).map(|i| i64::try_from(i).expect("a row number"));
+    let mut columns: Vec<ArrayRef> = vec![Arc::new(Int64Array::from_iter_values(places))];
+    for field in &layout.fields {
+        let values = named(rows, &field.name)?;
+        if let Some((over, Level::Dense)) = field.nested.first() {
+            let expected = description.dimensions[over].count;
+            let wrong = |found: String| StorageError::WrongLength {
+                field: field.name.clone(),
+                found,
+                over: over.clone(),
+                expected,
+            };
+            let lists = values.as_list_opt::<i32>();
+            let lists = lists.ok_or_else(|| wrong(format!("a {}", values.data_type())))?;
+            if lists.null_count() > 0 {
+                return Err(wrong("no list".to_string()));
+            }
+            let mut lengths = lists.offsets().lengths();
+            if let Some(length) = lengths.find(|length| *length != expected) {
+                return Err(wrong(format!("a list of {length}")));
+            }
+        }
+        columns.push(values);
+    }
+    Ok(RecordBatch::try_new(schema(layout).into(), columns)?)
+}
+
+/// A dataset whose description was read.
+#[derive(Clone, Debug)]
+pub struct StoredDataset {
+    source: SourceId,
+    url: ListingTableUrl,
+    description: Description,
+}
+
+impl StoredDataset {
+    pub async fn open(stores: &dyn Stores, path: &str) -> Result<StoredDataset> {
+        let url = directory(path)?;
+        let at = url.prefix().clone().join(DESCRIPTION);
+        let found = match stores.store(&url)?.get(&at).await {
+            Err(StoreError::NotFound { .. }) => {
+                return Err(StorageError::NotFound(path.to_string()));
+            }
+            found => found?,
+        };
+        let description: Description = serde_json::from_slice(&found.bytes().await?)?;
+        check(&description)?;
+        let source = SourceId {
+            path: url.as_str().into(),
+            version: description.version.clone(),
+        };
+        Ok(StoredDataset {
+            source,
+            url,
+            description,
+        })
+    }
+
+    pub fn frame(&self, name: &str) -> Result<Frame> {
+        let stored = self.description.frames.get(name);
+        let stored = stored.ok_or_else(|| StorageError::NoSuchFrame(name.into()))?;
+        let dimensions = [&stored.top].into_iter().chain(&stored.nested);
+        let roles = dimensions.map(|name| (name.clone(), self.dimension(name)));
+        let fields = stored.fields.clone();
+        Ok(Frame::read(&self.source, name, roles.collect(), fields)?)
+    }
+
+    pub fn col_key(&self) -> &[Name] {
+        &self.description.col_key
+    }
+
+    fn dimension(&self, name: &Name) -> Dimension {
+        let stored = &self.description.dimensions[name];
+        let kind = DimensionKind::Discrete {
+            key: match &stored.key[..] {
+                [] => Key::None,
+                key => Key::Fields(key.to_vec()),
+            },
+            ties: stored.ties,
+        };
+        Dimension::read(&self.source, name, kind)
+    }
+
+    /// The files of a dimension, as one table that is sorted by it.
+    fn table(&self, dimension: &Name) -> Result<Arc<dyn TableProvider>, DataFusionError> {
+        let mut parquet = TableParquetOptions::default();
+        // A filter on a row field is evaluated first, so the entries of a row it drops are not
+        // decoded.
+        parquet.global.pushdown_filters = true;
+        parquet.global.schema_force_view_types = false;
+        let format = ParquetFormat::default().with_options(parquet);
+        // The smallest and largest coordinate of each file show that files in order are sorted.
+        let options = ListingOptions::new(Arc::new(format))
+            .with_file_extension(".parquet")
+            .with_file_sort_order(vec![vec![column(dimension).sort(true, false)]]);
+        let files = self.url.get_url().join(&format!("{dimension}/"));
+        let files = files.map_err(|error| DataFusionError::External(Box::new(error)))?;
+        let config = ListingTableConfig::new(ListingTableUrl::try_new(files, None)?)
+            .with_listing_options(options)
+            .with_schema(schema(&self.description.layout(dimension)).into());
+        Ok(Arc::new(ListingTable::try_new(config)?))
+    }
+}
+
+/// The datasets that an action reads.
+#[derive(Clone, Debug, Default)]
+pub struct Datasets(HashMap<SourceId, StoredDataset>);
+
+impl Datasets {
+    /// Open each dataset again. An action is of the version it was made from, so it is an error if
+    /// there is another by now.
+    pub async fn open(stores: &dyn Stores, sources: &BTreeSet<SourceId>) -> Result<Datasets> {
+        let mut datasets = HashMap::new();
+        for source in sources {
+            let dataset = StoredDataset::open(stores, &source.path).await?;
+            if dataset.source != *source {
+                return Err(StorageError::Replaced(source.path.to_string()));
+            }
+            datasets.insert(source.clone(), dataset);
+        }
+        Ok(Datasets(datasets))
+    }
+
+    fn of<'a>(&'a self, dimension: &'a Dimension) -> (&'a StoredDataset, &'a Name) {
+        let (source, name) = dimension
+            .stored()
+            .expect("only a stored dimension is known");
+        (&self.0[source], name)
+    }
+}
+
+impl Metadata for Datasets {
+    fn coordinates(&self, dimension: &Dimension) -> usize {
+        let (dataset, name) = self.of(dimension);
+        dataset.description.dimensions[name].count
+    }
+
+    fn is_in_lists(&self, dimension: &Dimension) -> bool {
+        let (dataset, name) = self.of(dimension);
+        let mut frames = dataset.description.frames.values();
+        frames.any(|frame| frame.nested.as_ref() == Some(name))
+    }
+}
+
+impl Source for Datasets {
+    fn scan(&self, frame: &Scheduled) -> Result<LogicalPlan, DataFusionError> {
+        let ScheduledKind::Read(parts) = frame.kind() else {
+            panic!("only a read is scanned")
+        };
+        let not_stored = || {
+            let form = format!("{frame} does not have the layout it is stored in");
+            DataFusionError::NotImplemented(form)
+        };
+        // The frames that a read has are over the same rows, so they are in the same files.
+        let [top] = frame.top() else {
+            return Err(not_stored());
+        };
+        let (dataset, dimension) = self.of(&top.dimension);
+        for part in parts {
+            let FrameKind::Read { name, .. } = part.frame.kind() else {
+                return Err(not_stored());
+            };
+            let stored = &dataset.description.frames[name];
+            let nested = part.nested.iter().map(|(role, _)| role);
+            if stored.top != top.role || !nested.eq(&stored.nested) {
+                return Err(not_stored());
+            }
+        }
+        let table = dataset.table(dimension)?;
+        let schema = table.schema();
+        let fields = parts.iter().flat_map(|part| &part.fields);
+        let columns = [&top.role].into_iter().chain(fields);
+        let columns = columns.map(|name| schema.index_of(name));
+        let columns = columns.collect::<Result<Vec<_>, _>>()?;
+        let name = dataset.url.prefix().filename().unwrap_or("dataset");
+        let name = format!("{name}.{dimension}");
+        LogicalPlanBuilder::scan(name, provider_as_source(table), Some(columns))?.build()
+    }
+}

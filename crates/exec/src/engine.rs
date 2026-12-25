@@ -1,25 +1,30 @@
 //! Planning an action, and running its plans.
 //!
-//! Not built yet: the report after a run, cancellation, and the model as
-//! a second backend.
+//! Not built yet: the report after a run, a result that is not held in memory, and the model as a
+//! second backend. A run is cancelled by dropping its future.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
 use arrow::array::RecordBatch;
-use datafusion::common::Result as DfResult;
+use datafusion::common::{DataFusionError, Result as DfResult};
 use datafusion::dataframe::DataFrame;
+use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::execution::SessionStateBuilder;
 use datafusion::logical_expr::LogicalPlan;
+use datafusion::object_store::ObjectStore;
 use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::{SessionConfig, SessionContext};
-use hail_core::frames::{Action, FrameError};
+use hail_core::frames::{Action, FrameError, FrameKind};
+use hail_core::layout::Layout;
 use hail_core::restrict::restrict;
 use hail_core::schedule::{Metadata, ScheduleError, schedule};
 
 use crate::df_ext::NumberParametersLast;
 use crate::lower::{LowerError, Lowered, Source, lower};
+use crate::storage::{Datasets, NewDataset, StorageError, StoredDataset, Stores, write};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlanError {
@@ -29,6 +34,23 @@ pub enum PlanError {
     Schedule(#[from] ScheduleError),
     #[error(transparent)]
     Lower(#[from] LowerError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    #[error(transparent)]
+    Plan(#[from] PlanError),
+    #[error(transparent)]
+    Run(#[from] DataFusionError),
+}
+
+/// What an action returns: rows in the order of its coordinates, with the columns of its layout.
+#[derive(Clone, Debug)]
+pub struct Output {
+    pub layout: Layout,
+    pub batches: Vec<RecordBatch>,
 }
 
 /// The plans of an action, through every pass.
@@ -41,7 +63,8 @@ pub fn plan(
     Ok(lower(&scheduled, source)?)
 }
 
-/// A session, which runs in this process.
+/// A session, which runs in this process. Paths are of the local file system, unless a store is
+/// added for others.
 pub struct Engine {
     context: SessionContext,
 }
@@ -53,7 +76,13 @@ impl fmt::Debug for Engine {
 }
 
 impl Engine {
-    pub fn new(config: SessionConfig) -> Engine {
+    /// The settings that our partitions need are made here, whatever `config` says of them.
+    pub fn new(mut config: SessionConfig) -> Engine {
+        let options = config.options_mut();
+        options.optimizer.enable_round_robin_repartition = false;
+        options.optimizer.preserve_file_partitions = 1;
+        options.optimizer.prefer_hash_join = false;
+        options.execution.enable_file_stream_work_stealing = false;
         let mut rules = PhysicalOptimizer::new().rules;
         rules.insert(0, Arc::new(NumberParametersLast));
         let state = SessionStateBuilder::new()
@@ -64,6 +93,42 @@ impl Engine {
         Engine {
             context: SessionContext::new_with_state(state),
         }
+    }
+
+    /// Read and write the URLs that start with this one in `store`.
+    #[must_use]
+    pub fn with_store(self, url: &url::Url, store: Arc<dyn ObjectStore>) -> Engine {
+        self.context.register_object_store(url, store);
+        self
+    }
+
+    pub async fn open(&self, path: &str) -> Result<StoredDataset, StorageError> {
+        StoredDataset::open(self, path).await
+    }
+
+    pub async fn write(&self, path: &str, dataset: &NewDataset) -> Result<(), StorageError> {
+        write(self, path, dataset).await
+    }
+
+    /// Plan an action on stored datasets, and run it.
+    pub async fn collect(&self, action: &Action) -> Result<Output, EngineError> {
+        let lowered = self.lower(action).await?;
+        let batches = self.run(&lowered).await?;
+        let layout = lowered.layout;
+        Ok(Output { layout, batches })
+    }
+
+    /// The plans of an action on stored datasets.
+    pub async fn lower(&self, action: &Action) -> Result<Lowered, EngineError> {
+        let sources = action.frames().into_iter();
+        let sources: BTreeSet<_> = sources
+            .filter_map(|frame| match frame.kind() {
+                FrameKind::Read { source, .. } => Some(source.clone()),
+                _ => None,
+            })
+            .collect();
+        let datasets = Datasets::open(self, &sources).await?;
+        Ok(plan(action, &datasets, &datasets)?)
     }
 
     /// Run the materialized frames, each after those it reads, and then the action. The result has
@@ -92,7 +157,13 @@ impl Engine {
         Ok(())
     }
 
-    fn frame(&self, plan: &LogicalPlan) -> DataFrame {
+    pub(crate) fn frame(&self, plan: &LogicalPlan) -> DataFrame {
         DataFrame::new(self.context.state(), plan.clone())
+    }
+}
+
+impl Stores for Engine {
+    fn store(&self, url: &ListingTableUrl) -> DfResult<Arc<dyn ObjectStore>> {
+        self.context.runtime_env().object_store(url)
     }
 }

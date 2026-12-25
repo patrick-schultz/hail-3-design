@@ -77,6 +77,11 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       What happens after lowering is on <a href="../topics/physical-planning.html">physical planning</a>, with <a href="../topics/physical-planning.html#session-settings">the DataFusion settings</a> that this module makes.
     </p>
     <p>
+      An action names each dataset it reads and its version.
+      The engine opens those datasets for each run, and it is an error if one was replaced since the script read it.
+      So a session holds no list of datasets, and a plan is never made for data that is gone.
+    </p>
+    <p>
       An action that <a href="../topics/reordering.html">puts entries in a new order</a> is scheduled in two steps.
       The sorted rows are computed and stored first.
       This module then counts them, hands the counts to <code>schedule</code> through its <code>Metadata</code> seam, and schedules what is left.
@@ -95,8 +100,22 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
 
     <h2 id="risks">Risks and remaining work</h2>
     <p>
-      None recorded for this module yet.
+      The first pipelines were timed on 24,000 rows by 4,000 columns of generated dense calls, with 12 partitions in one process <em>(run on 56.0.0)</em>.
+      They showed two problems with DataFusion’s defaults:
     </p>
+    <ul>
+      <li><strong>A batch has 8,192 rows, however wide they are.</strong>
+      Three small queries together peaked at 7.3&nbsp;GB, and at 0.7&nbsp;GB with 128 rows in a batch.
+      The statistics per column were also faster with 128 rows, by a quarter to a third.
+      A cancelled run stops at the end of a batch, which took a second.
+      The number of rows should follow from the width of the entries, which this module knows for each action.</li>
+      <li><strong>The last merge can run its partitions one after another.</strong>
+      Our partitions are ranges of rows in order, so <code>SortPreservingMergeExec</code> reads the first to its end while each of the others waits with a batch ready.
+      With large batches a partition is one batch and nothing waits.
+      With 128 rows, a call rate for every row took 0.54&nbsp;s for 0.62&nbsp;s of CPU, and 0.15&nbsp;s with 8,192.
+      A result that is held in memory anyway can be collected for each partition first, and merged after.
+      Writing a dataset needs no merge.</li>
+    </ul>
 
     <h2 id="decisions">Decisions</h2>
     <p>

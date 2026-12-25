@@ -1,0 +1,118 @@
+//! Generated datasets, written to an object store in memory.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use arrow::array::RecordBatch;
+use datafusion::object_store::memory::InMemory;
+use datafusion::prelude::SessionConfig;
+use hail_core::frames::{FieldType, Frame, SourceId};
+use hail_core::hail2::MatrixTable;
+use hail_core::layout::{Coord, Layout, Level, Rows, Stored, StoredField};
+use hail_core::testing::frames::Dataset;
+use hail_core::testing::stored::materialize;
+use hail_core::types::{HailType, Name};
+use url::Url;
+
+use crate::engine::Engine;
+use crate::storage::{NewDataset, StorageError, StoredDataset, StoredFrame};
+
+pub const PATH: &str = "memory:///some where/mt";
+
+pub fn engine(partitions: usize, batch_size: usize) -> Engine {
+    let config = SessionConfig::new()
+        .with_target_partitions(partitions)
+        .with_batch_size(batch_size);
+    let url = Url::parse("memory:///").unwrap();
+    Engine::new(config).with_store(&url, Arc::new(InMemory::new()))
+}
+
+pub fn block_on<T>(future: impl Future<Output = T>) -> T {
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    runtime.unwrap().block_on(future)
+}
+
+pub fn fields(frame: &Frame) -> Vec<(Name, HailType)> {
+    let fields = frame.fields().map(|(name, ty)| match ty {
+        FieldType::Value(ty) => (name.clone(), ty.clone()),
+        FieldType::Index(_) => panic!("{name} is an index field"),
+    });
+    fields.collect()
+}
+
+/// The dataset with its rows in this many files, and its columns in one.
+pub fn new_dataset(dataset: &Dataset, files: usize) -> NewDataset {
+    let source = SourceId {
+        path: "mt".into(),
+        version: "1".into(),
+    };
+    let columns = |stored: &Name, frame: &Frame, top: &str, nested: Option<&str>| {
+        let nested: Vec<_> = nested
+            .iter()
+            .map(|role| ((*role).into(), Level::Dense))
+            .collect();
+        let field = |(name, value)| StoredField {
+            name,
+            value,
+            nested: nested.clone(),
+            fill: None,
+            stored: Stored::Column,
+        };
+        let layout = Layout {
+            top: vec![(top.into(), Coord::Position)],
+            rows: Rows::Every,
+            fields: fields(frame).into_iter().map(field).collect(),
+        };
+        let mut batch = materialize(&dataset.read(&source, stored), &layout);
+        batch.remove_column(0);
+        batch
+    };
+    let rows = columns(&"R".into(), &dataset.rows, "row", None);
+    let entries = columns(&"E".into(), &dataset.entries, "row", Some("col"));
+    let cols = columns(&"C".into(), &dataset.cols, "col", None);
+    let both = rows.columns().iter().chain(entries.columns()).cloned();
+    let schemas = [rows.schema(), entries.schema()].map(|schema| schema.as_ref().clone());
+    let schema = arrow::datatypes::Schema::try_merge(schemas).unwrap();
+    let rows = RecordBatch::try_new(schema.into(), both.collect()).unwrap();
+
+    let size = rows.num_rows().div_ceil(files).max(1);
+    let file = |i: usize| {
+        let start = (i * size).min(rows.num_rows());
+        rows.slice(start, size.min(rows.num_rows() - start))
+    };
+    let frame = |frame: &Frame, top: &str, nested: Option<&str>| StoredFrame {
+        top: top.into(),
+        nested: nested.map(Name::from),
+        fields: fields(frame),
+    };
+    NewDataset {
+        frames: BTreeMap::from([
+            ("rows".into(), frame(&dataset.rows, "row", None)),
+            ("cols".into(), frame(&dataset.cols, "col", None)),
+            (
+                "entries".into(),
+                frame(&dataset.entries, "row", Some("col")),
+            ),
+        ]),
+        keys: BTreeMap::from([("row".into(), vec!["rid".into()])]),
+        col_key: vec![],
+        files: BTreeMap::from([
+            ("row".into(), (0..files).map(file).collect()),
+            ("col".into(), vec![cols]),
+        ]),
+    }
+}
+
+pub async fn store(
+    engine: &Engine,
+    dataset: &Dataset,
+    files: usize,
+) -> Result<StoredDataset, StorageError> {
+    engine.write(PATH, &new_dataset(dataset, files)).await?;
+    engine.open(PATH).await
+}
+
+pub fn matrix_table(stored: &StoredDataset) -> MatrixTable {
+    let [rows, cols, entries] = ["rows", "cols", "entries"].map(|name| stored.frame(name).unwrap());
+    MatrixTable::new(rows, cols, entries, stored.col_key().to_vec()).unwrap()
+}

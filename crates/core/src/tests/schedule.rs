@@ -6,14 +6,14 @@ use proptest::prelude::*;
 
 use crate::expr;
 use crate::frames::Action;
-use crate::hail2::{Axis, Expr, MatrixTable, Table};
+use crate::hail2::{Axis, MatrixTable, Table};
 use crate::model::{ModelFrame, OnError, eval};
 use crate::restrict::restrict;
 use crate::schedule::{ScheduleError, schedule};
 use crate::testing::Choices;
 use crate::testing::frames::{Dataset, action, dataset, same};
 use crate::testing::generated;
-use crate::testing::hail2::{Method, annotate, field, keep, pipeline, run, tracer};
+use crate::testing::hail2::{Method, Named, annotate, field, keep, pipeline, run, tracer};
 
 fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
     let read = |source: &_, frame: &_| dataset.read(source, frame);
@@ -145,8 +145,8 @@ collect F8
     assert_eq!(scheduled(&mt.rows()), rows);
 }
 
-fn mean(name: &str) -> Expr {
-    Expr::aggregate("mean", [field(name)], None)
+fn mean(name: &str) -> Named {
+    Named::aggregate("mean", [field(name)], None)
 }
 
 fn passes(methods: &[Method]) -> usize {
@@ -162,7 +162,7 @@ fn reductions_share_a_pass_unless_one_needs_the_other() {
         1
     );
     let above = expr::Expr::apply("<", [field("dp"), field("y")]);
-    let above = Expr::aggregate("count", [], Some(above));
+    let above = Named::aggregate("count", [], Some(above));
     assert_eq!(passes(&[dp.clone(), annotate(Axis::Cols, "n", above)]), 2);
     // Which samples are kept follows from the first pass.
     let deep = expr::Expr::apply("is_defined", [field("dp")]);
@@ -170,7 +170,11 @@ fn reductions_share_a_pass_unless_one_needs_the_other() {
         dp,
         keep(Axis::Cols, deep),
         annotate(Axis::Rows, "m", mean("DP")),
-        annotate(Axis::Cols, "y2", Expr::aggregate("sum", [field("m")], None)),
+        annotate(
+            Axis::Cols,
+            "y2",
+            Named::aggregate("sum", [field("m")], None),
+        ),
     ];
     assert_eq!(passes(&methods), 2);
 }

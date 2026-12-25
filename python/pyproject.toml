@@ -1,0 +1,30 @@
+[build-system]
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
+
+[project]
+name = "hail"
+description = "The prototype of Hail 3"
+version = "0.0.0"
+requires-python = ">=3.10"
+dependencies = ["pyarrow>=20"]
+
+[dependency-groups]
+dev = ["maturin>=1.17,<2", "pytest>=8", "ruff>=0.14"]
+
+[tool.maturin]
+manifest-path = "../crates/py/Cargo.toml"
+module-name = "hail._bridge"
+
+[tool.uv]
+# `maturin develop` installs it, from the build directory that `cargo` uses.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

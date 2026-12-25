@@ -36,8 +36,12 @@
     <p>
       A sketch: the names are there to make the interface concrete, not to fix them.
     </p>
-    <pre><code>class MatrixTable:                  # wraps hail2::MatrixTable; one method per Hail 2 method
-    def filter_rows(self, pred: Expr) -&gt; "MatrixTable": ...
+    <pre><code>class Expr:                         # wraps hail2::Expr, which has a type
+    @staticmethod
+    def apply(function: str, args: list[Expr]) -&gt; "Expr": ...
+class MatrixTable:                  # wraps hail2::MatrixTable; one method per Hail 2 method
+    def field(self, name: str) -&gt; Expr: ...
+    def filter_rows(self, pred: Expr, keep: bool) -&gt; "MatrixTable": ...
 class Backend:
     def start(self, action: Action) -&gt; "Run": ...
 class Run:
@@ -46,7 +50,8 @@ class Run:
 
     <h2 id="contract">Contract</h2>
     <p>
-      Every Rust error arrives as a Python exception of a documented class with the Rust message.
+      Every Rust error arrives as a <code>HailError</code> with the Rust message.
+      In the prototype, what is not built yet is a <code>NotBuiltError</code>, which is one of them.
       A <code>KeyboardInterrupt</code> during <code>wait</code> cancels the run.
     </p>
 
@@ -78,10 +83,19 @@ class Run:
       <li>nothing has to be disguised: interval joins and ordering assertions are our own logical nodes, and aggregator combinators are Rust values, not encoded function names.</li>
     </ul>
 
-    <h2 id="risks">Risks and remaining work</h2>
+    <h3 id="waiting">Waiting for a run</h3>
     <p>
-      None recorded for this module yet.
+      A run is a task on the engine’s threads.
+      The thread that called gives up Python’s lock and looks for an interrupt ten times a second.
+      On an interrupt it drops the task, and DataFusion stops at the next batch.
     </p>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>Arrow decides our <code>pyo3</code> release.</strong>
+      Results cross as Arrow C streams through <code>arrow</code>’s own Python support, which is tied to one <code>pyo3</code> release at a time: 0.29 for <code>arrow</code> 60, when 0.30 is out.
+      Without it we would write that code ourselves, which needs <code>unsafe</code>.</li>
+    </ul>
 
     <h2 id="decisions">Decisions</h2>
     <div class="decision" id="plans-built-in-rust">

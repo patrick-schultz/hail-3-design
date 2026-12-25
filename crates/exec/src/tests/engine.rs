@@ -1,16 +1,20 @@
-//! A Hail 2 pipeline gives what Hail 2 defines, through every pass and DataFusion.
+//! A Hail 2 pipeline over a stored dataset gives what Hail 2 defines, through every pass and
+//! DataFusion.
 
 use std::cell::Cell;
 
-use hail_core::hail2::{Axis, Table};
+use datafusion::physical_plan::displayable;
+use hail_core::hail2::{Axis, MatrixTable, Table};
 use hail_core::schedule::ScheduleError;
 use hail_core::testing::frames::{dataset, same};
 use hail_core::testing::generated;
-use hail_core::testing::hail2::{Reference, pipeline, run, tracer};
+use hail_core::testing::hail2::{Method, Reference, pipeline, tracer};
+use hail_core::testing::stored::denote;
 use proptest::prelude::*;
 
-use super::source::{Memory, five_by_four, in_threes};
-use crate::engine::{PlanError, plan};
+use super::source::five_by_four;
+use super::stored::{block_on, engine, matrix_table, store};
+use crate::engine::{EngineError, PlanError};
 use crate::lower::LowerError;
 
 #[test]
@@ -28,26 +32,28 @@ fn a_pipeline_gives_what_hail_2_defines() {
     let config = ProptestConfig::with_cases(500);
     proptest!(config, |(
         (dataset, methods) in programs,
+        files in 1..4_usize,
         partitions in 1..4_usize,
         batch_size in 1..4_usize,
     )| {
-        let memory = Memory { dataset: &dataset, partitions, batch_size };
+        let engine = engine(partitions, batch_size);
+        let stored = block_on(store(&engine, &dataset, files)).unwrap();
+        let call = |mt: MatrixTable, method: &Method| method.call(&mt).unwrap();
+        let mt = methods.iter().fold(matrix_table(&stored), call);
         let reference = methods.iter().fold(Reference::new(&dataset), |on, method| on.call(method));
-        let mt = run(&methods, &dataset);
         for (axis, table) in [(Axis::Rows, mt.rows()), (Axis::Cols, mt.cols().unwrap())] {
             let action = table.collect();
-            let lowered = match plan(&action, &dataset, &memory) {
-                Err(
+            let output = match block_on(engine.collect(&action)) {
+                Err(EngineError::Plan(
                     PlanError::Schedule(ScheduleError::NotBuilt { .. })
                     | PlanError::Lower(LowerError::NotBuilt { .. }),
-                ) => {
+                )) => {
                     not_built.set(not_built.get() + 1);
                     continue;
                 }
-                lowered => lowered,
+                output => output.map_err(|error| error.to_string()),
             };
-            let found = lowered.map_err(|error| error.to_string());
-            let found = found.and_then(|lowered| memory.run_lowered(&lowered));
+            let found = output.and_then(|output| denote(&output.batches, &output.layout));
             let checked = found.and_then(|found| same(&reference.table(axis), &found));
             prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
             ran.set(ran.get() + 1);
@@ -59,15 +65,28 @@ fn a_pipeline_gives_what_hail_2_defines() {
 
 #[test]
 fn the_tracer_reads_the_entries_once_and_joins_nothing() {
-    let dataset = five_by_four();
-    let memory = in_threes(&dataset);
-    let mt = run(&tracer(0.01, 0.95), &dataset);
-    let plans =
-        |table: Table| memory.physical_plans(&plan(&table.collect(), &dataset, &memory).unwrap());
+    let engine = engine(3, 2);
+    let stored = block_on(store(&engine, &five_by_four(), 3)).unwrap();
+    let call = |mt: MatrixTable, method: &Method| method.call(&mt).unwrap();
+    let mt = tracer(0.01, 0.95).iter().fold(matrix_table(&stored), call);
+    let plans = |table: Table| {
+        let plans = block_on(async {
+            let lowered = engine.lower(&table.collect()).await.unwrap();
+            engine.physical_plans(&lowered).await.unwrap()
+        });
+        let printed = plans
+            .iter()
+            .map(|plan| displayable(plan.as_ref()).indent(false).to_string());
+        printed.collect::<Vec<_>>().join("\n")
+    };
     let (rows, cols) = (plans(mt.rows()), plans(mt.cols().unwrap()));
     for plan in [&rows, &cols] {
         // The columns, and the rows with their entries.
-        assert_eq!(plan.matches("partitions=3").count(), 2, "{plan}");
+        let scans = plan
+            .lines()
+            .filter(|line| line.contains("file_type=parquet"));
+        let scans: Vec<&str> = scans.collect();
+        assert_eq!(scans.len(), 2, "{plan}");
         assert!(
             !plan.contains("Join") && !plan.contains("Repartition"),
             "{plan}"
@@ -75,11 +94,11 @@ fn the_tracer_reads_the_entries_once_and_joins_nothing() {
         // The call rate is computed once, though the filter and the result both use it.
         assert_eq!(plan.matches("over(count)").count(), 1, "{plan}");
         assert_eq!(plan.matches("take_places(GT").count(), 1, "{plan}");
-        // The filter on a stored field is directly on the scan.
-        let lines: Vec<&str> = plan.lines().map(str::trim).collect();
-        let is_scan = |line: &&str| line.contains("partitions=3");
-        let scan = lines.iter().rposition(is_scan).unwrap();
-        assert!(lines[scan - 1].starts_with("FilterExec: AF"), "{plan}");
+        // The filters on stored fields are part of the scans, and skip what they can by its range.
+        assert!(scans[0].contains("predicate=pop"), "{plan}");
+        assert!(scans[1].contains("predicate=AF"), "{plan}");
+        assert!(scans[1].contains("AF_max@0 > 0.01"), "{plan}");
+        assert!(!plan.contains("FilterExec: AF"), "{plan}");
     }
     // `mt.rows()` never reads the depths. Its rows stay in order.
     assert!(!rows.contains("DP"), "{rows}");

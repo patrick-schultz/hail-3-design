@@ -1,0 +1,3 @@
+# The bridge is loaded by Python, so it is not linked to a Python library. maturin sets this too.
+[env]
+PYO3_BUILD_EXTENSION_MODULE = "1"

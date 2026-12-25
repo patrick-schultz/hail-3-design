@@ -1,5 +1,7 @@
 # Write the format pages
 
+Decides: `docs/modules/storage.html#rows-and-entries-in-one-file`
+
 The storage design is still in `docs/background/`: `mt-vds-memory-hierarchy-storage.html` and `columnar-format-evolution-proposal.md`.
 Both predate the layout design, and the two have not been reconciled.
 No format page exists yet.
@@ -17,8 +19,10 @@ To do:
 9. Say where a VDS stores its strip edges, and the ids of a row's alleles (`docs/topics/combiner.html#strip-edges`, `docs/topics/combiner.html#allele-ids`).
 10. Put neighbouring blocks together in one file, so that many small ones are one request; most blocks of an exome VDS are small (`docs/topics/combiner.html#strip-skew`).
 11. Say whether two datasets can share block files, so that adding samples writes only new blocks and a new rows frame (`docs/topics/combiner.html#combining-vdss`).
-12. Link the pages from `docs/index.html`.
+12. Say whether row fields and entries share files.
+13. Link the pages from `docs/index.html`.
 
+The prototype has a simpler format, in `docs/modules/storage.html#first-format`.
 One disagreement is already an open decision: `docs/topics/continuous-dimensions.html#what-covered-stores`.
 
 Done when the format pages are the only description of what is on disk, and nothing on a page cites the background storage documents for a fact.

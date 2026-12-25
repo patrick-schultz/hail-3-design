@@ -3,6 +3,7 @@
 //! The model is a list of rows, a list of columns and a grid of entries, and each method is a loop
 //! over them. It shares expressions and aggregators with the frames, and nothing else.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::exprs::{self, Shape};
@@ -11,16 +12,87 @@ use super::{Choices, values};
 use crate::aggregators;
 use crate::expr::{self, Env, FieldRef, TypedExpr, check, eval};
 use crate::frames::{FieldType, Frame, SourceId, THIS};
-use crate::hail2::{Aggregation, Axis, Expr, Hail2Error, MatrixTable, result};
+use crate::hail2::{Aggregation, Axis, Expr, Hail2Error, MatrixTable, part};
 use crate::model::{ModelField, ModelFrame};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
+
+/// A Hail 2 expression that knows its fields by name, as [`THIS`], so that it can be over any matrix
+/// table that has them. It reads the results of its aggregations as [`result`] says.
+#[derive(Clone, Debug)]
+pub struct Named {
+    value: expr::Expr,
+    aggregations: Vec<Aggregation<expr::Expr>>,
+}
+
+fn result(i: usize) -> FieldRef {
+    FieldRef::new("agg", &i.to_string())
+}
+
+impl From<expr::Expr> for Named {
+    fn from(value: expr::Expr) -> Named {
+        Named {
+            value,
+            aggregations: vec![],
+        }
+    }
+}
+
+impl Named {
+    /// `hl.agg.filter(filter, hl.agg.aggregator(args))`
+    pub fn aggregate<const N: usize>(
+        aggregator: &str,
+        args: [expr::Expr; N],
+        filter: Option<expr::Expr>,
+    ) -> Named {
+        Named {
+            value: expr::Expr::Field(result(0)),
+            aggregations: vec![Aggregation {
+                aggregator: aggregator.into(),
+                args: args.into(),
+                filter,
+            }],
+        }
+    }
+
+    /// # Errors
+    ///
+    /// If the matrix table does not have a field, or it has another type.
+    pub fn of(&self, mt: &MatrixTable) -> Result<Expr, Hail2Error> {
+        let aggregated = self.aggregations.iter().map(|aggregation| {
+            let value = |expr: &expr::Expr| over(mt, expr, &[]);
+            let args = aggregation.args.iter().map(value).collect::<Result<_, _>>();
+            let aggregated = Expr::aggregate(&aggregation.aggregator, args?)?;
+            match &aggregation.filter {
+                Some(filter) => aggregated.filter(&value(filter)?),
+                None => Ok(aggregated),
+            }
+        });
+        let aggregated = aggregated.collect::<Result<Vec<_>, _>>()?;
+        over(mt, &self.value, &aggregated)
+    }
+}
+
+fn over(mt: &MatrixTable, value: &expr::Expr, results: &[Expr]) -> Result<Expr, Hail2Error> {
+    let parts = RefCell::new(Vec::new());
+    let value = value.replace(&|field| {
+        let found = (0..results.len()).find(|i| result(*i) == *field);
+        let expr = match found {
+            Some(i) => results[i].clone(),
+            None => mt.field(&field.field)?,
+        };
+        parts.borrow_mut().push(expr);
+        let last = parts.borrow().len() - 1;
+        Ok::<_, Hail2Error>(expr::Expr::Field(part(last)))
+    })?;
+    Ok(Expr::of(value, parts.into_inner())?)
+}
 
 /// A method of a matrix table that returns another.
 #[derive(Clone, Debug)]
 pub enum Method {
-    Annotate(Axis, Vec<(Name, Expr)>),
+    Annotate(Axis, Vec<(Name, Named)>),
     /// The coordinates that match the condition, or those that do not.
-    Filter(Axis, Expr, bool),
+    Filter(Axis, Named, bool),
 }
 
 impl Method {
@@ -29,11 +101,19 @@ impl Method {
     /// If the pipeline is not one that Hail 2 accepts, or it is not built yet.
     pub fn call(&self, mt: &MatrixTable) -> Result<MatrixTable, Hail2Error> {
         match self {
-            Method::Annotate(Axis::Rows, fields) => mt.annotate_rows(fields),
-            Method::Annotate(Axis::Cols, fields) => mt.annotate_cols(fields),
-            Method::Annotate(Axis::Entries, fields) => mt.annotate_entries(fields),
-            Method::Filter(Axis::Rows, keep, matches) => mt.filter_rows(keep, *matches),
-            Method::Filter(Axis::Cols, keep, matches) => mt.filter_cols(keep, *matches),
+            Method::Annotate(axis, fields) => {
+                let fields = fields
+                    .iter()
+                    .map(|(name, value)| Ok((name.clone(), value.of(mt)?)));
+                let fields = fields.collect::<Result<Vec<_>, Hail2Error>>()?;
+                match axis {
+                    Axis::Rows => mt.annotate_rows(&fields),
+                    Axis::Cols => mt.annotate_cols(&fields),
+                    Axis::Entries => mt.annotate_entries(&fields),
+                }
+            }
+            Method::Filter(Axis::Rows, keep, matches) => mt.filter_rows(&keep.of(mt)?, *matches),
+            Method::Filter(Axis::Cols, keep, matches) => mt.filter_cols(&keep.of(mt)?, *matches),
             Method::Filter(Axis::Entries, ..) => Err(Hail2Error::NotBuilt("filter_entries")),
         }
     }
@@ -148,11 +228,11 @@ impl Reference {
 
     /// The value of an expression, where `at` are the fields in scope and `over` those of each entry
     /// that its aggregations are over.
-    fn value(&self, expr: &Expr, at: &Fields, over: &[Fields]) -> (HailType, Value) {
-        let results = expr.aggregations().iter();
+    fn value(&self, expr: &Named, at: &Fields, over: &[Fields]) -> (HailType, Value) {
+        let results = expr.aggregations.iter();
         let (types, results): (Vec<_>, Vec<_>) =
             results.map(|one| self.aggregate(one, over)).unzip();
-        let value = self.check(expr.value(), &types);
+        let value = self.check(&expr.value, &types);
         let field = |field: &FieldRef| match &*field.input {
             THIS => at[&field.field].clone(),
             _ => {
@@ -164,7 +244,11 @@ impl Reference {
         (value.ty().clone(), evaluated)
     }
 
-    fn aggregate(&self, aggregation: &Aggregation, over: &[Fields]) -> (HailType, Value) {
+    fn aggregate(
+        &self,
+        aggregation: &Aggregation<expr::Expr>,
+        over: &[Fields],
+    ) -> (HailType, Value) {
         let args = aggregation.args.iter().map(|arg| self.check(arg, &[]));
         let args: Vec<TypedExpr> = args.collect();
         let types: Vec<HailType> = args.iter().map(|arg| arg.ty().clone()).collect();
@@ -269,10 +353,10 @@ impl Reference {
         new
     }
 
-    fn type_of(&self, expr: &Expr) -> HailType {
-        let results = expr.aggregations().iter();
+    fn type_of(&self, expr: &Named) -> HailType {
+        let results = expr.aggregations.iter();
         let results: Vec<_> = results.map(|one| self.aggregate(one, &[]).0).collect();
-        self.check(expr.value(), &results).ty().clone()
+        self.check(&expr.value, &results).ty().clone()
     }
 }
 
@@ -328,7 +412,7 @@ fn method(choices: &mut Choices, on: &Reference, step: usize) -> Method {
 }
 
 /// An expression at a row, a column or an entry, with up to three aggregations, some the same.
-fn value(choices: &mut Choices, on: &Reference, axis: Axis, ty: &HailType) -> Expr {
+fn value(choices: &mut Choices, on: &Reference, axis: Axis, ty: &HailType) -> Named {
     let read = |axes: &[Axis]| -> Vec<(FieldRef, HailType)> {
         let fields = axes.iter().flat_map(|axis| on.fields(*axis));
         fields
@@ -340,7 +424,7 @@ fn value(choices: &mut Choices, on: &Reference, axis: Axis, ty: &HailType) -> Ex
         return exprs::expr(choices, &every, ty, SHAPE).into();
     }
     let mut scope = read(&[axis]);
-    let mut aggregations: Vec<Aggregation> = Vec::new();
+    let mut aggregations: Vec<Aggregation<expr::Expr>> = Vec::new();
     for i in 0..choices.below(4) {
         if i > 0 && choices.one_in(4) {
             let same = choices.pick(&aggregations).clone();
@@ -371,14 +455,17 @@ fn value(choices: &mut Choices, on: &Reference, axis: Axis, ty: &HailType) -> Ex
         aggregations.push(aggregation);
     }
     let value = exprs::expr(choices, &scope, ty, SHAPE);
-    Expr::from_parts(value, aggregations)
+    Named {
+        value,
+        aggregations,
+    }
 }
 
-pub fn annotate(axis: Axis, name: &str, value: impl Into<Expr>) -> Method {
+pub fn annotate(axis: Axis, name: &str, value: impl Into<Named>) -> Method {
     Method::Annotate(axis, vec![(name.into(), value.into())])
 }
 
-pub fn keep(axis: Axis, condition: impl Into<Expr>) -> Method {
+pub fn keep(axis: Axis, condition: impl Into<Named>) -> Method {
     Method::Filter(axis, condition.into(), true)
 }
 
@@ -399,17 +486,23 @@ pub fn tracer(min_af: f64, min_cr: f64) -> Vec<Method> {
     let float = |x| expr::Expr::Literal(HailType::Float64, x);
     let above = |name, x| expr::Expr::apply(">", [field(name), float(Value::Float64(x))]);
     let eur = expr::Expr::Literal(HailType::Str, Value::Str("EUR".into()));
-    let count = |filter| Expr::aggregate("count", [], filter);
+    let count = |filter| Aggregation {
+        aggregator: "count".into(),
+        args: vec![],
+        filter,
+    };
     let called = count(Some(expr::Expr::apply("is_defined", [field("GT")])));
     // hl.agg.fraction in Hail 2, which counts and divides.
-    let fraction = Expr::combine([count(None), called], |[n, called]| {
-        let none = expr::Expr::Literal(HailType::Int64, Value::Int64(0));
-        expr::Expr::if_else(
+    let [n, matched] = [0, 1].map(|i| expr::Expr::Field(result(i)));
+    let none = expr::Expr::Literal(HailType::Int64, Value::Int64(0));
+    let fraction = Named {
+        value: expr::Expr::if_else(
             expr::Expr::apply("==", [n.clone(), none]),
             float(Value::NA),
-            expr::Expr::apply("/", [called, n]),
-        )
-    });
+            expr::Expr::apply("/", [matched, n]),
+        ),
+        aggregations: vec![count(None), called],
+    };
     vec![
         keep(Axis::Cols, expr::Expr::apply("==", [field("pop"), eur])),
         keep(Axis::Rows, above("AF", min_af)),
@@ -418,7 +511,7 @@ pub fn tracer(min_af: f64, min_cr: f64) -> Vec<Method> {
         annotate(
             Axis::Cols,
             "dp",
-            Expr::aggregate("mean", [field("DP")], None),
+            Named::aggregate("mean", [field("DP")], None),
         ),
     ]
 }
