@@ -1,11 +1,15 @@
 //! Each aggregator, run through a plan in either form, gives what its own state gives.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, RecordBatch};
-use arrow::datatypes::{Field, Schema};
+use arrow::array::{ArrayRef, AsArray, BooleanArray, Int64Array, RecordBatch};
+use arrow::compute::concat_batches;
+use arrow::datatypes::{DataType, Field, Int64Type, Schema};
 use datafusion::catalog::MemTable;
-use datafusion::logical_expr::Expr as DfExpr;
+use datafusion::logical_expr::{Expr as DfExpr, ExprFunctionExt, lit};
+use datafusion::physical_plan::display::DisplayableExecutionPlan;
+use datafusion::physical_plan::{ExecutionPlan, collect};
 use datafusion::prelude::{SessionConfig, SessionContext};
 use datafusion_proto::physical_plan::PhysicalExtensionCodec;
 use hail_core::aggregators::{Aggregator, Groups, each, over, registry, resolve};
@@ -14,6 +18,7 @@ use hail_core::testing::{Choices, generated};
 use hail_core::types::{HailType, Value, from_arrow, to_arrow};
 use proptest::prelude::*;
 
+use super::stored::block_on;
 use crate::df_ext::{Codec, aggregate_udf, in_row_udf};
 use crate::primitives::column;
 
@@ -174,6 +179,173 @@ proptest! {
             case.rows.iter().map(|row| case.alone(std::slice::from_ref(row))).collect();
         prop_assert_eq!(found, expected);
     }
+}
+
+/// Rows of groups `0..4`, which are in order if `sorted`, with a filter if there is one for each.
+#[derive(Debug)]
+struct InGroups {
+    case: Case,
+    groups: Vec<i64>,
+    sorted: bool,
+    filter: Option<Vec<Option<bool>>>,
+    /// Whether the first of two aggregates gives up on finding rows of one group.
+    skips: bool,
+    /// Whether the weight is `true` for each row, and is written so. DataFusion gives such an argument
+    /// for the rows that the filter drops too, where a column is NULL.
+    literal: bool,
+}
+
+fn in_groups(choices: &mut Choices) -> InGroups {
+    // What is drawn last may be the same every time.
+    let mut options = [false; 4];
+    options.fill_with(|| choices.below(2) == 1);
+    let [sorted, filters, skips, literal] = options;
+    let mut groups: Vec<i64> = (0..28).map(|_| *choices.pick(&[0, 1, 2, 3])).collect();
+    let filter = (0..28).map(|_| *choices.pick(&[Some(true), Some(false), None]));
+    let filter: Vec<_> = filter.collect();
+    let mut case = case(choices);
+    // Enough of them for several batches in each partition.
+    case.rows = vec![case.rows; 4].concat();
+    let literal = literal && case.weighted && case.types.last() == Some(&HailType::Bool);
+    for weight in case.rows.iter_mut().filter_map(|row| row.last_mut()) {
+        if literal {
+            *weight = Value::Bool(true);
+        }
+    }
+    groups.truncate(case.rows.len());
+    if sorted {
+        groups.sort_unstable();
+    }
+    InGroups {
+        groups,
+        sorted,
+        filter: filters.then_some(filter),
+        skips,
+        literal,
+        case,
+    }
+}
+
+impl InGroups {
+    /// The groups there are with their results, and the plan after it ran.
+    fn through_a_plan(&self, partitions: usize) -> (Vec<(i64, Value)>, Arc<dyn ExecutionPlan>) {
+        let case = &self.case;
+        let field = |(i, ty): (usize, &HailType)| Field::new(format!("a{i}"), ty.arrow(), true);
+        let mut fields = vec![
+            Field::new("g", DataType::Int64, false),
+            Field::new("keep", DataType::Boolean, true),
+        ];
+        fields.extend(case.types.iter().enumerate().map(field));
+        let schema = Arc::new(Schema::new(fields));
+        let mut batches = vec![vec![]; partitions];
+        for (i, row) in case.rows.iter().enumerate() {
+            let keep = self.filter.as_ref().map_or(Some(true), |filter| filter[i]);
+            let mut columns: Vec<ArrayRef> = vec![
+                Arc::new(Int64Array::from(vec![self.groups[i]])),
+                // There is a value where it is NULL, which says to keep the row.
+                Arc::new(BooleanArray::new(
+                    vec![keep.unwrap_or(true)].into(),
+                    Some(vec![keep.is_some()].into()),
+                )),
+            ];
+            columns.extend(case.columns(std::slice::from_ref(row)));
+            let batch = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+            batches[i * partitions / case.rows.len()].push(batch);
+        }
+        // Two rows at a time, so that a batch can have two groups.
+        let pairs = |rows: &Vec<RecordBatch>| {
+            let pairs = rows
+                .chunks(2)
+                .map(|pair| concat_batches(&schema, pair).unwrap());
+            pairs.collect::<Vec<_>>()
+        };
+        let batches = batches.iter().map(pairs).collect();
+        let mut table = MemTable::try_new(Arc::clone(&schema), batches).unwrap();
+        if self.sorted {
+            table = table.with_sort_order(vec![vec![column("g").sort(true, false)]]);
+        }
+        let mut config = SessionConfig::new().with_target_partitions(partitions);
+        if self.skips {
+            let options = &mut config.options_mut().execution;
+            options.skip_partial_aggregation_probe_rows_threshold = 1;
+            options.skip_partial_aggregation_probe_ratio_threshold = 0.0;
+        }
+        let context = SessionContext::new_with_config(config);
+        let args = (0..case.types.len()).map(|i| match self.literal {
+            true if i + 1 == case.types.len() => lit(true),
+            _ => column(&format!("a{i}")),
+        });
+        let udf = aggregate_udf(
+            case.name.clone(),
+            Arc::clone(&case.aggregator),
+            case.weighted,
+        );
+        let mut result = udf.call(args.collect());
+        if self.filter.is_some() {
+            result = result.filter(column("keep")).build().unwrap();
+        }
+        let rows = context.read_table(Arc::new(table)).unwrap();
+        let rows = rows.aggregate(vec![column("g")], vec![result.alias("result")]);
+        let rows = rows.unwrap();
+        block_on(async {
+            let plan = rows.create_physical_plan().await.unwrap();
+            let batches = collect(Arc::clone(&plan), context.task_ctx())
+                .await
+                .unwrap();
+            let ty = &case.aggregator.signature().result;
+            let found = batches.iter().flat_map(|batch| {
+                let groups = batch
+                    .column(0)
+                    .as_primitive::<Int64Type>()
+                    .values()
+                    .to_vec();
+                groups
+                    .into_iter()
+                    .zip(from_arrow(ty, batch.column(1).as_ref()))
+            });
+            let mut found: Vec<_> = found.collect();
+            found.sort_by_key(|(group, _)| *group);
+            (found, plan)
+        })
+    }
+
+    fn expected(&self) -> Vec<(i64, Value)> {
+        let mut groups = self.groups.clone();
+        groups.sort_unstable();
+        groups.dedup();
+        let result = |group: i64| {
+            let rows = (0..self.groups.len()).filter(|&i| {
+                let kept = self
+                    .filter
+                    .as_ref()
+                    .is_none_or(|filter| filter[i] == Some(true));
+                self.groups[i] == group && kept
+            });
+            let rows: Vec<_> = rows.map(|i| self.case.rows[i].clone()).collect();
+            (group, self.case.alone(&rows))
+        };
+        groups.into_iter().map(result).collect()
+    }
+}
+
+#[test]
+fn an_aggregate_by_key_gives_what_the_state_gives_for_each_group() {
+    let (in_order, skipped) = (Cell::new(0), Cell::new(0));
+    let programs = generated(200, in_groups);
+    proptest!(ProptestConfig::with_cases(1000), |(rows in programs, partitions in 1..4_usize)| {
+        let (found, plan) = rows.through_a_plan(partitions);
+        let plan = DisplayableExecutionPlan::with_metrics(plan.as_ref()).indent(false).to_string();
+        prop_assert_eq!(found, rows.expected(), "{}", plan);
+        let skips = plan.split("skipped_aggregation_rows=").nth(1);
+        skipped.set(skipped.get() + usize::from(skips.is_some_and(|rows| !rows.starts_with('0'))));
+        in_order.set(in_order.get() + usize::from(plan.contains("group_clustering_mode=Full")));
+    });
+    // A group is given out once the next one starts, or a row is a state by itself.
+    let (in_order, skipped) = (in_order.get(), skipped.get());
+    assert!(
+        in_order > 100 && skipped > 50,
+        "{in_order} in order, {skipped} skipped"
+    );
 }
 
 /// Another process has the name of an aggregator, and the types of its arguments.

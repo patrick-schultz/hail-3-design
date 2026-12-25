@@ -23,17 +23,21 @@ use super::stored::{block_on, engine, matrix_table, new_table, store, store_tabl
 use crate::engine::{Engine, EngineError, PlanError};
 use crate::lower::{LowerError, Lowered};
 
-/// How many plans of an action have a join.
-fn joins(lowered: &Lowered) -> usize {
+/// How many plans of an action have a node that prints like this. An aggregate of all rows prints as
+/// one with a key does, so those are left out.
+fn plans_with(lowered: &Lowered, node: &str) -> usize {
     let steps = lowered.materialized.iter().map(|(step, _)| step);
     let plans = steps.chain([&lowered.action]);
     let plans = plans.map(|step| step.plan.display_indent().to_string());
-    plans.filter(|plan| plan.contains("Left Join")).count()
+    plans
+        .filter(|plan| plan.replace("groupBy=[[]]", "").contains(node))
+        .count()
 }
 
 #[test]
 fn a_pipeline_gives_what_hail_2_defines() {
-    let (ran, not_built, joined) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let (ran, not_built) = (Cell::new(0), Cell::new(0));
+    let (joined, grouped) = (Cell::new(0), Cell::new(0));
     let programs = generated(500, |c| {
         let dataset = dataset(c);
         let methods = if c.one_in(20) {
@@ -73,13 +77,16 @@ fn a_pipeline_gives_what_hail_2_defines() {
             let checked = found.and_then(|found| same(&reference.table(axis), &found));
             prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
             ran.set(ran.get() + 1);
-            joined.set(joined.get() + joins(&block_on(engine.lower(&action)).unwrap()));
+            let lowered = block_on(engine.lower(&action)).unwrap();
+            joined.set(joined.get() + plans_with(&lowered, "Left Join"));
+            grouped.set(grouped.get() + plans_with(&lowered, "groupBy=[["));
         }
     });
     let (ran, not_built) = (ran.get(), not_built.get());
     assert!(ran > 9 * not_built, "{ran} ran, and {not_built} did not");
-    let joined = joined.get();
+    let (joined, grouped) = (joined.get(), grouped.get());
     assert!(joined > 20, "{joined} of {ran} joined");
+    assert!(grouped > 20, "{grouped} of {ran} grouped");
 }
 
 /// The entries are read once and at every column. The aggregates of fewer columns share one gather.
@@ -276,6 +283,39 @@ fn a_large_table_is_merged_in_the_order_it_is_stored_in() {
     }
     let (filter, _) = both.split_once("SortMergeJoinExec").unwrap();
     assert!(filter.contains("FilterExec"), "{both}");
+}
+
+/// Only the partial states are exchanged, and the entries are read once.
+#[test]
+fn groups_are_one_aggregate_and_join_nothing() {
+    let engine = engine(3, 2);
+    let stored = block_on(store(&engine, &five_by_four(), 3)).unwrap();
+    let mean = Named::aggregate("mean", [field("DP")], None);
+    let called = Expr::apply("is_defined", [field("GT")]);
+    let count = Named::aggregate("count", [], Some(called));
+    let total = Named::aggregate("sum", [field("n")], None);
+    let methods = [
+        Method::GroupRows(
+            vec![("g".into(), field("gene").into())],
+            vec![("dp".into(), mean), ("n".into(), count)],
+        ),
+        annotate(Axis::Rows, "total", total),
+    ];
+    let call = |mt: MatrixTable, method: &Method| method.call(&mt).unwrap();
+    let mt = methods.iter().fold(matrix_table(&stored), call);
+    let plans = block_on(async {
+        let lowered = engine.lower(&mt.rows().collect()).await.unwrap();
+        engine.physical_plans(&lowered).await.unwrap()
+    });
+    let plan = displayable(plans.last().unwrap().as_ref()).indent(false);
+    let plan = plan.to_string();
+    let (after, before) = plan.split_once("RepartitionExec").unwrap();
+    assert!(after.contains("mode=FinalPartitioned"), "{plan}");
+    assert!(before.contains("mode=Partial"), "{plan}");
+    assert_eq!(plan.matches("AggregateExec").count(), 2, "{plan}");
+    assert_eq!(plan.matches("file_type=parquet").count(), 1, "{plan}");
+    // Nothing reads the mean depths.
+    assert!(!plan.contains("Join") && !plan.contains("DP"), "{plan}");
 }
 
 /// The first keys of a matrix table and two tables, of which one has the whole key of the rows, and the

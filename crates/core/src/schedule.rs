@@ -15,13 +15,16 @@
 //! - The entries are read at one set of columns, the nearest that every reader's come from. A reader
 //!   of fewer columns gathers them, in the statement that uses them.
 //! - A reduction over the rows ends a pass. Those that could run side by side share one.
+//! - A group of the rows is a row of a new relation, by its key. All that is reduced by one Group is one
+//!   statement, which lists the groups too, and a pass can go on from there.
 //! - A frame that two passes need is computed in both.
 //! - A sort is of a small frame, or of a table that has no entries.
 //!
 //! Anything else is an error that names the frame. Not built yet: the blocked order; boxes and their
 //! limits; missing rows; sparse layouts; reductions of the rows at two sets of columns in one pass; a
-//! lookup in a large table by another key than that of the rows, or from the columns; lookups by keys of
-//! different lengths in one pass; groups, other joins, products, and everything else on the design page.
+//! lookup in a large table by another key than that of the rows, or from the columns; groups of the
+//! columns, a lookup in groups, and reductions by one Group at two sets of columns; other joins, products,
+//! and everything else on the design page.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -29,10 +32,11 @@ use std::collections::{BTreeMap, HashMap};
 use crate::expr::{Expr, FieldRef, TypedExpr, TypedKind};
 use crate::frames::{
     Action, Body, Cell, Cuts, Dimension, DimensionKind, FieldType, Frame, FrameError, FrameKind,
-    Key, Lookup, Place, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody,
+    Key, Lookup, Match, Place, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody,
     ScheduledInput, ScheduledOutput, ScheduledStatement, ScheduledSubscript, Statement, Subscript,
-    THIS, Term,
+    THIS, Target, Term,
 };
+use crate::layout::Coord;
 use crate::types::{Name, Value, key_order};
 
 /// What is known of the stored datasets.
@@ -171,9 +175,22 @@ enum Step {
     Join(Vec<Want>),
 }
 
+/// What the rows of a statement's result are.
+#[derive(Clone, Copy)]
+enum Gives<'f> {
+    /// Those of the relation it is over, whose fields it has too.
+    TheRows,
+    /// The groups of this Group, whose fields it has too.
+    Groups(&'f Frame),
+    /// There is one, for all rows.
+    One,
+}
+
 /// A statement over the rows, the columns, or both. A Lookup is one with no lines of its own.
 struct Form<'a> {
     lines: Option<&'a Statement>,
+    /// Whether it reduces the rows by a Group.
+    by_group: bool,
     row: Option<(Name, Dimension)>,
     col: Option<(Name, Dimension)>,
 }
@@ -211,7 +228,7 @@ fn is_computed(frame: &Frame) -> bool {
 struct Scheduler<'a> {
     metadata: &'a dyn Metadata,
     frames: Vec<&'a Frame>,
-    /// The filter or the sort that made each dimension that is not stored.
+    /// The filter, the sort or the Group that made each dimension that is not stored.
     made: HashMap<Dimension, &'a Frame>,
     /// The stored dimensions that are held as lists: the columns, and small tables that something is
     /// looked up in.
@@ -294,14 +311,21 @@ impl<'a> Scheduler<'a> {
                         }
                     }
                 }
-                FrameKind::Compact { .. } | FrameKind::Sort { .. } => {
+                FrameKind::Compact { .. } | FrameKind::Sort { .. } | FrameKind::Group { .. } => {
                     let (_, dimension) = frame.only_role()?;
                     scheduler.made.insert(dimension.clone(), frame);
                 }
-                FrameKind::Group { .. } => return not_built(frame, "grouping"),
+                // It says which group a row is in, and nothing is looked up.
+                FrameKind::Lookup {
+                    matches: Match::Group,
+                    ..
+                } => {}
                 FrameKind::Lookup { into, .. } => {
-                    let (_, into) = into.only_role()?;
-                    looked_up.push((frame, scheduler.stored(into)));
+                    let into = scheduler.stored(into.only_role()?.1);
+                    if scheduler.made.contains_key(&into) {
+                        return not_built(frame, "a lookup in groups");
+                    }
+                    looked_up.push((frame, into));
                 }
                 FrameKind::Index(_) => {}
             }
@@ -355,7 +379,7 @@ impl<'a> Scheduler<'a> {
         }
         let looked_up = looked_up.into_iter().map(|(frame, _)| frame);
         scheduler.cut(looked_up.collect(), &with_entries, limits.partitions);
-        scheduler.group()?;
+        scheduler.share()?;
         Ok(scheduler)
     }
 
@@ -483,7 +507,15 @@ impl<'a> Scheduler<'a> {
         for &frame in &self.frames {
             match frame.kind() {
                 FrameKind::Read { .. } => {}
-                FrameKind::Group { .. } => unreachable!("it is not built"),
+                FrameKind::Group { of, .. } => {
+                    if self.is_cols(of.only_role()?.1) {
+                        return not_built(frame, "groups of what is held as lists");
+                    }
+                }
+                FrameKind::Lookup {
+                    matches: Match::Group,
+                    ..
+                } => {}
                 FrameKind::Compact { of, .. } | FrameKind::Sort { of, .. } => {
                     let (_, over) = of.only_role()?;
                     let over = self.is_cols(over).then(|| (THIS.into(), over.clone()));
@@ -568,7 +600,7 @@ impl<'a> Scheduler<'a> {
 
     /// Put reductions that have the same rows and as many passes below them in one pass. None of
     /// them can then need another's result.
-    fn group(&mut self) -> Result<()> {
+    fn share(&mut self) -> Result<()> {
         type Key = (usize, Dimension, Option<Dimension>);
         let mut depths: HashMap<&Frame, usize> = HashMap::new();
         let mut groups: Vec<(Key, Vec<&'a Frame>)> = Vec::new();
@@ -655,6 +687,7 @@ impl<'a> Scheduler<'a> {
             FrameKind::Lookup { .. } => {
                 return Ok(Form {
                     lines: None,
+                    by_group: false,
                     row: self.role(frame, false)?,
                     col: self.role(frame, true)?,
                 });
@@ -664,10 +697,6 @@ impl<'a> Scheduler<'a> {
         let [branch] = &statement.branches[..] else {
             return not_built(frame, "a statement with several branches");
         };
-        let is_var = |at: &Subscript| matches!(at, Subscript::Var(_));
-        if !branch.to.values().all(is_var) {
-            return not_built(frame, "writing through an index field");
-        }
         let is_index = |body: &Body| matches!(body, Body::Index(_));
         if branch.values.iter().any(is_index) {
             return not_built(frame, "computing an index field");
@@ -677,8 +706,40 @@ impl<'a> Scheduler<'a> {
         if rows.len() > 1 || cols.len() > 1 {
             return not_built(frame, "a statement over two row or two column variables");
         }
+        let through = branch.to.values();
+        let through = through.filter(|at| matches!(at, Subscript::Through(_)));
+        let through: Vec<_> = through.collect();
+        for at in &through {
+            // Every group has a row if they are the rows that were grouped, and maybe not if some of
+            // them were dropped since.
+            let place = Place::of(branch, at).source();
+            let is_all = match &place {
+                Place::Through(cell, _) => match (cell.frame.kind(), cell.at.values().next()) {
+                    (
+                        FrameKind::Lookup {
+                            matches: Match::Group,
+                            ..
+                        },
+                        Some(Place::Var(var)),
+                    ) => rows.iter().any(|(row, _)| row == var),
+                    _ => false,
+                },
+                Place::Var(_) => false,
+            };
+            let is_kept = |(row, _): &&(Name, Dimension)| {
+                let mut to = branch.to.values();
+                to.any(|at| *at == Subscript::Var(row.clone()))
+            };
+            if through.len() > 1 || !is_all || rows.iter().any(is_kept) {
+                return not_built(
+                    frame,
+                    "writing through an index field, but for all rows to their groups",
+                );
+            }
+        }
         Ok(Form {
             lines: Some(statement),
+            by_group: !through.is_empty(),
             row: rows.first().copied().cloned(),
             col: cols.first().copied().cloned(),
         })
@@ -706,7 +767,7 @@ impl<'a> Scheduler<'a> {
         let cell = Cell::of(&statement.branches[0], &field.input);
         let (cell, name) = cell.found(&field.field);
         let Some(read) = self.located(&cell, &name) else {
-            let form = "a gather that is not a filter's, a sort's or a Lookup's";
+            let form = "a gather that is not a filter's, a sort's or a lookup's in a table";
             return not_built(frame, form);
         };
         // Before anything counts on having the rows that a join is of.
@@ -742,8 +803,12 @@ impl<'a> Scheduler<'a> {
                 _ => break (from, index),
             }
         };
+        // Reading a field of its group at each row would be a join of the groups with the rows.
         let FrameKind::Lookup {
-            index: own, into, ..
+            index: own,
+            into,
+            matches: Match::Equal,
+            ..
         } = asking.frame.kind()
         else {
             return None;
@@ -790,6 +855,11 @@ impl<'a> Scheduler<'a> {
                 if fields.any(|field| !field.nested.is_empty()) {
                     return not_built(made, "a sort of rows that have entries");
                 }
+                if let [top] = frame.top()
+                    && let Coord::Key(_) = top.coord
+                {
+                    return not_built(made, "a sort of groups");
+                }
                 let by: Vec<Name> = by.iter().map(named).collect();
                 frame.sort(&by, &index)?
             }
@@ -806,6 +876,7 @@ impl<'a> Scheduler<'a> {
         let mut stored: Vec<Want> = Vec::new();
         let mut computed: Vec<(&Frame, Vec<Name>)> = Vec::new();
         let mut joins: Vec<(&Frame, Vec<Want>)> = Vec::new();
+        let mut by_group: Vec<(&Frame, Vec<Name>)> = Vec::new();
         let mut before: Vec<Want> = Vec::new();
         let mut open = wanted;
         while let Some(want) = open.pop() {
@@ -838,6 +909,13 @@ impl<'a> Scheduler<'a> {
                 }
                 continue;
             }
+            if self.form(frame)?.by_group {
+                let outputs = of_frame(&mut by_group, self.of_action(frame));
+                if !outputs.contains(name) {
+                    outputs.push(name.clone());
+                }
+                continue;
+            }
             let outputs = of_frame(&mut computed, self.of_action(frame));
             if !outputs.contains(name) {
                 outputs.push(name.clone());
@@ -848,6 +926,9 @@ impl<'a> Scheduler<'a> {
         let cut = cut || !joins.is_empty();
         let mut columns = match self.made.get(over) {
             None => self.stored_rows(over, &stored, cut)?,
+            Some(made) if matches!(made.kind(), FrameKind::Group { .. }) => {
+                self.groups(made, by_group)?
+            }
             Some(made) => self.made_rows(made, before, cut)?,
         };
         let computed = computed.into_iter();
@@ -874,7 +955,7 @@ impl<'a> Scheduler<'a> {
                         continue;
                     }
                     in_order(frame, &mut outputs);
-                    self.compute(&[(frame, outputs)], Some(&columns), true)?
+                    self.compute(&[(frame, outputs)], Some(&columns), Gives::TheRows)?
                 }
             };
             columns.frame = grown.frame;
@@ -975,7 +1056,7 @@ impl<'a> Scheduler<'a> {
                     at: [(role, ScheduledSubscript::Lookup(found))].into(),
                 },
             ],
-            top: vec![(var.clone(), var)],
+            top: vec![(var.clone(), Target::Var(var))],
             outputs,
         })?;
         Ok(columns)
@@ -1021,6 +1102,34 @@ impl<'a> Scheduler<'a> {
         }
         (columns.frame, _) = self.make(made, &columns)?;
         Ok(columns)
+    }
+
+    /// The groups that a Group makes, and what some frames reduce by it.
+    fn groups(&self, groups: &Frame, mut frames: Vec<(&Frame, Vec<Name>)>) -> Result<Columns> {
+        if groups.key_names().is_empty() {
+            return not_built(groups, "one group for all rows");
+        }
+        let of = groups.given().expect("a Group is of a frame");
+        let mut wanted = Vec::new();
+        for by in self.needs(groups).into_values() {
+            if self.is_small(&by.0) {
+                return not_built(groups, "groups by a value that is the same for all rows");
+            }
+            wanted.push(Want::on_rows(by));
+        }
+        frames.sort_by_key(|(frame, _)| self.frames.iter().position(|other| other == frame));
+        let mut cols = None;
+        for (i, (frame, outputs)) in frames.iter_mut().enumerate() {
+            let own = self.form(frame)?.col.map(|(_, cols)| cols);
+            if i > 0 && own != cols {
+                return not_built(frame, "reductions by one Group at two sets of columns");
+            }
+            cols = own;
+            in_order(frame, outputs);
+            wanted.extend(self.wants(frame, &*outputs)?);
+        }
+        let rows = self.relation(of.only_role()?.1, wanted, false)?;
+        self.compute(&frames, Some(&rows), Gives::Groups(groups))
     }
 
     fn stored_rows(&self, over: &Dimension, wanted: &[Want], cut: bool) -> Result<Columns> {
@@ -1103,17 +1212,42 @@ impl<'a> Scheduler<'a> {
     // Statements.
 
     /// The outputs of some frames that are computed in one loop, from the rows if there are any. They
-    /// are all over the same variables. If they grow the rows, the result has those too.
+    /// are all over the same variables.
     fn compute(
         &self,
         frames: &[(&Frame, Vec<Name>)],
         rows: Option<&Columns>,
-        grow: bool,
+        gives: Gives,
     ) -> Result<Columns> {
-        let cols = self.form(frames[0].0)?.col.map(|(_, cols)| cols);
-        let mut inputs = Inputs::new(self, frames[0].0, rows, cols.as_ref())?;
+        let grow = matches!(gives, Gives::TheRows);
+        let (of, cols) = match (frames, gives) {
+            ([(first, _), ..], _) => (*first, self.form(first)?.col.map(|(_, cols)| cols)),
+            ([], Gives::Groups(groups)) => (groups, None),
+            ([], _) => unreachable!("there is something to compute"),
+        };
+        let mut inputs = Inputs::new(self, of, rows, cols.as_ref())?;
         let mut outputs: Vec<ScheduledOutput<Expr>> = Vec::new();
         let mut names = HashMap::new();
+        let mut top: Vec<(Name, Target)> = Vec::new();
+        let mut key: Vec<Name> = Vec::new();
+        match (gives, &inputs.row) {
+            (Gives::TheRows, Some((var, _))) => {
+                top.push((var.clone(), Target::Var(var.clone())));
+            }
+            (Gives::Groups(groups), Some(_)) => {
+                let needs = self.needs(groups);
+                let names_of = rows.expect("groups are of rows");
+                key.extend(groups.key_names().iter().cloned());
+                let by = key.iter().map(|name| {
+                    let field = names_of.name(&needs[name]);
+                    names.insert((groups.clone(), name.clone()).into(), name.clone());
+                    (name.clone(), FieldRef::new(ROWS, field))
+                });
+                let target = Target::Group(by.collect());
+                top.push((groups.only_role()?.0.clone(), target));
+            }
+            _ => {}
+        }
         // The role of these columns in the rows, if there are entries at them now.
         let mut sets = rows
             .filter(|_| grow)
@@ -1147,6 +1281,7 @@ impl<'a> Scheduler<'a> {
                     }
                 };
                 let mut taken: Vec<&Name> = outputs.iter().map(|output| &output.name).collect();
+                taken.extend(top.iter().map(|(role, _)| role).chain(&key));
                 let none = [];
                 let known = rows.filter(|_| grow).map(|rows| &rows.frame);
                 taken.extend(
@@ -1165,7 +1300,9 @@ impl<'a> Scheduler<'a> {
                             let role = role_of(&sets).unwrap_or_else(|| {
                                 let taken = sets.iter().map(|(_, role)| role);
                                 let of_rows = inputs.row.iter().map(|(role, _)| role);
-                                let taken: Vec<&Name> = taken.chain(of_rows).collect();
+                                let of_top = top.iter().map(|(role, _)| role);
+                                let taken: Vec<&Name> =
+                                    taken.chain(of_rows).chain(of_top).collect();
                                 let role = unused_name(&taken, cols.label());
                                 sets.push((cols.clone(), role.clone()));
                                 role
@@ -1179,8 +1316,6 @@ impl<'a> Scheduler<'a> {
                 });
             }
         }
-        let top = inputs.row.iter().filter(|_| grow);
-        let top = top.map(|(var, _)| (var.clone(), var.clone())).collect();
         let extends = grow.then(|| ROWS.into());
         let frame = inputs.statement(extends, top, outputs)?;
         Ok(Columns { frame, names, sets })
@@ -1246,7 +1381,7 @@ impl<'a> Scheduler<'a> {
             }
             None => None,
         };
-        let mut columns = self.compute(&frames, rows.as_ref(), false)?;
+        let mut columns = self.compute(&frames, rows.as_ref(), Gives::One)?;
         columns.frame = columns.frame.materialize();
         let mut values = self.values.borrow_mut();
         values.extend(
@@ -1447,7 +1582,8 @@ impl<'a> Scheduler<'a> {
             places.push((into.clone(), place));
         }
         let top = inputs.col.iter();
-        let top = top.map(|(var, _)| (var.clone(), var.clone())).collect();
+        let top = top.map(|(var, _)| (var.clone(), Target::Var(var.clone())));
+        let top = top.collect();
         let frame = inputs.statement(None, top, outputs)?;
         let columns = Columns {
             frame,
@@ -1492,7 +1628,7 @@ impl<'a> Scheduler<'a> {
         let top = match (&row, &col, &inputs.row, &inputs.col) {
             (Some((role, _)), _, Some((var, _)), _)
             | (None, Some((role, _)), _, Some((var, _))) => {
-                vec![(role.clone(), var.clone())]
+                vec![(role.clone(), Target::Var(var.clone()))]
             }
             _ => vec![],
         };
@@ -1729,7 +1865,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
     fn statement(
         mut self,
         extends: Option<Name>,
-        top: Vec<(Name, Name)>,
+        top: Vec<(Name, Target)>,
         outputs: Vec<ScheduledOutput<Expr>>,
     ) -> Result<Scheduled> {
         if let (Some((var, _)), Some(cols)) = (&self.col, self.cols) {

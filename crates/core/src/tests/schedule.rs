@@ -5,7 +5,7 @@ use std::cell::Cell;
 use proptest::prelude::*;
 
 use crate::expr;
-use crate::frames::{Action, Dimension, Frame, ScheduledKind, THIS};
+use crate::frames::{Action, Dimension, Frame, FrameKind, ScheduledKind, Subscript, THIS};
 use crate::hail2::{Axis, MatrixTable, Table};
 use crate::model::{ModelField, ModelFrame, OnError, eval};
 use crate::restrict::restrict;
@@ -74,7 +74,7 @@ fn tight() -> impl Strategy<Value = Limits> {
 
 #[test]
 fn a_scheduled_pipeline_means_the_same() {
-    let (share, joining) = (Share::default(), Share::default());
+    let (share, joining, grouping) = (Share::default(), Share::default(), Share::default());
     let programs = generated(500, |c| {
         let dataset = dataset(c);
         let methods = pipeline(c, &dataset);
@@ -87,12 +87,20 @@ fn a_scheduled_pipeline_means_the_same() {
             // It does not count on what `restrict` did.
             share.count(check(&table.collect(), &dataset)?);
             let restricted = restrict(&table.collect()).unwrap();
-            share.count(check(&restricted, &dataset)?);
+            let is_built = check(&restricted, &dataset)?;
+            share.count(is_built);
+            grouping.count(is_built && has_groups(&restricted));
             joining.count(check_within(&restricted, &dataset, tight)?);
         }
     });
     share.assert_above(98);
     joining.assert_above(50);
+    grouping.assert_above(15);
+}
+
+fn has_groups(action: &Action) -> bool {
+    let is_group = |frame: &&Frame| matches!(frame.kind(), FrameKind::Group { .. });
+    action.frames().iter().any(is_group)
 }
 
 #[test]
@@ -547,6 +555,169 @@ fn columns_can_be_filtered_by_a_value_that_is_the_same_for_all() {
     let n = || term([expr::Expr::field("I", "n")]);
     let sum = over("col", &kept, at([]), [("x", Some("sum"), n())]);
     assert!(check(&Action::Collect(sum), &dataset).unwrap());
+}
+
+/// `mt.group_rows_by(g=mt.gene).aggregate(..)`, and then methods on the groups.
+#[test]
+fn groups_are_a_relation_that_a_pass_goes_on_from() {
+    let mean = |of: &str| Named::aggregate("mean", [field(of)], None);
+    let called = expr::Expr::apply("is_defined", [field("GT")]);
+    let called = Named::aggregate("count", [], Some(called));
+    let known = expr::Expr::apply("is_defined", [field("g")]);
+    let mt = after(&[
+        annotate(Axis::Rows, "depth", mean("DP")),
+        keep(
+            Axis::Rows,
+            expr::Expr::apply(">", [field("depth"), field("AF")]),
+        ),
+        Method::GroupRows(
+            vec![("g".into(), field("gene").into())],
+            vec![("dp".into(), mean("DP")), ("n".into(), called)],
+        ),
+        keep(Axis::Rows, known),
+        annotate(Axis::Rows, "most", mean("n")),
+        annotate(Axis::Cols, "all", mean("dp")),
+    ]);
+    // The rows are filtered by their entries, grouped and filtered again in one pass.
+    let rows = "\
+F0[row] = read R.{AF, gene}[row], E.{GT, DP}[row][col]
+F1 = F0 + a0[row] += mean(F0.DP[row][col]) over col
+F2 = compact(F1, (a0 > AF))    # with up
+F3.g[F2.gene[row]] = F2.gene[row]
+F3.a1[F2.gene[row]][col] += count()  weight is_defined(F2.GT[row][col])
+F4 = compact(F3, is_defined(g))    # with up
+F5 = F4 + a0[row] += mean(F4.a1[row][col]) over col
+F6.g[row] = F5.g[row]
+F6.most[row] = F5.a0[row]
+collect F6
+";
+    assert_eq!(scheduled(&mt.rows()), rows);
+    let cols = scheduled(&mt.cols().unwrap());
+    let reduced = "\
+F5.g[F4.gene[row]] = F4.gene[row]
+F5.a0[F4.gene[row]][col] += mean(F4.DP[row][col])
+F6 = compact(F5, is_defined(g))    # with up
+F7.a0[][col] += mean(F6.a0[row][col]) over row    # materialize
+";
+    assert!(cols.contains(reduced), "{cols}");
+}
+
+#[test]
+fn a_form_of_groups_that_is_not_built_is_an_error_that_names_it() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let form = |action: Frame| {
+        let action = Action::Collect(action);
+        match schedule(&action, &dataset, Limits::default()) {
+            Err(ScheduleError::NotBuilt { form, .. }) => form,
+            other => panic!("{other:?}"),
+        }
+    };
+    let (groups, members) = dataset.rows.group(&["gene".into()], "to").unwrap();
+    let (rows, over) = (dimension(&dataset.rows, "row"), dimension(&groups, "row"));
+    let member = |frame: &Frame| input("M", frame, [("row", var("r"))]);
+
+    let back = statement(
+        [("r", rows.clone())],
+        vec![
+            member(&members),
+            input("G", &groups, [("row", through("M", "to"))]),
+        ],
+        at([("row", var("r"))]),
+        [("x", None, term([expr::Expr::field("G", "gene")]))],
+    );
+    let back = Frame::index(back).unwrap();
+    assert_eq!(
+        form(back),
+        "a gather that is not a filter's, a sort's or a lookup's in a table"
+    );
+
+    // A group may have none of the rows that are left.
+    let keep = expr::Expr::apply("is_defined", [expr::Expr::field(THIS, "AF")]);
+    let some = members.compact(&keep, "up").unwrap();
+    let count = statement(
+        [("r", dimension(&some, "row"))],
+        vec![member(&some)],
+        at([("row", through("M", "to"))]),
+        [("x", Some("count"), term([]))],
+    );
+    assert_eq!(
+        form(Frame::index(count).unwrap()),
+        "writing through an index field, but for all rows to their groups"
+    );
+
+    let sorted = groups.sort(&["gene".into()], "up").unwrap();
+    let copy = statement(
+        [("r", dimension(&sorted, "row"))],
+        vec![member(&sorted)],
+        at([("row", var("r"))]),
+        [("x", None, term([expr::Expr::field("M", "gene")]))],
+    );
+    assert_eq!(form(Frame::index(copy).unwrap()), "a sort of groups");
+
+    let asking = groups.lookup(&["gene".into()], &groups, "at").unwrap();
+    let copy = statement(
+        [("g", over.clone())],
+        vec![
+            input("M", &asking, [("row", var("g"))]),
+            input("G", &groups, [("row", through("M", "at"))]),
+        ],
+        at([("row", var("g"))]),
+        [("x", None, term([expr::Expr::field("G", "gene")]))],
+    );
+    assert_eq!(form(Frame::index(copy).unwrap()), "a lookup in groups");
+    let (_, to) = dataset.cols.group(&["pop".into()], "to").unwrap();
+    let at_both = [("row", var("r")), ("col", var("c"))];
+    let count = statement(
+        [
+            ("r", dimension(&dataset.rows, "row")),
+            ("c", dimension(&dataset.cols, "col")),
+        ],
+        vec![
+            input("E", &dataset.entries, at_both),
+            input("C", &to, [("col", var("c"))]),
+        ],
+        at([("row", var("r")), ("col", through("C", "to"))]),
+        [("x", Some("sum"), term([expr::Expr::field("E", "DP")]))],
+    );
+    let count = Frame::index(count).unwrap();
+    assert_eq!(form(count), "groups of what is held as lists");
+
+    let cases = expr::Expr::field(THIS, "is_case");
+    let cases = dataset.cols.compact(&cases, "up").unwrap();
+    let depths = |cols: &Frame, col: Subscript| {
+        let inputs = vec![
+            input("E", &dataset.entries, [("row", var("r")), ("col", col)]),
+            input("C", cols, [("col", var("c"))]),
+            member(&members),
+        ];
+        let frame = statement(
+            [("r", rows.clone()), ("c", dimension(cols, "col"))],
+            inputs,
+            at([("row", through("M", "to"))]),
+            [("x", Some("sum"), term([expr::Expr::field("E", "DP")]))],
+        );
+        Frame::index(frame).unwrap()
+    };
+    let (all, some) = (
+        depths(&dataset.cols, var("c")),
+        depths(&cases, through("C", "up")),
+    );
+    let both = statement(
+        [("g", over)],
+        vec![
+            input("A", &all, [("row", var("g"))]),
+            input("B", &some, [("row", var("g"))]),
+        ],
+        at([("row", var("g"))]),
+        [
+            ("all", None, term([expr::Expr::field("A", "x")])),
+            ("some", None, term([expr::Expr::field("B", "x")])),
+        ],
+    );
+    assert_eq!(
+        form(Frame::index(both).unwrap()),
+        "reductions by one Group at two sets of columns"
+    );
 }
 
 #[test]

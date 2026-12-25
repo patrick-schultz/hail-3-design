@@ -9,7 +9,7 @@ use crate::expr::{Expr, FieldRef};
 use crate::frames::{
     Body, Dimension, FieldType, Frame, Lookup, Places, ReadPart, Scheduled, ScheduledAction,
     ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement, ScheduledSubscript,
-    Subscript, THIS, Term,
+    Subscript, THIS, Target, Term,
 };
 use crate::types::{HailType, Name};
 
@@ -77,7 +77,7 @@ pub fn statement<const V: usize, const T: usize>(
         inputs,
         top: top
             .into_iter()
-            .map(|(role, var)| (role.into(), var.into()))
+            .map(|(role, var)| (role.into(), Target::Var(var.into())))
             .collect(),
         outputs,
     }
@@ -296,6 +296,10 @@ pub fn scheduled_action(choices: &mut Choices, dataset: &Dataset) -> ScheduledAc
         });
     }
     f = filtered(choices, &f, 2);
+    for step in 0..choices.below(3) {
+        f = grouped(choices, &f, &format!("n{step}_"));
+        f = filtered(choices, &f, 3);
+    }
     ScheduledAction::Collect(ending(choices, &f, &k, &c))
 }
 
@@ -442,6 +446,41 @@ fn joined(
     };
     let inputs = vec![read_at("F", f, [row, col]), sites];
     built(statement(Some("F"), ["r", "c"], inputs, [row], new))
+}
+
+/// The groups of the rows by one or two of their fields, with aggregates over the rows of each.
+fn grouped(choices: &mut Choices, f: &Scheduled, prefix: &str) -> Scheduled {
+    let on_rows = readable("F", f, &[]);
+    let fields = on_rows.iter().filter(|(_, ty)| ty.is_sortable());
+    let mut fields: Vec<&FieldRef> = fields.map(|(field, _)| field).collect();
+    let count = 1 + choices.below(2);
+    let key = (0..count.min(fields.len())).map(|i| {
+        let by = fields.remove(choices.below(fields.len())).clone();
+        let own = choices.below(2) == 1;
+        let name = if own {
+            by.field.clone()
+        } else {
+            format!("{prefix}k{i}").into()
+        };
+        (name, by)
+    });
+    let key = Target::Group(key.collect());
+    let entries = readable("F", f, &["col"]);
+    let col = ("col", "c");
+    let mut new = outputs(choices, prefix, &entries, [col], true);
+    if choices.below(2) == 1 {
+        new.extend(outputs(
+            choices,
+            &format!("{prefix}one"),
+            &entries,
+            [],
+            true,
+        ));
+    }
+    let inputs = vec![read_at("F", f, [("row", "r"), col])];
+    let mut groups = statement(None, ["r", "c"], inputs, [], new);
+    groups.top.push(("row".into(), key));
+    built(groups)
 }
 
 /// Some of the stored columns, perhaps in another order, as lists over the role `kept`. The index

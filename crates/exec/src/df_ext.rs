@@ -1,11 +1,11 @@
-//! Our DataFusion extensions: an aggregator as a DataFusion function, in two forms, a table that is
-//! filled after the plan that reads it is built, partitions that are ranges of a key, four physical
-//! rules, and sending our functions to another process.
+//! Our DataFusion extensions: an aggregator as a DataFusion function, over rows or within one, a
+//! table that is filled after the plan that reads it is built, partitions that are ranges of a key,
+//! four physical rules, and sending our functions to another process.
 //!
 //! The weight of an aggregator is its last argument.
 //!
-//! Not built yet: a `GroupsAccumulator` for aggregates with keys, windows, memory accounting, the
-//! other plan nodes, and sending ours to another process.
+//! Not built yet: windows, memory accounting, the other plan nodes, and sending ours to another
+//! process.
 
 mod codec;
 mod ranges;
@@ -13,8 +13,9 @@ mod ranges;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
-use arrow::array::{ArrayRef, RecordBatch};
+use arrow::array::{Array, ArrayRef, BooleanArray, RecordBatch};
 use arrow::buffer::OffsetBuffer;
+use arrow::compute;
 use arrow::datatypes::{DataType, Field, FieldRef, SchemaRef};
 use async_trait::async_trait;
 use datafusion::catalog::{MemTable, Session, TableProvider};
@@ -23,8 +24,9 @@ use datafusion::common::{DataFusionError, Result, ScalarValue, exec_err};
 use datafusion::config::ConfigOptions;
 use datafusion::logical_expr::function::{AccumulatorArgs, StateFieldsArgs};
 use datafusion::logical_expr::{
-    Accumulator, AggregateUDF, AggregateUDFImpl, ColumnarValue, Expr, Operator, ScalarFunctionArgs,
-    ScalarUDF, ScalarUDFImpl, Signature, SortExpr, TableType, Volatility,
+    Accumulator, AggregateUDF, AggregateUDFImpl, ColumnarValue, EmitTo, Expr, GroupsAccumulator,
+    Operator, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, SortExpr, TableType,
+    Volatility,
 };
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::expressions::{BinaryExpr, Column, LambdaVariable};
@@ -91,6 +93,30 @@ impl Named {
         }
     }
 
+    /// Update the groups that these rows have, but for the rows a `FILTER` drops.
+    fn update(
+        &self,
+        state: &mut dyn GroupedState,
+        columns: &[ArrayRef],
+        groups: &[usize],
+        filter: Option<&BooleanArray>,
+        count: usize,
+    ) -> Result<()> {
+        let Some(filter) = filter else {
+            let (args, weights) = self.split(columns);
+            let groups = Groups::Explicit(groups);
+            return state.update(args, groups, weights, count).map_err(failed);
+        };
+        let kept = |row: &usize| filter.is_valid(*row) && filter.value(*row);
+        let rows = (0..groups.len()).filter(kept);
+        let groups: Vec<usize> = rows.map(|row| groups[row]).collect();
+        let columns = columns
+            .iter()
+            .map(|column| Ok(compute::filter(column, filter)?));
+        let columns = columns.collect::<Result<Vec<_>>>()?;
+        self.update(state, &columns, &groups, None, count)
+    }
+
     fn result(&self) -> DataType {
         self.aggregator.signature().result.arrow()
     }
@@ -134,6 +160,17 @@ pub fn aggregate_udf(
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct OverRows(Named);
 
+impl OverRows {
+    fn named(&self) -> Named {
+        Named::new(
+            self.0.name.clone(),
+            Arc::clone(&self.0.aggregator),
+            self.0.weighted,
+            Volatility::Immutable,
+        )
+    }
+}
+
 impl AggregateUDFImpl for OverRows {
     fn name(&self) -> &str {
         &self.0.name
@@ -150,12 +187,19 @@ impl AggregateUDFImpl for OverRows {
     fn accumulator(&self, _: AccumulatorArgs) -> Result<Box<dyn Accumulator>> {
         Ok(Box::new(OneGroup {
             state: self.0.aggregator.state(),
-            aggregator: Named::new(
-                self.0.name.clone(),
-                Arc::clone(&self.0.aggregator),
-                self.0.weighted,
-                Volatility::Immutable,
-            ),
+            aggregator: self.named(),
+        }))
+    }
+
+    fn groups_accumulator_supported(&self, _: AccumulatorArgs) -> bool {
+        true
+    }
+
+    fn create_groups_accumulator(&self, _: AccumulatorArgs) -> Result<Box<dyn GroupsAccumulator>> {
+        Ok(Box::new(ManyGroups {
+            state: self.0.aggregator.state(),
+            aggregator: self.named(),
+            count: 0,
         }))
     }
 
@@ -218,6 +262,94 @@ impl Accumulator for OneGroup {
 
     fn evaluate(&mut self) -> Result<ScalarValue> {
         ScalarValue::try_from_array(&self.state.finish(1), 0)
+    }
+
+    fn size(&self) -> usize {
+        size_of_val(self)
+    }
+}
+
+/// The groups of a `GROUP BY`, which DataFusion numbers.
+struct ManyGroups {
+    aggregator: Named,
+    state: Box<dyn GroupedState>,
+    /// The number of groups there are.
+    count: usize,
+}
+
+impl ManyGroups {
+    /// The states of the groups to give out, which are the first. The others are numbered from 0 again.
+    fn take(&mut self, emit: EmitTo) -> Result<Vec<ArrayRef>> {
+        let states = self.state.partial(self.count);
+        let first = match emit {
+            EmitTo::All => self.count,
+            EmitTo::First(first) => first,
+        };
+        self.count -= first;
+        if self.count > 0 {
+            let rest = states.iter().map(|state| state.slice(first, self.count));
+            let groups: Vec<usize> = (0..self.count).collect();
+            self.state
+                .merge(
+                    &rest.collect::<Vec<_>>(),
+                    Groups::Explicit(&groups),
+                    self.count,
+                )
+                .map_err(failed)?;
+        }
+        Ok(states.iter().map(|state| state.slice(0, first)).collect())
+    }
+}
+
+impl GroupsAccumulator for ManyGroups {
+    fn update_batch(
+        &mut self,
+        columns: &[ArrayRef],
+        groups: &[usize],
+        filter: Option<&BooleanArray>,
+        count: usize,
+    ) -> Result<()> {
+        self.count = count;
+        let state = self.state.as_mut();
+        self.aggregator
+            .update(state, columns, groups, filter, count)
+    }
+
+    fn merge_batch(&mut self, states: &[ArrayRef], groups: &[usize], count: usize) -> Result<()> {
+        self.count = count;
+        let groups = Groups::Explicit(groups);
+        self.state.merge(states, groups, count).map_err(failed)
+    }
+
+    fn state(&mut self, emit: EmitTo) -> Result<Vec<ArrayRef>> {
+        self.take(emit)
+    }
+
+    fn evaluate(&mut self, emit: EmitTo) -> Result<ArrayRef> {
+        if let EmitTo::All = emit {
+            return Ok(self.state.finish(std::mem::take(&mut self.count)));
+        }
+        let states = self.take(emit)?;
+        let count = states[0].len();
+        let groups: Vec<usize> = (0..count).collect();
+        let mut first = self.aggregator.aggregator.state();
+        first
+            .merge(&states, Groups::Explicit(&groups), count)
+            .map_err(failed)?;
+        Ok(first.finish(count))
+    }
+
+    fn convert_to_state(
+        &self,
+        columns: &[ArrayRef],
+        filter: Option<&BooleanArray>,
+    ) -> Result<Vec<ArrayRef>> {
+        let count = columns.first().map_or(0, |column| column.len());
+        let groups: Vec<usize> = (0..count).collect();
+        let mut state = self.aggregator.aggregator.state();
+        self.aggregator
+            .update(state.as_mut(), columns, &groups, filter, count)?;
+        Ok(state.partial(count))
     }
 
     fn size(&self) -> usize {

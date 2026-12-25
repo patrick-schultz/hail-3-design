@@ -314,7 +314,7 @@ impl Table {
             return Err(not_built("a call as a Python value is not built yet"));
         }
         // The coordinates come first, and are not fields.
-        let first = output.layout.top.len();
+        let first = output.layout.coordinates().len();
         let schema = hail_core::layout::schema(&output.layout);
         let fields: Vec<_> = (first..schema.fields().len()).collect();
         let schema = schema.project(&fields).map_err(hail_error)?;

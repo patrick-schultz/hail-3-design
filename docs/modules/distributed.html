@@ -146,6 +146,7 @@ driver:              scan 0/*, merge, final each(mean)</code></pre>
       A task runs one partition, so none would be the last, and the rows would be missing with no error.</li>
       <li><strong><code>RepartitionExec</code>.</strong>
       Each task would run its whole input.
+      <a href="schedule.html#groups-of-the-rows">Groups of the rows</a> need it, because their partial results are exchanged by key.
       It has to become an exchange where a task writes a file for each partition that reads it.</li>
     </ul>
     <p>

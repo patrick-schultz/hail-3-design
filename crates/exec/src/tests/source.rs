@@ -38,7 +38,7 @@ impl Source for Memory<'_> {
             top: frame
                 .top()
                 .iter()
-                .map(|top| (top.role.clone(), top.coord))
+                .map(|top| (top.role.clone(), top.coord.clone()))
                 .collect(),
             rows: Rows::Every,
             fields: vec![],

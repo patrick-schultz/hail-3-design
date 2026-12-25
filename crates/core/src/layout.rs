@@ -40,12 +40,36 @@ pub enum Rows {
 }
 
 /// How a top-level coordinate is stored.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Coord {
     /// The coordinate's place in its dimension's order.
     Position,
     /// The number it had in a dimension it was filtered from. The numbers are in order, with gaps.
     Kept,
+    /// The values of these fields, which are its unique key, with a column for each.
+    Key(Vec<(Name, HailType)>),
+}
+
+impl Coord {
+    /// The columns that hold the coordinate of a role. Sorted by them, the rows are in its order, with
+    /// `NA` last.
+    pub fn columns(&self, role: &Name) -> Vec<(Name, HailType)> {
+        match self {
+            Coord::Position | Coord::Kept => vec![(role.clone(), COORDINATE)],
+            Coord::Key(key) => {
+                let columns = key.iter();
+                columns
+                    .map(|(field, ty)| (key_column(role, field), ty.clone()))
+                    .collect()
+            }
+        }
+    }
+}
+
+/// The column that holds one field of the key that a role's coordinate is. The field itself can be
+/// carried under the same name, so this one has a space in it.
+pub fn key_column(role: &Name, field: &Name) -> Name {
+    format!("{role} {field}").into()
 }
 
 /// How the places of a nested variable are stored.
@@ -62,6 +86,16 @@ pub enum Stored {
     Constant(Value),
     /// The same as the top-level coordinate, as the index field of a filter is, so it takes no column.
     Coordinate,
+    /// The field with this name of the key that is the top-level coordinate, so it takes no column.
+    InKey,
+}
+
+impl Layout {
+    /// The columns of the relation that come first, which hold the coordinates.
+    pub fn coordinates(&self) -> Vec<(Name, HailType)> {
+        let top = self.top.iter();
+        top.flat_map(|(role, coord)| coord.columns(role)).collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -104,7 +138,7 @@ pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
             _ => {}
         }
         let constant = match &field.stored {
-            Stored::Column | Stored::Coordinate => None,
+            Stored::Column | Stored::Coordinate | Stored::InKey => None,
             Stored::Constant(value) => Some(value),
         };
         for value in field.fill.iter().chain(constant) {
@@ -123,11 +157,10 @@ pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
 /// The relation of a frame with this layout. It does not hold the fills, or whether rows can be
 /// missing.
 pub fn schema(layout: &Layout) -> Schema {
-    let coordinates = layout.top.iter().map(|(name, coord)| {
-        let ty = match coord {
-            Coord::Position | Coord::Kept => COORDINATE.arrow(),
-        };
-        Field::new(name.as_ref(), ty, false)
+    let coordinates = layout.top.iter().flat_map(|(role, coord)| {
+        let is_key = matches!(coord, Coord::Key(_));
+        let columns = coord.columns(role).into_iter();
+        columns.map(move |(name, ty)| Field::new(name.as_ref(), ty.arrow(), is_key))
     });
     let columns = layout
         .fields

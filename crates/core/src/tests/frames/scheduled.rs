@@ -5,7 +5,7 @@ use proptest::prelude::*;
 use crate::expr::{Expr, FieldRef, TypeError};
 use crate::frames::{
     Body, Cuts, FieldType, Frame, FrameError, Lookup, Places, ReadPart, Scheduled, ScheduledBody,
-    ScheduledInput, ScheduledKind, ScheduledStatement, Subscript, THIS,
+    ScheduledInput, ScheduledKind, ScheduledStatement, Subscript, THIS, Target,
 };
 use crate::layout::{Coord, Stored};
 use crate::model::{OnError, eval};
@@ -14,7 +14,7 @@ use crate::testing::scheduled::{
     dimension, found_by, output, read_at, scheduled_action, sites, statement,
 };
 use crate::testing::{Choices, generated};
-use crate::types::Value;
+use crate::types::{Name, Value};
 
 /// `C.{s, w, is_case}[col]`, the cases among them, and those as lists.
 struct Columns {
@@ -105,7 +105,9 @@ fn what_extends_a_frame_has_its_rows_and_its_fields() {
         let mut statement = statement(Some("F"), ["r", "c"], inputs, [], vec![af]);
         for var in top {
             let role = if *var == "r" { "row" } else { "col" };
-            statement.top.push((role.into(), (*var).into()));
+            statement
+                .top
+                .push((role.into(), Target::Var((*var).into())));
         }
         Scheduled::statement(statement)
     };
@@ -327,6 +329,62 @@ fn a_row_is_found_by_its_whole_key_and_by_fields_of_the_rows() {
     let not_the_key = looked_up("rid", "depth").unwrap_err();
     assert!(matches!(not_the_key, FrameError::NoKey(_)), "{not_the_key}");
     assert!(looked_up("rid", "none").is_err());
+}
+
+#[test]
+fn a_group_is_numbered_by_its_key() {
+    let dataset = stored();
+    let part = ReadPart {
+        frame: dataset.rows.clone(),
+        fields: vec!["gene".into(), "AF".into()],
+        nested: vec![],
+    };
+    let f = Scheduled::read(&["row"], vec![part]).unwrap();
+    let grouped = |by: &str, aggregator: Option<&str>| {
+        let af = term([Expr::field("F", "AF")]);
+        let statement = ScheduledStatement {
+            top: vec![(
+                "row".into(),
+                Target::Group(vec![("g".into(), FieldRef::new("F", by))]),
+            )],
+            ..statement(
+                None,
+                ["r"],
+                vec![read_at("F", &f, [("row", "r")])],
+                [],
+                vec![output("x", [], aggregator, af)],
+            )
+        };
+        Scheduled::statement(statement)
+    };
+    let groups = grouped("gene", Some("sum")).unwrap();
+    let names = groups.layout().coordinates().into_iter();
+    let names: Vec<Name> = names.map(|(name, _)| name).collect();
+    assert_eq!(names, [Name::from("row g")]);
+    let key = groups
+        .fields()
+        .iter()
+        .find(|field| field.name == "g".into());
+    assert_eq!(key.unwrap().stored, Stored::InKey);
+
+    // Many rows may go to one group.
+    assert!(grouped("gene", None).is_err());
+    assert!(grouped("none", Some("sum")).is_err());
+    let held = FrameError::HoldsAKey("row".into());
+    let sorted = groups.sort(&["x".into()], "up").unwrap_err();
+    assert_eq!(sorted, held);
+    let known = Expr::apply("is_defined", [Expr::field(THIS, "x")]);
+    let kept = groups.compact(&known, "up").unwrap();
+    let up = Body::Index(Subscript::Through(FieldRef::new("K", "up")));
+    let copied = Scheduled::statement(statement(
+        None,
+        ["r"],
+        vec![read_at("K", &kept, [("row", "r")])],
+        [("row", "r")],
+        vec![output("up", [], None, up)],
+    ));
+    let held = FrameError::HoldsAKey("up".into());
+    assert_eq!(copied.unwrap_err(), held);
 }
 
 #[test]

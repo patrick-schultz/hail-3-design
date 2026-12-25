@@ -274,7 +274,7 @@ R2 = compact(R, AC &gt; 10)                          # another dimension: reachi
     <ul>
       <li><strong>Gather</strong> reads through it: a field on the pointed-to dimension becomes a field on the pointing dimension, <code>NA</code> where the index is <code>NA</code>.</li>
       <li><strong>Reduce-by</strong> writes through it: a field on the pointing dimension becomes a field on the pointed-to dimension, combined by an aggregator because several coordinates may point to one.
-      It lowers to an aggregate grouped by the index field.
+      It lowers to an aggregate grouped by the index field, or by the key it stands for.
       Where nothing needs combining it is a <strong>scatter</strong>, and no aggregator is given.</li>
     </ul>
     <p>

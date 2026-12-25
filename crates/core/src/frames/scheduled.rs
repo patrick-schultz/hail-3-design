@@ -8,7 +8,7 @@
 //!
 //! Not built yet: missing rows, with `else` and `for every`, except those that a Lookup does not find;
 //! loop orders, blocks and boxes; joins through an index field; several branches; writing through an
-//! index field.
+//! index field, except to a group.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -133,8 +133,8 @@ pub struct ScheduledStatement<E = TypedExpr> {
     pub extends: Option<Name>,
     pub vars: Vec<(Name, Dimension)>,
     pub inputs: Vec<ScheduledInput>,
-    /// The first bracket of every output: a role, and the variable it is.
-    pub top: Vec<(Name, Name)>,
+    /// The first bracket of every output: a role, and where a value goes along it.
+    pub top: Vec<(Name, Target)>,
     pub outputs: Vec<ScheduledOutput<E>>,
 }
 
@@ -154,6 +154,25 @@ pub enum ScheduledSubscript {
     /// At the row whose key has some values of other inputs. The key is of this input, whose fields
     /// are `NA` where there is no such row. This is a join.
     Lookup(Lookup),
+}
+
+/// Where the values of an output go along a top-level role.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Var(Name),
+    /// To the row whose key has these values, as a [`Lookup`] reads from one. There is a row for each
+    /// combination of values that comes up, with `NA` as a value like any other. The names are those that
+    /// the fields of the key have in the result.
+    Group(Vec<(Name, FieldRef)>),
+}
+
+impl Target {
+    pub fn var(&self) -> Option<&Name> {
+        match self {
+            Target::Var(var) => Some(var),
+            Target::Group(_) => None,
+        }
+    }
 }
 
 impl From<Subscript> for ScheduledSubscript {
@@ -330,7 +349,11 @@ impl Scheduled {
             keep: typed,
             index: index.into(),
         };
-        self.remade(&kept, index, (Coord::Kept, Stored::Coordinate), kind)
+        let coord = match &old.coord {
+            Coord::Position | Coord::Kept => Coord::Kept,
+            Coord::Key(key) => Coord::Key(key.clone()),
+        };
+        self.remade(&kept, index, (coord, Stored::Coordinate), kind)
     }
 
     /// The rows in the order of some fields, which have to be all there is: entries do not come
@@ -346,6 +369,9 @@ impl Scheduled {
         let rows = self.rows().ok_or(FrameError::NoRows)?;
         let on_rows: Vec<_> = self.fields().iter().collect();
         let at_rows = [(old.role.clone(), Via::Itself(old.dimension.clone()))];
+        if let Coord::Key(_) = old.coord {
+            return Err(FrameError::HoldsAKey(old.role.clone()));
+        }
         let sorted = gather(rows, &on_rows, &at_rows)?.sort(by, index)?;
         let kind = ScheduledKind::Sort {
             of: self.clone(),
@@ -408,7 +434,7 @@ impl Scheduled {
             ty: up.clone(),
             nested: vec![],
             stored,
-            into: Some(old.coord),
+            into: Some(old.coord.clone()),
             meaning: kept.clone(),
         });
         let top = TopLevel {
@@ -424,6 +450,7 @@ impl Scheduled {
         let coords = numbering(&statement)?;
         let mut fields = extended(&statement)?;
         let erased = Erased::new(&statement)?;
+        fields.extend(erased.groups.iter().flat_map(Grouped::key));
         // Outputs with the same nested variables are fields of one unscheduled frame. A Lookup is one
         // by itself.
         let mut made: Vec<(&[(Name, Name)], Frame)> = Vec::new();
@@ -443,6 +470,10 @@ impl Scheduled {
                 frame
             };
             let nested = output.nested.iter();
+            let into = held(&statement, &output.body, &coords);
+            if let Some(Coord::Key(_)) = into {
+                return Err(FrameError::HoldsAKey(output.name.clone()));
+            }
             fields.push(ScheduledField {
                 name: output.name.clone(),
                 ty: meaning
@@ -453,16 +484,20 @@ impl Scheduled {
                     .map(|(role, _)| (role.clone(), meaning.roles()[role].clone()))
                     .collect(),
                 stored: Stored::Column,
-                into: held(&statement, &output.body, &coords),
+                into,
                 meaning,
             });
         }
         let top = statement
             .top
             .iter()
-            .map(|(role, var)| {
+            .map(|(role, target)| {
+                let Target::Var(var) = target else {
+                    let groups = erased.groups.iter().find(|groups| groups.role == *role);
+                    return Ok(groups.expect("one for each target").top());
+                };
                 // Not a variable no input is read at, which is an error by now if there is an output.
-                let coord = coords.get(var).copied();
+                let coord = coords.get(var).cloned();
                 Ok(TopLevel {
                     role: role.clone(),
                     dimension: statement.dimension(var)?.clone(),
@@ -551,7 +586,10 @@ impl Scheduled {
 
     /// The columns of the relation.
     pub fn layout(&self) -> Layout {
-        let top = self.top().iter().map(|top| (top.role.clone(), top.coord));
+        let top = self
+            .top()
+            .iter()
+            .map(|top| (top.role.clone(), top.coord.clone()));
         let fields = self.fields().iter().map(|field| StoredField {
             name: field.name.clone(),
             value: match &field.ty {
@@ -801,7 +839,7 @@ fn numbering(statement: &ScheduledStatement<Expr>) -> Result<BTreeMap<Name, Coor
             let top = input.frame.top().iter().find(|top| top.role == *role);
             let mut nested = input.frame.fields().iter().flat_map(|field| &field.nested);
             let coord = match top {
-                Some(top) => top.coord,
+                Some(top) => top.coord.clone(),
                 None if nested.any(|(nested, _)| nested == role) => Coord::Position,
                 None => {
                     return Err(FrameError::UnknownRole {
@@ -813,10 +851,11 @@ fn numbering(statement: &ScheduledStatement<Expr>) -> Result<BTreeMap<Name, Coor
             let (name, known) = match at {
                 ScheduledSubscript::Var(var) => {
                     statement.dimension(var)?;
-                    (var, *coords.entry(var.clone()).or_insert(coord))
+                    let known = coords.entry(var.clone()).or_insert_with(|| coord.clone());
+                    (var, known.clone())
                 }
                 ScheduledSubscript::Through(index) => {
-                    let into = statement.field(index)?.into;
+                    let into = statement.field(index)?.into.clone();
                     let into = into.ok_or_else(|| FrameError::NotAnIndexField(index.clone()))?;
                     (&index.field, into)
                 }
@@ -839,8 +878,10 @@ fn held(
 ) -> Option<Coord> {
     match body {
         ScheduledBody::Term(_) => None,
-        ScheduledBody::Index(Subscript::Var(var)) => coords.get(var).copied(),
-        ScheduledBody::Index(Subscript::Through(index)) => statement.field(index).ok()?.into,
+        ScheduledBody::Index(Subscript::Var(var)) => coords.get(var).cloned(),
+        ScheduledBody::Index(Subscript::Through(index)) => {
+            statement.field(index).ok()?.into.clone()
+        }
         // The key is in lists.
         ScheduledBody::Lookup(_) => Some(Coord::Position),
     }
@@ -857,10 +898,10 @@ fn extended(statement: &ScheduledStatement<Expr>) -> Result<Vec<ScheduledField>,
         .top()
         .iter()
         .map(|top| (&top.role, base.var(&top.role)));
-    let vars: BTreeSet<&Name> = statement.top.iter().map(|(_, var)| var).collect();
-    if vars.len() < statement.top.len()
-        || !same_rows.eq(statement.top.iter().map(|(role, var)| (role, Some(var))))
-    {
+    let top = statement.top.iter();
+    let top = top.map(|(role, target)| (role, target.var()));
+    let vars: BTreeSet<_> = top.clone().filter_map(|(_, var)| var).collect();
+    if vars.len() < statement.top.len() || !same_rows.eq(top) {
         return Err(FrameError::NotItsRows(name.clone()));
     }
     Ok(base.frame.fields().to_vec())
@@ -872,6 +913,50 @@ struct Erased {
     /// For each field that can be read: what it is called in the erased statement, its type, and the
     /// variables it varies along.
     fields: ErasedFields,
+    /// The targets that are groups.
+    groups: Vec<Grouped>,
+}
+
+/// The groups that a statement writes to.
+struct Grouped {
+    role: Name,
+    /// The unscheduled Group.
+    groups: Frame,
+    /// What has the index field [`FOUND`] into the groups, at each of the variables it varies along.
+    members: Input,
+    varies: BTreeSet<Name>,
+}
+
+impl Grouped {
+    fn dimension(&self) -> &Dimension {
+        let (_, dimension) = self.groups.only_role().expect("a Group is over one");
+        dimension
+    }
+
+    fn top(&self) -> TopLevel {
+        let key = self.key();
+        let key = key.map(|field| {
+            let ty = field.value_type().expect("a key is of values").clone();
+            (field.name, ty)
+        });
+        TopLevel {
+            role: self.role.clone(),
+            dimension: self.dimension().clone(),
+            coord: Coord::Key(key.collect()),
+        }
+    }
+
+    fn key(&self) -> impl Iterator<Item = ScheduledField> {
+        let fields = self.groups.fields();
+        fields.map(|(name, ty)| ScheduledField {
+            name: name.clone(),
+            ty: ty.clone(),
+            nested: vec![],
+            stored: Stored::InKey,
+            into: None,
+            meaning: self.groups.clone(),
+        })
+    }
 }
 
 impl Erased {
@@ -967,7 +1052,34 @@ impl Erased {
                 });
             }
         }
-        Ok(Erased { inputs, fields })
+        let mut groups = Vec::new();
+        for (role, target) in &statement.top {
+            let Target::Group(key) = target else { continue };
+            let (names, by): (Vec<_>, Vec<_>) = key.iter().cloned().unzip();
+            // The groups have the role of the rows they are made from.
+            let (rows, varies) = asking(statement, &by, &names, Some(role), &inputs, &fields)?;
+            if varies.len() != 1 {
+                return Err(FrameError::NotOneDimension(varies.len()));
+            }
+            let (found, members) = rows.group(&names, FOUND)?;
+            let at = varies.iter();
+            let at = at.map(|var| (role.clone(), Subscript::Var(var.clone())));
+            groups.push(Grouped {
+                role: role.clone(),
+                groups: found,
+                members: Input {
+                    name: format!("{role} group").into(),
+                    frame: members,
+                    at: at.collect(),
+                },
+                varies,
+            });
+        }
+        Ok(Erased {
+            inputs,
+            fields,
+            groups,
+        })
     }
 
     fn rename(&self, field: &FieldRef) -> Result<FieldRef, FrameError> {
@@ -1030,15 +1142,29 @@ impl Erased {
         outputs: &[&ScheduledOutput<Expr>],
     ) -> Result<Frame, FrameError> {
         let mut to = BTreeMap::new();
-        for (role, var) in statement.top.iter().chain(&outputs[0].nested) {
-            if to
-                .insert(role.clone(), Subscript::Var(var.clone()))
-                .is_some()
-            {
+        let vars = statement.top.iter();
+        let vars = vars.filter_map(|(role, target)| Some((role, target.var()?)));
+        let nested = outputs[0].nested.iter().map(|(role, var)| (role, var));
+        let vars = vars
+            .chain(nested)
+            .map(|(role, var)| (role, Subscript::Var(var.clone())));
+        let groups = self.groups.iter().map(|groups| {
+            let group = FieldRef::new(&groups.members.name, FOUND);
+            (&groups.role, Subscript::Through(group))
+        });
+        for (role, at) in vars.chain(groups) {
+            if to.insert(role.clone(), at).is_some() {
                 return Err(FrameError::RepeatedName(role.clone()));
             }
         }
-        let is_kept = |var: &Name| to.values().any(|at| *at == Subscript::Var(var.clone()));
+        // A variable that says which group a value goes to is not reduced, but used.
+        let is_kept = |var: &Name| {
+            let mut groups = self.groups.iter();
+            groups.any(|groups| groups.varies.contains(var))
+                || to.values().any(|at| *at == Subscript::Var(var.clone()))
+        };
+        let mut inputs = self.inputs.clone();
+        inputs.extend(self.groups.iter().map(|groups| groups.members.clone()));
         let clauses = statement
             .vars
             .iter()
@@ -1074,7 +1200,7 @@ impl Erased {
         Frame::index(Statement {
             branches: vec![Branch {
                 vars: statement.vars.clone(),
-                inputs: self.inputs.clone(),
+                inputs,
                 clauses,
                 values,
                 to,
@@ -1128,7 +1254,7 @@ impl Erased {
     }
 }
 
-/// The index field of the frame that means a Lookup in a subscript.
+/// The index field of the frame that means a Lookup in a subscript, or a group.
 const FOUND: &str = "at";
 
 /// What the fields that are asked for are called in the frame that means a Lookup. No output has a name
@@ -1206,10 +1332,25 @@ fn asked(
         let finds = matches!(input.at.get(&top.role), Some(ScheduledSubscript::Lookup(_)));
         (of.name == input.name && finds).then_some((&top.role, &top.dimension))
     })?;
+    let names = names_asked(lookup);
+    let (asking, varies) = asking(statement, &lookup.at, &names, None, inputs, fields)?;
+    Ok((asking.lookup(&names, &into, FOUND)?, varies))
+}
+
+/// The unscheduled frame that has some values of the inputs, under these names, over the variables that
+/// they vary along. Those are its roles, unless there is one and it is given another name.
+fn asking(
+    statement: &ScheduledStatement<Expr>,
+    asked: &[FieldRef],
+    names: &[Name],
+    role: Option<&Name>,
+    inputs: &[Input],
+    fields: &ErasedFields,
+) -> Result<(Frame, BTreeSet<Name>), FrameError> {
     let mut varies: BTreeSet<Name> = BTreeSet::new();
     let mut used: Vec<Input> = Vec::new();
     let mut values = Vec::new();
-    for field in &lookup.at {
+    for field in asked {
         let unknown = || FrameError::Type(TypeError::UnknownField(field.clone()));
         let (erased, ty, along) = fields.get(field).ok_or_else(unknown)?;
         if let FieldType::Index(_) = ty {
@@ -1223,7 +1364,6 @@ fn asked(
         }
         values.push(copy_of(erased.clone()));
     }
-    let names = names_asked(lookup);
     let vars = varies.iter();
     let vars = vars.map(|var| Ok((var.clone(), statement.dimension(var)?.clone())));
     let asking = Frame::index(Statement {
@@ -1234,12 +1374,12 @@ fn asked(
             values,
             to: varies
                 .iter()
-                .map(|var| (var.clone(), Subscript::Var(var.clone())))
+                .map(|var| (role.unwrap_or(var).clone(), Subscript::Var(var.clone())))
                 .collect(),
         }],
         outputs: names.iter().map(|name| (name.clone(), None)).collect(),
     })?;
-    Ok((asking.lookup(&names, &into, FOUND)?, varies))
+    Ok((asking, varies))
 }
 
 impl PartialEq for Scheduled {

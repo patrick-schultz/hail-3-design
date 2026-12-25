@@ -622,7 +622,7 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
           <tr>
             <td>A field of the rows</td>
             <td>The gene of a variant</td>
-            <td>Top-level, <code>[g][c]</code>, and packed afterwards if the result is a dictionary</td>
+            <td>Top-level, <code>[g][c]</code>, as <a href="#groups-of-the-rows">a relation by its key</a>, and packed afterwards if the result is a dictionary</td>
           </tr>
           <tr>
             <td>Different in each entry</td>
@@ -682,6 +682,28 @@ F2    = F0 + depth[v] = F1.depth[F0.rid[v]] else NA    # one join, for both fiel
       This pass could split the read: join the row fields, filter, and then read the entries of the rows that are left.
       That needs a scan that skips rows by their key, and no change to either form of the IR or to <code>lower</code>.
     </p>
+
+    <h4 id="groups-of-the-rows">Groups of the rows</h4>
+    <p>
+      The groups are a relation, and each row of it is written by its key.
+      This is <code>mt.group_rows_by(mt.gene).aggregate(dp = hl.agg.mean(mt.DP))</code>:
+    </p>
+    <pre><code>F0[v]                    = read R.gene[v], E.DP[v][s]
+F1.gene[F0.gene[v]]      = F0.gene[v]                 # one aggregate by gene, for both fields
+F1.dp[F0.gene[v]][s]    += mean(F0.DP[v][s])</code></pre>
+    <ul>
+      <li><strong>A subscript on the left says which group a row goes to,</strong> as one on the right says which row <a href="#lookup-in-a-large-frame">a Lookup reads</a>.
+      Both give the key, so no index field is computed and nothing is joined.</li>
+      <li><strong>The first line lists the groups.</strong>
+      It has no aggregator, because all rows of a group agree on their key.</li>
+      <li><strong>All reductions by one Group are one statement,</strong> and a pass goes on from its result as from a read.</li>
+      <li><strong>No group is missing.</strong>
+      Each has at least one row, so nothing needs a <code>for every</code>.
+      This holds if the rows that are reduced are all those that were grouped.
+      If some were dropped after the Group, a group may be left with none, and the statement needs <a href="#for-every">one</a>.</li>
+      <li><strong><code>NA</code> is a key like any other,</strong> and its group is the last.</li>
+      <li><strong>Reading a field of its group at each row is a join</strong> of the groups with the rows they were made from.</li>
+    </ul>
 
     <h3 id="schedule-in-steps">Later: scheduling again after a materialized frame</h3>
     <p>
@@ -889,8 +911,13 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
       No plan was built with it, except the one for <a href="../topics/physical-planning.html#plans-built">coverage</a>.</li>
       <li><strong>An expensive frame marked recompute is computed twice.</strong>
       The mark shows it in the printout, and writing the frame and reading it back is the way out.</li>
-      <li><strong>Cutting between groups was not tried in a plan.</strong>
-      In 56.0.0 ranges of the grouping columns satisfy an aggregate <em>(read, not run: partitioning.rs:808)</em>.
+      <li><strong>Cutting between groups can leave too few boxes.</strong>
+      The cuts are the places where a file starts with a new key.
+      If the rows are grouped by chromosome, or by any leading key with few values, there are few of those or none, and the pass runs in one task.
+      The remedy is to cut between groups only if that leaves about as many boxes as there would be otherwise, and to let DataFusion exchange the partial results if not.</li>
+      <li><strong>Cutting between groups was tried for the key of the rows only.</strong>
+      A scan cut into 3 ranges of the key, grouped by that key, is a single aggregate with no exchange and no sort <em>(run on 56.0.0)</em>.
+      The prototype does not do this yet, so each of its groupings has an exchange and a sort of the groups.
       For SKAT the ranges also have to survive the join of the sorted rows with their entries.
       If they do not, DataFusion adds the exchange, and the result is the same.</li>
     </ul>

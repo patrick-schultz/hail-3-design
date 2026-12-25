@@ -377,18 +377,8 @@ fn table(choices: &mut Choices, data: &mut BTreeMap<Name, ModelFrame>) -> Frame 
 }
 
 /// A program of up to eight frames over a dataset, which ends in one of them. Expressions do not raise.
-/// It can look up in the dataset's table and in its own frames. It has the forms that can be scheduled so
-/// far, so no Group.
+/// It can look up in the dataset's table and in its own frames, and group them.
 pub fn action(choices: &mut Choices, dataset: &Dataset) -> Action {
-    program(choices, dataset, false)
-}
-
-/// A program that can also group its frames.
-pub fn grouping_action(choices: &mut Choices, dataset: &Dataset) -> Action {
-    program(choices, dataset, true)
-}
-
-fn program(choices: &mut Choices, dataset: &Dataset, groups: bool) -> Action {
     let mut frames = vec![
         dataset.entries.clone(),
         dataset.rows.clone(),
@@ -398,7 +388,7 @@ fn program(choices: &mut Choices, dataset: &Dataset, groups: bool) -> Action {
     ];
     for _ in 0..=choices.below(8) {
         if choices.one_in(3) {
-            let next = if groups && choices.below(2) == 1 {
+            let next = if choices.below(2) == 1 {
                 grouped(choices, &frames)
             } else {
                 looked_up(choices, &frames)

@@ -26,7 +26,7 @@ use std::sync::Arc;
 pub(crate) use cells::{Cell, Place, Rewrite, rebuild, rebuild_made};
 pub use scheduled::{
     Cuts, Lookup, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody, ScheduledField,
-    ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement, ScheduledSubscript,
+    ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement, ScheduledSubscript, Target,
     TopLevel,
 };
 pub use statement::{Body, Branch, Clause, Input, Statement, Subscript, Term};
@@ -299,6 +299,10 @@ pub enum FrameError {
          numbers it from 0"
     )]
     TwoNumberings(Name),
+    #[error(
+        "the coordinates of {0} are the key of a group, and a field that holds one is not built yet"
+    )]
+    HoldsAKey(Name),
     #[error("{0} is two nested dimensions of one relation")]
     TwoDimensions(Name),
     #[error("a frame whose rows are filtered needs something over its rows alone")]

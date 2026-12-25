@@ -9,7 +9,7 @@ use crate::model::{ModelFrame, OnError, eval};
 use crate::restrict::restrict;
 use crate::testing::frames::{Dataset, dataset};
 use crate::testing::hail2::{
-    Method, Named, Reference, annotate, field, grouping_pipeline, keep, matrix_table, run,
+    Method, Named, Reference, annotate, field, keep, matrix_table, pipeline, run,
 };
 use crate::testing::{Choices, generated};
 use crate::types::{HailType, Value};
@@ -26,7 +26,7 @@ proptest! {
     fn a_pipeline_means_what_hail_2_defines(
         (dataset, methods) in generated(500, |c| {
             let dataset = dataset(c);
-            let methods = grouping_pipeline(c, &dataset);
+            let methods = pipeline(c, &dataset);
             (dataset, methods)
         })
     ) {

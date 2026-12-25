@@ -91,7 +91,8 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       The join is on what the field holds: a unique key or a row id.
       A Lookup in a subscript is <a href="#large-tables-are-joined">a left join on the key</a>.</li>
       <li><strong>A Join constructor is one DataFusion join,</strong> and its two index fields are the two sides’ columns in the output.
-      A reduce-by is an aggregate grouped by the index field, over the rows where it is not <code>NA</code>.</li>
+      A reduce-by is an aggregate grouped by the index field, over the rows where it is not <code>NA</code>.
+      One <a href="schedule.html#groups-of-the-rows">to the groups of the rows</a> is grouped by the key itself, where <code>NA</code> is a group too.</li>
       <li><strong>Branches make a union and not a join.</strong>
       Each branch is lowered by itself, and its joins are counted by the rules above.
       Writing through an index field takes no join where the new coordinate can be computed from the branch’s own row: through a Concat, or to a key the row carries.</li>
@@ -308,7 +309,7 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
           </tr>
           <tr>
             <td>Reduce-by through an index field</td>
-            <td>The same, with the index field as a key of the <code>γ</code> when it is top-level, and as the position in the array when it is nested</td>
+            <td>The same, with the index field, or the key of a group, as the key of the <code>γ</code> when it is top-level, and as the position in the array when it is nested</td>
           </tr>
           <tr>
             <td>A reduction with <code>for every</code></td>
@@ -417,8 +418,8 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
       One general statement moves work from a list of node kinds into this module’s dispatch on form.
       The dense forms with one relation are built, and give what the model gives on generated scheduled actions.
       Each plan followed from its statement and the layouts of its inputs, with one exception: padding needs the length of a packed dimension, which comes from the frame that packed it.
-      So is a Lookup, as a search in a small table and as a join with a large one.
-      Other joins, aggregates with keys, and every sparse form are still a bet.
+      So is a Lookup, as a search in a small table and as a join with a large one, and an aggregate by the key of a group.
+      Other joins, and every sparse form, are still a bet.
       The plan for raising confidence is the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
       <li><strong>Our logical nodes and DataFusion’s optimizer.</strong>

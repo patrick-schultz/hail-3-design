@@ -2,12 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use arrow::array::{ArrayRef, AsArray, RecordBatch, RecordBatchOptions};
-use arrow::datatypes::Int64Type;
+use arrow::array::{ArrayRef, RecordBatch, RecordBatchOptions};
 
-use crate::layout::{Layout, Stored, schema};
+use crate::layout::{Coord, Layout, Stored, schema};
 use crate::model::{ModelField, ModelFrame};
-use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
+use crate::types::{HailType, Name, Value, from_arrow, key_order, to_arrow};
 
 /// The place of a cell in a field, from the coordinate of each role.
 fn cell(extents: &BTreeMap<Name, usize>, at: &BTreeMap<&Name, usize>) -> usize {
@@ -37,8 +36,11 @@ fn places<'a>(roles: &[(&'a Name, usize)]) -> Vec<BTreeMap<&'a Name, usize>> {
 ///
 /// # Panics
 ///
-/// If the frame does not have the fields of the layout, or one is an index field.
+/// If the frame does not have the fields of the layout, or one is an index field, or a coordinate is a
+/// key.
 pub fn materialize(frame: &ModelFrame, layout: &Layout) -> RecordBatch {
+    let is_key = |(_, coord): &(Name, Coord)| matches!(coord, Coord::Key(_));
+    assert!(!layout.top.iter().any(is_key), "no stored frame has a key");
     let top: Vec<(&Name, usize)> = layout
         .top
         .iter()
@@ -120,26 +122,22 @@ pub fn denote(batches: &[RecordBatch], layout: &Layout) -> Result<ModelFrame, St
     let count: usize = batches.iter().map(RecordBatch::num_rows).sum();
     let mut extents: BTreeMap<Name, usize> = BTreeMap::new();
     let mut rows = vec![BTreeMap::new(); count];
-    for (i, (role, _)) in layout.top.iter().enumerate() {
-        let numbers: Vec<i64> = batches
-            .iter()
-            .flat_map(|batch| {
-                batch
-                    .column(i)
-                    .as_primitive::<Int64Type>()
-                    .values()
-                    .to_vec()
-            })
-            .collect();
-        let mut distinct = numbers.clone();
-        distinct.sort_unstable();
+    let mut read = 0;
+    for (role, coord) in &layout.top {
+        let mut coordinates: Vec<Vec<Value>> = vec![vec![]; count];
+        for (_, ty) in coord.columns(role) {
+            for (coordinate, value) in coordinates.iter_mut().zip(column(&ty, read)) {
+                coordinate.push(value);
+            }
+            read += 1;
+        }
+        let mut distinct = coordinates.clone();
+        distinct.sort_by(|a, b| key_order(a, b));
         distinct.dedup();
         extents.insert(role.clone(), distinct.len());
-        for (row, number) in rows.iter_mut().zip(numbers) {
-            row.insert(
-                role,
-                distinct.binary_search(&number).expect("it is one of them"),
-            );
+        for (row, coordinate) in rows.iter_mut().zip(coordinates) {
+            let place = distinct.binary_search_by(|other| key_order(other, &coordinate));
+            row.insert(role, place.expect("it is one of them"));
         }
     }
     let top: Vec<(&Name, usize)> = layout.top.iter().map(|(r, _)| (r, extents[r])).collect();
@@ -160,7 +158,7 @@ pub fn denote(batches: &[RecordBatch], layout: &Layout) -> Result<ModelFrame, St
             .iter()
             .fold(field.value.clone(), |ty, _| HailType::array(ty));
         let mut elements = Vec::new();
-        for (value, row) in column(&ty, layout.top.len() + i).into_iter().zip(&rows) {
+        for (value, row) in column(&ty, read + i).into_iter().zip(&rows) {
             let roles: Vec<&Name> = field.nested.iter().map(|(role, _)| role).collect();
             unnest(value, &roles, row.clone(), &mut extents, &mut elements)
                 .map_err(|problem| format!("{}: {problem}", field.name))?;

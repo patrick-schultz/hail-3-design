@@ -369,7 +369,7 @@ x[r]                 = a dictionary over the keys seen, of arrays of that length
       A filter reaches the accumulator in one of two ways:
     </p>
     <ul>
-      <li><strong>At the top of an aggregation</strong>, it is DataFusion’s own <code>FILTER (WHERE p)</code>, which arrives as the <code>opt_filter</code> mask of <code>GroupsAccumulator::update_batch</code> <em>(checked: <code>groups_accumulator.rs:130</code>)</em>.
+      <li><strong>At the top of an aggregation</strong>, it is DataFusion’s own <code>FILTER (WHERE p)</code>, which drops the rows first, or arrives as the <code>opt_filter</code> mask of a <code>GroupsAccumulator</code> <em>(checked: <code>groups_accumulator.rs:130</code>)</em>.
       Stock DataFusion aggregates need nothing else.</li>
       <li><strong>Under a combinator</strong>, as in <code>hl.agg.explode(lambda x: hl.agg.filter(x &gt; 0, hl.agg.sum(x)), mt.xs)</code>, the predicate is evaluated where the filter appears and becomes the weight.
       <code>over</code> flattens it alongside the arguments; <code>by</code> and <code>each</code> pass it to the inner aggregator unchanged.</li>

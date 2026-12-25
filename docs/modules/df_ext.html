@@ -64,6 +64,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
     <h2 id="suite">Suite</h2>
     <p>
       One generic suite over the aggregator registry, running each entry through a plan over an in-memory table in each of its three forms.
+      With a key, it covers <a href="#aggregates-by-key">each path that DataFusion takes</a>, and counts that it was taken.
       The declared orderings, checked on output.
       The physical rule on generated plans over sorted, range-partitioned in-memory tables, against the same plan without it.
     </p>
@@ -72,6 +73,26 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
     <p>
       The three entry points of an aggregator are on <a href="aggregators.html#design-detail"><code>aggregators</code></a>.
       The plan nodes and the physical rule are described under <a href="../topics/physical-planning.html#remaining-physical-pieces">the remaining physical pieces</a>.
+    </p>
+
+    <h3 id="aggregates-by-key">Aggregates by key</h3>
+    <p>
+      DataFusion numbers the groups, and an aggregator’s state is <a href="aggregators.html#interface">written for numbered groups</a>.
+      The adapter between them has three things to get right in 56.0.0:
+    </p>
+    <ul>
+      <li><strong>Giving out some groups.</strong>
+      When the rows arrive in the order of the key, DataFusion takes each group once the next one starts, and numbers the others from 0 again.
+      Our state gives out all groups or none, so the adapter merges the others back into it.
+      Without that order, DataFusion takes all the groups at once.</li>
+      <li><strong>Rows that become partial results one by one.</strong>
+      DataFusion does this when it finds that nearly every row is a group of its own.</li>
+      <li><strong>A <code>FILTER</code> on that path.</strong>
+      The arguments of a dropped row are <code>NULL</code> if they are columns, and not if they are literals <em>(read: aggregate_argument.rs:69)</em>.
+      <code>count()</code> has a literal weight, so the adapter has to use the mask.</li>
+    </ul>
+    <p>
+      The adapter does not say how much memory its states take, so DataFusion does not know when to write them to disk.
     </p>
 
     <h3 id="ranges-of-a-key">Ranges of a key</h3>

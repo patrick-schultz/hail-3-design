@@ -8,7 +8,7 @@ use crate::hail2::Axis;
 use crate::model::{OnError, eval};
 use crate::restrict::restrict;
 use crate::testing::frames::{
-    Dataset, at, dataset, dimension, grouping_action, input, statement, term, through, var,
+    Dataset, action, at, dataset, dimension, input, statement, term, through, var,
 };
 use crate::testing::hail2::{Method, Named, annotate, field, keep, run, tracer};
 use crate::testing::{Choices, generated};
@@ -22,7 +22,7 @@ proptest! {
     fn a_restricted_action_gives_the_same_result(
         (dataset, action) in generated(600, |c| {
             let dataset = dataset(c);
-            let action = grouping_action(c, &dataset);
+            let action = action(c, &dataset);
             (dataset, action)
         })
     ) {

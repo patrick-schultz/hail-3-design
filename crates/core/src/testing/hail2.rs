@@ -566,18 +566,9 @@ const SHAPE: Shape = Shape {
     may_raise: false,
 };
 
-/// A pipeline of up to six methods, all of them accepted, which can look up in the dataset's table. It
-/// has those that can be run so far, so no groups.
+/// A pipeline of up to six methods, all of them accepted, which can look up in the dataset's table and
+/// group the rows.
 pub fn pipeline(choices: &mut Choices, dataset: &Dataset) -> Vec<Method> {
-    methods(choices, dataset, false)
-}
-
-/// A pipeline that can also group the rows.
-pub fn grouping_pipeline(choices: &mut Choices, dataset: &Dataset) -> Vec<Method> {
-    methods(choices, dataset, true)
-}
-
-fn methods(choices: &mut Choices, dataset: &Dataset, groups: bool) -> Vec<Method> {
     let mut reference = Reference::new(dataset);
     let mut methods = Vec::new();
     for step in 0..=choices.below(6) {
@@ -585,7 +576,7 @@ fn methods(choices: &mut Choices, dataset: &Dataset, groups: bool) -> Vec<Method
         let found = found.then(|| annotate_sites(choices, &reference)).flatten();
         let method = if let Some(method) = found {
             method
-        } else if groups && choices.one_in(6) {
+        } else if choices.one_in(6) {
             group_rows(choices, &reference, step)
         } else {
             method(choices, &reference, step)

@@ -3,12 +3,12 @@
 //! Each frame becomes one relation, whose columns are those of its layout. A small materialized
 //! frame is a value in the plans that read it, as an uncorrelated scalar subquery.
 //!
-//! A Lookup in a subscript is a left join on the key.
+//! A Lookup in a subscript is a left join on the key, and a group on the left is an aggregate by the key.
 //!
-//! A form that is not built is an error that names the frame. Not built yet: other joins; aggregates with
-//! keys; more than one nested variable in a field or an aggregate; giving the scan the places of a
-//! gather. That is a projection after it, which DataFusion moves into a Parquet scan but still runs
-//! on whole lists.
+//! A form that is not built is an error that names the frame. Not built yet: other joins; a reduction
+//! that keeps a top-level variable; more than one nested variable in a field or an aggregate; giving
+//! the scan the places of a gather. That is a projection after it, which DataFusion moves into a
+//! Parquet scan but still runs on whole lists.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,15 +23,15 @@ use hail_core::expr::FieldRef;
 use hail_core::frames::{
     Dimension, FrameError, Lookup, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody,
     ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement,
-    ScheduledSubscript, Subscript, THIS,
+    ScheduledSubscript, Subscript, THIS, Target,
 };
 use hail_core::functions::lists::{search, take_place, take_places};
-use hail_core::layout::{COORDINATE, Layout, Stored, schema};
+use hail_core::layout::{COORDINATE, Layout, Stored, key_column, schema};
 use hail_core::types::Name;
 
 use crate::df_ext::Materialized;
 use crate::primitives::{
-    Call, Nested, Read, Scope, column, int, length, pack, places, project, unnest,
+    Call, Nested, Read, Scope, column, in_order, int, length, pack, places, project, unnest,
 };
 
 /// Where stored frames come from.
@@ -92,11 +92,7 @@ pub fn lower(action: &ScheduledAction, source: &dyn Source) -> Result<Lowered, L
     {
         return Err(not_built(frame, "returning an index field"));
     }
-    let order = frame
-        .top()
-        .iter()
-        .map(|top| column(&top.role).sort(true, false));
-    let order: Vec<_> = order.collect();
+    let order = in_order(coordinates(frame));
     let mut plan = LogicalPlanBuilder::from(lowering.relations[frame].clone());
     if !order.is_empty() {
         plan = plan.sort(order)?;
@@ -195,11 +191,7 @@ impl<'a> Lowering<'a> {
         frame: &Scheduled,
         plan: LogicalPlan,
     ) -> Result<LogicalPlan, LowerError> {
-        let order = frame
-            .top()
-            .iter()
-            .map(|top| column(&top.role).sort(true, false));
-        let order: Vec<_> = order.collect();
+        let order = in_order(coordinates(frame));
         let plan = if order.is_empty() {
             plan
         } else {
@@ -277,6 +269,12 @@ impl<'a> Lowering<'a> {
     }
 }
 
+/// The columns that hold the coordinates of a relation.
+fn coordinates(frame: &Scheduled) -> Vec<DfExpr> {
+    let columns = frame.layout().coordinates().into_iter();
+    columns.map(|(name, _)| column(&name)).collect()
+}
+
 /// The rows numbered in their new order. What reads them in that order is given it by the numbers.
 fn sorted(
     frame: &Scheduled,
@@ -317,6 +315,7 @@ fn stored(frame: &Scheduled, field: &ScheduledField) -> DfExpr {
     match &field.stored {
         Stored::Coordinate => column(&frame.top()[0].role),
         Stored::Column => column(&field.name),
+        Stored::InKey => column(&key_column(&frame.top()[0].role, &field.name)),
         Stored::Constant(value) => {
             let ty = field.value_type().unwrap_or(&COORDINATE);
             hail_core::functions::literal(ty, value)
@@ -393,14 +392,22 @@ impl<'l> Lines<'l, '_> {
         let plan = self.joined(plan, relation)?;
         let scope = self.scope(&from)?;
 
+        let top = self.statement.top.iter();
+        let top = top.map(|(role, target)| Some((role, target.var()?)));
+        let Some(top) = top.collect::<Option<Vec<(&Name, &Name)>>>() else {
+            return self.grouped(plan, &from, &scope);
+        };
         let is_column = |var: &Name| from.iter().any(|(_, column)| *column == var);
-        let is_top = |var: &Name| self.statement.top.iter().any(|(_, top)| top == var);
-        let mut opened = self.statement.top.iter().filter(|(_, var)| !is_column(var));
+        let is_top = |var: &Name| top.iter().any(|(_, top)| *top == var);
+        let mut opened = top.iter().filter(|(_, var)| !is_column(var));
         let every_row = from.iter().all(|(_, var)| is_top(var));
         match (opened.next(), opened.next(), every_row) {
             (None, _, true) => self.row_by_row(plan, &from, &scope),
             (Some((role, var)), None, true) => self.opened(plan, &from, &scope, role, var),
-            (None, _, false) if self.statement.top.is_empty() => self.reduced(plan, &from, &scope),
+            (None, _, false) if self.statement.top.is_empty() => {
+                let order = relation.map_or(vec![], |input| coordinates(&input.frame));
+                self.reduced(plan, &from, &scope, &order)
+            }
             (None, _, false) => Err(self.not_built("a reduction that keeps a top-level variable")),
             _ => Err(self.not_built("moving two variables between brackets")),
         }
@@ -620,12 +627,19 @@ impl<'l> Lines<'l, '_> {
     }
 
     fn coordinates(&self, from: &[(&Name, &Name)]) -> Vec<(Name, DfExpr)> {
-        let top = self.statement.top.iter();
-        top.filter_map(|(role, var)| {
-            let (old, _) = from.iter().find(|(_, column)| *column == var)?;
-            Some((role.clone(), column(old)))
-        })
-        .collect()
+        let top = self.statement.top.iter().zip(self.frame.top());
+        let columns = top.filter_map(|((role, target), top)| {
+            let (old, _) = from.iter().find(|(_, var)| target.var() == Some(*var))?;
+            // They are numbered in one way, so the columns are the same but for the role.
+            let columns = top.coord.columns(role).into_iter();
+            let old = top.coord.columns(old).into_iter();
+            Some(
+                columns
+                    .zip(old)
+                    .map(|((new, _), (old, _))| (new, column(&old))),
+            )
+        });
+        columns.flatten().collect()
     }
 
     /// `π`: every top-level variable stays.
@@ -677,18 +691,54 @@ impl<'l> Lines<'l, '_> {
             columns.push((output.name.clone(), list));
         }
         let opened = unnest(project(plan, columns)?, &lists)?;
-        let top = self.statement.top.iter().map(|(role, _)| role);
-        let names = top.chain(self.statement.outputs.iter().map(|output| &output.name));
-        let ordered = names.map(|name| (name.clone(), column(name))).collect();
+        let coordinates = self.frame.layout().coordinates().into_iter();
+        let coordinates = coordinates.map(|(name, _)| name);
+        let outputs = self.statement.outputs.iter();
+        let names = coordinates.chain(outputs.map(|output| output.name.clone()));
+        let ordered = names.map(|name| (name.clone(), column(&name))).collect();
         Ok(project(opened, ordered)?)
     }
 
-    /// `γ` with no keys: every top-level variable is reduced or becomes a list.
+    /// `γ` with the key of a group. Each has a row, so a list of aggregates has its whole length.
+    fn grouped(
+        &self,
+        plan: LogicalPlan,
+        from: &[(&Name, &Name)],
+        scope: &Scope,
+    ) -> Result<LogicalPlan, LowerError> {
+        let [(role, Target::Group(key))] = &self.statement.top[..] else {
+            return Err(self.not_built("groups at each place of another top-level variable"));
+        };
+        let mut keys = Vec::new();
+        for (name, by) in key {
+            let read = &scope.reads[by];
+            if read.over.is_some() {
+                return Err(self.not_built("groups by what is in a list"));
+            }
+            keys.push(read.expr.clone().alias(key_column(role, name).as_ref()));
+        }
+        let mut aggregates = Vec::new();
+        for output in &self.statement.outputs {
+            let mut kept = output.nested.iter().map(|(_, var)| var);
+            if kept.any(|var| from.iter().any(|(_, column)| *column == var)) {
+                return Err(self.not_built("a list of aggregates along a top-level variable"));
+            }
+            let call = self.call(output, from, scope)?;
+            let call = call.expect("the type checker found an aggregator");
+            aggregates.push(call.over_rows().0.alias(output.name.as_ref()));
+        }
+        let plan = LogicalPlanBuilder::from(plan).aggregate(keys, aggregates)?;
+        Ok(plan.build()?)
+    }
+
+    /// `γ` with no keys: every top-level variable is reduced or becomes a list, in the order of these
+    /// columns.
     fn reduced(
         &self,
         plan: LogicalPlan,
         from: &[(&Name, &Name)],
         scope: &Scope,
+        order: &[DfExpr],
     ) -> Result<LogicalPlan, LowerError> {
         // The lengths of lists that are in the rows are not known once the rows are gone.
         let outside = Scope {
@@ -724,7 +774,7 @@ impl<'l> Lines<'l, '_> {
                 aggregates.push(aggregate.alias(name.as_ref()));
                 columns.push((name.clone(), finish(column(&name))));
             } else {
-                let ([(role, _)], [_]) = (from, &output.nested[..]) else {
+                let ([_], [_]) = (from, &output.nested[..]) else {
                     return Err(self.not_built("packing two variables into lists"));
                 };
                 let ty = match &output.body {
@@ -732,7 +782,7 @@ impl<'l> Lines<'l, '_> {
                     ScheduledBody::Index(_) | ScheduledBody::Lookup(_) => COORDINATE,
                 };
                 let value = self.assigned(output, from, scope, None)?;
-                let (aggregate, finish) = pack(value, &ty, column(role))?;
+                let (aggregate, finish) = pack(value, &ty, order.to_vec())?;
                 aggregates.push(aggregate.alias(name.as_ref()));
                 columns.push((name.clone(), finish(column(&name))));
             }

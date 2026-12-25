@@ -11,7 +11,7 @@ use datafusion::common::{Column, NullHandling, Result, UnnestOptions};
 use datafusion::functions_aggregate::expr_fn::array_agg;
 use datafusion::functions_nested::expr_fn::{array_length, array_repeat, array_resize, range};
 use datafusion::logical_expr::{Expr as DfExpr, ExprFunctionExt, LogicalPlan, LogicalPlanBuilder};
-use datafusion::logical_expr::{cast, lit};
+use datafusion::logical_expr::{SortExpr, cast, lit};
 use hail_core::aggregators::{self, Aggregator, WeightType};
 use hail_core::expr::{FieldRef, TypedExpr, translate};
 use hail_core::functions::lists::{element, zip_map};
@@ -227,19 +227,24 @@ impl Call {
     }
 }
 
-/// The values of the rows as one list, in the order of a coordinate, and what finishes it.
+/// The values of the rows as one list, in the order of the columns of a coordinate, and what finishes
+/// it.
 pub fn pack(
     value: DfExpr,
     ty: &HailType,
-    coordinate: DfExpr,
+    coordinate: Vec<DfExpr>,
 ) -> Result<(DfExpr, impl FnOnce(DfExpr) -> DfExpr)> {
-    let aggregate = array_agg(value)
-        .order_by(vec![coordinate.sort(true, false)])
-        .build()?;
+    let aggregate = array_agg(value).order_by(in_order(coordinate)).build()?;
     let none = literal(&HailType::array(ty.clone()), &Value::Array(vec![]));
     // DataFusion gives NULL and not an empty list if there is no row.
     let finish = |list: DfExpr| if_else(list.clone().is_null(), none, list);
     Ok((aggregate, finish))
+}
+
+/// The order of the coordinates that these columns hold, where `NA` is last.
+pub fn in_order(columns: Vec<DfExpr>) -> Vec<SortExpr> {
+    let columns = columns.into_iter();
+    columns.map(|column| column.sort(true, false)).collect()
 }
 
 pub fn project(plan: LogicalPlan, columns: Vec<(Name, DfExpr)>) -> Result<LogicalPlan> {

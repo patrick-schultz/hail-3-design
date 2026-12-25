@@ -50,9 +50,9 @@ pub struct StoredField {
     pub stored: Stored,
 }
 pub enum Rows   { Every, Some }
-pub enum Coord  { Position, Kept, Key, Run }  // a number; the same with gaps; the key itself, as a locus; or `lo` and `hi`
+pub enum Coord  { Position, Kept, Key, Run }  // a number; the same with gaps; the key itself, a column for each field; or `lo` and `hi`
 pub enum Level  { Dense, Sparse(Coord) }      // `[c]`: a value at every place; `{c}`: only at some
-pub enum Stored { Column, Constant(Value), Coordinate }   // no column if it is the same on every row, or is the row’s own coordinate
+pub enum Stored { Column, Constant(Value), Coordinate, InKey }   // no column of its own if it is the same on every row, or is the row’s coordinate or a field of it
 pub struct Grid(/* … */);                     // has an identity, like a dimension
 
 pub struct DatasetType { pub dimensions: Vec&lt;StoredDimension&gt;, pub frames: Vec&lt;(Name, Layout)&gt; }
@@ -98,6 +98,9 @@ pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the fram
       <li><strong>A Compact keeps the coordinates it was given.</strong>
       They are still unique and in order, and now have gaps.
       So its index field into the old dimension is the coordinate itself, and takes no column.</li>
+      <li><strong>A Group uses the key.</strong>
+      The gene is the coordinate of a relation with a row for each gene, and the field <code>gene</code> takes no further column.
+      So a row says which group it belongs to with what it holds already, and numbering the groups is not a step.</li>
       <li><strong>Packing into lists numbers the places again, from 0,</strong> because a place in a list is all the coordinate that a list has.</li>
     </ul>
     <p>

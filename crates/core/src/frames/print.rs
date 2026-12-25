@@ -9,7 +9,7 @@ use std::fmt;
 use super::{
     Action, Body, Branch, Cuts, Frame, FrameKind, Lookup, Match, Places, ReadPart, Scheduled,
     ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledStatement,
-    ScheduledSubscript, Subscript,
+    ScheduledSubscript, Subscript, Target,
 };
 use crate::expr::{FieldRef, TypedExpr, TypedKind};
 use crate::types::Name;
@@ -417,7 +417,34 @@ fn write_outputs(
         TypedKind::Field(read) => field(f, read),
         _ => value.write(f, &part),
     };
-    let top: Vec<&Name> = statement.top.iter().map(|(_, var)| var).collect();
+    let write_top = |f: &mut fmt::Formatter<'_>| {
+        f.write_str("[")?;
+        for (i, (_, target)) in statement.top.iter().enumerate() {
+            f.write_str(if i == 0 { "" } else { ", " })?;
+            match target {
+                Target::Var(var) => f.write_str(var)?,
+                Target::Group(key) => {
+                    for (i, (_, read)) in key.iter().enumerate() {
+                        f.write_str(if i == 0 { "" } else { ", " })?;
+                        field(f, read)?;
+                    }
+                }
+            }
+        }
+        f.write_str("]")
+    };
+    let keys = statement.top.iter().flat_map(|(_, target)| match target {
+        Target::Var(_) => &[][..],
+        Target::Group(key) => key,
+    });
+    let keys: Vec<&(Name, FieldRef)> = keys.collect();
+    for (i, (name, read)) in keys.iter().enumerate() {
+        write!(f, "{this}.{name}")?;
+        write_top(f)?;
+        f.write_str(" = ")?;
+        field(f, read)?;
+        writeln!(f, "{}", if i == 0 { mark } else { "" })?;
+    }
     for (i, output) in statement.outputs.iter().enumerate() {
         match (&statement.extends, i) {
             (None, _) => write!(f, "{this}.")?,
@@ -425,7 +452,10 @@ fn write_outputs(
             (Some(_), _) => write!(f, "{:1$}+ ", "", this.len() + 6)?,
         }
         f.write_str(&output.name)?;
-        write_brackets(f, &top, output.nested.iter().map(|(_, var)| var))?;
+        write_top(f)?;
+        if !output.nested.is_empty() {
+            write!(f, "[{}]", join(output.nested.iter().map(|(_, var)| var)))?;
+        }
         f.write_str(if output.aggregator.is_some() {
             " += "
         } else {
@@ -452,8 +482,17 @@ fn write_outputs(
                     write_value(f, arg)?;
                 }
                 f.write_str(if output.aggregator.is_some() { ")" } else { "" })?;
+                // Those that are not on the left.
                 let kept = |var: &Name| {
-                    top.contains(&var) || output.nested.iter().any(|(_, other)| other == var)
+                    let mut top = statement.top.iter();
+                    top.any(|(_, target)| match target {
+                        Target::Var(other) => other == var,
+                        Target::Group(key) => key.iter().any(|(_, read)| {
+                            let input = input(&read.input);
+                            let mut rows = input.frame.top().iter();
+                            rows.any(|top| input.var(&top.role) == Some(var))
+                        }),
+                    }) || output.nested.iter().any(|(_, other)| other == var)
                 };
                 let vars = statement.vars.iter().map(|(var, _)| var);
                 let reduced = join(vars.filter(|var| !kept(var)));
@@ -466,7 +505,7 @@ fn write_outputs(
                 }
             }
         }
-        writeln!(f, "{}", if i == 0 { mark } else { "" })?;
+        writeln!(f, "{}", if i == 0 && keys.is_empty() { mark } else { "" })?;
     }
     Ok(())
 }

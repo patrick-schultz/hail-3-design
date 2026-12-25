@@ -9,8 +9,7 @@ use crate::expr::Expr;
 use crate::frames::{Action, Body, FieldType, Frame, FrameError, Statement};
 use crate::model::{ModelError, ModelField, ModelFrame, OnError, eval};
 use crate::testing::frames::{
-    Dataset, at, dataset, dimension, grouping_action, input, statement, term, through, var,
-    weighted,
+    Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
 };
 use crate::testing::generated;
 use crate::types::{HailType, Name, Value};
@@ -324,7 +323,7 @@ proptest! {
     fn what_is_known_about_an_index_field_is_true(
         (dataset, action) in generated(700, |c| {
             let dataset = dataset(c);
-            let action = grouping_action(c, &dataset);
+            let action = action(c, &dataset);
             (dataset, action)
         })
     ) {
@@ -379,7 +378,7 @@ proptest! {
     fn a_program_that_cannot_raise_does_not_depend_on_what_errors_become(
         (dataset, action) in generated(500, |c| {
             let dataset = dataset(c);
-            let action = grouping_action(c, &dataset);
+            let action = action(c, &dataset);
             (dataset, action)
         })
     ) {
