@@ -1,15 +1,16 @@
 //! Aggregators made from other aggregators, for index variables that are inside values.
 //!
-//! Every combinator works the same way: it computes which group each element belongs to, and hands
-//! the flattened elements to the inner state.
+//! Every combinator works the same way: it hands the elements of the lists to the inner state, and
+//! says which group they belong to with one number for each list.
 
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, AsArray, ListArray, UInt64Array, new_empty_array};
+use arrow::array::{ArrayRef, ListArray, UInt64Array, new_empty_array};
 use arrow::buffer::OffsetBuffer;
 use arrow::compute::take;
 
-use super::{AggError, AggProperties, AggSignature, Aggregator, GroupedState};
+use super::{AggError, AggProperties, AggSignature, Aggregator, GroupedState, Groups};
+use crate::flat::{Flat, FlatError};
 use crate::types::{HailType, Value, list_field};
 
 fn lists(types: &[HailType]) -> Vec<HailType> {
@@ -40,71 +41,23 @@ pub fn each(inner: Arc<dyn Aggregator>) -> Arc<dyn Aggregator> {
     Arc::new(Each { inner, signature })
 }
 
-/// The elements of several columns of lists that agree on their lengths.
-struct Elements {
-    /// For each element, its row and its place in the row's list.
-    places: Vec<(usize, usize)>,
-    /// For each column, its elements.
-    columns: Vec<ArrayRef>,
-    longest: usize,
-}
-
-fn flatten(columns: &[&ArrayRef]) -> Result<Elements, AggError> {
-    let columns: Vec<&ListArray> = columns.iter().map(|column| column.as_list()).collect();
-    let first = *columns.first().ok_or(AggError::NoList)?;
-    let mut places = Vec::new();
-    let mut longest = 0;
-    for row in 0..first.len() {
-        if columns.iter().any(|column| column.is_null(row)) {
-            continue;
+impl From<FlatError> for AggError {
+    fn from(error: FlatError) -> AggError {
+        match error {
+            FlatError::NoList => AggError::NoList,
+            FlatError::LengthsDiffer(one, other) => AggError::LengthsDiffer(one, other),
         }
-        let length = first.value_length(row).cast_unsigned() as usize;
-        for column in &columns[1..] {
-            let other = column.value_length(row).cast_unsigned() as usize;
-            if other != length {
-                return Err(AggError::LengthsDiffer(length, other));
-            }
-        }
-        longest = longest.max(length);
-        places.extend((0..length).map(|position| (row, position)));
     }
-    let columns = columns
-        .iter()
-        .map(|column| {
-            let offsets = column.value_offsets();
-            let start = offsets[0].cast_unsigned() as usize;
-            let end = offsets[column.len()].cast_unsigned() as usize;
-            if end - start == places.len() {
-                // Nothing is left out, so the elements are already in a row.
-                return column.values().slice(start, places.len());
-            }
-            let indices = places
-                .iter()
-                .map(|&(row, position)| (offsets[row].cast_unsigned() as usize + position) as u64);
-            take(
-                column.values(),
-                &UInt64Array::from_iter_values(indices),
-                None,
-            )
-            .expect("every index is inside a list")
-        })
-        .collect();
-    Ok(Elements {
-        places,
-        columns,
-        longest,
-    })
 }
 
 /// The elements of the arguments and of the weights.
-fn flatten_input(
+fn flatten(
     args: &[ArrayRef],
     weights: Option<&ArrayRef>,
-) -> Result<(Elements, Option<ArrayRef>), AggError> {
-    let columns: Vec<&ArrayRef> = args.iter().chain(weights).collect();
-    let mut elements = flatten(&columns)?;
-    let weights = weights.and_then(|_| elements.columns.pop());
-    Ok((elements, weights))
+) -> Result<(Flat, Option<ArrayRef>), AggError> {
+    let mut lists = Flat::new(args.iter().chain(weights))?;
+    let weights = weights.and_then(|_| lists.elements.pop());
+    Ok((lists, weights))
 }
 
 #[derive(Debug)]
@@ -140,24 +93,23 @@ impl GroupedState for OverState {
     fn update(
         &mut self,
         args: &[ArrayRef],
-        groups: &[usize],
+        groups: Groups,
         weights: Option<&ArrayRef>,
         num_groups: usize,
     ) -> Result<(), AggError> {
-        let (elements, weights) = flatten_input(args, weights)?;
-        let groups: Vec<usize> = elements
-            .places
-            .iter()
-            .map(|&(row, _)| groups[row])
-            .collect();
+        let (lists, weights) = flatten(args, weights)?;
+        let groups = Groups::Runs {
+            groups: &groups.of_each_value(),
+            offsets: &lists.offsets,
+        };
         self.0
-            .update(&elements.columns, &groups, weights.as_ref(), num_groups)
+            .update(&lists.elements, groups, weights.as_ref(), num_groups)
     }
 
     fn merge(
         &mut self,
         states: &[ArrayRef],
-        groups: &[usize],
+        groups: Groups,
         num_groups: usize,
     ) -> Result<(), AggError> {
         self.0.merge(states, groups, num_groups)
@@ -216,40 +168,34 @@ struct EachState {
 }
 
 impl EachState {
-    /// Make room for these elements. A longer stride renumbers the inner groups.
+    /// Make room for these lists, and return the inner group of the first element of each. A longer
+    /// stride renumbers the inner groups.
     fn grow(
         &mut self,
-        elements: &Elements,
-        groups: &[usize],
+        lists: &OffsetBuffer<i32>,
+        groups: Groups,
         num_groups: usize,
-    ) -> Result<(), AggError> {
-        let (old, new) = (self.stride, elements.longest);
+    ) -> Result<Vec<usize>, AggError> {
+        let (old, new) = (self.stride, lists.lengths().max().unwrap_or(0));
         if new > old {
             if old > 0 {
-                let states = self.state.partial(self.lengths.len() * old);
-                let renumbered: Vec<usize> = (0..self.lengths.len() * old)
-                    .map(|group| group / old * new + group % old)
-                    .collect();
+                let count = self.lengths.len();
+                let states = self.state.partial(count * old);
                 self.state = self.inner.state();
-                self.state
-                    .merge(&states, &renumbered, self.lengths.len() * new)?;
+                let groups = Groups::Ramps {
+                    first: &(0..count).map(|group| group * new).collect::<Vec<_>>(),
+                    offsets: &OffsetBuffer::from_repeated_length(old, count),
+                };
+                self.state.merge(&states, groups, count * new)?;
             }
             self.stride = new;
         }
         self.lengths.resize(num_groups.max(self.lengths.len()), 0);
-        for &(row, position) in &elements.places {
-            let length = &mut self.lengths[groups[row]];
-            *length = (*length).max(position + 1);
+        let groups = groups.of_each_value();
+        for (&group, length) in groups.iter().zip(lists.lengths()) {
+            self.lengths[group] = self.lengths[group].max(length);
         }
-        Ok(())
-    }
-
-    fn inner_groups(&self, elements: &Elements, groups: &[usize]) -> Vec<usize> {
-        elements
-            .places
-            .iter()
-            .map(|&(row, position)| groups[row] * self.stride + position)
-            .collect()
+        Ok(groups.iter().map(|group| group * self.stride).collect())
     }
 
     /// Pack one row per inner group into one list per group, and forget every group.
@@ -285,29 +231,33 @@ impl GroupedState for EachState {
     fn update(
         &mut self,
         args: &[ArrayRef],
-        groups: &[usize],
+        groups: Groups,
         weights: Option<&ArrayRef>,
         num_groups: usize,
     ) -> Result<(), AggError> {
-        let (elements, weights) = flatten_input(args, weights)?;
-        self.grow(&elements, groups, num_groups)?;
-        let groups = self.inner_groups(&elements, groups);
+        let (lists, weights) = flatten(args, weights)?;
+        let groups = Groups::Ramps {
+            first: &self.grow(&lists.offsets, groups, num_groups)?,
+            offsets: &lists.offsets,
+        };
         let num_groups = self.lengths.len() * self.stride;
         self.state
-            .update(&elements.columns, &groups, weights.as_ref(), num_groups)
+            .update(&lists.elements, groups, weights.as_ref(), num_groups)
     }
 
     fn merge(
         &mut self,
         states: &[ArrayRef],
-        groups: &[usize],
+        groups: Groups,
         num_groups: usize,
     ) -> Result<(), AggError> {
-        let elements = flatten(&states.iter().collect::<Vec<_>>())?;
-        self.grow(&elements, groups, num_groups)?;
-        let groups = self.inner_groups(&elements, groups);
+        let (lists, _) = flatten(states, None)?;
+        let groups = Groups::Ramps {
+            first: &self.grow(&lists.offsets, groups, num_groups)?,
+            offsets: &lists.offsets,
+        };
         let num_groups = self.lengths.len() * self.stride;
-        self.state.merge(&elements.columns, &groups, num_groups)
+        self.state.merge(&lists.elements, groups, num_groups)
     }
 
     fn partial(&mut self, num_groups: usize) -> Vec<ArrayRef> {

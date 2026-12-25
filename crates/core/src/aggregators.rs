@@ -7,16 +7,20 @@
 //! The combinators are Rust functions and no form of the IR names one.
 //!
 //! Not built yet: every leaf but `count`, `sum` and `mean`; `by` and `runs`; `each` by single
-//! position or range; states fused with their combinators.
+//! position or range; grouping by a key that is shared by every row; states fused with their
+//! combinators.
 
 mod combinators;
+mod kernels;
 mod leaves;
 mod weights;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
 use arrow::array::ArrayRef;
+use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::DataType;
 
 pub use combinators::{each, over};
@@ -91,23 +95,63 @@ impl WeightType {
     }
 }
 
+/// Which group each value updates. DataFusion gives one number for each value. Values that come from
+/// a list need only one for each list, and the loops over them are then vector loops.
+#[derive(Clone, Copy, Debug)]
+pub enum Groups<'a> {
+    /// Value `i` updates group `groups[i]`.
+    Explicit(&'a [usize]),
+    /// Every value of list `i` updates group `groups[i]`.
+    Runs {
+        groups: &'a [usize],
+        offsets: &'a OffsetBuffer<i32>,
+    },
+    /// Value `j` of list `i` updates group `first[i] + j`.
+    Ramps {
+        first: &'a [usize],
+        offsets: &'a OffsetBuffer<i32>,
+    },
+}
+
+impl<'a> Groups<'a> {
+    /// The same groups, written out. A state with no loop of its own for lists starts with this.
+    pub fn of_each_value(self) -> Cow<'a, [usize]> {
+        match self {
+            Groups::Explicit(groups) => Cow::Borrowed(groups),
+            Groups::Runs { groups, offsets } => {
+                let lists = groups.iter().zip(offsets.lengths());
+                let groups = lists.flat_map(|(&group, length)| std::iter::repeat_n(group, length));
+                Cow::Owned(groups.collect())
+            }
+            Groups::Ramps { first, offsets } => {
+                let lists = first.iter().zip(offsets.lengths());
+                Cow::Owned(
+                    lists
+                        .flat_map(|(&first, length)| first..first + length)
+                        .collect(),
+                )
+            }
+        }
+    }
+}
+
 /// The states of a number of groups, numbered from 0. A group no row has reached is empty.
 pub trait GroupedState: Send + Sync {
-    /// Update group `groups[i]` with row `i` of `args`, scaled by `weights[i]`, or by 1 if there are
-    /// no weights. A weight that is `NA` counts as 0. Every group is below `num_groups`.
+    /// Update the group of row `i` with row `i` of `args`, scaled by `weights[i]`, or by 1 if there
+    /// are no weights. A weight that is `NA` counts as 0. Every group is below `num_groups`.
     fn update(
         &mut self,
         args: &[ArrayRef],
-        groups: &[usize],
+        groups: Groups,
         weights: Option<&ArrayRef>,
         num_groups: usize,
     ) -> Result<(), AggError>;
 
-    /// Merge row `i` of a partial state into group `groups[i]`.
+    /// Merge row `i` of a partial state into the group of row `i`.
     fn merge(
         &mut self,
         states: &[ArrayRef],
-        groups: &[usize],
+        groups: Groups,
         num_groups: usize,
     ) -> Result<(), AggError>;
 

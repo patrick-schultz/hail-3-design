@@ -10,6 +10,7 @@ use datafusion_expr::{Expr as DfExpr, col};
 use proptest::prelude::*;
 use serde_json::Value as Json;
 
+use crate::functions::lists::take_places;
 use crate::functions::{ScalarFunction, evaluate, literal, registry, resolve};
 use crate::testing::{Choices, generated, values};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
@@ -217,4 +218,59 @@ fn a_function_is_found_by_the_types_it_takes() {
     assert!(resolve("+", &[HailType::Int32, HailType::Float64]).is_none());
     assert!(resolve("+", &[HailType::Int32]).is_none());
     assert!(resolve("no such function", &[]).is_none());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    /// The places are one list for every row, or a list on each row.
+    #[test]
+    fn take_places_reads_each_place_of_the_list(
+        (lists, places, one, before) in generated(200, |c| {
+            let ty = HailType::array(HailType::Int32);
+            let lists: Vec<Value> = (0..c.below(5)).map(|_| values::value(c, &ty)).collect();
+            let mut list = || match c.below(6) {
+                5 => Value::NA,
+                n => Value::Array((0..n).map(|_| match c.below(24) {
+                    0 => Value::Int64(3),
+                    1 => Value::Int64(-1),
+                    2..6 => Value::NA,
+                    place => Value::Int64(i64::try_from(place % 2).unwrap()),
+                }).collect()),
+            };
+            let one = list();
+            let places: Vec<Value> = lists.iter().map(|_| list()).collect();
+            (lists, places, one, c.below(3))
+        })
+    ) {
+        let (ints, longs) = (HailType::Int32, HailType::Int64);
+        let (list_type, place_type) = (HailType::array(ints), HailType::array(longs));
+        let shared = vec![one.clone(); lists.len()];
+        for (is_shared, places) in [(true, &shared), (false, &places)] {
+            // `None` is a place outside its list, which raises.
+            let expected: Option<Vec<Value>> = lists.iter().zip(places).map(|row| {
+                let (Value::Array(list), Value::Array(places)) = row else {
+                    return Some(Value::NA);
+                };
+                places.iter().map(|place| match place {
+                    Value::Int64(place) => list.get(usize::try_from(*place).ok()?).cloned(),
+                    _ => Some(Value::NA),
+                }).collect::<Option<Vec<Value>>>().map(Value::Array)
+            }).collect();
+
+            let column = |ty: &HailType, rows: &[Value]| {
+                let first = vec![Value::Array(vec![Value::NA]); before];
+                to_arrow(ty, &[&first[..], rows].concat()).slice(before, rows.len())
+            };
+            let schema = Schema::new(vec![
+                Field::new("list", list_type.arrow(), true),
+                Field::new("places", place_type.arrow(), true),
+            ]);
+            let columns = vec![column(&list_type, &lists), column(&place_type, places)];
+            let batch = RecordBatch::try_new(Arc::new(schema), columns).unwrap();
+            let at = if is_shared { literal(&place_type, &one) } else { col("places") };
+            let taken = evaluate(&take_places(col("list"), at), &batch).ok();
+            prop_assert_eq!(taken.map(|taken| from_arrow(&list_type, taken.as_ref())), expected);
+        }
+    }
 }

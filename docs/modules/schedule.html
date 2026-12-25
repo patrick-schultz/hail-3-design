@@ -685,8 +685,8 @@ F2 = F1 + cr_eur[r] += mean(defined(F1.GT[r][K.up_c[][c1]]))          # lists ov
       If every statistic is over <code>c1</code> or a filter of it, the read is folded to <code>c1</code>.</li>
     </ul>
     <p>
-      Two means for each row over 48M generated entries, one of them over half the columns, took 0.93&nbsp;s of CPU in one pass, and 1.11&nbsp;s as two queries <em>(run on 56.0.0)</em>.
-      Most of that is spent <a href="aggregators.html#risks">in the kernels</a>, so reading once will save a larger part when they are faster.
+      Two call rates for each row over 48M generated entries, one of them over half the columns, took 0.23&nbsp;s of CPU in one pass, and 0.40&nbsp;s as two queries <em>(run on 56.0.0)</em>.
+      Most of the time is spent reading the entries, which one pass does once.
     </p>
     <p>
       Statistics per column over two sets are two reductions of the rows.

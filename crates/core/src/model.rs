@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
-use crate::aggregators::{self, AggError, GroupedState};
+use crate::aggregators::{self, AggError, GroupedState, Groups};
 use crate::expr::{self, EvalError, TypedExpr};
 use crate::frames::{
     Action, Body, Branch, Dimension, FieldType, Frame, FrameKind, SourceId, Statement, Subscript,
@@ -413,7 +413,7 @@ impl Output {
                     };
                     to_arrow(&ty, &[weight])
                 });
-                state.update(&columns, &[cell], weight.as_ref(), *cells)?;
+                state.update(&columns, Groups::Explicit(&[cell]), weight.as_ref(), *cells)?;
             }
         }
         Ok(())

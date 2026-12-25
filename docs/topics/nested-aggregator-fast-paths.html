@@ -18,8 +18,8 @@
         How entry aggregations can run as plain vector loops by describing group indices instead of building them, and how that fits with DataFusion’s own aggregators.
       </p>
       <div class="meta-row">
-        <span><strong>Status:</strong> Design note (2026-12-18).
-        Nothing here is implemented or measured.</span>
+        <span><strong>Status:</strong> <code>Runs</code> and <code>Ramps</code> are built for <code>sum</code>, <code>count</code> and <code>mean</code>.
+        The rest is a design note.</span>
         <span><strong>Expands:</strong> <a href="optimizations.html#opt-3">Opt&nbsp;3, step&nbsp;2</a></span>
         <span><strong>Builds on:</strong> <a href="../modules/aggregators.html#design-detail">the aggregator framework</a></span>
       </div>
@@ -52,7 +52,7 @@
       </div>
       <div class="toc-note">
         Claims marked <em>(checked)</em> were read in the DataFusion&nbsp;55.2.0 crate sources.
-        Performance figures are estimates until the experiment in <a href="#sec-plan">Build order, tests and open questions</a> is run.
+        What is built was <a href="../modules/aggregators.html#loops">measured</a>; other performance figures are estimates.
       </div>
     </nav>
 
@@ -65,7 +65,7 @@
         <li>In the design, every combinator rewrites a group index and delegates to an inner accumulator.
         The generic way to do that builds one 8-byte index per entry and runs a scatter loop.</li>
         <li>The indices that <code>over</code> and <code>each</code> produce are regular.
-        Four small descriptions cover them: <code>Explicit</code>, <code>Runs</code>, <code>Ramp</code> and <code>Pattern</code>.</li>
+        Four small descriptions cover them: <code>Explicit</code>, <code>Runs</code>, <code>Ramps</code> and <code>Pattern</code>.</li>
         <li>Combinators pass a description inward.
         An aggregator that recognizes it runs a vector loop; one that does not expands it to explicit indices and stays correct.</li>
         <li>About ten primitive aggregators need two kernels each.
@@ -121,7 +121,7 @@
     <p>
       Neither cost is inherent.
       For <code>over</code>, every entry of a strip goes to the same group.
-      For <code>each</code>, entry <em>j</em> goes to group <em>base</em> + <em>j</em>.
+      For <code>each</code>, entry <em>j</em> goes to group <em>first</em> + <em>j</em>.
       The index array encodes a fact that fits in one integer per strip.
     </p>
 
@@ -136,40 +136,37 @@
 <pre><code>pub enum Groups&lt;'a&gt; {
     /// One group per value. This is what DataFusion itself passes.
     Explicit(&amp;'a [usize]),
-    /// Strip i is values[offsets[i] .. offsets[i+1]]; all of it goes to group[i].
-    Runs { group: &amp;'a [usize], offsets: &amp;'a [i32] },
-    /// Strip i has n values; value j goes to base[i] + j.
-    Ramp { base: &amp;'a [usize], n: usize },
-    /// Strip i has pat.len() values; value j goes to base[i] + pat[j].
-    Pattern { base: &amp;'a [usize], pat: &amp;'a [usize] },
+    /// Strip i is values[offsets[i] .. offsets[i+1]]; all of it goes to groups[i].
+    Runs { groups: &amp;'a [usize], offsets: &amp;'a OffsetBuffer&lt;i32&gt; },
+    /// The same strips; value j of strip i goes to first[i] + j.
+    Ramps { first: &amp;'a [usize], offsets: &amp;'a OffsetBuffer&lt;i32&gt; },
+    /// Not built. The same strips; value j of strip i goes to first[i] + pattern[j].
+    Pattern { first: &amp;'a [usize], offsets: &amp;'a OffsetBuffer&lt;i32&gt;, pattern: &amp;'a [usize] },
 }
 
-pub trait HailAgg: Send {
+pub trait GroupedState {
     fn update(
         &amp;mut self,
-        values: &amp;[ArrayRef],              // flattened child arrays, native width
+        args: &amp;[ArrayRef],                // flattened child arrays, native width
         groups: Groups&lt;'_&gt;,
-        mask: Option&lt;&amp;BooleanBuffer&gt;,      // which values take part at all
-        total_groups: usize,
+        weights: Option&lt;&amp;ArrayRef&gt;,       // a filter is a weight of false or true
+        num_groups: usize,
     ) -&gt; Result&lt;()&gt;;
-
-    fn merge(&amp;mut self, states: &amp;[ArrayRef], groups: &amp;[usize], total_groups: usize) -&gt; Result&lt;()&gt;;
-    fn state(&amp;mut self, emit: EmitTo) -&gt; Result&lt;Vec&lt;ArrayRef&gt;&gt;;
-    fn evaluate(&amp;mut self, emit: EmitTo) -&gt; Result&lt;ArrayRef&gt;;
+    ...
 }</code></pre>
 
     <p>
       Every aggregator must handle <code>Explicit</code>.
       A shared helper expands the other three shapes into an explicit index array, so an aggregator that implements nothing else is still correct.
-      The per-strip arrays (<code>group</code>, <code>base</code>) have one element per strip, about 256 per batch.
-      <code>pat</code> has one element per column of the block.
+      The per-strip arrays (<code>groups</code>, <code>first</code>, <code>offsets</code>) have one element per strip, about 256 per batch.
+      <code>pattern</code> has one element per column of the block.
     </p>
 
     <div class="figure">
       <div class="figure-title">Figure 1.
       The four index shapes on the same batch of 3 strips × 4 entries</div>
       <div class="svg-wrap">
-          <svg viewBox="0 0 780 232" width="780" height="232" role="img" aria-label="Four panels showing which group each entry of a 3 by 4 batch is sent to under the Explicit, Runs, Ramp and Pattern index shapes">
+          <svg viewBox="0 0 780 232" width="780" height="232" role="img" aria-label="Four panels showing which group each entry of a 3 by 4 batch is sent to under the Explicit, Runs, Ramps and Pattern index shapes">
           <rect x="12" y="10" width="180" height="212" rx="8" fill="rgba(225,29,72,0.06)" stroke="var(--chart-5, #e11d48)" stroke-width="1.5" />
           <text x="102" y="32" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-5, #e11d48)">Explicit</text>
           <text x="102" y="47" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">anything</text>
@@ -230,7 +227,7 @@ pub trait HailAgg: Send {
           <text x="218.0" y="158" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">group = [0, 1, 2]</text>
           <text x="294" y="202" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-2, #0d9488)">3 integers</text>
           <rect x="396" y="10" width="180" height="212" rx="8" fill="rgba(37,99,235,0.06)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
-          <text x="486" y="32" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-1, #2563eb)">Ramp</text>
+          <text x="486" y="32" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--chart-1, #2563eb)">Ramps</text>
           <text x="486" y="47" text-anchor="middle" font-size="9.5" fill="var(--muted-foreground, #475569)">each</text>
           <rect x="418" y="58" width="34" height="26" fill="rgba(37,99,235,0.07)" stroke="var(--border, #cbd5e1)" />
           <text x="435" y="75" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">0</text>
@@ -256,7 +253,7 @@ pub trait HailAgg: Send {
           <text x="503" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">2</text>
           <rect x="520" y="110" width="34" height="26" fill="rgba(37,99,235,0.37)" stroke="var(--border, #cbd5e1)" />
           <text x="537" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">3</text>
-          <text x="410.0" y="158" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">base = [0, 0, 0]</text>
+          <text x="410.0" y="158" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">first = [0, 0, 0]</text>
           <text x="410.0" y="172" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">n = 4</text>
           <text x="486" y="202" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-1, #2563eb)">3 integers + n</text>
           <rect x="588" y="10" width="180" height="212" rx="8" fill="rgba(124,58,237,0.06)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
@@ -286,7 +283,7 @@ pub trait HailAgg: Send {
           <text x="695" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">4</text>
           <rect x="712" y="110" width="34" height="26" fill="rgba(124,58,237,0.10)" stroke="var(--border, #cbd5e1)" />
           <text x="729" y="127" text-anchor="middle" class="mono" font-size="11" fill="var(--foreground, #0f172a)">4</text>
-          <text x="602.0" y="158" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">base = [0, 2, 4]</text>
+          <text x="602.0" y="158" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">first = [0, 2, 4]</text>
           <text x="602.0" y="172" class="mono" font-size="9.5" fill="var(--foreground, #0f172a)">pat  = [0, 1, 0, 0]</text>
           <text x="678" y="202" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-4, #7c3aed)">3 + 4 integers</text>
           </svg>
@@ -316,7 +313,7 @@ pub trait HailAgg: Send {
             <td>One integer per strip</td>
           </tr>
           <tr>
-            <td><code>Ramp</code></td>
+            <td><code>Ramps</code></td>
             <td><code>each</code></td>
             <td>Element-wise update of a slice of the state vector</td>
             <td>One integer per strip</td>
@@ -358,32 +355,32 @@ pub trait HailAgg: Send {
       It is <code>Runs</code> with <code>group[i] = i</code>, and the kernel writes its results straight into the output array.
     </p>
 
-    <h3><code>Ramp</code>: a slice zipped against the state vector</h3>
+    <h3><code>Ramps</code>: a slice zipped against the state vector</h3>
     <p>
-      Entry <em>j</em> of strip <em>i</em> goes to group <code>base[i] + j</code>.
+      Entry <em>j</em> of strip <em>i</em> goes to group <code>first[i] + j</code>.
       State is stored as one array per accumulator field, so the update is element-wise over two contiguous ranges:
     </p>
 
 <pre><code>for i in 0..strips {
-    let v = &amp;values[i * n .. (i + 1) * n];
-    let b = base[i];
-    add_masked(&amp;mut sum  [b .. b + n], v, mask);     // vector loop
-    add_bits  (&amp;mut count[b .. b + n],    mask);
+    let v = &amp;values[offsets[i] .. offsets[i + 1]];
+    let to = first[i] .. first[i] + v.len();
+    add_masked(&amp;mut sum  [to], v, mask);     // vector loop
+    add_bits  (&amp;mut count[to],    mask);
 }</code></pre>
 
     <p>
-      This needs every list in the batch to have length <em>n</em>.
-      <code>each</code> already requires equal lengths within a group, as <code>hl.agg.array_agg</code> does, and one pass over the offsets confirms it.
+      The lists may have different lengths.
+      The states of a group are then as many as its longest list, <em>n</em>.
     </p>
 
     <p>
-      Because the lists are regular, the batch is a dense <em>strips</em> × <em>n</em> matrix in the list’s child array.
+      When the lists all have length <em>n</em>, the batch is a dense <em>strips</em> × <em>n</em> matrix in the list’s child array.
       The kernel may walk it in whichever order keeps the hot state small.
     </p>
 
     <div class="figure">
       <div class="figure-title">Figure 2.
-      Two traversal orders for <code>Ramp</code> over one 256 × 4,096 window</div>
+      Two traversal orders for <code>Ramps</code> over one 256 × 4,096 window</div>
       <div class="svg-wrap">
           <svg viewBox="0 0 780 250" width="780" height="250" role="img" aria-label="Left: strip-outer traversal where every strip sweeps the whole state vector. Right: column-strip traversal where one group of columns is finished for the whole window before the next">
           <rect x="12" y="10" width="370" height="230" rx="8" fill="rgba(37,99,235,0.05)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
@@ -551,7 +548,7 @@ pub trait HailAgg: Send {
           <tr>
             <td>One group per strip</td>
             <td><code>each</code></td>
-            <td><code>Ramp</code> with <code>base = group × n</code></td>
+            <td><code>Ramps</code> with <code>first = group × n</code></td>
             <td>Column aggregates: <code>sample_qc</code>, <code>agg.array_agg</code></td>
           </tr>
           <tr>
@@ -573,13 +570,13 @@ pub trait HailAgg: Send {
             <td>Grouping by an entry field</td>
           </tr>
           <tr>
-            <td><code>Ramp</code>, values are lists</td>
+            <td><code>Ramps</code>, values are lists</td>
             <td><code>over</code></td>
             <td><code>Runs</code> with one group per inner list</td>
             <td><code>each(over(A))</code>: per-sample reduction of an array entry field such as <code>AD</code></td>
           </tr>
           <tr>
-            <td><code>Ramp</code></td>
+            <td><code>Ramps</code></td>
             <td><code>by</code></td>
             <td><code>Explicit</code></td>
             <td>Per-sample results grouped by an entry or row value</td>
@@ -603,7 +600,7 @@ pub trait HailAgg: Send {
     <h2 id="sec-kernels">Which Aggregators Get Kernels</h2>
 
     <p>
-      A kernel is a pair of functions: a masked reduction of a slice (for <code>Runs</code>) and a masked element-wise update (for <code>Ramp</code>).
+      A kernel is a pair of functions: a masked reduction of a slice (for <code>Runs</code>) and a masked element-wise update (for <code>Ramps</code>).
       Only primitives need them.
     </p>
 
@@ -654,7 +651,7 @@ pub trait HailAgg: Send {
       <li><strong>Variable-size state.</strong>
       <code>call_stats</code> at a multi-allelic site needs one bin per genotype.
       Under <code>Runs</code> the bin count is known per strip.
-      Under <code>Ramp</code> it is fixed per group.
+      Under <code>Ramps</code> it is fixed per group.
       The biallelic case gets the specialized loop first.</li>
     </ul>
 
@@ -722,13 +719,13 @@ pub trait HailAgg: Send {
     </div>
 
     <p>
-      Aggregators that exist only in Hail are registered as aggregate functions backed by <code>HailAgg</code>.
+      Aggregators that exist only in Hail are registered as aggregate functions backed by <code>GroupedState</code>.
       <code>approx_cdf</code> is one of them even though DataFusion has percentile sketches, because Hail exposes the sketch itself and uses a different algorithm.
     </p>
 
     <h3>Inside a combinator, any DataFusion aggregator still works</h3>
     <p>
-      An adapter implements <code>HailAgg</code> for any <code>GroupsAccumulator</code>, including DataFusion’s built-ins and third-party functions.
+      An adapter implements <code>GroupedState</code> for any <code>GroupsAccumulator</code>, including DataFusion’s built-ins and third-party functions.
       It passes <code>Explicit</code> indices straight through, which is why that case carries <code>&amp;[usize]</code>.
     </p>
     <ul>
@@ -736,19 +733,19 @@ pub trait HailAgg: Send {
       The adapter runs the function’s ungrouped <code>Accumulator</code> on each strip’s slice and merges the resulting state into the group.
       DataFusion’s <code>sum</code> accumulator calls <code>arrow::compute::sum</code> on the slice, which is already a vector reduction <em>(checked: <code>datafusion-functions-aggregate/src/sum.rs:497</code>)</em>.
       The cost is one small state value per strip.</li>
-      <li><strong><code>Ramp</code> does not.</strong>
+      <li><strong><code>Ramps</code> does not.</strong>
       The built-in grouped accumulators keep their state in a private vector and expose only the scatter interface <em>(checked: <code>PrimitiveGroupsAccumulator</code>, <code>groups_accumulator/prim_op.rs:41</code>)</em>.
       An element-wise update of a range of states is not possible from outside.</li>
     </ul>
 
     <h3>The fast kernels own their state</h3>
     <p>
-      <code>Ramp</code> and <code>Pattern</code> need a state layout we control, so the primitives <a href="#sec-kernels">that get kernels</a> exist a second time in <code>aggregators</code>.
+      <code>Ramps</code> and <code>Pattern</code> need a state layout we control, so the primitives <a href="#sec-kernels">that get kernels</a> exist a second time in <code>aggregators</code>.
       That is the only duplication.
       The stock versions would need wrapping in any case to fix the empty-group and NaN differences above.
     </p>
 
-    <h3>How <code>HailAgg</code> faces DataFusion</h3>
+    <h3>How <code>GroupedState</code> faces DataFusion</h3>
     <div class="table-wrap">
       <table>
         <thead>
@@ -763,7 +760,7 @@ pub trait HailAgg: Send {
             <td><code>GroupsAccumulator</code></td>
             <td>Grouped <code>Aggregate</code></td>
             <td>Passes the indices as <code>Explicit</code>.
-            A combinator at the top turns them into <code>Runs</code> or <code>Ramp</code>.
+            A combinator at the top turns them into <code>Runs</code> or <code>Ramps</code>.
             Sorted streaming emits finished groups with <code>EmitTo::First</code> <em>(checked)</em>.</td>
           </tr>
           <tr>
@@ -801,7 +798,7 @@ pub trait HailAgg: Send {
     <h3>Order-sensitive aggregators</h3>
     <p>
       <code>collect</code>, <code>fold</code> and unordered <code>take</code> depend on the order of their inputs.
-      All four shapes preserve it: <code>Runs</code> reduces a strip left to right, and <code>Ramp</code> gives each column its entries in strip order under both traversals in Figure&nbsp;2.
+      All four shapes preserve it: <code>Runs</code> reduces a strip left to right, and <code>Ramps</code> gives each column its entries in strip order under both traversals in Figure&nbsp;2.
       The fast paths change nothing about the ordering requirements across partitions, which are handled where partial states are merged.
     </p>
 
@@ -816,7 +813,7 @@ pub trait HailAgg: Send {
         </thead>
         <tbody>
           <tr>
-            <td><code>Ramp</code></td>
+            <td><code>Ramps</code></td>
             <td><span class="good">Bit-identical.</span>
             Each state receives the same values in the same order.</td>
           </tr>
@@ -834,12 +831,12 @@ pub trait HailAgg: Send {
     </div>
     <p>
       The difference is within what Hail already accepts, but the answer should not depend on which path happened to run.
-      The fix is to define one summation order, for example a fixed number of lanes combined in a fixed order, and use it in the generic path as well.
+      So <code>over</code> always hands on <code>Runs</code>, and a list is summed in <a href="../modules/aggregators.html#summation-order">one order of our own</a>.
     </p>
     <p>
       The same point applies across <a href="#sec-datafusion">the fit with DataFusion’s aggregators</a>.
       A float <code>sum</code> on a table field would run DataFusion’s function, and the same sum over entries would run ours.
-      Either our order matches what <code>arrow::compute::sum</code> does, or row-level float sums use our kernel too.
+      For the two to agree in the low bits, row-level float sums would have to use our kernel too.
     </p>
 
     <!-- =================================================================== -->
@@ -847,17 +844,18 @@ pub trait HailAgg: Send {
 
     <h3>Build order</h3>
     <p>
-      Each step is useful without the next, and the first is the design’s baseline.
+      Each step is useful without the next.
+      The first three are built for <code>sum</code>, <code>count</code> and <code>mean</code>, without the adapters for DataFusion’s own aggregators.
     </p>
     <ol>
       <li><strong>The trait and the adapter.</strong>
-      <code>HailAgg</code>, the expansion helper, and the adapter for any <code>GroupsAccumulator</code>.
+      <code>GroupedState</code>, the expansion helper, and the adapter for any <code>GroupsAccumulator</code>.
       Everything runs on <code>Explicit</code>.</li>
       <li><strong><code>Runs</code>.</strong>
       Slice reductions for the primitives, the scalar-over-list entry point, and the per-strip <code>Accumulator</code> route for stock functions.</li>
-      <li><strong><code>Ramp</code>, small state.</strong>
+      <li><strong><code>Ramps</code>, small state.</strong>
       Field-per-array state and element-wise updates for the primitives.</li>
-      <li><strong><code>Ramp</code>, large state.</strong>
+      <li><strong><code>Ramps</code>, large state.</strong>
       Column-strip traversal, which also helps aggregators with no kernel.</li>
       <li><strong><code>Pattern</code>.</strong>
       Shared key lists and the genotype histogram kernels.
@@ -868,19 +866,19 @@ pub trait HailAgg: Send {
     <ul>
       <li><strong>Differential.</strong>
       For every aggregator and shape, the fast path must equal the expansion to <code>Explicit</code> on random batches, masks and missing values.
-      Equality is exact except for float <code>Runs</code> until the summation order is fixed, and exact after.</li>
+      Equality is exact except for float <code>Runs</code>, where the generated values are ones whose sums are exact.</li>
       <li><strong>Batch boundaries.</strong>
       Splitting the same input into different windows must not change integer results or the order seen by order-sensitive aggregators.</li>
       <li><strong>Ragged input.</strong>
-      <code>each</code> over lists of unequal length must raise Hail’s error, not read out of bounds.</li>
+      <code>each</code> over lists of unequal length gives each position the lists that reach it.
+      <code>agg.array_agg</code> raises for them, which the <a href="../modules/aggregators.html#nests">Hail 2 layer</a> checks with a statement of its own.</li>
     </ul>
 
-    <h3>The measurement to make first</h3>
+    <h3>What was measured</h3>
     <p>
-      One micro-benchmark decides how much of this to build: <code>sum</code> and biallelic <code>call_stats</code> over a 256 × 4,096 window of one-byte values, in both directions, comparing the <code>Explicit</code> path, the fast path and a hand-written loop.
-      My expectation is a 5–20× gain on the inner loop for the additive family, mostly from removing the index array and vectorizing.
-      That is an estimate.
-      The design’s figure of 2–10× for Opt&nbsp;3 as a whole is over full entry pipelines, where decoding and expression evaluation share the time.
+      Over a batch of 128 × 4,000 <code>int32</code> values, <code>Runs</code> and <code>Ramps</code> are 5 to 20 times faster than DataFusion’s loop over <code>Explicit</code>, and more for a count.
+      The <a href="../modules/aggregators.html#loops">times</a> are on the page of the module.
+      <code>call_stats</code> and one-byte values are not measured.
     </p>
 
     <h3>Open questions</h3>
@@ -889,14 +887,12 @@ pub trait HailAgg: Send {
       I believe DataFusion evaluates aggregate window functions through <code>Accumulator</code>, one per partition.
       I have not re-checked this.
       If it holds, a row aggregate lowered as a window over a variant’s strips creates one accumulator per variant, and the scalar-over-list route is the one that matters.</li>
-      <li><strong>The summation order.</strong>
-      Whether to match <code>arrow::compute::sum</code> or to define our own and use it everywhere.</li>
       <li><strong><code>min</code> and <code>max</code> on NaN.</strong>
       Hail’s and DataFusion’s rules need comparing before the row-level mapping in 7.1 is safe.</li>
       <li><strong>Dense group numbering under <code>Pattern</code>.</strong>
       With many keys and few entries per key, <em>strips</em> × <em>k</em> states may be mostly empty.
       A threshold on <em>k</em> should send those cases to <code>Explicit</code>.</li>
-      <li><strong>Emitting <code>Ramp</code> state early.</strong>
+      <li><strong>Emitting <code>Ramps</code> state early.</strong>
       <code>EmitTo::First(g)</code> must drop <em>g</em> × <em>n</em> leading states from every field array.
       That is a shift of each array, cheap at these sizes but not yet designed.</li>
     </ol>
@@ -910,8 +906,8 @@ pub trait HailAgg: Send {
       <li><strong>Reducing along a sparse fiber needs nothing new.</strong>
       The value list is just a shorter slice, so <code>Runs</code> applies.
       If the fill has an effect on the aggregator, one weighted update adds it for the unstored coordinates (<a href="../modules/aggregators.html#entry-aggregates-on-any-layout">entry aggregates on any layout</a>).</li>
-      <li><strong>Reducing across sparse fibers needs a fifth shape,</strong> <code>Gather { base, idx }</code>, where element <em>p</em> of a strip belongs to group <code>base[strip] + idx[p]</code>.
-      Its loop scatters through <code>idx</code>, so it does not vectorize the way <code>Ramp</code> does, but it still avoids building the <code>usize</code> index array.</li>
+      <li><strong>Reducing across sparse fibers needs a fifth shape,</strong> <code>Gather { first, idx }</code>, where element <em>p</em> of a strip belongs to group <code>first[strip] + idx[p]</code>.
+      Its loop scatters through <code>idx</code>, so it does not vectorize the way <code>Ramps</code> does, but it still avoids building the <code>usize</code> index array.</li>
     </ul>
     <p>
       <code>Gather</code> is not in the first version.

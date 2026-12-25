@@ -3,12 +3,15 @@
 use std::mem::take;
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int64Array};
-use arrow::compute::cast;
-use arrow::datatypes::{DataType, Float64Type, Int64Type};
+use arrow::array::{ArrayRef, AsArray, Float64Array, PrimitiveArray};
+use arrow::buffer::BooleanBuffer;
+use arrow::datatypes::{
+    ArrowPrimitiveType, DataType, Float32Type, Float64Type, Int32Type, Int64Type,
+};
 
-use super::weights::{integers, reals};
-use super::{AggError, AggProperties, AggSignature, Aggregator, GroupedState, Scalars};
+use super::kernels::{Column, Ones, Scaled, add};
+use super::weights::{Factor, Weights};
+use super::{AggError, AggProperties, AggSignature, Aggregator, GroupedState, Groups, Scalars};
 use crate::types::{HailType, Value};
 
 const INTEGER: Scalars = Scalars {
@@ -66,7 +69,7 @@ pub(super) fn count(args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
             scalars: INTEGER,
             skips: vec![],
             empty: Value::Int64(0),
-            state: || Box::<IntegerSum>::default(),
+            state: || Box::<Sums<i64>>::default(),
         }) as Arc<dyn Aggregator>
     })
 }
@@ -87,11 +90,11 @@ pub(super) fn sum(args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
     };
     let leaf = if ty.is_integer() {
         leaf(HailType::Int64, INTEGER, Value::Int64(0), || {
-            Box::<IntegerSum>::default()
+            Box::<Sums<i64>>::default()
         })
     } else if ty.is_float() {
         leaf(HailType::Float64, REAL, Value::Float64(0.0), || {
-            Box::<RealSum>::default()
+            Box::<Sums<f64>>::default()
         })
     } else {
         return None;
@@ -117,37 +120,143 @@ pub(super) fn mean(args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
     })
 }
 
-fn column(array: &ArrayRef, ty: &DataType) -> ArrayRef {
-    cast(array, ty).expect("the signature only takes types that can be cast")
+/// Sums of one type, one for each group.
+trait Sum: Factor {
+    type Arrow: ArrowPrimitiveType<Native = Self>;
+    /// Which weights the sums accept.
+    const SCALARS: Scalars;
+
+    /// Add the values of a column that are kept, each scaled by its factor.
+    fn add_column(
+        sums: &mut [Self],
+        groups: Groups,
+        column: &ArrayRef,
+        kept: Option<&BooleanBuffer>,
+        factors: Option<&[Self]>,
+    );
 }
 
-/// The state of `count`, which has no argument, and of `sum` over integers. Both wrap.
-#[derive(Default)]
-struct IntegerSum(Vec<i64>);
+impl Sum for i64 {
+    type Arrow = Int64Type;
+    const SCALARS: Scalars = INTEGER;
 
-impl GroupedState for IntegerSum {
+    fn add_column(
+        sums: &mut [i64],
+        groups: Groups,
+        column: &ArrayRef,
+        kept: Option<&BooleanBuffer>,
+        factors: Option<&[i64]>,
+    ) {
+        match column.data_type() {
+            DataType::Int32 => {
+                let values = column.as_primitive::<Int32Type>().values();
+                add_values(sums, groups, values, i64::from, kept, factors);
+            }
+            DataType::Int64 => {
+                let values = column.as_primitive::<Int64Type>().values();
+                add_values(sums, groups, values, |value| value, kept, factors);
+            }
+            other => unreachable!("the signature takes no {other}"),
+        }
+    }
+}
+
+impl Sum for f64 {
+    type Arrow = Float64Type;
+    const SCALARS: Scalars = REAL;
+
+    fn add_column(
+        sums: &mut [f64],
+        groups: Groups,
+        column: &ArrayRef,
+        kept: Option<&BooleanBuffer>,
+        factors: Option<&[f64]>,
+    ) {
+        match column.data_type() {
+            DataType::Int32 => {
+                let values = column.as_primitive::<Int32Type>().values();
+                add_values(sums, groups, values, f64::from, kept, factors);
+            }
+            DataType::Int64 => {
+                let values = column.as_primitive::<Int64Type>().values();
+                add_values(sums, groups, values, f64::integer, kept, factors);
+            }
+            DataType::Float32 => {
+                let values = column.as_primitive::<Float32Type>().values();
+                add_values(sums, groups, values, f64::from, kept, factors);
+            }
+            DataType::Float64 => {
+                let values = column.as_primitive::<Float64Type>().values();
+                add_values(sums, groups, values, |value| value, kept, factors);
+            }
+            other => unreachable!("the signature takes no {other}"),
+        }
+    }
+}
+
+fn add_values<S: Sum, T: Copy>(
+    sums: &mut [S],
+    groups: Groups,
+    values: &[T],
+    convert: impl Fn(T) -> S + Copy,
+    kept: Option<&BooleanBuffer>,
+    factors: Option<&[S]>,
+) {
+    let terms = Column { values, convert };
+    match factors {
+        None => add(sums, groups, terms, kept),
+        Some(weights) => add(sums, groups, Scaled { terms, weights }, kept),
+    }
+}
+
+/// Add the weights of the rows that are kept, which is their number if there are no factors.
+fn add_weights<S: Sum>(
+    sums: &mut [S],
+    groups: Groups,
+    kept: Option<&BooleanBuffer>,
+    factors: Option<&[S]>,
+) {
+    match factors {
+        None => add(sums, groups, Ones, kept),
+        Some(values) => add_values(sums, groups, values, |weight| weight, kept, None),
+    }
+}
+
+/// The state of `count`, which has no argument, and of `sum`. Integers wrap.
+#[derive(Default)]
+struct Sums<S>(Vec<S>);
+
+impl<S: Sum> Sums<S> {
+    /// The sums of at least this many groups.
+    fn grown(&mut self, num_groups: usize) -> &mut [S] {
+        self.0.resize(num_groups.max(self.0.len()), S::ZERO);
+        &mut self.0
+    }
+
+    fn take(&mut self, num_groups: usize) -> Vec<S> {
+        let mut sums = take(&mut self.0);
+        sums.resize(num_groups, S::ZERO);
+        sums
+    }
+}
+
+impl<S: Sum> GroupedState for Sums<S> {
     fn update(
         &mut self,
         args: &[ArrayRef],
-        groups: &[usize],
+        groups: Groups,
         weights: Option<&ArrayRef>,
         num_groups: usize,
     ) -> Result<(), AggError> {
-        self.0.resize(num_groups.max(self.0.len()), 0);
-        let weights = integers(weights, INTEGER)?;
-        let values = args.first().map(|array| column(array, &DataType::Int64));
-        let values = values
-            .as_ref()
-            .map(|array| array.as_primitive::<Int64Type>());
-        for (row, &group) in groups.iter().enumerate() {
-            let value = match values {
-                Some(values) if values.is_null(row) => continue,
-                Some(values) => values.value(row),
-                None => 1,
-            };
-            if let Some(weight) = weights.get(row) {
-                self.0[group] = self.0[group].wrapping_add(value.wrapping_mul(weight));
+        let weights = Weights::<S>::new(weights, S::SCALARS)?;
+        let factors = weights.factors.as_deref();
+        let sums = self.grown(num_groups);
+        match args.first() {
+            Some(column) => {
+                let kept = weights.kept_values(column);
+                S::add_column(sums, groups, column, kept.as_ref(), factors);
             }
+            None => add_weights(sums, groups, weights.kept.as_ref(), factors),
         }
         Ok(())
     }
@@ -155,7 +264,7 @@ impl GroupedState for IntegerSum {
     fn merge(
         &mut self,
         states: &[ArrayRef],
-        groups: &[usize],
+        groups: Groups,
         num_groups: usize,
     ) -> Result<(), AggError> {
         self.update(states, groups, None, num_groups)
@@ -166,82 +275,45 @@ impl GroupedState for IntegerSum {
     }
 
     fn finish(&mut self, num_groups: usize) -> ArrayRef {
-        let mut sums = take(&mut self.0);
-        sums.resize(num_groups, 0);
-        Arc::new(Int64Array::from(sums))
-    }
-}
-
-#[derive(Default)]
-struct RealSum(Vec<f64>);
-
-impl GroupedState for RealSum {
-    fn update(
-        &mut self,
-        args: &[ArrayRef],
-        groups: &[usize],
-        weights: Option<&ArrayRef>,
-        num_groups: usize,
-    ) -> Result<(), AggError> {
-        self.0.resize(num_groups.max(self.0.len()), 0.0);
-        let weights = reals(weights, REAL)?;
-        let values = column(&args[0], &DataType::Float64);
-        let values = values.as_primitive::<Float64Type>();
-        for (row, &group) in groups.iter().enumerate() {
-            if let (false, Some(weight)) = (values.is_null(row), weights.get(row)) {
-                self.0[group] += values.value(row) * weight;
-            }
-        }
-        Ok(())
-    }
-
-    fn merge(
-        &mut self,
-        states: &[ArrayRef],
-        groups: &[usize],
-        num_groups: usize,
-    ) -> Result<(), AggError> {
-        self.update(states, groups, None, num_groups)
-    }
-
-    fn partial(&mut self, num_groups: usize) -> Vec<ArrayRef> {
-        vec![self.finish(num_groups)]
-    }
-
-    fn finish(&mut self, num_groups: usize) -> ArrayRef {
-        let mut sums = take(&mut self.0);
-        sums.resize(num_groups, 0.0);
-        Arc::new(Float64Array::from(sums))
+        Arc::new(PrimitiveArray::<S::Arrow>::from_iter_values(
+            self.take(num_groups),
+        ))
     }
 }
 
 /// The sum of the values and the sum of their weights.
 #[derive(Default)]
 struct Mean {
-    sum: RealSum,
-    weight: RealSum,
+    sum: Sums<f64>,
+    weight: Sums<f64>,
 }
 
 impl GroupedState for Mean {
     fn update(
         &mut self,
         args: &[ArrayRef],
-        groups: &[usize],
+        groups: Groups,
         weights: Option<&ArrayRef>,
         num_groups: usize,
     ) -> Result<(), AggError> {
-        self.sum.update(args, groups, weights, num_groups)?;
-        let ones: Float64Array = (0..groups.len())
-            .map(|row| args[0].is_valid(row).then_some(1.0))
-            .collect();
-        let ones: ArrayRef = Arc::new(ones);
-        self.weight.update(&[ones], groups, weights, num_groups)
+        let weights = Weights::new(weights, REAL)?;
+        let factors = weights.factors.as_deref();
+        let kept = weights.kept_values(&args[0]);
+        let sums = self.sum.grown(num_groups);
+        f64::add_column(sums, groups, &args[0], kept.as_ref(), factors);
+        add_weights(
+            self.weight.grown(num_groups),
+            groups,
+            kept.as_ref(),
+            factors,
+        );
+        Ok(())
     }
 
     fn merge(
         &mut self,
         states: &[ArrayRef],
-        groups: &[usize],
+        groups: Groups,
         num_groups: usize,
     ) -> Result<(), AggError> {
         self.sum.merge(&states[..1], groups, num_groups)?;
@@ -253,9 +325,7 @@ impl GroupedState for Mean {
     }
 
     fn finish(&mut self, num_groups: usize) -> ArrayRef {
-        let (sums, weights) = (self.sum.finish(num_groups), self.weight.finish(num_groups));
-        let sums = sums.as_primitive::<Float64Type>().values();
-        let weights = weights.as_primitive::<Float64Type>().values();
+        let (sums, weights) = (self.sum.take(num_groups), self.weight.take(num_groups));
         let means = sums.iter().zip(weights).map(|(sum, weight)| sum / weight);
         Arc::new(Float64Array::from_iter_values(means))
     }

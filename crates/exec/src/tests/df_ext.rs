@@ -7,7 +7,7 @@ use arrow::datatypes::{Field, Schema};
 use datafusion::catalog::MemTable;
 use datafusion::logical_expr::Expr as DfExpr;
 use datafusion::prelude::{SessionConfig, SessionContext};
-use hail_core::aggregators::{Aggregator, each, over, registry, resolve};
+use hail_core::aggregators::{Aggregator, Groups, each, over, registry, resolve};
 use hail_core::testing::values::exact_value;
 use hail_core::testing::{Choices, generated};
 use hail_core::types::{HailType, Value, from_arrow, to_arrow};
@@ -89,7 +89,10 @@ impl Case {
             _ => (&columns[..], None),
         };
         let mut state = self.aggregator.state();
-        state.update(args, &vec![0; rows.len()], weight, 1).unwrap();
+        let groups = vec![0; rows.len()];
+        state
+            .update(args, Groups::Explicit(&groups), weight, 1)
+            .unwrap();
         from_arrow(
             &self.aggregator.signature().result,
             state.finish(1).as_ref(),

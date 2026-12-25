@@ -2,11 +2,11 @@
 
 use std::sync::{Arc, LazyLock};
 
-use arrow::array::{Array, ArrayRef, AsArray, ListArray, UInt64Array};
-use arrow::buffer::{NullBuffer, OffsetBuffer};
-use arrow::compute::{concat, take, take_arrays};
+use arrow::array::{Array, ArrayRef, AsArray, ListArray, NullBufferBuilder, UInt64Array};
+use arrow::buffer::OffsetBuffer;
+use arrow::compute::{take, take_arrays};
 use arrow::datatypes::{DataType, Field, FieldRef, Int64Type};
-use datafusion_common::{Result, exec_err, plan_err};
+use datafusion_common::{Result, exec_datafusion_err, exec_err, plan_err};
 use datafusion_expr::expr::{HigherOrderFunction, LambdaVariable};
 use datafusion_expr::expr_fn::lambda;
 use datafusion_expr::{
@@ -14,6 +14,8 @@ use datafusion_expr::{
     HigherOrderSignature, HigherOrderUDF, HigherOrderUDFImpl, LambdaParametersProgress,
     ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, ValueOrLambda, Volatility,
 };
+
+use crate::flat::Flat;
 
 /// The value of `body` at each place of some lists, which have one length on each row. `body` reads
 /// element `i` of the lists as `element(i, ..)`, and columns as they are. A row where a list is `NA`
@@ -93,7 +95,7 @@ impl HigherOrderUDFImpl for ZipMap {
                 ValueOrLambda::Lambda(_) => exec_err!("zip_map has one body"),
             })
             .collect::<Result<Vec<_>>>()?;
-        let lists = Flat::new(&lists)?;
+        let lists = Flat::new(&lists).map_err(|error| exec_datafusion_err!("{error}"))?;
         let elements: Vec<_> = lists
             .elements
             .iter()
@@ -103,7 +105,7 @@ impl HigherOrderUDFImpl for ZipMap {
             elements.iter().map(|array| array as _).collect();
         let values = body
             .evaluate(&elements, |columns| {
-                Ok(take_arrays(columns, &lists.rows(), None)?)
+                Ok(take_arrays(columns, &rows(&lists.offsets), None)?)
             })?
             .into_array(lists.offsets.last().cast_unsigned() as usize)?;
         let element = Arc::new(Field::new_list_field(values.data_type().clone(), true));
@@ -112,71 +114,12 @@ impl HigherOrderUDFImpl for ZipMap {
     }
 }
 
-/// Lists with one length on each row, as the elements of each and one set of offsets, from 0. A row
-/// where any list is `NA` has no elements.
-struct Flat {
-    elements: Vec<ArrayRef>,
-    offsets: OffsetBuffer<i32>,
-    nulls: Option<NullBuffer>,
-}
-
-impl Flat {
-    fn new(lists: &[ArrayRef]) -> Result<Flat> {
-        let lists: Vec<&ListArray> = lists.iter().map(|list| list.as_list()).collect();
-        let Some(first) = lists.first() else {
-            return exec_err!("zip_map needs a list");
-        };
-        let nulls = NullBuffer::union_many(lists.iter().map(|list| list.nulls()));
-        let is_null = |row| nulls.as_ref().is_some_and(|nulls| nulls.is_null(row));
-        let mut lengths = Vec::with_capacity(first.len());
-        for row in 0..first.len() {
-            if is_null(row) {
-                lengths.push(0);
-                continue;
-            }
-            let length = first.value_length(row);
-            if let Some(other) = lists.iter().find(|list| list.value_length(row) != length) {
-                let other = other.value_length(row);
-                return exec_err!("the lists on one row have lengths {length} and {other}");
-            }
-            lengths.push(length.cast_unsigned() as usize);
-        }
-        let offsets = OffsetBuffer::<i32>::from_lengths(lengths);
-        let elements = lists
-            .iter()
-            .map(|list| {
-                let start = list.value_offsets()[0];
-                let end = list.value_offsets()[list.len()];
-                if end - start == offsets.last() {
-                    // Nothing is left out, so the elements are already in a row.
-                    let length = (end - start).cast_unsigned() as usize;
-                    return Ok(list.values().slice(start.cast_unsigned() as usize, length));
-                }
-                let kept: Vec<ArrayRef> = (0..list.len())
-                    .filter(|&row| !is_null(row))
-                    .map(|row| list.value(row))
-                    .collect();
-                let kept: Vec<&dyn Array> = kept.iter().map(AsRef::as_ref).collect();
-                if kept.is_empty() {
-                    return Ok(list.values().slice(0, 0));
-                }
-                Ok(concat(&kept)?)
-            })
-            .collect::<Result<_>>()?;
-        Ok(Flat {
-            elements,
-            offsets,
-            nulls,
-        })
-    }
-
-    /// The row of each element.
-    fn rows(&self) -> UInt64Array {
-        let rows = self.offsets.lengths().enumerate();
-        UInt64Array::from_iter_values(
-            rows.flat_map(|(row, length)| std::iter::repeat_n(row as u64, length)),
-        )
-    }
+/// The row of each element.
+fn rows(offsets: &OffsetBuffer<i32>) -> UInt64Array {
+    let rows = offsets.lengths().enumerate();
+    UInt64Array::from_iter_values(
+        rows.flat_map(|(row, length)| std::iter::repeat_n(row as u64, length)),
+    )
 }
 
 /// The elements of a list at some places, which are a list of int64 that count from 0. An `NA` place
@@ -221,7 +164,8 @@ impl ScalarUDFImpl for TakePlaces {
             ColumnarValue::Array(places) => Some(places.as_list::<i32>()),
         };
         let one = one.as_ref().map(|places| places.as_list::<i32>());
-        let mut indices: Vec<Option<u64>> = Vec::new();
+        let mut indices: Vec<u64> = Vec::new();
+        let mut known = NullBufferBuilder::new(0);
         let mut lengths = Vec::with_capacity(list.len());
         let mut nulls = Vec::with_capacity(list.len());
         for row in 0..list.len() {
@@ -239,15 +183,29 @@ impl ScalarUDFImpl for TakePlaces {
             let start = i64::from(list.value_offsets()[row]);
             let length = i64::from(list.value_length(row));
             let places = places.value(at);
-            for place in places.as_primitive::<Int64Type>() {
-                if place.is_some_and(|place| place < 0 || place >= length) {
-                    return exec_err!("place {place:?} of a list of {length}");
-                }
-                indices.push(place.map(|place| (start + place).cast_unsigned()));
-            }
+            let places = places.as_primitive::<Int64Type>();
             lengths.push(places.len());
+            if places.null_count() == 0 {
+                // Without a branch for each place, so that these are vector loops.
+                let places = places.values().iter();
+                let inside = |all, &place| all & (0..length).contains(&place);
+                if !places.clone().fold(true, inside) {
+                    return exec_err!("a place outside a list of {length}");
+                }
+                known.append_n_non_nulls(places.len());
+                indices.extend(places.map(|place| (start + place).cast_unsigned()));
+                continue;
+            }
+            for place in places {
+                if place.is_some_and(|place| !(0..length).contains(&place)) {
+                    return exec_err!("a place outside a list of {length}");
+                }
+                known.append(place.is_some());
+                indices.push(place.map_or(0, |place| (start + place).cast_unsigned()));
+            }
         }
-        let values = take(list.values(), &UInt64Array::from(indices), None)?;
+        let indices = UInt64Array::new(indices.into(), known.finish());
+        let values = take(list.values(), &indices, None)?;
         let DataType::List(element) = list.data_type() else {
             unreachable!("it was read as a list")
         };

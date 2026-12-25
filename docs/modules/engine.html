@@ -109,34 +109,44 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
         </thead>
         <tbody>
           <tr>
+            <td>8,000</td>
+            <td>0.30&nbsp;s</td>
+            <td>0.13&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>32,000</td>
+            <td>0.23&nbsp;s</td>
+            <td>0.13&nbsp;GB</td>
+          </tr>
+          <tr>
             <td>64,000</td>
-            <td>0.36&nbsp;s</td>
-            <td>0.17&nbsp;GB</td>
+            <td>0.20&nbsp;s</td>
+            <td>0.13&nbsp;GB</td>
           </tr>
           <tr>
             <td>128,000</td>
-            <td>0.37&nbsp;s</td>
-            <td>0.22&nbsp;GB</td>
+            <td>0.18&nbsp;s</td>
+            <td>0.15&nbsp;GB</td>
           </tr>
           <tr>
             <td>256,000</td>
-            <td>0.39&nbsp;s</td>
-            <td>0.33&nbsp;GB</td>
+            <td>0.18&nbsp;s</td>
+            <td>0.19&nbsp;GB</td>
           </tr>
           <tr>
             <td>512,000</td>
-            <td>0.47&nbsp;s</td>
-            <td>1.01&nbsp;GB</td>
+            <td>0.18&nbsp;s</td>
+            <td>0.27&nbsp;GB</td>
           </tr>
           <tr>
             <td>2M</td>
-            <td>0.53&nbsp;s</td>
-            <td>2.25&nbsp;GB</td>
+            <td>0.18&nbsp;s</td>
+            <td>0.50&nbsp;GB</td>
           </tr>
           <tr>
             <td>33M, DataFusion’s default</td>
-            <td>0.52&nbsp;s</td>
-            <td>2.20&nbsp;GB</td>
+            <td>0.18&nbsp;s</td>
+            <td>0.50&nbsp;GB</td>
           </tr>
         </tbody>
       </table>
@@ -152,7 +162,7 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       Our partitions are ranges of rows in order, so the merge that returns a result reads the first to its end, then the second.
       Each of the others would wait with one batch ready, and the partitions would run one after another.
       So a physical rule puts DataFusion’s <code>BufferExec</code> below the last merge, and every partition runs to its end.
-      The call rate above took 0.22&nbsp;s without the rule and 0.05&nbsp;s with it.
+      The call rate above took 0.13&nbsp;s without the rule and 0.02&nbsp;s with it.
     </p>
     <p>
       What is buffered is the result, which is held in memory anyway.

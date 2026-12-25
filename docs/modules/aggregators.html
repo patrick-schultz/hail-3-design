@@ -54,13 +54,20 @@ impl Scalars { pub fn accepts(&amp;self, weight: WeightType) -&gt; bool; }
 pub enum WeightType { Bool, Natural, Integer, Real }
 
 pub trait GroupedState {
-    /// Row i updates group `groups[i]` with row i of `args`, scaled by `weights[i]` (1 if None).
-    fn update(&amp;mut self, args: &amp;[ArrayRef], groups: &amp;[usize],
+    /// Row i updates its group with row i of `args`, scaled by `weights[i]` (1 if None).
+    fn update(&amp;mut self, args: &amp;[ArrayRef], groups: Groups,
               weights: Option&lt;&amp;dyn Array&gt;, num_groups: usize) -&gt; Result&lt;()&gt;;
-    fn merge(&amp;mut self, states: &amp;[ArrayRef], groups: &amp;[usize], num_groups: usize) -&gt; Result&lt;()&gt;;
+    fn merge(&amp;mut self, states: &amp;[ArrayRef], groups: Groups, num_groups: usize) -&gt; Result&lt;()&gt;;
     fn partial(&amp;mut self) -&gt; Result&lt;Vec&lt;ArrayRef&gt;&gt;;  // one row of state per group
     fn finish(&amp;mut self) -&gt; Result&lt;ArrayRef&gt;;        // one result per group
 }
+
+pub enum Groups {                              // which group each row updates
+    Explicit(&amp;[usize]),                        // one number for each row, as DataFusion gives them
+    Runs { groups: &amp;[usize], offsets },        // the elements of list i all update groups[i]
+    Ramps { first: &amp;[usize], offsets },        // element j of list i updates first[i] + j
+}
+impl Groups { pub fn of_each_value(&amp;self) -&gt; Cow&lt;[usize]&gt;; }   // written out, for a state with no loop for lists
 
 pub fn registry() -&gt; &amp;'static [(&amp;'static str, fn(&amp;[HailType]) -&gt; Option&lt;Arc&lt;dyn Aggregator&gt;&gt;)];
 pub fn over(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Arc&lt;dyn Aggregator&gt;;                 // along a list argument
@@ -84,6 +91,8 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
       An update with a value in <code>skips</code> leaves every state as it was.</li>
       <li><em>Combinators.</em>
       Each equals the inner aggregator applied to the expanded input: <code>over(A)</code> on a list equals <code>A</code> on its elements, <code>each(A)</code> equals one <code>A</code> per position, whichever way a row gives its positions, <code>runs(A)</code> equals <code>A</code> at every position each run covers.</li>
+      <li><em>Groups.</em>
+      The three forms of <code>Groups</code> give the same result as the groups written out, up to rounding.</li>
       <li><em>Fused states.</em>
       A state from <code>fused</code> equals the stack of combinators it replaces, up to rounding.</li>
     </ul>
@@ -92,11 +101,12 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
     <p>
       One generic law suite over the registry and one over the combinators applied to every registered aggregator.
       Per aggregator, one check of <code>finish</code> against a direct formula, and one of <code>empty</code>.
+      The formula is also checked on lists longer than the vector loops take at a time, which begin inside their buffers and have leftover numbers under each <code>NA</code>.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      The optional fast paths for nested aggregators have their own page: <a href="../topics/nested-aggregator-fast-paths.html">nested aggregator fast paths</a>.
+      How the loops run without an index for each entry has its own page: <a href="../topics/nested-aggregator-fast-paths.html">nested aggregator fast paths</a>.
     </p>
 
     <p>
@@ -292,6 +302,10 @@ x[r]                 = a dictionary over the keys seen, of arrays of that length
       A combinator wraps an aggregator value in Rust and returns a new aggregator value.
       Every combinator works by the exact same mechanism: <strong>rewrite the group index and delegate directly to the inner <code>GroupsAccumulator</code></strong>.
     </p>
+    <p>
+      <code>over</code> and <code>each</code> do not write an index for each element.
+      They hand on one number for each list, as the <code>Runs</code> and <code>Ramps</code> of <a href="#interface"><code>Groups</code></a>, and the leaf then runs a <a href="#loops">vector loop</a> along the list.
+    </p>
 
     <div class="table-wrap">
       <table>
@@ -467,8 +481,8 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
       <li><strong><code>qr_r</code> gives the triangle <code>R</code> of a QR over all rows.</strong>
       Its state is one small triangle, and two states merge by a QR of one on top of the other.
       <a href="../topics/statistical-methods.html#pca">PCA</a> needs it.</li>
-      <li><strong>The generic path is slow here.</strong>
-      It writes an 8-byte group index for each one-byte cell of <code>T</code>, so <code>first</code> needs a fused state for ranges soon after the first version.</li>
+      <li><strong>A range is a <code>Ramps</code> too:</strong> its elements are one value, repeated.
+      Written out, <code>first</code> would need an 8-byte group index for each one-byte cell of <code>T</code>.</li>
     </ul>
 
     <h3 id="entry-aggregates-on-any-layout">Entry aggregates on any layout</h3>
@@ -526,6 +540,67 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
       <strong>Opt&nbsp;3</strong> adds direct stride/range fast paths in <code>over</code> and <code>each</code> that skip materializing index buffers altogether.</span>
     </div>
 
+
+    <h3 id="loops">The loops over lists</h3>
+    <p>
+      <code>sum</code>, <code>count</code> and <code>mean</code> add numbers to groups, and share one loop for each form of <a href="#interface"><code>Groups</code></a>.
+      These are microseconds for a batch of 128 rows by 4,000 entries on one core, with 6% of the values <code>NA</code> where it says so <em>(run on 56.0.0)</em>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th><code>over</code>: a result per row</th>
+            <th><code>each</code>: a result per column</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>mean</code> of <code>int32</code></td>
+            <td>54</td>
+            <td>101</td>
+          </tr>
+          <tr>
+            <td><code>mean</code> of <code>int32</code>, some <code>NA</code></td>
+            <td>100</td>
+            <td>240</td>
+          </tr>
+          <tr>
+            <td><code>sum</code> of <code>float64</code></td>
+            <td>38</td>
+            <td>61</td>
+          </tr>
+          <tr>
+            <td><code>count</code> with a filter</td>
+            <td>1</td>
+            <td>86</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      With a group written out for each entry, the first of these takes 1,230&nbsp;µs in DataFusion’s own <code>accumulate</code>, and more than 700 in ours.
+      Three things make the difference:
+    </p>
+    <ul>
+      <li><strong>One group for a list.</strong>
+      With a group for each entry, two entries in a row may have the same one, so each addition has to wait for the last.</li>
+      <li><strong>Several sums at once.</strong>
+      A list is added up in 16 sums, which are added together at its end.
+      Arrow’s <code>sum</code> does the same with fewer.</li>
+      <li><strong>No branch on a value.</strong>
+      An entry that is <code>NA</code> or filtered out adds 0.
+      The bits that say so are read 64 at a time, as DataFusion and Arrow do, and a block with all or none of them set is quicker still.
+      A weight that is neither 0 nor 1 is multiplied in.</li>
+    </ul>
+    <p>
+      DataFusion’s <code>array_sum</code> and <code>array_avg</code> do the work of <code>over(sum)</code> and <code>over(mean)</code>, but are not used.
+      They convert every value to <code>float64</code>, which rounds large integers, take no weight, and add one entry after another <em>(read in 56.0.0: array_sum.rs, array_avg.rs)</em>.
+    </p>
+    <p>
+      In whole queries the aggregators are about a tenth of the CPU time or less, and most of the rest is reading Parquet <em>(run)</em>.
+    </p>
 
     <h3 id="some-of-the-columns">Reducing some of the columns</h3>
     <p>
@@ -603,15 +678,17 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
       <li><strong>A function on the entries raises one more question.</strong>
       For <code>mean(f(GT[r][K.up_c[][c1]]))</code>, <code>f</code> can run on the kept entries or on all of them.
       A mask needs it on all of them, which costs more if few are kept.</li>
+      <li><strong>There is less to gain than this suggests.</strong>
+      A call rate over half the columns takes 0.22&nbsp;s of CPU for 48M entries, copy included, and one over all of them 0.18 <em>(run)</em>.
+      The choice matters once entries are cheaper to read.</li>
     </ul>
 
     <h2 id="risks">Risks and remaining work</h2>
     <p>
-      <strong>The kernels of the prototype are about 100 times slower than a plain loop.</strong>
-      A mean over all the entries of the batch above takes 5,296&nbsp;µs, and 38 in a loop written for it.
-      <code>over</code> writes out a group, a place and a converted value for every element before the leaf adds anything.
-      A common aggregator over fixed-width values needs a <a href="#group-index-rewriting">fused state</a> with a loop of its own, which is a change inside this module.
-      That comes before the choice between copy, loop and mask: with the kernels of today a copy is faster than a mask unless nearly every column is kept.
+      <strong>The loops are fast because the compiler makes vectors of them,</strong> and nothing checks that it still does.
+      A small change to one of them made it three times slower, and only a measurement showed it.
+      They were measured on one ARM processor, not on x86.
+      A benchmark that is kept in the repo would notice, once there is a machine to run it on.
     </p>
     <p>
       A sum of floats cannot be undone if one term is NaN or infinite, since NaN − NaN is NaN.
@@ -623,7 +700,7 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
       This suite is where it gets checked.
     </p>
     <p>
-      None of the fused states is written or measured.
+      No <code>fused</code> state is written or measured.
       The split of <code>fold</code> with an initial value that varies was not tested.
     </p>
 
@@ -644,6 +721,24 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
         <strong>Would reverse it.</strong>
         Deciding that the order-sensitive aggregators, such as <code>collect</code>, are documented as returning their results in no particular order.
         The engine would then be free to treat every aggregator as commutative.
+      </p>
+    </div>
+
+    <div class="decision" id="summation-order">
+      <div class="decision-title">A list of floats is summed in an order of our own</div>
+      <p>
+        A sum of floats depends on the order of the additions.
+        Along a list, value <em>i</em> goes into sum <em>i</em> mod 16, and the 16 sums are then added from the first to the last.
+        So the result for a list depends on that list only, and is the same on every processor.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Arrow’s <code>sum</code>, which uses a different number of sums on each processor <em>(read in arrow-arith 60.2.0: aggregate.rs)</em>.
+        One addition after another, which does not run as vectors.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A processor on which another number is much faster.
       </p>
     </div>
 

@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
 use arrow::array::{ArrayRef, RecordBatch};
+use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, Field, FieldRef, SchemaRef};
 use async_trait::async_trait;
 use datafusion::catalog::{MemTable, Session, TableProvider};
@@ -31,7 +32,7 @@ use datafusion::physical_plan::scalar_subquery::ScalarSubqueryExec;
 use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::sorts::sort_preserving_merge::SortPreservingMergeExec;
 use datafusion::physical_plan::{ExecutionPlan, replace_children_if_necessary};
-use hail_core::aggregators::{Aggregator, GroupedState};
+use hail_core::aggregators::{Aggregator, GroupedState, Groups};
 
 /// An aggregator with the name it is printed by, such as `each(mean)`.
 #[derive(Debug)]
@@ -161,20 +162,30 @@ impl std::fmt::Debug for OneGroup {
     }
 }
 
+/// Rows that are all in one group.
+fn one_group(rows: &OffsetBuffer<i32>) -> Groups<'_> {
+    Groups::Runs {
+        groups: &[0],
+        offsets: rows,
+    }
+}
+
 impl Accumulator for OneGroup {
     fn update_batch(&mut self, columns: &[ArrayRef]) -> Result<()> {
         let (args, weights) = self.aggregator.split(columns);
         let Some(rows) = columns.first().map(|column| column.len()) else {
             return exec_err!("{} has no argument to count rows by", self.aggregator.name);
         };
+        let rows = OffsetBuffer::from_lengths([rows]);
         self.state
-            .update(args, &vec![0; rows], weights, 1)
+            .update(args, one_group(&rows), weights, 1)
             .map_err(failed)
     }
 
     fn merge_batch(&mut self, states: &[ArrayRef]) -> Result<()> {
+        let rows = OffsetBuffer::from_lengths([states[0].len()]);
         self.state
-            .merge(states, &vec![0; states[0].len()], 1)
+            .merge(states, one_group(&rows), 1)
             .map_err(failed)
     }
 
@@ -234,7 +245,9 @@ impl ScalarUDFImpl for InRow {
         let (args, weights) = self.0.split(&columns);
         let groups: Vec<usize> = (0..rows).collect();
         let mut state = self.0.aggregator.state();
-        state.update(args, &groups, weights, rows).map_err(failed)?;
+        state
+            .update(args, Groups::Explicit(&groups), weights, rows)
+            .map_err(failed)?;
         Ok(ColumnarValue::Array(state.finish(rows)))
     }
 }

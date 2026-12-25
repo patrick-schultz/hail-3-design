@@ -4,6 +4,7 @@
 
 pub mod aggregators;
 pub mod expr;
+mod flat;
 pub mod frames;
 pub mod functions;
 pub mod hail2;

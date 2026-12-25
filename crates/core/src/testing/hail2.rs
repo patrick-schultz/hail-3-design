@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use super::exprs::{self, Shape};
 use super::frames::{Dataset, sort_key};
 use super::{Choices, values};
-use crate::aggregators;
+use crate::aggregators::{self, Groups};
 use crate::expr::{self, Env, FieldRef, TypedExpr, check, eval};
 use crate::frames::{FieldType, Frame, SourceId, THIS};
 use crate::hail2::{Aggregation, Axis, Expr, Hail2Error, MatrixTable, part};
@@ -275,7 +275,7 @@ impl Reference {
             }
             let args = args.iter().map(|arg| to_arrow(arg.ty(), &[value(arg)]));
             let args: Vec<_> = args.collect();
-            let updated = state.update(&args, &[0], None, 1);
+            let updated = state.update(&args, Groups::Explicit(&[0]), None, 1);
             updated.expect("the arguments have the types it takes");
         }
         let ty = aggregator.signature().result.clone();

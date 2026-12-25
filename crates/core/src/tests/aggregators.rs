@@ -4,12 +4,14 @@
 
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, UInt64Array};
-use arrow::datatypes::DataType;
+use arrow::array::{Array, ArrayRef, AsArray, BooleanArray, ListArray, UInt64Array};
+use arrow::buffer::OffsetBuffer;
+use arrow::compute::nullif;
+use arrow::datatypes::{DataType, Field};
 use proptest::prelude::*;
 
 use crate::aggregators::{
-    AggError, Aggregator, Scalars, WeightType, each, over, registry, resolve,
+    AggError, Aggregator, Groups, Scalars, WeightType, each, over, registry, resolve,
 };
 use crate::testing::{Choices, generated, values};
 use crate::types::{HailType, Value, from_arrow, to_arrow};
@@ -74,7 +76,12 @@ impl Case {
         });
         state
             .state
-            .update(&args, groups, weights.as_ref(), state.num_groups)
+            .update(
+                &args,
+                Groups::Explicit(groups),
+                weights.as_ref(),
+                state.num_groups,
+            )
             .unwrap();
     }
 
@@ -327,7 +334,7 @@ proptest! {
             for (ty, column) in state.aggregator.signature().state.iter().zip(&partial) {
                 prop_assert_eq!(column.data_type(), &ty.arrow());
             }
-            merged.state.merge(&partial, &[4, 3, 2, 1], 5).unwrap();
+            merged.state.merge(&partial, Groups::Explicit(&[4, 3, 2, 1]), 5).unwrap();
         }
         let mut merged = merged.finish();
         merged.reverse();
@@ -386,7 +393,7 @@ proptest! {
         for _ in 0..a {
             let mut state = State::new(case.aggregator(), 1);
             case.update(&mut state, &scale(b), &vec![0; case.rows.len()]);
-            repeated.state.merge(&state.state.partial(1), &[0], 1).unwrap();
+            repeated.state.merge(&state.state.partial(1), Groups::Explicit(&[0]), 1).unwrap();
         }
         let repeated = repeated.finish().remove(0);
         let product = case.reduce(&scale(a * b));
@@ -429,6 +436,201 @@ proptest! {
     }
 }
 
+/// Lists long enough for every part of the vector loops, with the group of each.
+#[derive(Clone, Debug)]
+struct LongCase {
+    leaf: Arc<dyn Aggregator>,
+    weight: Option<WeightType>,
+    /// The value and the weight of each element. A leaf with no arguments ignores the value.
+    lists: Vec<Vec<(Value, Value)>>,
+    groups: Vec<usize>,
+}
+
+fn long_case(choices: &mut Choices) -> LongCase {
+    let Case { leaf, weight, .. } = case(choices);
+    let arg = leaf.signature().args.first().cloned();
+    let lists = (0..=choices.below(4))
+        .map(|_| {
+            let length = *choices.pick(&[200, 0, 1, 15, 16, 17, 63, 64, 65, 128, 130]);
+            // A whole block with nothing missing, or nothing kept, takes a path of its own.
+            let missing = *choices.pick(&[None, Some(true), Some(false)]);
+            (0..length)
+                .map(|i| {
+                    let scale = weight.map_or(Value::NA, |ty| self::weight(choices, ty));
+                    let counts = weight.is_none() || factor(&scale) != 0.0;
+                    let value = match &arg {
+                        None => Value::NA,
+                        // What a weight of 0 leaves out can be anything.
+                        Some(HailType::Float64) if !counts => Value::Float64(f64::NAN),
+                        Some(HailType::Float32) if !counts => Value::Float32(f32::INFINITY),
+                        Some(ty) => values::exact_value(choices, ty),
+                    };
+                    match (missing, &arg) {
+                        (Some(true), Some(_)) if i >= 64 => (Value::NA, scale),
+                        (Some(false), Some(ty)) if value == Value::NA => (one(ty), scale),
+                        _ => (value, scale),
+                    }
+                })
+                .collect()
+        })
+        .collect::<Vec<Vec<_>>>();
+    LongCase {
+        groups: lists.iter().map(|_| choices.below(2)).collect(),
+        leaf,
+        weight,
+        lists,
+    }
+}
+
+fn one(ty: &HailType) -> Value {
+    match ty {
+        HailType::Int32 => Value::Int32(1),
+        HailType::Int64 => Value::Int64(1),
+        HailType::Float32 => Value::Float32(1.0),
+        HailType::Bool => Value::Bool(true),
+        _ => Value::Float64(1.0),
+    }
+}
+
+/// A small number, or 0 for `NA` and false.
+#[expect(clippy::cast_precision_loss, reason = "the integers are small")]
+fn factor(value: &Value) -> f64 {
+    match value {
+        Value::Bool(value) => f64::from(u8::from(*value)),
+        Value::Int32(value) => f64::from(*value),
+        Value::Int64(value) => *value as f64,
+        Value::Float32(value) => f64::from(*value),
+        Value::Float64(value) => *value,
+        _ => 0.0,
+    }
+}
+
+impl LongCase {
+    /// The result over some elements, from the formula of each leaf.
+    #[expect(clippy::cast_possible_truncation, reason = "the sums are small")]
+    fn formula<'a>(&self, elements: impl Iterator<Item = &'a (Value, Value)>) -> Value {
+        let is_count = self.leaf.signature().args.is_empty();
+        let (mut sum, mut weights) = (0.0, 0.0);
+        for (value, weight) in elements {
+            let weight = self.weight.map_or(1.0, |_| factor(weight));
+            if weight != 0.0 && (is_count || *value != Value::NA) {
+                sum += if is_count { 1.0 } else { factor(value) } * weight;
+                weights += weight;
+            }
+        }
+        match (&self.leaf.signature().result, self.leaf.empty()) {
+            (HailType::Int64, _) => Value::Int64(sum as i64),
+            (_, Value::Float64(empty)) if empty.is_nan() => Value::Float64(sum / weights),
+            _ => Value::Float64(sum),
+        }
+    }
+
+    /// The columns under one combinator. Each begins inside its buffers, at a place of its own, and
+    /// has a number under each `NA`.
+    fn columns(&self) -> (Vec<ArrayRef>, Option<ArrayRef>) {
+        let column = |before: usize,
+                      ty: &HailType,
+                      arrow: &DataType,
+                      value: &dyn Fn(&(Value, Value)) -> &Value| {
+            let first = vec![Value::NA; before];
+            let lists = self.lists.iter();
+            let lists = lists.map(|list| list.iter().map(|pair| value(pair).clone()).collect());
+            let lists: Vec<Vec<Value>> = [first].into_iter().chain(lists).collect();
+            let elements = lists.concat();
+            let filled: Vec<Value> = elements
+                .iter()
+                .map(|value| {
+                    if *value == Value::NA {
+                        one(ty)
+                    } else {
+                        value.clone()
+                    }
+                })
+                .collect();
+            let is_na = BooleanArray::from_iter(elements.iter().map(|v| Some(*v == Value::NA)));
+            let filled = arrow::compute::cast(&to_arrow(ty, &filled), arrow).unwrap();
+            let list = ListArray::new(
+                Arc::new(Field::new_list_field(arrow.clone(), true)),
+                OffsetBuffer::from_lengths(lists.iter().map(Vec::len)),
+                nullif(&filled, &is_na).unwrap(),
+                None,
+            );
+            Arc::new(list.slice(1, self.lists.len())) as ArrayRef
+        };
+        let args = self.leaf.signature().args.iter();
+        (
+            args.map(|ty| column(3, ty, &ty.arrow(), &|(value, _)| value))
+                .collect(),
+            self.weight
+                .map(|ty| column(70, &weight_type(ty), &ty.arrow(), &|(_, weight)| weight)),
+        )
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    #[test]
+    fn long_lists_give_the_formula_of_the_leaf(case in generated(4000, long_case)) {
+        let elements_of = |group: usize| {
+            let lists = case.lists.iter().zip(&case.groups);
+            lists.filter(move |(_, of)| **of == group).map(|(list, _)| list)
+        };
+        let (args, weights) = case.columns();
+        if args.is_empty() && weights.is_none() {
+            return Ok(());
+        }
+
+        let mut along = State::new(over(Arc::clone(&case.leaf)), 2);
+        along.state.update(&args, Groups::Explicit(&case.groups), weights.as_ref(), 2).unwrap();
+        let expected = [0, 1].map(|group| case.formula(elements_of(group).flatten()));
+        prop_assert_eq!(along.finish(), expected.to_vec());
+
+        let mut across = State::new(each(Arc::clone(&case.leaf)), 2);
+        across.state.update(&args, Groups::Explicit(&case.groups), weights.as_ref(), 2).unwrap();
+        let expected = [0, 1].map(|group| {
+            let longest = elements_of(group).map(Vec::len).max().unwrap_or(0);
+            let at = |i| case.formula(elements_of(group).filter_map(move |list| list.get(i)));
+            Value::Array((0..longest).map(at).collect())
+        });
+        prop_assert_eq!(across.finish(), expected.to_vec());
+
+        // The elements as rows, each with a group of its own.
+        let flat = |list: &ArrayRef| {
+            let list = list.as_list::<i32>();
+            let offsets = list.value_offsets();
+            let place = |i: usize| usize::try_from(offsets[i]).unwrap();
+            list.values().slice(place(0), place(list.len()) - place(0))
+        };
+        let args: Vec<ArrayRef> = args.iter().map(flat).collect();
+        let weights = weights.as_ref().map(flat);
+        let groups: Vec<usize> = (0..case.lists.concat().len()).map(|i| i * 7 % 3).collect();
+        let mut rows = State::new(Arc::clone(&case.leaf), 3);
+        rows.state.update(&args, Groups::Explicit(&groups), weights.as_ref(), 3).unwrap();
+        let elements = case.lists.concat();
+        let expected = [0, 1, 2].map(|group| {
+            let own = elements.iter().zip(&groups).filter(|(_, of)| **of == group);
+            case.formula(own.map(|(element, _)| element))
+        });
+        prop_assert_eq!(rows.finish(), expected.to_vec());
+    }
+}
+
+#[test]
+fn groups_of_lists_can_be_written_out() {
+    let offsets = OffsetBuffer::from_lengths([2, 0, 3]);
+    let runs = Groups::Runs {
+        groups: &[4, 1, 0],
+        offsets: &offsets,
+    };
+    let ramps = Groups::Ramps {
+        first: &[4, 1, 0],
+        offsets: &offsets,
+    };
+    assert_eq!(runs.of_each_value().as_ref(), [4, 4, 0, 0, 0]);
+    assert_eq!(ramps.of_each_value().as_ref(), [4, 5, 0, 1, 2]);
+}
+
 #[test]
 fn empty_is_the_result_of_a_state_that_was_never_updated() {
     for (name, _) in registry() {
@@ -449,7 +651,12 @@ fn reduce(name: &str, ty: &HailType, column: &[Value]) -> Value {
     let mut state = State::new(resolve(name, std::slice::from_ref(ty)).unwrap(), 1);
     state
         .state
-        .update(&[to_arrow(ty, column)], &vec![0; column.len()], None, 1)
+        .update(
+            &[to_arrow(ty, column)],
+            Groups::Explicit(&vec![0; column.len()]),
+            None,
+            1,
+        )
         .unwrap();
     state.finish().remove(0)
 }
@@ -482,7 +689,10 @@ fn each_leaf_computes_its_formula() {
     );
 
     let mut count = State::new(resolve("count", &[]).unwrap(), 3);
-    count.state.update(&[], &[0, 2, 0], None, 3).unwrap();
+    count
+        .state
+        .update(&[], Groups::Explicit(&[0, 2, 0]), None, 3)
+        .unwrap();
     assert_eq!(count.finish(), [2, 0, 1].map(Value::Int64).to_vec());
 }
 
@@ -514,7 +724,7 @@ fn scalars_decide_which_weights_are_accepted() {
     let mut count = resolve("count", &[]).unwrap().state();
     let real = to_arrow(&HailType::Float64, &[Value::Float64(0.5)]);
     assert_eq!(
-        count.update(&[], &[0], Some(&real), 1),
+        count.update(&[], Groups::Explicit(&[0]), Some(&real), 1),
         Err(AggError::WeightNotAccepted(DataType::Float64))
     );
 }
@@ -529,7 +739,8 @@ fn lists_on_one_row_have_to_agree_on_their_length() {
         &[Value::Array(vec![Value::Bool(true); 3])],
     );
     assert_eq!(
-        sum.state().update(&[values], &[0], Some(&weights), 1),
+        sum.state()
+            .update(&[values], Groups::Explicit(&[0]), Some(&weights), 1),
         Err(AggError::LengthsDiffer(2, 3))
     );
 }
@@ -538,13 +749,17 @@ fn lists_on_one_row_have_to_agree_on_their_length() {
 fn a_count_along_a_list_needs_the_list_or_its_length() {
     let count = resolve("count", &[]).unwrap();
     assert_eq!(
-        over(Arc::clone(&count)).state().update(&[], &[0], None, 1),
+        over(Arc::clone(&count))
+            .state()
+            .update(&[], Groups::Explicit(&[0]), None, 1),
         Err(AggError::NoList)
     );
     // Counting along a list is the leaf, weighted by the length of the list.
     let mut state = count.state();
     let lengths: ArrayRef = Arc::new(UInt64Array::from(vec![3, 2]));
-    state.update(&[], &[0, 0], Some(&lengths), 1).unwrap();
+    state
+        .update(&[], Groups::Explicit(&[0, 0]), Some(&lengths), 1)
+        .unwrap();
     let total = state.finish(1);
     assert_eq!(
         from_arrow(&HailType::Int64, total.as_ref()),

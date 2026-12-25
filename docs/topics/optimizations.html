@@ -119,6 +119,7 @@
       <ol>
         <li><strong>Narrow storage types</strong> (e.g., 1-byte / 2-bit diploid unphased <code>tcall</code>) for common cases, behind the same Hail type interface.</li>
         <li><strong>Index-free fast paths in <code>over</code> and <code>each</code>:</strong> their index patterns are regular (repeated row IDs or contiguous strides <code>0..b<sub>c</sub></code>), so specialized inner loops update accumulators without allocating an 8-byte <code>&amp;[usize]</code> buffer.
+        This is built for <code>sum</code>, <code>count</code> and <code>mean</code>.
         The full plan, including how it fits with DataFusion’s built-in aggregators, is in <a href="nested-aggregator-fast-paths.html">Optimized Nested Aggregators</a>.</li>
         <li><strong>Map-into-aggregate fusion &amp; hand-fused genomics kernels:</strong> fuse a <code>zip_map</code> feeding directly into an aggregate, and register fused Rust kernels for hot idioms (<code>n_alt_alleles</code>, <code>call_stats</code>, genotype standardization).</li>
         <li><strong>Compile hot lambda bodies &amp; push fragments into Vortex:</strong> if profiles still show interpretation overhead, swap in a JIT/compiled evaluator behind the single <code>zip_map</code> boundary—and push simple filters/aggregates directly onto Vortex bit-packed or run-end buffers inside the scan.</li>
