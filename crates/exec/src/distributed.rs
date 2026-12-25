@@ -5,14 +5,19 @@
 //! scan of those files takes the place of the stage, and the plan goes on from there. The driver runs
 //! what is above the last cut.
 //!
+//! The workers are an [`Executor`]. Those of [`processes`] are on this machine.
+//!
 //! Nothing here is specific to Hail. The functions in a plan are sent by a codec that the caller
 //! gives.
 //!
 //! Not built yet: an exchange that repartitions; stages that run at the same time; deleting the
 //! scratch files of a run that is cancelled.
 
+pub mod processes;
+
 use std::collections::HashMap;
 use std::fmt;
+use std::io::ErrorKind;
 use std::mem::take;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,6 +33,7 @@ use datafusion::datasource::physical_plan::{ArrowSource, FileGroup, FileScanConf
 use datafusion::datasource::source::DataSourceExec;
 use datafusion::execution::TaskContext;
 use datafusion::object_store::buffered::BufWriter;
+use datafusion::object_store::local::LocalFileSystem;
 use datafusion::object_store::path::Path;
 use datafusion::object_store::{ObjectStore, ObjectStoreExt};
 use datafusion::physical_plan::aggregates::AggregateExec;
@@ -345,6 +351,14 @@ impl Run<'_> {
     }
 
     async fn clean(&self) -> Result<()> {
+        // The local store does not list the file that a lost worker was writing, nor directories.
+        if self.cluster.store == ObjectStoreUrl::local_filesystem() {
+            let directory = LocalFileSystem::new().path_to_filesystem(&self.directory)?;
+            return match tokio::fs::remove_dir_all(directory).await {
+                Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
+                _ => Ok(()),
+            };
+        }
         let files = self.store.list(Some(&self.directory));
         let files = files.map_ok(|file| file.location).boxed();
         let deleted = self.store.delete_stream(files);

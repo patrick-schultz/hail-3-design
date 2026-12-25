@@ -22,6 +22,7 @@ use hail_core::restrict::restrict;
 use hail_core::schedule::{Metadata, ScheduleError, schedule};
 
 use crate::df_ext::{BufferLastMerge, Codec, ColumnsFirst, NumberParametersLast, register};
+use crate::distributed::processes::answer;
 use crate::distributed::{Cluster, Executor, Task, TaskOutput, execute, run_task};
 use crate::lower::{LowerError, Lowered, Source, Step, lower};
 use crate::storage::{Datasets, NewDataset, StorageError, StoredDataset, Stores, directory, write};
@@ -127,6 +128,13 @@ impl Engine {
     /// settings.
     pub async fn run_task(&self, task: &Task) -> DfResult<TaskOutput> {
         run_task(task, TaskContext::from(&self.context.state()), &Codec).await
+    }
+
+    /// What a worker process does with a line it reads, which is a task as [`Engine::run_task`] takes
+    /// it. The result is the line to write back.
+    pub async fn answer(&self, line: &str) -> String {
+        let context = TaskContext::from(&self.context.state());
+        answer(line, context, Arc::new(Codec)).await
     }
 
     /// Read and write the URLs that start with this one in `store`.

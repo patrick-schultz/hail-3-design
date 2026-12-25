@@ -267,11 +267,13 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
       They take annotations and filters of a matrix table, with aggregations, to one schedule: full-width rows.</li>
       <li><strong>Scheduled frames as plans:</strong> <code>df_ext</code>, <code>primitives</code>, <code>lower</code> and <code>engine</code>, in <code>crates/exec</code>.
       They run without joins.</li>
+      <li><strong>Several processes:</strong> <code>distributed</code>, in <code>crates/exec</code>.
+      It cuts a plan into stages, and runs their tasks again when a worker is lost.</li>
       <li><strong>The two ends:</strong> <code>storage</code> in <code>crates/exec</code>, <code>bridge</code> in <code>crates/py</code>, and the package in <code>python/hail</code>.
       A dataset is <a href="../modules/storage.html#first-format">plain Parquet files</a>.</li>
     </ul>
     <p>
-      A script can therefore run <a href="../modules/hail-python.html#interface">the first pipeline</a> from Python to its results, in one process.
+      A script can therefore run <a href="../modules/hail-python.html#interface">the first pipeline</a> from Python to its results, in one process or with <a href="../modules/distributed.html#worker-processes">workers on one machine</a>.
       Each module’s doc comment says what it leaves out.
     </p>
 

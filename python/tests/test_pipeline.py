@@ -65,9 +65,12 @@ def path(data, tmp_path_factory):
     return path
 
 
-@pytest.fixture
-def mt(path):
-    return hl.read_matrix_table(path)
+@pytest.fixture(params=[None, 2], ids=["one process", "workers"])
+def mt(path, tmp_path, request):
+    hl.stop()
+    hl.init(workers=request.param, tmp_dir=tmp_path)
+    yield hl.read_matrix_table(path)
+    hl.stop()
 
 
 def mean(values):

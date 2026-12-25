@@ -4,6 +4,7 @@ mod df_ext;
 mod distributed;
 mod engine;
 mod lower;
+mod processes;
 mod source;
 mod storage;
 mod stored;

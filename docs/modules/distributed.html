@@ -53,11 +53,18 @@ pub struct Task { pub store: String, pub stage: Path, pub partition: usize, pub 
 pub enum TaskError { Lost(String), Failed(DataFusionError) }   // only a lost task is run again
 
 pub async fn run_task(task: &amp;Task, context: TaskContext, codec: &amp;dyn PhysicalExtensionCodec)
-    -&gt; Result&lt;TaskOutput&gt;;                             // what a worker does with a task</code></pre>
+    -&gt; Result&lt;TaskOutput&gt;;                             // what a worker does with a task
+
+pub mod processes {                                  // an executor of processes on this machine
+    impl Processes { pub fn new(count: usize, program: String, args: Vec&lt;String&gt;) -&gt; Processes; }
+    pub async fn answer(line: &amp;str, context: TaskContext, codec: Arc&lt;dyn PhysicalExtensionCodec&gt;)
+        -&gt; String;                                   // what such a worker writes for a line it reads
+}</code></pre>
     <p>
       <strong>Seams.</strong>
       The object store and the executor.
-      Suites use the in-memory store and an executor inside the process that loses chosen tasks.
+      The first suite uses the in-memory store and an executor inside the process that loses chosen tasks.
+      <a href="#worker-processes">Worker processes</a> are the executor that Python starts.
     </p>
 
     <h2 id="contract">Contract</h2>
@@ -74,6 +81,10 @@ pub async fn run_task(task: &amp;Task, context: TaskContext, codec: &amp;dyn Phy
       Generated pipelines against a run in one process, with workers lost before, within and after a task.
       The workers have a session of their own and share only the store with the driver.
       An attempt that was given up on ends late, and its file must not count.
+    </p>
+    <p>
+      Worker processes have a suite of their own, with shell scripts as the workers.
+      The Python suite uses real ones, and kills them while the files they write are half complete.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
@@ -219,6 +230,33 @@ driver:              scan 0/*, merge, final each(mean)</code></pre>
       The stages of a plan run one after another, though some could run at the same time.
     </p>
 
+    <h3 id="worker-processes">Worker processes</h3>
+    <p>
+      The workers on one machine are processes that the driver starts, each with the command <code>python -m hail.worker</code>.
+      It is the driver’s own Python, so both have the same build of Hail.
+      The driver writes a task to a worker’s standard input as a line of JSON, and the worker answers with a line.
+      Everything else goes through the scratch directory:
+    </p>
+    <pre><code>to the worker:    {"store":"file:///","stage":"tmp/9f1c…/0","partition":3,"attempt":0}
+from the worker:  {"Ok":{"bytes":48216}}   or   {"Err":"Arrow error: Divide by zero error"}</code></pre>
+    <ul>
+      <li><strong>A worker is lost when its output ends.</strong>
+      The error after five losses says how the last one ended, such as <code>signal: 9 (SIGKILL)</code>.
+      A panic is an answer, not a loss, because the plan would panic again.</li>
+      <li><strong>A worker is kept for the next task,</strong> also between actions.
+      One is started only when a task finds none idle.</li>
+      <li><strong>A task that is given up on takes its worker with it.</strong>
+      That is how a run is cancelled, and how the other tasks stop when one raises an error.
+      The worker is killed, so it cannot write to the scratch directory later or answer the wrong task.</li>
+      <li><strong>A worker ends with its driver,</strong> even in the middle of a task, because its input ends.</li>
+      <li><strong>An interrupt from the terminal reaches the driver alone.</strong>
+      The workers are in process groups of their own.</li>
+    </ul>
+    <p>
+      A run deletes its own directory in the scratch directory.
+      On a local disk it removes the directory itself, since listing the store’s files would leave out the one a killed worker was still writing <em>(read: object_store 0.14.3, local.rs:378)</em>.
+    </p>
+
     <h3 id="work-at-run-time">Later: handing out work at run time</h3>
     <p>
       The size of a task is fixed before the run, and that has three costs:
@@ -347,6 +385,11 @@ driver:              scan 0/*, merge, final each(mean)</code></pre>
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
+      <li><strong>Workers run on one machine only.</strong>
+      A cluster needs another <code>Executor</code>, which starts workers elsewhere and has to notice when a machine is gone without a word.
+      It also has to check that a worker has the driver’s build, which here follows from how it is started.</li>
+      <li><strong>Each worker has a thread for every core.</strong>
+      It runs one task at a time, so most of them should be idle, but what several workers cost together is not measured.</li>
       <li><strong>Cuts have been tried on dense data only.</strong>
       There DataFusion puts a merge where a stage should end, and every exchange has one reader <em>(run)</em>.
       Joins, and aggregates by key across partitions, are not tried.

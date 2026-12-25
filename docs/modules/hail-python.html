@@ -37,6 +37,8 @@
     </p>
     <pre><code>import hail as hl
 
+hl.init(workers=8, tmp_dir='/scratch')           # optional: without it, everything runs in this process
+
 mt = hl.read_matrix_table(path)
 mt = mt.filter_cols(mt.pop == 'EUR')
 mt = mt.filter_rows(mt.AF &gt; 0.01)
@@ -50,6 +52,11 @@ mt.cols().collect()                              # in the order of the column ke
       An operator or a function is one call of the bridge, and <code>hl.agg.fraction</code> is a composition of others, as in Hail&nbsp;2.
     </p>
 
+    <p>
+      <code>hl.init(workers=n)</code> runs pipelines as tasks of <a href="distributed.html#worker-processes"><code>n</code> processes</a> on this machine.
+      <code>hl.stop()</code> ends them, and <code>hl.init</code> can then be called again.
+    </p>
+
     <h2 id="contract">Contract</h2>
     <p>
       The documented behaviour of each method.
@@ -59,6 +66,7 @@ mt.cols().collect()                              # in the order of the column ke
     <p>
       Needs no cluster on either backend: the DataFusion backend runs in process, and the model backend builds no plans.
       Which tests run on which is <a href="#python-tests-backend">open</a>.
+      The tests of pipelines run both in one process and with workers.
       Methods that exist in Hail 2 are compared with checked-in fixtures computed by Hail 2.
       Each fixture is written once, checked in, and read by both the Rust and the Python suites through their real loading code, so the two cannot drift apart.
     </p>

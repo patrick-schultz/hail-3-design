@@ -4,10 +4,10 @@
 //! Python's lock, and an interrupt cancels it.
 //!
 //! Not built yet: a run as a value, with its report; results that are not held in memory; calls as
-//! Python values; the settings of a session.
+//! Python values; the settings of a session other than its workers.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use arrow::array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
@@ -20,6 +20,7 @@ use hail_core::expr::TypeError;
 use hail_core::hail2::{self, Hail2Error};
 use hail_core::schedule::ScheduleError;
 use hail_core::types::{HailType, Name, Value};
+use hail_exec::distributed::processes::Processes;
 use hail_exec::engine::{Engine, EngineError, PlanError};
 use hail_exec::lower::LowerError;
 use hail_exec::storage::{NewDataset, StorageError, StoredFrame};
@@ -73,11 +74,62 @@ fn of_engine(error: EngineError) -> PyErr {
 static RUNTIME: LazyLock<Runtime> =
     LazyLock::new(|| Runtime::new().expect("the threads of the engine can be started"));
 
-/// Its settings can be changed with DataFusion's environment variables, such as
-/// `DATAFUSION_EXECUTION_BATCH_SIZE`.
-static ENGINE: LazyLock<Engine> = LazyLock::new(|| {
-    Engine::new(SessionConfig::from_env().expect("the DATAFUSION_ variables are settings"))
-});
+/// The engine of this process, once something needs it.
+static ENGINE: Mutex<Option<Arc<Engine>>> = Mutex::new(None);
+
+fn started() -> MutexGuard<'static, Option<Arc<Engine>>> {
+    ENGINE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// An engine that runs in this process. Its settings can be changed with DataFusion's environment
+/// variables, such as `DATAFUSION_EXECUTION_BATCH_SIZE`.
+fn new_engine() -> PyResult<Engine> {
+    Ok(Engine::new(SessionConfig::from_env().map_err(hail_error)?))
+}
+
+fn engine() -> PyResult<Arc<Engine>> {
+    let mut started = started();
+    let engine = match started.take() {
+        Some(engine) => engine,
+        None => Arc::new(new_engine()?),
+    };
+    Ok(Arc::clone(started.insert(engine)))
+}
+
+/// Start the engine. With workers, each is a process that `command` starts, and they exchange files
+/// in `scratch`.
+#[pyfunction]
+fn start(workers: Option<usize>, command: Vec<String>, scratch: &str) -> PyResult<()> {
+    let mut started = started();
+    if started.is_some() {
+        return Err(hail_error("Hail has already started, and can be stopped"));
+    }
+    let mut engine = new_engine()?;
+    if let Some(workers) = workers {
+        let mut command = command.into_iter();
+        let (1.., Some(program)) = (workers, command.next()) else {
+            return Err(hail_error("there has to be a worker, and a command"));
+        };
+        let processes = Processes::new(workers, program, command.collect());
+        let engine_on = engine.with_workers(Arc::new(processes), scratch);
+        engine = engine_on.map_err(of_storage)?;
+    }
+    *started = Some(Arc::new(engine));
+    Ok(())
+}
+
+/// End the workers. What needs an engine after this starts a new one.
+#[pyfunction]
+fn stop() {
+    started().take();
+}
+
+/// What a worker answers to a line that it reads.
+#[pyfunction]
+fn answer(py: Python<'_>, line: String) -> PyResult<String> {
+    let engine = engine()?;
+    wait(py, async move { engine.answer(&line).await })
+}
 
 /// Run something to its end, or until Python is interrupted.
 fn wait<T, F>(py: Python<'_>, future: F) -> PyResult<T>
@@ -250,7 +302,8 @@ impl Table {
     /// The fields of every row, in order, as a `pyarrow.RecordBatchReader`.
     fn collect(&self, py: Python<'_>) -> PyResult<PyArrowType<Box<dyn RecordBatchReader + Send>>> {
         let action = self.0.collect();
-        let output = wait(py, async move { ENGINE.collect(&action).await })?;
+        let engine = engine()?;
+        let output = wait(py, async move { engine.collect(&action).await })?;
         let output = output.map_err(of_engine)?;
         if output
             .layout
@@ -285,7 +338,8 @@ const FRAMES: [&str; 3] = ["rows", "cols", "entries"];
 
 #[pyfunction]
 fn read_matrix_table(py: Python<'_>, path: String) -> PyResult<MatrixTable> {
-    let stored = wait(py, async move { ENGINE.open(&path).await })?;
+    let engine = engine()?;
+    let stored = wait(py, async move { engine.open(&path).await })?;
     let stored = stored.map_err(of_storage)?;
     let frame = |name| stored.frame(name).map_err(of_storage);
     let [rows, cols, entries] = FRAMES.map(frame);
@@ -337,7 +391,8 @@ fn write_matrix_table(
         col_key: names(col_key),
         files: BTreeMap::from([("row".into(), rows), ("col".into(), cols)]),
     };
-    wait(py, async move { ENGINE.write(&path, &dataset).await })?.map_err(of_storage)
+    let engine = engine()?;
+    wait(py, async move { engine.write(&path, &dataset).await })?.map_err(of_storage)
 }
 
 type Typed = (Vec<(Name, HailType)>, Vec<RecordBatch>);
@@ -405,6 +460,9 @@ fn _bridge(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Expr>()?;
     module.add_class::<MatrixTable>()?;
     module.add_class::<Table>()?;
+    module.add_function(wrap_pyfunction!(start, module)?)?;
+    module.add_function(wrap_pyfunction!(stop, module)?)?;
+    module.add_function(wrap_pyfunction!(answer, module)?)?;
     module.add_function(wrap_pyfunction!(read_matrix_table, module)?)?;
     module.add_function(wrap_pyfunction!(write_matrix_table, module)?)?;
     Ok(())

@@ -6,6 +6,7 @@ yet raises `NotBuiltError`.
 
 from . import agg
 from ._bridge import HailError, NotBuiltError
+from .context import init, stop
 from .expr import (
     Expression,
     coalesce,
@@ -39,6 +40,7 @@ __all__ = [
     "coalesce",
     "float64",
     "if_else",
+    "init",
     "int64",
     "is_defined",
     "is_missing",
@@ -46,6 +48,7 @@ __all__ = [
     "literal",
     "missing",
     "read_matrix_table",
+    "stop",
     "tbool",
     "tcall",
     "tfloat32",

@@ -46,7 +46,11 @@ class Backend:
     def start(self, action: Action) -&gt; "Run": ...
 class Run:
     def wait(self) -&gt; pyarrow.RecordBatchReader: ...
-    def cancel(self) -&gt; None: ...</code></pre>
+    def cancel(self) -&gt; None: ...
+
+def start(workers: int | None, command: list[str], scratch: str) -&gt; None: ...  # one engine for the process
+def stop() -&gt; None: ...
+def answer(line: str) -&gt; str: ...   # what a worker process writes for a task it reads</code></pre>
 
     <h2 id="contract">Contract</h2>
     <p>
@@ -88,6 +92,7 @@ class Run:
       A run is a task on the engine’s threads.
       The thread that called gives up Python’s lock and looks for an interrupt ten times a second.
       On an interrupt it drops the task, and DataFusion stops at the next batch.
+      <a href="distributed.html#worker-processes">Worker processes</a> that were running a part of it are killed.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>

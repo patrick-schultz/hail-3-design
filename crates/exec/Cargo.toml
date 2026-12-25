@@ -16,14 +16,14 @@ hail-core.workspace = true
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["io-util"] }
+tokio = { version = "1", features = ["fs", "io-util", "process", "rt", "sync"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 hail-core = { workspace = true, features = ["testing"] }
 proptest = { version = "1.7", default-features = false, features = ["std"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 [lints]
 workspace = true
