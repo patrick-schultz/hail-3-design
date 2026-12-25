@@ -52,13 +52,14 @@ pub trait Executor {
 pub struct Task { pub store: String, pub stage: Path, pub partition: usize, pub attempt: usize }
 pub enum TaskError { Lost(String), Failed(DataFusionError) }   // only a lost task is run again
 
-pub async fn run_task(task: &amp;Task, context: TaskContext, codec: &amp;dyn PhysicalExtensionCodec)
-    -&gt; Result&lt;TaskOutput&gt;;                             // what a worker does with a task
+impl Worker {                                        // what runs tasks in a worker
+    pub fn new(session: SessionContext, codec: Arc&lt;dyn PhysicalExtensionCodec&gt;) -&gt; Worker;
+    pub async fn run(&amp;self, task: &amp;Task) -&gt; Result&lt;TaskOutput&gt;;
+}
 
 pub mod processes {                                  // an executor of processes on this machine
     impl Processes { pub fn new(count: usize, program: String, args: Vec&lt;String&gt;) -&gt; Processes; }
-    pub async fn answer(line: &amp;str, context: TaskContext, codec: Arc&lt;dyn PhysicalExtensionCodec&gt;)
-        -&gt; String;                                   // what such a worker writes for a line it reads
+    pub async fn answer(line: &amp;str, worker: Arc&lt;Worker&gt;) -&gt; String;   // the line to write back
 }</code></pre>
     <p>
       <strong>Seams.</strong>
@@ -107,6 +108,9 @@ driver:              scan 0/*, merge, final each(mean)</code></pre>
       <li><strong>A task is small.</strong>
       It names a stage, a partition and an attempt.
       The plan is written to storage once for each stage, as <code>datafusion-proto</code> bytes.</li>
+      <li><strong>A worker keeps the last plan it decoded,</strong> for its next task of the same stage.
+      A plan lists the files of every task, so decoding it for each one would take time that grows with the square of their number.
+      Sharing it is as safe as in one process, because a worker runs each partition of a plan once: a second attempt decodes the plan again.</li>
       <li><strong>The settings are sent with the plan.</strong>
       A plan does not hold the <a href="engine.html#rows-in-a-batch">size of a batch</a>, which is a setting of the driver’s session.</li>
     </ul>
@@ -114,9 +118,9 @@ driver:              scan 0/*, merge, final each(mean)</code></pre>
     <h3 id="values-in-a-stage">Values that a stage uses</h3>
     <p>
       A <a href="lower.html#small-frames-are-values">small frame</a> is a scalar subquery at the root of a plan, and expressions anywhere below refer to it.
-      A stage cut from below cannot be decoded without it, so each stage takes a copy of the subqueries it is under, and each task computes them again.
+      A stage cut from below cannot be decoded without it, so each stage takes a copy of the subqueries it is under, and each worker computes them once for the stage.
       A subquery that merges partitions is cut first, so the copies read the files of its stage.
-      Each task then loads small column fields once, as any plan that needs them would.
+      Each worker then loads small column fields once, as any plan that needs them would.
     </p>
 
     <h3 id="exchange-files">The files of an exchange</h3>
@@ -257,6 +261,97 @@ from the worker:  {"Ok":{"bytes":48216}}   or   {"Err":"Arrow error: Divide by z
       On a local disk it removes the directory itself, since listing the store’s files would leave out the one a killed worker was still writing <em>(read: object_store 0.14.3, local.rs:378)</em>.
     </p>
 
+    <h3 id="cost-of-tasks">What running as tasks costs</h3>
+    <p>
+      This compares six threads in one process with six workers, over 48 files with 48M generated entries, or with 384&nbsp;MB of row fields in the last row.
+      Each file is a task, and the scratch directory is on a local disk <em>(run on 56.0.0, release build)</em>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Pipeline</th>
+            <th>One process</th>
+            <th>CPU</th>
+            <th>Workers</th>
+            <th>CPU</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Call rate for each row</td>
+            <td>0.029&nbsp;s</td>
+            <td>0.17&nbsp;s</td>
+            <td>0.044&nbsp;s</td>
+            <td>0.23&nbsp;s</td>
+          </tr>
+          <tr>
+            <td>Mean depth for each column</td>
+            <td>0.037&nbsp;s</td>
+            <td>0.20&nbsp;s</td>
+            <td>0.047&nbsp;s</td>
+            <td>0.24&nbsp;s</td>
+          </tr>
+          <tr>
+            <td>Filter rows by call rate, then mean depth for each column</td>
+            <td>0.069&nbsp;s</td>
+            <td>0.40&nbsp;s</td>
+            <td>0.089&nbsp;s</td>
+            <td>0.46&nbsp;s</td>
+          </tr>
+          <tr>
+            <td>Return rows of 384&nbsp;MB in all</td>
+            <td>0.077&nbsp;s</td>
+            <td>0.41&nbsp;s</td>
+            <td>0.096&nbsp;s</td>
+            <td>0.54&nbsp;s</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>The cost is per task, about 1&nbsp;ms of CPU.</strong>
+      That is much for these tasks of 4&nbsp;ms, and nothing for one of a minute.
+      It was the same with 4,000 tasks.</li>
+      <li><strong>Separate processes add nothing to it.</strong>
+      The same tasks inside the driver’s process took as long.</li>
+      <li><strong>The bytes cost little on a local disk.</strong>
+      The 384&nbsp;MB of the last row added 0.02&nbsp;s, about as much as the few MB of the others.
+      Object storage will be much slower, and has not been measured.</li>
+      <li><strong>Starting the workers takes about 0.1&nbsp;s,</strong> once.</li>
+      <li><strong>A worker’s threads cost nothing.</strong>
+      It has one for every core, and limiting it to one changed neither time nor memory.
+      A task is one partition, which keeps about one thread busy, so the others have nothing to do until a worker runs <a href="#tasks-in-a-worker">several tasks at once</a>.</li>
+      <li><strong>A worker holds 20 to 45&nbsp;MB after these pipelines, but 0.5&nbsp;GB after the last one.</strong>
+      This is memory that macOS keeps for reuse: it does not grow with more runs, and is 16&nbsp;MB with that cache turned off.
+      Linux has not been measured.</li>
+    </ul>
+
+    <h3 id="tasks-in-a-worker">Planned: several tasks at once in a worker</h3>
+    <p>
+      A machine’s cores are kept busy by one worker for each.
+      Those workers share nothing, so each holds its own copy of the plan, the small frames and the column fields.
+      On a cluster, a worker will be a machine that runs as many tasks at once as it has cores, on one plan:
+    </p>
+    <ul>
+      <li><strong>What tasks only read is in memory once for the machine.</strong>
+      What they accumulate is not shared, since each partition has an accumulator of its own.</li>
+      <li><strong>A lost worker takes all its running tasks with it,</strong> also those of other actions.
+      A preempted machine does that anyway.
+      On one machine separate processes avoid it, so there it stays one task for each.</li>
+      <li><strong>It does not depend on <a href="#work-at-run-time">handing out work at run time</a>.</strong>
+      That changes how work is divided, and this how much of it one process runs.
+      With both, the threads take ranges from one queue and share the inputs that stay in memory.</li>
+    </ul>
+    <p>
+      In Ballista, a task is a slice of partitions, by default as many as the executor has free cores <em>(read: ballista-scheduler 56.0.0, cluster/mod.rs:606)</em>.
+      A slice ends with its slowest partition and is run again as a whole, where a thread of ours takes the next task.
+      But a slice could merge its partial results before it sends them, which separate tasks cannot.
+      With 16 cores, <a href="#risks">a merge that is too large</a> would get a sixteenth of the data.
+      DataFusion has an aggregate for that step, <code>AggregateMode::PartialReduce</code> <em>(read on 56.0.0)</em>.
+      Slices are worth adding when such a merge is what limits a run.
+    </p>
+
     <h3 id="work-at-run-time">Later: handing out work at run time</h3>
     <p>
       The size of a task is fixed before the run, and that has three costs:
@@ -388,8 +483,10 @@ from the worker:  {"Ok":{"bytes":48216}}   or   {"Err":"Arrow error: Divide by z
       <li><strong>Workers run on one machine only.</strong>
       A cluster needs another <code>Executor</code>, which starts workers elsewhere and has to notice when a machine is gone without a word.
       It also has to check that a worker has the driver’s build, which here follows from how it is started.</li>
-      <li><strong>Each worker has a thread for every core.</strong>
-      It runs one task at a time, so most of them should be idle, but what several workers cost together is not measured.</li>
+      <li><strong>Every worker decodes the files of every task.</strong>
+      The plan of a stage with 4,000 tasks is 7&nbsp;MB, and takes a worker 58&nbsp;ms <em>(run)</em>.
+      With many more tasks and few for each worker, the scheduler could cut the plan down to the files of a task, as Ballista does.
+      That needs a rule for each operator that says which partitions of its inputs a partition reads.</li>
       <li><strong>Cuts have been tried on dense data only.</strong>
       There DataFusion puts a merge where a stage should end, and every exchange has one reader <em>(run)</em>.
       Joins, and aggregates by key across partitions, are not tried.

@@ -10,8 +10,8 @@
 //! Nothing here is specific to Hail. The functions in a plan are sent by a codec that the caller
 //! gives.
 //!
-//! Not built yet: an exchange that repartitions; stages that run at the same time; deleting the
-//! scratch files of a run that is cancelled.
+//! Not built yet: an exchange that repartitions; stages that run at the same time; several
+//! tasks at once in a worker; deleting the scratch files of a run that is cancelled.
 
 pub mod processes;
 
@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::ErrorKind;
 use std::mem::take;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use arrow::array::RecordBatch;
 use arrow::ipc::writer::StreamWriter;
@@ -52,7 +52,7 @@ use datafusion::physical_plan::windows::{BoundedWindowAggExec, WindowAggExec};
 use datafusion::physical_plan::{
     ExecutionPlan, ExecutionPlanProperties, collect_partitioned, replace_children_if_necessary,
 };
-use datafusion::prelude::SessionConfig;
+use datafusion::prelude::{SessionConfig, SessionContext};
 use datafusion_proto::bytes::{
     physical_plan_from_bytes_with_extension_codec, physical_plan_to_bytes_with_extension_codec,
 };
@@ -119,7 +119,7 @@ pub enum TaskError {
     Failed(#[from] DataFusionError),
 }
 
-/// Runs tasks, each by a call to [`run_task`] on some worker.
+/// Runs tasks, each on some [`Worker`].
 #[async_trait]
 pub trait Executor: fmt::Debug + Send + Sync {
     /// How many tasks run at once.
@@ -162,45 +162,98 @@ pub async fn execute(
     Ok(result)
 }
 
-/// Run a task in this process, which is a worker. The functions of `context` are those of the
-/// driver's session, and its settings are not used.
-pub async fn run_task(
-    task: &Task,
-    context: TaskContext,
-    codec: &dyn PhysicalExtensionCodec,
-) -> Result<TaskOutput> {
-    let store = ObjectStoreUrl::parse(&task.store)?;
-    let store = context.runtime_env().object_store(&store)?;
+/// What runs tasks in a worker. It keeps the last plan it decoded, since the tasks of a stage share
+/// one, and a plan lists the files of all of them. So those tasks also share the values of its scalar
+/// subqueries, as partitions in one process do.
+pub struct Worker {
+    /// Its functions are those of the driver's session. Its settings are not used.
+    session: SessionContext,
+    codec: Arc<dyn PhysicalExtensionCodec>,
+    kept: Mutex<Option<Kept>>,
+}
 
-    let settings = store.get(&task.stage.clone().join(SETTINGS)).await?;
-    let settings: HashMap<String, String> = serde_json::from_slice(&settings.bytes().await?)
-        .map_err(|error| DataFusionError::External(Box::new(error)))?;
-    let settings = ConfigOptions::from_string_hash_map(&settings)?;
-    let context = Arc::new(context.with_session_config(SessionConfig::from(settings)));
+#[derive(Clone)]
+struct Kept {
+    stage: Path,
+    /// Another attempt decodes the plan again, so no partition of a plan is run twice.
+    attempt: usize,
+    plan: Arc<dyn ExecutionPlan>,
+    context: Arc<TaskContext>,
+}
 
-    let plan = store
-        .get(&task.stage.clone().join(PLAN))
-        .await?
-        .bytes()
-        .await?;
-    let plan = physical_plan_from_bytes_with_extension_codec(&plan, &context, codec)?;
-    let mut rows = plan.execute(task.partition, context)?;
+impl fmt::Debug for Worker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Worker({})", self.session.session_id())
+    }
+}
 
-    let mut writer = StreamWriter::try_new(Vec::new(), &rows.schema())?;
-    let mut file = BufWriter::new(store, task.output());
-    let mut bytes = 0;
-    while let Some(batch) = rows.try_next().await? {
-        writer.write(&batch)?;
+impl Worker {
+    pub fn new(session: SessionContext, codec: Arc<dyn PhysicalExtensionCodec>) -> Worker {
+        Worker {
+            session,
+            codec,
+            kept: Mutex::default(),
+        }
+    }
+
+    pub async fn run(&self, task: &Task) -> Result<TaskOutput> {
+        let store = ObjectStoreUrl::parse(&task.store)?;
+        let store = self.session.runtime_env().object_store(&store)?;
+        let Kept { plan, context, .. } = self.plan(task, store.as_ref()).await?;
+        let mut rows = plan.execute(task.partition, context)?;
+
+        let mut writer = StreamWriter::try_new(Vec::new(), &rows.schema())?;
+        let mut file = BufWriter::new(store, task.output());
+        let mut bytes = 0;
+        while let Some(batch) = rows.try_next().await? {
+            writer.write(&batch)?;
+            let written = take(writer.get_mut());
+            bytes += written.len() as u64;
+            file.put(written.into()).await?;
+        }
+        writer.finish()?;
         let written = take(writer.get_mut());
         bytes += written.len() as u64;
         file.put(written.into()).await?;
+        file.shutdown().await?;
+        Ok(TaskOutput { bytes })
     }
-    writer.finish()?;
-    let written = take(writer.get_mut());
-    bytes += written.len() as u64;
-    file.put(written.into()).await?;
-    file.shutdown().await?;
-    Ok(TaskOutput { bytes })
+
+    fn kept(&self) -> MutexGuard<'_, Option<Kept>> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The plan of a task's stage, with the settings to run it with.
+    async fn plan(&self, task: &Task, store: &dyn ObjectStore) -> Result<Kept> {
+        let kept = self.kept().clone();
+        if let Some(kept) = kept
+            && (&kept.stage, kept.attempt) == (&task.stage, task.attempt)
+        {
+            return Ok(kept);
+        }
+        let read = async |name| {
+            store
+                .get(&task.stage.clone().join(name))
+                .await?
+                .bytes()
+                .await
+        };
+        let settings: HashMap<String, String> = serde_json::from_slice(&read(SETTINGS).await?)
+            .map_err(|error| DataFusionError::External(Box::new(error)))?;
+        let settings = SessionConfig::from(ConfigOptions::from_string_hash_map(&settings)?);
+        let context = TaskContext::from(&self.session.state()).with_session_config(settings);
+        let codec = self.codec.as_ref();
+        let plan =
+            physical_plan_from_bytes_with_extension_codec(&read(PLAN).await?, &context, codec)?;
+        let kept = Kept {
+            stage: task.stage.clone(),
+            attempt: task.attempt,
+            plan,
+            context: Arc::new(context),
+        };
+        *self.kept() = Some(kept.clone());
+        Ok(kept)
+    }
 }
 
 struct Run<'a> {
@@ -276,8 +329,8 @@ impl Run<'_> {
         plan: &Arc<dyn ExecutionPlan>,
         values: Option<&ScalarSubqueryExec>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        // A plan is not complete without the values that its expressions use, so each task computes
-        // them again.
+        // A plan is not complete without the values that its expressions use, so each worker
+        // computes them again.
         let complete: Arc<dyn ExecutionPlan> = match values {
             Some(node) => Arc::new(with_values(
                 Arc::clone(plan),

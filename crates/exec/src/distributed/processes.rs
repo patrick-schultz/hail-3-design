@@ -11,13 +11,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use datafusion::common::{DataFusionError, Result, exec_datafusion_err};
-use datafusion::execution::TaskContext;
-use datafusion_proto::physical_plan::PhysicalExtensionCodec;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Semaphore;
 
-use super::{Executor, Task, TaskError, TaskOutput, run_task};
+use super::{Executor, Task, TaskError, TaskOutput, Worker};
 
 /// Processes that run one task at a time, and are kept for the next one. A process is started when a
 /// task finds none idle, and killed if the run stops waiting for its task.
@@ -28,7 +26,7 @@ pub struct Processes {
     count: usize,
     /// One permit for each task that may run, also when several actions run at once.
     permits: Semaphore,
-    idle: Mutex<Vec<Worker>>,
+    idle: Mutex<Vec<Process>>,
 }
 
 impl Processes {
@@ -43,12 +41,12 @@ impl Processes {
         }
     }
 
-    fn idle(&self) -> MutexGuard<'_, Vec<Worker>> {
+    fn idle(&self) -> MutexGuard<'_, Vec<Process>> {
         self.idle.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// An idle worker, unless each of them has died since its last task.
-    fn waiting(&self) -> Option<Worker> {
+    fn waiting(&self) -> Option<Process> {
         let mut idle = self.idle();
         while let Some(mut worker) = idle.pop() {
             if matches!(worker.process.try_wait(), Ok(None)) {
@@ -58,7 +56,7 @@ impl Processes {
         None
     }
 
-    fn start(&self) -> Result<Worker> {
+    fn start(&self) -> Result<Process> {
         let mut command = Command::new(&self.program);
         command
             .args(&self.args)
@@ -73,7 +71,7 @@ impl Processes {
         let (Some(tasks), Some(answers)) = (process.stdin.take(), process.stdout.take()) else {
             return Err(failed("it has no pipes".into()));
         };
-        Ok(Worker {
+        Ok(Process {
             process,
             tasks,
             answers: BufReader::new(answers).lines(),
@@ -103,13 +101,13 @@ impl Executor for Processes {
 }
 
 #[derive(Debug)]
-struct Worker {
+struct Process {
     process: Child,
     tasks: ChildStdin,
     answers: Lines<BufReader<ChildStdout>>,
 }
 
-impl Worker {
+impl Process {
     async fn ask(&mut self, task: &Task) -> Result<String, TaskError> {
         let mut line =
             serde_json::to_string(task).map_err(|error| DataFusionError::External(error.into()))?;
@@ -127,14 +125,10 @@ impl Worker {
 }
 
 /// What a worker does with a line it reads: the line to write back.
-pub async fn answer(
-    line: &str,
-    context: TaskContext,
-    codec: Arc<dyn PhysicalExtensionCodec>,
-) -> String {
+pub async fn answer(line: &str, worker: Arc<Worker>) -> String {
     let answer: Result<TaskOutput, String> = match serde_json::from_str::<Task>(line) {
         Ok(task) => {
-            let run = async move { run_task(&task, context, codec.as_ref()).await };
+            let run = async move { worker.run(&task).await };
             // A task of its own, since a panic is an answer too: the plan would panic again.
             match tokio::spawn(run).await {
                 Ok(result) => result.map_err(|error| error.to_string()),

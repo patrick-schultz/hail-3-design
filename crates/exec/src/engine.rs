@@ -11,7 +11,7 @@ use arrow::array::RecordBatch;
 use datafusion::common::{DataFusionError, Result as DfResult};
 use datafusion::dataframe::DataFrame;
 use datafusion::datasource::listing::ListingTableUrl;
-use datafusion::execution::{SessionStateBuilder, TaskContext};
+use datafusion::execution::SessionStateBuilder;
 use datafusion::object_store::ObjectStore;
 use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
 use datafusion::physical_plan::ExecutionPlan;
@@ -23,7 +23,7 @@ use hail_core::schedule::{Metadata, ScheduleError, schedule};
 
 use crate::df_ext::{BufferLastMerge, Codec, ColumnsFirst, NumberParametersLast, register};
 use crate::distributed::processes::answer;
-use crate::distributed::{Cluster, Executor, Task, TaskOutput, execute, run_task};
+use crate::distributed::{Cluster, Executor, Task, TaskOutput, Worker, execute};
 use crate::lower::{LowerError, Lowered, Source, Step, lower};
 use crate::storage::{Datasets, NewDataset, StorageError, StoredDataset, Stores, directory, write};
 
@@ -73,6 +73,8 @@ const ENTRIES_IN_A_BATCH: usize = 128_000;
 pub struct Engine {
     context: SessionContext,
     cluster: Option<Cluster>,
+    /// Runs the tasks of other engines.
+    worker: Arc<Worker>,
 }
 
 impl fmt::Debug for Engine {
@@ -101,9 +103,11 @@ impl Engine {
             .build();
         let context = SessionContext::new_with_state(state);
         register(&context);
+        let worker = Arc::new(Worker::new(context.clone(), Arc::new(Codec)));
         Engine {
             context,
             cluster: None,
+            worker,
         }
     }
 
@@ -127,14 +131,13 @@ impl Engine {
     /// Run a task that another engine made. It needs the stores of that engine, and none of its
     /// settings.
     pub async fn run_task(&self, task: &Task) -> DfResult<TaskOutput> {
-        run_task(task, TaskContext::from(&self.context.state()), &Codec).await
+        self.worker.run(task).await
     }
 
     /// What a worker process does with a line it reads, which is a task as [`Engine::run_task`] takes
     /// it. The result is the line to write back.
     pub async fn answer(&self, line: &str) -> String {
-        let context = TaskContext::from(&self.context.state());
-        answer(line, context, Arc::new(Codec)).await
+        answer(line, Arc::clone(&self.worker)).await
     }
 
     /// Read and write the URLs that start with this one in `store`.

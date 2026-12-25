@@ -343,6 +343,49 @@ fn a_subquery_is_a_stage_of_its_own() {
     assert_eq!(begun, 4);
 }
 
+/// Runs one task at a time, and deletes the plan of a stage after its first task.
+#[derive(Debug)]
+struct DeletesPlans(Arc<Workers>);
+
+#[async_trait]
+impl Executor for DeletesPlans {
+    fn workers(&self) -> usize {
+        1
+    }
+
+    async fn run(&self, task: &Task) -> Result<TaskOutput, TaskError> {
+        let written = self.0.run(task).await?;
+        let plan = task.stage.clone().join("plan");
+        self.0.store.delete(&plan).await.unwrap();
+        // One that is run again shares nothing with the attempt before it.
+        let again = Task {
+            attempt: 1,
+            ..task.clone()
+        };
+        let error = self.0.engine.run_task(&again).await.unwrap_err();
+        assert!(error.to_string().contains("plan"), "{error}");
+        Ok(written)
+    }
+}
+
+#[test]
+fn a_worker_reads_the_plan_of_a_stage_once() {
+    let memory = Arc::new(InMemory::new());
+    let workers = Workers::new(&memory, vec![]);
+    let engine = engine_on(&memory, 3, 2)
+        .with_workers(Arc::new(DeletesPlans(Arc::clone(&workers))), SCRATCH)
+        .unwrap();
+    let stored = block_on(store(&engine, &five_by_four(), 3)).unwrap();
+    let action = matrix_table(&stored).rows().collect();
+    let expected = block_on(engine_on(&memory, 3, 2).collect(&action)).unwrap();
+    // The second run has another stage, with a plan of its own.
+    for tasks in [3, 6] {
+        let found = block_on(engine.collect(&action)).unwrap();
+        assert_eq!(found.batches, expected.batches);
+        assert_eq!(workers.tasks().len(), tasks);
+    }
+}
+
 /// The groups by this column, above a merge by `x` of the even numbers below 100 and the odd ones.
 /// Both columns are the same, which the plan knows only from its filter.
 fn groups_above_a_merge(by: &str) -> Result<Vec<RecordBatch>> {
