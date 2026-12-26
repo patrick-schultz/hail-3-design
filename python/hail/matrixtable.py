@@ -28,6 +28,15 @@ class MatrixTable:
         except _bridge.HailError as error:
             raise AttributeError(str(error)) from error
 
+    @property
+    def row_key(self) -> Struct:
+        """The fields that the rows are sorted by."""
+        return Struct(**{name: self[name] for name in self._mt.row_key})
+
+    @property
+    def col_key(self) -> Struct:
+        return Struct(**{name: self[name] for name in self._mt.col_key})
+
     def annotate_rows(self, **fields: Any) -> MatrixTable:
         """New row fields. An aggregation is over the entries of the row."""
         return _annotate(self._mt.annotate_rows, fields)
@@ -49,6 +58,20 @@ class MatrixTable:
     def key_cols_by(self, *key: str) -> MatrixTable:
         return MatrixTable(self._mt.key_cols_by(list(key)))
 
+    def group_rows_by(self, *exprs: str | Expression, **named_exprs: Any) -> GroupedMatrixTable:
+        """Put rows with equal values of these in a group, whose row key they become.
+
+        A row field, or its name, keeps its name. Any other expression needs one: `x=mt.a + 1`.
+        """
+        key = []
+        for expr in exprs:
+            field = self[expr] if isinstance(expr, str) else expr
+            name = field._expr.name if isinstance(field, Expression) else None
+            if name is None:
+                raise _bridge.HailError("group_rows_by needs a name for an expression, as in x=...")
+            key.append((name, field._expr))
+        return GroupedMatrixTable(self._mt.group_rows_by(key + _fields(named_exprs)))
+
     def rows(self) -> Table:
         return Table(self._mt.rows())
 
@@ -58,7 +81,25 @@ class MatrixTable:
 
 
 def _annotate(method: Callable[..., _bridge.MatrixTable], fields: dict[str, Any]) -> MatrixTable:
-    return MatrixTable(method([(name, literal(value)._expr) for name, value in fields.items()]))
+    return MatrixTable(method(_fields(fields)))
+
+
+def _fields(fields: dict[str, Any]) -> list[tuple[str, _bridge.Expr]]:
+    return [(name, literal(value)._expr) for name, value in fields.items()]
+
+
+class GroupedMatrixTable:
+    """A matrix table whose rows are in groups, from `MatrixTable.group_rows_by`."""
+
+    def __init__(self, grouped: _bridge.GroupedMatrixTable):
+        self._grouped = grouped
+
+    def aggregate(self, **fields: Any) -> MatrixTable:
+        """A row for each group, sorted by the key, with these entry fields.
+
+        An aggregation is over the entries that a column has in the rows of a group.
+        """
+        return _annotate(self._grouped.aggregate, fields)
 
 
 class Table:
@@ -67,6 +108,23 @@ class Table:
     def __init__(self, table: _bridge.Table):
         self._table = table
 
+    def index(self, *exprs: Any) -> Struct:
+        """The fields of the row with this key, for each row or column that the key is a field of.
+
+        They are missing where there is no such row, and the key is not one of them. The key is an
+        expression for each field of the key of this table, or a struct of them, as `mt.row_key` is.
+        """
+        if len(exprs) == 1 and isinstance(exprs[0], Struct):
+            exprs = tuple(exprs[0].values())
+        fields = self._table.index([literal(expr)._expr for expr in exprs])
+        return Struct(**{name: Expression(value) for name, value in fields})
+
+    def __getitem__(self, key: Any) -> Struct:
+        """`table[a, b]` is `table.index(a, b)`."""
+        if isinstance(key, str):
+            raise _bridge.NotBuiltError("a field of a table, as an expression, is not built yet")
+        return self.index(*key) if isinstance(key, tuple) else self.index(key)
+
     def collect(self) -> list[Struct]:
         """Every row. This runs the pipeline."""
         return [of_arrow(row) for batch in self._table.collect() for row in batch.to_pylist()]
@@ -74,6 +132,25 @@ class Table:
 
 def read_matrix_table(path: str | os.PathLike[str]) -> MatrixTable:
     return MatrixTable(_bridge.read_matrix_table(os.fspath(path)))
+
+
+def read_table(path: str | os.PathLike[str]) -> Table:
+    return Table(_bridge.read_table(os.fspath(path)))
+
+
+def write_table(
+    path: str | os.PathLike[str],
+    rows: Any,
+    *,
+    key: Sequence[str] = (),
+    calls: Sequence[str] = (),
+) -> None:
+    """Write an Arrow table, sorted by `key`, as a table. This stands in for an import.
+
+    The columns named in `calls` hold calls, as Hail 2 packs them into an int32. Each batch becomes
+    a file.
+    """
+    _bridge.write_table(os.fspath(path), rows, list(key), list(calls))
 
 
 def write_matrix_table(

@@ -227,6 +227,12 @@ impl Expr {
         self.0.get_field(name).map(Expr).map_err(of_type)
     }
 
+    /// What the field is called, if it is one.
+    #[getter]
+    fn name(&self) -> Option<&str> {
+        self.0.name().map(|name| &**name)
+    }
+
     #[getter]
     fn dtype(&self) -> String {
         self.0.ty().to_string()
@@ -241,13 +247,21 @@ type Fields = Vec<(String, Expr)>;
 type Annotate =
     fn(&hail2::MatrixTable, &[(Name, hail2::Expr)]) -> Result<hail2::MatrixTable, Hail2Error>;
 
+fn named(fields: Fields) -> Vec<(Name, hail2::Expr)> {
+    let fields = fields
+        .into_iter()
+        .map(|(name, value)| (name.into(), value.0));
+    fields.collect()
+}
+
+fn strings(names: &[Name]) -> Vec<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
 impl MatrixTable {
     fn annotate(&self, fields: Fields, method: Annotate) -> PyResult<MatrixTable> {
-        let fields = fields
-            .into_iter()
-            .map(|(name, value)| (name.into(), value.0));
-        let fields: Vec<_> = fields.collect();
-        method(&self.0, &fields).map(MatrixTable).map_err(of_hail2)
+        let annotated = method(&self.0, &named(fields));
+        annotated.map(MatrixTable).map_err(of_hail2)
     }
 }
 
@@ -255,6 +269,16 @@ impl MatrixTable {
 impl MatrixTable {
     fn field(&self, name: &str) -> PyResult<Expr> {
         self.0.field(name).map(Expr).map_err(of_hail2)
+    }
+
+    #[getter]
+    fn row_key(&self) -> Vec<String> {
+        strings(self.0.row_key())
+    }
+
+    #[getter]
+    fn col_key(&self) -> Vec<String> {
+        strings(self.0.col_key())
     }
 
     fn annotate_rows(&self, fields: Fields) -> PyResult<MatrixTable> {
@@ -284,6 +308,11 @@ impl MatrixTable {
         self.0.key_cols_by(&key).map(MatrixTable).map_err(of_hail2)
     }
 
+    fn group_rows_by(&self, key: Fields) -> PyResult<GroupedMatrixTable> {
+        let grouped = self.0.group_rows_by(&named(key));
+        grouped.map(GroupedMatrixTable).map_err(of_hail2)
+    }
+
     fn rows(&self) -> Table {
         Table(self.0.rows())
     }
@@ -293,12 +322,34 @@ impl MatrixTable {
     }
 }
 
+/// A matrix table whose rows are in groups.
+#[pyclass(frozen)]
+#[derive(Debug)]
+struct GroupedMatrixTable(hail2::GroupedMatrixTable);
+
+#[pymethods]
+impl GroupedMatrixTable {
+    fn aggregate(&self, fields: Fields) -> PyResult<MatrixTable> {
+        let aggregated = self.0.aggregate(&named(fields));
+        aggregated.map(MatrixTable).map_err(of_hail2)
+    }
+}
+
 #[pyclass(frozen)]
 #[derive(Debug)]
 struct Table(hail2::Table);
 
 #[pymethods]
 impl Table {
+    /// The fields of the row that has this key, without those of the key.
+    fn index(&self, key: Vec<Expr>) -> PyResult<Fields> {
+        let key: Vec<hail2::Expr> = key.into_iter().map(|key| key.0).collect();
+        let fields = self.0.index(&key).map_err(of_hail2)?.into_iter();
+        Ok(fields
+            .map(|(name, value)| (name.to_string(), Expr(value)))
+            .collect())
+    }
+
     /// The fields of every row, in order, as a `pyarrow.RecordBatchReader`.
     fn collect(&self, py: Python<'_>) -> PyResult<PyArrowType<Box<dyn RecordBatchReader + Send>>> {
         let action = self.0.collect();
@@ -334,6 +385,7 @@ fn has_call(ty: &HailType) -> bool {
     }
 }
 
+/// The frames of a matrix table. A table has only the first.
 const FRAMES: [&str; 3] = ["rows", "cols", "entries"];
 
 #[pyfunction]
@@ -346,6 +398,54 @@ fn read_matrix_table(py: Python<'_>, path: String) -> PyResult<MatrixTable> {
     let key = stored.col_key().to_vec();
     let mt = hail2::MatrixTable::new(rows?, cols?, entries?, key);
     mt.map(MatrixTable).map_err(of_hail2)
+}
+
+#[pyfunction]
+fn read_table(py: Python<'_>, path: String) -> PyResult<Table> {
+    let engine = engine()?;
+    let stored = wait(py, {
+        let path = path.clone();
+        async move { engine.open(&path).await }
+    })?;
+    let stored = stored.map_err(of_storage)?;
+    let [rows, _, entries] = FRAMES;
+    if stored.frame(entries).is_ok() {
+        return Err(hail_error(format!("there is a matrix table at {path}")));
+    }
+    let rows = stored.frame(rows).map_err(of_storage)?;
+    Ok(Table(hail2::Table::new(rows)))
+}
+
+/// Write an Arrow table as a table. Each of its batches becomes a file.
+#[pyfunction]
+fn write_table(
+    py: Python<'_>,
+    path: String,
+    rows: PyArrowType<RecordBatchStreamReader>,
+    key: Vec<String>,
+    calls: Vec<String>,
+) -> PyResult<()> {
+    let (fields, rows) = typed(rows.0, &calls)?;
+    let dataset = NewDataset {
+        frames: BTreeMap::from([(FRAMES[0].into(), stored("row", None, fields))]),
+        keys: BTreeMap::from([("row".into(), names(key))]),
+        col_key: vec![],
+        files: BTreeMap::from([("row".into(), rows)]),
+    };
+    let engine = engine()?;
+    wait(py, async move { engine.write(&path, &dataset).await })?.map_err(of_storage)
+}
+
+fn stored(top: &str, nested: Option<&str>, fields: Vec<(Name, HailType)>) -> StoredFrame {
+    StoredFrame {
+        top: top.into(),
+        nested: nested.map(Name::from),
+        fields,
+    }
+}
+
+fn names(names: Vec<String>) -> Vec<Name> {
+    names.into_iter().map(Name::from).collect()
 }
 
 /// Write Arrow tables as a matrix table. The entries are columns of `rows`, each value a list with
@@ -374,17 +474,11 @@ fn write_matrix_table(
         HailType::Array(element) => Ok((name, *element)),
         _ => Err(hail_error(format!("the entry field {name} is not a list"))),
     });
-    let frame = |top: &str, nested: Option<&str>, fields| StoredFrame {
-        top: top.into(),
-        nested: nested.map(Name::from),
-        fields,
-    };
     let frames = [
-        frame("row", None, row_fields),
-        frame("col", None, col_fields),
-        frame("row", Some("col"), entry_fields.collect::<PyResult<_>>()?),
+        stored("row", None, row_fields),
+        stored("col", None, col_fields),
+        stored("row", Some("col"), entry_fields.collect::<PyResult<_>>()?),
     ];
-    let names = |names: Vec<String>| names.into_iter().map(Name::from).collect::<Vec<_>>();
     let dataset = NewDataset {
         frames: FRAMES.map(Name::from).into_iter().zip(frames).collect(),
         keys: BTreeMap::from([("row".into(), names(row_key))]),
@@ -459,11 +553,14 @@ fn _bridge(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("NotBuiltError", py.get_type::<NotBuiltError>())?;
     module.add_class::<Expr>()?;
     module.add_class::<MatrixTable>()?;
+    module.add_class::<GroupedMatrixTable>()?;
     module.add_class::<Table>()?;
     module.add_function(wrap_pyfunction!(start, module)?)?;
     module.add_function(wrap_pyfunction!(stop, module)?)?;
     module.add_function(wrap_pyfunction!(answer, module)?)?;
     module.add_function(wrap_pyfunction!(read_matrix_table, module)?)?;
     module.add_function(wrap_pyfunction!(write_matrix_table, module)?)?;
+    module.add_function(wrap_pyfunction!(read_table, module)?)?;
+    module.add_function(wrap_pyfunction!(write_table, module)?)?;
     Ok(())
 }

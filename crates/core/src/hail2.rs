@@ -113,6 +113,18 @@ impl Expr {
         Expr::of(value, vec![self.clone()])
     }
 
+    /// What the field is called, if this is one, or a field of a struct.
+    pub fn name(&self) -> Option<&Name> {
+        match &self.0.kind {
+            Kind::Field(_, name) | Kind::Lookup { field: name, .. } => Some(name),
+            Kind::Of(expr::Expr::GetField(base, name), parts) => {
+                let of_field = matches!(**base, expr::Expr::Field(_)) && parts[0].name().is_some();
+                of_field.then_some(name)
+            }
+            Kind::Of(..) | Kind::Aggregation(_) => None,
+        }
+    }
+
     /// `hl.agg.aggregator(args)`
     pub fn aggregate(aggregator: &str, args: Vec<Expr>) -> Result<Expr, Hail2Error> {
         if args.iter().any(Expr::aggregates) {
@@ -368,6 +380,15 @@ impl MatrixTable {
         };
         let found = EVERY_AXIS.iter().find_map(find);
         found.ok_or_else(|| Hail2Error::UnknownField(name.into()))
+    }
+
+    /// The fields that the rows are sorted by.
+    pub fn row_key(&self) -> &[Name] {
+        self.rows.key_names()
+    }
+
+    pub fn col_key(&self) -> &[Name] {
+        &self.col_key
     }
 
     /// New row fields, or new values for old ones. An aggregation is over the entries of a row.
@@ -804,6 +825,16 @@ impl Table {
     /// A table of a stored frame.
     pub fn new(rows: Frame) -> Table {
         Table { rows }
+    }
+
+    /// `table[key]`, as each field that is not of the key of the table.
+    pub fn index(&self, key: &[Expr]) -> Result<Vec<(Name, Expr)>, Hail2Error> {
+        let fields = self.rows.fields();
+        let found = fields.map(|(name, _)| Ok((name.clone(), self.lookup(key.to_vec(), name)?)));
+        // The key is looked up as well, so that a wrong one is an error if there is nothing else.
+        let mut found = found.collect::<Result<Vec<_>, Hail2Error>>()?;
+        found.retain(|(name, _)| !self.rows.key_names().contains(name));
+        Ok(found)
     }
 
     /// `table[key].field`, which is `NA` where no row has the key, or part of the key is `NA`.

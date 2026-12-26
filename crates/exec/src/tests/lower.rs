@@ -1,13 +1,18 @@
 //! Running a lowered action gives what the model gives for it, and each form has the stated plan.
 
+use std::cell::Cell;
+use std::collections::HashSet;
+
 use arrow::datatypes::DataType;
+use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::functions_nested::expr_fn::make_array;
 use datafusion::logical_expr::{LogicalPlan, LogicalPlanBuilder, lit};
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::SessionConfig;
 use hail_core::expr::{Expr, FieldRef};
 use hail_core::frames::{
-    Body, Frame, Lookup, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody, Subscript,
+    Body, Frame, Lookup, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody,
+    ScheduledKind, Subscript,
 };
 use hail_core::functions::lists::{element, zip_map};
 use hail_core::layout::{Layout, Rows};
@@ -23,23 +28,60 @@ use crate::engine::Engine;
 use crate::lower::{LowerError, Lowered, Step, lower};
 use crate::primitives::column;
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(500))]
-
-    #[test]
-    fn a_lowered_action_gives_what_the_model_gives(
-        (dataset, action) in generated(700, |c| {
-            let dataset = dataset(c);
-            let action = scheduled_action(c, &dataset);
-            (dataset, action)
-        }),
+#[test]
+fn a_lowered_action_gives_what_the_model_gives() {
+    let joined = Cell::new(0);
+    let actions = generated(700, |c| {
+        let dataset = dataset(c);
+        let action = scheduled_action(c, &dataset);
+        (dataset, action)
+    });
+    let config = ProptestConfig::with_cases(500);
+    proptest!(config, |(
+        (dataset, action) in actions,
         partitions in 1..4_usize,
         batch_size in 1..4_usize,
-    ) {
+    )| {
         let memory = Memory { dataset: &dataset, partitions, batch_size };
         let checked = memory.run(&action).and_then(|found| same(&memory.expected(&action), &found));
         prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
+
+        // Every join is a Lookup in a subscript. Two frames that write the same one have one join.
+        let (written, planned) = (lookups(&action), joins(&lower(&action, &memory).unwrap()));
+        prop_assert!(planned <= written, "{planned} joins\n{action}");
+        prop_assert_eq!(planned == 0, written == 0, "{}", action);
+        joined.set(joined.get() + usize::from(planned > 0));
+    });
+    let joined = joined.get();
+    assert!(joined > 20, "{joined} joined");
+}
+
+/// How many inputs of the statements of an action are read where a Lookup says.
+fn lookups(action: &ScheduledAction) -> usize {
+    let inputs = |frame: &&Scheduled| match frame.kind() {
+        ScheduledKind::Statement(statement) => {
+            let inputs = statement.inputs.iter();
+            inputs.filter(|input| input.lookup().is_some()).count()
+        }
+        _ => 0,
+    };
+    action.frames().iter().map(inputs).sum()
+}
+
+/// How many different joins there are in the plans of an action.
+fn joins(lowered: &Lowered) -> usize {
+    let steps = lowered.materialized.iter().map(|(step, _)| step);
+    let mut found = HashSet::new();
+    for step in steps.chain([&lowered.action]) {
+        let visited = step.plan.apply_with_subqueries(|plan| {
+            if matches!(plan, LogicalPlan::Join(_)) {
+                found.insert(plan.clone());
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+        visited.unwrap();
     }
+    found.len()
 }
 
 fn physical_plans(dataset: &Dataset, action: &ScheduledAction) -> String {

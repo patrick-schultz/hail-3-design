@@ -234,6 +234,17 @@ F6.a0[col] += sum(F5.a0[row, col]) over row
     assert!(restricted.contains(expected), "{restricted}");
 }
 
+/// A Hail 2 user has the key already, since it is what they look up.
+#[test]
+fn the_row_of_a_table_is_without_its_key() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let table = Table::new(dataset.table.clone());
+    let mt = matrix_table(&dataset);
+    let row = table.index(&[mt.field("gene").unwrap()]).unwrap();
+    let names: Vec<_> = row.iter().map(|(name, _)| &**name).collect();
+    assert_eq!(names, ["score", "size"]);
+}
+
 #[test]
 fn a_lookup_that_is_not_built_is_an_error() {
     let dataset = dataset(&mut Choices::new(vec![4, 3]));

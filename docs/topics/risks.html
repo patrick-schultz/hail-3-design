@@ -20,7 +20,7 @@
     <ol>
       <li><strong>The frame IR may not lower as mechanically as it reads.</strong>
       One general statement replaces a list of node kinds, and <a href="../modules/lower.html#risks"><code>lower</code></a> dispatches on its form.
-      The dense forms without joins are built, and hold; joins and sparse data are not.
+      The dense forms are built, with lookups and groups, and hold; other joins and sparse data are not.
       If the dispatch grows past what a person can follow, the change is not local: it touches <code>frames</code>, <code>schedule</code>, <code>lower</code>, <code>model</code> and <code>hail2</code>.
       The fallback is fewer, more specific nodes, down to the whole-dataset design kept at the tag <code>whole-dataset-nodes</code> (<a href="../modules/frames.html#frames-first">frames first</a>).
       The plan for finding out is the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.</li>

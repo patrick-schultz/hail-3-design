@@ -1,7 +1,6 @@
 # Decide whether to schedule an action in steps, from measured sizes
 
 Decides: `docs/modules/schedule.html#schedule-in-steps-decision`
-Blocked by: `issues/dense-joins-in-the-prototype.md`
 
 ## The question
 

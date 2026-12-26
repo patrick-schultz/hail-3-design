@@ -1,7 +1,5 @@
 # Make dense calls from a VDS in the prototype
 
-Blocked by: `issues/dense-joins-in-the-prototype.md`
-
 ## The problem
 
 A VDS stores calls sparsely and reference data as runs along the genome (`docs/topics/continuous-dimensions.html#a-vds-as-fields`).

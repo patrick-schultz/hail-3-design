@@ -5,14 +5,12 @@
 The frame IR replaces about twenty node kinds with one index statement.
 That moves work into `lower`'s dispatch on a statement's form.
 The principle is that a person can lower a scheduled frame to its plan in their head (`docs/modules/lower.html#function-of-the-ir-alone`).
-The prototype has the dense forms that need no join, and they hold (`docs/modules/lower.html#risks`). The rest is a bet.
+The prototype has the dense forms, with lookups in tables and groups of rows, and they hold (`docs/modules/lower.html#risks`). The rest is a bet.
 
 ## Steps, cheapest first
 
 1. Write the three walkthrough pipelines (`docs/topics/walkthroughs.html`) as unscheduled frames, then as scheduled frames, and lower each by hand using only the tables on `docs/modules/lower.html`. Record every place a table was not enough. All three are done, and written with two brackets (`docs/modules/schedule.html#two-brackets`); what they found and is still open is below.
 2. Write out the forms those tables do not cover: block-sparse products, the interval match under a gather, a statement with three inputs and two shared variables, a gather along a dimension stored in lists when the two sides are blocked differently.
-
-The dense forms that join are added to the prototype in `issues/dense-joins-in-the-prototype.md`.
 
 ## Found while lowering Canary 1
 

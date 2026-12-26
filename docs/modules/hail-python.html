@@ -46,10 +46,23 @@ mt = mt.annotate_rows(cr=hl.agg.fraction(hl.is_defined(mt.GT)))
 mt = mt.filter_rows(mt.cr &gt; 0.95)
 mt = mt.annotate_cols(dp=hl.agg.mean(mt.DP))
 mt.rows().collect()                              # a list of hl.Struct
-mt.cols().collect()                              # in the order of the column key</code></pre>
+mt.cols().collect()                              # in the order of the column key
+
+genes = hl.read_table(genes_path)                # its key is name
+mt = mt.annotate_rows(score=genes[mt.gene].score)
+by_gene = mt.group_rows_by(mt.gene).aggregate(dp=hl.agg.mean(mt.DP))</code></pre>
     <p>
       The package is in <code>python/hail</code>.
       An operator or a function is one call of the bridge, and <code>hl.agg.fraction</code> is a composition of others, as in Hail&nbsp;2.
+    </p>
+    <p>
+      A row that is looked up, <code>genes[mt.gene]</code>, is an <code>hl.Struct</code> of expressions, and so are <code>mt.row_key</code> and <code>mt.col_key</code>.
+      It has the fields that are not of the key, as in Hail&nbsp;2.
+      Used as one value, as in <code>hl.is_defined(genes[mt.gene])</code>, it is an error, since that is not built.
+    </p>
+    <p>
+      <code>hl.write_matrix_table</code> and <code>hl.write_table</code> store Arrow tables.
+      They stand in for an import, and Hail&nbsp;2 has neither.
     </p>
 
     <p>

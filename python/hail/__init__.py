@@ -26,11 +26,20 @@ from .expr import (
     tint64,
     tstr,
 )
-from .matrixtable import MatrixTable, Table, read_matrix_table, write_matrix_table
+from .matrixtable import (
+    GroupedMatrixTable,
+    MatrixTable,
+    Table,
+    read_matrix_table,
+    read_table,
+    write_matrix_table,
+    write_table,
+)
 from .struct import Struct
 
 __all__ = [
     "Expression",
+    "GroupedMatrixTable",
     "HailError",
     "MatrixTable",
     "NotBuiltError",
@@ -48,6 +57,7 @@ __all__ = [
     "literal",
     "missing",
     "read_matrix_table",
+    "read_table",
     "stop",
     "tbool",
     "tcall",
@@ -57,4 +67,5 @@ __all__ = [
     "tint64",
     "tstr",
     "write_matrix_table",
+    "write_table",
 ]

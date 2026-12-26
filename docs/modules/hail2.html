@@ -71,7 +71,10 @@ impl Expr {                      // each checks its types, and converts numbers 
       A field of a looked-up row is an expression too, so it can be used wherever one can, also inside an aggregation.
       Rows are grouped in two steps, as in Hail&nbsp;2:
     </p>
-    <pre><code>impl Table { pub fn lookup(&amp;self, key: Vec&lt;Expr&gt;, field: &amp;str) -&gt; Result&lt;Expr&gt;; }      // table[key].field
+    <pre><code>impl Table {
+    pub fn lookup(&amp;self, key: Vec&lt;Expr&gt;, field: &amp;str) -&gt; Result&lt;Expr&gt;;     // table[key].field
+    pub fn index(&amp;self, key: &amp;[Expr]) -&gt; Result&lt;Vec&lt;(Name, Expr)&gt;&gt;;         // table[key], without the fields of the key
+}
 impl MatrixTable { pub fn group_rows_by(&amp;self, key: &amp;[(Name, Expr)]) -&gt; Result&lt;GroupedMatrixTable&gt;; }
 impl GroupedMatrixTable { pub fn aggregate(&amp;self, entries: &amp;[(Name, Expr)]) -&gt; Result&lt;MatrixTable&gt;; }</code></pre>
     <p>

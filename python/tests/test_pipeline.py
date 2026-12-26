@@ -8,6 +8,7 @@ import pytest
 import hail as hl
 
 N_ROWS, N_COLS = 200, 30
+GENES = {"ABC": 0.5, "BCD": None, "CDE": 1.5}
 
 
 def call(j, k):
@@ -28,6 +29,7 @@ def data():
             {
                 "position": i * 10,
                 "AF": rng.choice([0.001, 0.02, 0.3, None]),
+                "gene": rng.choice([*GENES, "unknown", None]),
                 "info": {"AC": rng.randrange(5), "names": ["a", "b"][: rng.randrange(3)]},
                 "GT": [call(0, rng.randrange(2)) if x else None for x in some],
                 "DP": [rng.randrange(60) if x else None for x in some],
@@ -45,6 +47,7 @@ def path(data, tmp_path_factory):
         [
             ("position", pa.int32()),
             ("AF", pa.float64()),
+            ("gene", pa.string()),
             ("info", info),
             ("GT", ints),
             ("DP", ints),
@@ -63,6 +66,23 @@ def path(data, tmp_path_factory):
     )
     assert len(list(path.glob("row/*.parquet"))) == 4
     return path
+
+
+@pytest.fixture(scope="module")
+def tables(data, tmp_path_factory):
+    """Tables with a key: genes by name, every third row by position, and columns by two fields."""
+    rows, cols = data
+    at = tmp_path_factory.mktemp("tables")
+    genes = pa.table({"name": list(GENES), "score": pa.array(GENES.values(), pa.float64())})
+    hl.write_table(at / "genes.ht", genes, key=["name"])
+    third = [row["position"] for row in rows[::3]]
+    places = pa.table({"at": pa.array(third, pa.int32()), "half": [x / 2 for x in third]})
+    batches = places.to_batches(max_chunksize=20)
+    hl.write_table(at / "places.ht", pa.Table.from_batches(batches), key=["at"])
+    ages = sorted((col["pop"], col["s"], i) for i, col in enumerate(cols) if col["pop"])
+    ages = pa.Table.from_pylist([{"pop": pop, "id": s, "age": i} for pop, s, i in ages])
+    hl.write_table(at / "ages.ht", ages, key=["pop", "id"])
+    return at
 
 
 @pytest.fixture(params=[None, 2], ids=["one process", "workers"])
@@ -94,7 +114,7 @@ def test_the_tracer(mt, data):
         if row["AF"] is not None and row["AF"] > 0.01 and cr > 0.95:
             expected.append({**row, "cr": cr})
     assert 0 < len(expected) < len(rows) and 0 < len(kept) < len(cols)
-    fields = ["position", "AF", "info", "cr"]
+    fields = ["position", "AF", "gene", "info", "cr"]
     assert found_rows == [{name: row[name] for name in fields} for row in expected]
     assert list(found_rows[0]) == fields
     # The columns are sorted by their key, so S10 is before S2.
@@ -151,6 +171,77 @@ def test_functions_and_operators(mt, data):
         assert found.info.AC == row["info"]["AC"]
 
 
+def test_fields_of_the_row_of_a_table(mt, data, tables):
+    rows, cols = data
+    genes = hl.read_table(tables / "genes.ht")
+    places = hl.read_table(tables / "places.ht")
+    ages = hl.read_table(tables / "ages.ht")
+    mt = mt.annotate_rows(score=genes[mt.gene].score, half=places[mt.row_key]["half"])
+    mt = mt.annotate_cols(age=ages[mt.pop, mt.s].age)
+    mt = mt.annotate_cols(near=hl.agg.sum(hl.if_else(places[mt.position].half < 300, mt.DP, 0)))
+    found_rows = mt.rows().collect()
+    for i, (found, row) in enumerate(zip(found_rows, rows, strict=True)):
+        assert found.score == GENES.get(row["gene"])
+        assert found.half == (None if i % 3 else row["position"] / 2)
+    assert {row.score for row in found_rows} == {0.5, 1.5, None}
+    # `half` is missing for most rows, and what is not known to be less than 300 is not added.
+    near = [row for row in rows[::3] if row["position"] / 2 < 300]
+    for i, found in enumerate(mt.key_cols_by().cols().collect()):
+        assert found.age == (i if cols[i]["pop"] else None)
+        assert found.near == sum(row["DP"][i] or 0 for row in near)
+
+
+def test_a_table_of_results(mt, data):
+    rows, _ = data
+    common = mt.filter_rows(mt.AF > 0.01)
+    common = common.annotate_rows(dp=hl.agg.mean(common.DP)).rows()
+    mt = mt.annotate_rows(common=common[mt.row_key].dp)
+    for found, row in zip(mt.rows().collect(), rows, strict=True):
+        is_common = row["AF"] is not None and row["AF"] > 0.01
+        expected = mean(row["DP"]) if is_common else None
+        assert found.common == (expected and pytest.approx(expected))
+
+
+def test_groups_of_rows(mt, data):
+    rows, cols = data
+    mt = mt.annotate_cols(all=hl.agg.sum(mt.DP))
+    by_gene = mt.group_rows_by(mt.gene).aggregate(
+        dp=hl.agg.sum(mt.DP), share=hl.agg.sum(mt.DP) / mt.all
+    )
+    by_gene = by_gene.annotate_rows(most=hl.agg.count_where(by_gene.dp > 900))
+    assert list(by_gene.row_key) == ["gene"] and list(by_gene.col_key) == ["s"]
+    in_order = [*sorted([*GENES, "unknown"]), None]
+    members = [[row for row in rows if row["gene"] == gene] for gene in in_order]
+    depths = [[sum(r["DP"][i] or 0 for r in some) for i in range(N_COLS)] for some in members]
+    most = [sum(x > 900 for x in row) for row in depths]
+    assert 0 < sum(most) < len(in_order) * N_COLS
+    assert by_gene.rows().collect() == [
+        {"gene": gene, "most": n} for gene, n in zip(in_order, most, strict=True)
+    ]
+    shares = by_gene.annotate_cols(one=hl.agg.sum(by_gene.share)).cols().collect()
+    assert [col.one for col in shares] == pytest.approx([1.0] * len(cols))
+
+
+def test_what_rows_are_grouped_by(mt, data):
+    rows, _ = data
+    n = {"n": hl.agg.count()}
+
+    def keys(grouped):
+        return [list(row.values()) for row in grouped.aggregate(**n).rows().collect()]
+
+    def distinct(key):
+        return [list(key) for key in sorted({key(row) for row in rows})]
+
+    by_count = mt.group_rows_by(mt.info.AC, "position")
+    assert keys(by_count) == distinct(lambda row: (row["info"]["AC"], row["position"]))
+    by_part = mt.group_rows_by(part=mt.position // 100)
+    assert keys(by_part) == distinct(lambda row: (row["position"] // 100,))
+    with pytest.raises(hl.HailError, match="needs a name"):
+        mt.group_rows_by(mt.position // 100)
+    with pytest.raises(hl.HailError, match="field of the entries"):
+        mt.group_rows_by(mt.DP)
+
+
 def test_a_type_error_is_on_the_line_that_made_it(mt):
     with pytest.raises(hl.HailError, match=r"\+.*float64, str"):
         mt.AF + "x"
@@ -179,6 +270,33 @@ def test_what_is_not_built_is_an_error(mt, path):
         hl.literal([1, 2])
     with pytest.raises(hl.HailError, match="no dataset"):
         hl.read_matrix_table(path / "row")
+    with pytest.raises(hl.HailError, match="a matrix table at"):
+        hl.read_table(path)
     with pytest.raises(hl.HailError, match="already"):
         empty = pa.table({"x": pa.array([], pa.int32())})
         hl.write_matrix_table(path, empty, empty, entries=[])
+
+
+def test_a_table_with_nothing_but_a_key(mt, tmp_path):
+    hl.write_table(tmp_path / "names.ht", pa.table({"name": ["ABC"]}), key=["name"])
+    names = hl.read_table(tmp_path / "names.ht")
+    assert list(names[mt.gene]) == []
+    with pytest.raises(hl.HailError, match="cannot be looked up in a key of"):
+        names[mt.position]
+
+
+def test_a_lookup_that_is_not_built_is_an_error(mt, tables):
+    genes = hl.read_table(tables / "genes.ht")
+    with pytest.raises(hl.HailError, match=r"\(int32\) cannot be looked up in a key of \(str\)"):
+        genes[mt.position]
+    with pytest.raises(AttributeError, match="no field name"):
+        _ = genes[mt.gene].name  # the key, which is not in the row, as in Hail 2
+    with pytest.raises(hl.NotBuiltError, match="Struct"):
+        mt.annotate_rows(gene_info=genes[mt.gene])
+    with pytest.raises(hl.NotBuiltError, match="field of a table"):
+        genes["score"]
+    with pytest.raises(hl.HailError, match="no frame called cols"):
+        hl.read_matrix_table(tables / "genes.ht")
+    with pytest.raises(hl.HailError, match="not sorted by its key"):
+        backwards = pa.table({"x": [2, 1]})
+        hl.write_table(tables / "backwards.ht", backwards, key=["x"])
