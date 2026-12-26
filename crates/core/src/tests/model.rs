@@ -319,6 +319,185 @@ proptest! {
         prop_assert_eq!(composed.field("up"), c2.field("up"));
     }
 
+    /// A body that gives a value for `NA` gives one where the index is `NA`, unless that is tested.
+    #[test]
+    fn a_strict_body_moves_through_an_index_field_that_may_be_na(
+        dataset in generated(250, dataset)
+    ) {
+        let found = dataset.rows.lookup(&["gene".into()], &dataset.table, "at").unwrap();
+        let strict = |input: &str| Expr::apply("*", [Expr::field(input, "score"), float(2.0)]);
+        let filled = |input: &str| Expr::apply("coalesce", [Expr::field(input, "score"), float(0.0)]);
+        let there = index(statement(
+            [("t", dimension(&dataset.table, "row"))],
+            vec![input("T", &dataset.table, [("row", var("t"))])],
+            at([("row", var("t"))]),
+            [("strict", None, term([strict("T")])), ("filled", None, term([filled("T")]))],
+        ));
+        let read = evaluate(&dataset, &index(statement(
+            [("r", dimension(&dataset.rows, "row"))],
+            vec![
+                input("F", &found, [("row", var("r"))]),
+                input("T", &dataset.table, [("row", through("F", "at"))]),
+                input("B", &there, [("row", through("F", "at"))]),
+            ],
+            at([("row", var("r"))]),
+            [
+                ("strict", None, term([Expr::field("B", "strict")])),
+                ("strict_moved", None, term([strict("T")])),
+                ("filled", None, term([Expr::field("B", "filled")])),
+                ("filled_moved", None, term([filled("T")])),
+            ],
+        )));
+        prop_assert_eq!(values(&read, "strict"), values(&read, "strict_moved"));
+        let ModelField::Index(places) = &evaluate(&dataset, &found).fields["at"] else {
+            panic!("a Lookup makes an index field")
+        };
+        let moved = values(&read, "filled_moved").into_iter().zip(places);
+        let guarded: Vec<Value> =
+            moved.map(|(value, place)| place.map_or(Value::NA, |_| value)).collect();
+        prop_assert_eq!(values(&read, "filled"), guarded);
+    }
+
+    #[test]
+    fn pushes_compose_where_either_index_field_may_be_na(dataset in generated(250, dataset)) {
+        let (rows, table) = (&dataset.rows, &dataset.table);
+        let (pops, _) = dataset.cols.group(&["pop".into()], "to").unwrap();
+        let first = rows.lookup(&["gene".into()], table, "at").unwrap();
+        let second = table.lookup(&["name".into()], &pops, "at").unwrap();
+        let sums = |input: &str, fields: [&str; 2]| {
+            let [n, x] = fields.map(|field| term([Expr::field(input, field)]));
+            [("n", Some("sum"), n), ("x", Some("sum"), x)]
+        };
+        let to_table = index(statement(
+            [("r", dimension(rows, "row"))],
+            vec![input("F", &first, [("row", var("r"))])],
+            at([("row", through("F", "at"))]),
+            sums("F", ["rid", "AF"]),
+        ));
+        let one_by_one = index(statement(
+            [("t", dimension(table, "row"))],
+            vec![
+                input("M", &to_table, [("row", var("t"))]),
+                input("S", &second, [("row", var("t"))]),
+            ],
+            at([("col", through("S", "at"))]),
+            sums("M", ["n", "x"]),
+        ));
+        let at_once = index(statement(
+            [("r", dimension(rows, "row"))],
+            vec![
+                input("F", &first, [("row", var("r"))]),
+                input("S", &second, [("row", through("F", "at"))]),
+            ],
+            at([("col", through("S", "at"))]),
+            sums("F", ["rid", "AF"]),
+        ));
+        prop_assert_eq!(evaluate(&dataset, &one_by_one), evaluate(&dataset, &at_once));
+    }
+
+    /// Reading a reduction where the index is `NA` gives `NA`, and reducing what matches gives the
+    /// empty result, which for these aggregators is a value.
+    #[test]
+    fn base_change_needs_the_empty_result_where_the_index_field_is_na(
+        dataset in generated(250, dataset)
+    ) {
+        let (rows, cols, table) = (&dataset.rows, &dataset.cols, &dataset.table);
+        let row_at = rows.lookup(&["gene".into()], table, "at").unwrap();
+        let col_at = cols.lookup(&["pop".into()], table, "at").unwrap();
+        let af = || [Expr::field("R", "AF")];
+        let by_key = index(statement(
+            [("r", dimension(rows, "row"))],
+            vec![input("R", &row_at, [("row", var("r"))])],
+            at([("row", through("R", "at"))]),
+            [("sum", Some("sum"), term(af())), ("mean", Some("mean"), term(af()))],
+        ));
+        let read = evaluate(&dataset, &index(statement(
+            [("c", dimension(cols, "col"))],
+            vec![
+                input("C", &col_at, [("col", var("c"))]),
+                input("N", &by_key, [("row", through("C", "at"))]),
+            ],
+            at([("col", var("c"))]),
+            ["sum", "mean"].map(|name| (name, None, term([Expr::field("N", name)]))),
+        )));
+        // The pairs whose keys match, which are those that point to the same place.
+        let matching = || Expr::apply("==", [Expr::field("T", "name"), Expr::field("R", "gene")]);
+        let reduced = evaluate(&dataset, &index(statement(
+            [("c", dimension(cols, "col")), ("r", dimension(rows, "row"))],
+            vec![
+                input("C", &col_at, [("col", var("c"))]),
+                input("T", table, [("row", through("C", "at"))]),
+                input("R", rows, [("row", var("r"))]),
+            ],
+            at([("col", var("c"))]),
+            [
+                ("sum", Some("sum"), weighted(af(), matching())),
+                ("mean", Some("mean"), weighted(af(), matching())),
+            ],
+        )));
+        let ModelField::Index(places) = &evaluate(&dataset, &col_at).fields["at"] else {
+            panic!("a Lookup makes an index field")
+        };
+        for (name, empty) in [("sum", 0.0), ("mean", f64::NAN)] {
+            let read = values(&read, name).into_iter().zip(places);
+            let expected: Vec<Value> = read
+                .map(|(value, place)| {
+                    assert!(place.is_some() || value.is_na());
+                    place.map_or(Value::Float64(empty), |_| value)
+                })
+                .collect();
+            prop_assert_eq!(values(&reduced, name), expected);
+        }
+    }
+
+    /// Where the factor is `NA`, no product is sent, and the product with the sum is `NA`.
+    #[test]
+    fn factoring_needs_the_empty_result_where_the_factor_is_na(
+        dataset in generated(250, dataset)
+    ) {
+        let (rows, table) = (&dataset.rows, &dataset.table);
+        let found = rows.lookup(&["gene".into()], table, "at").unwrap();
+        let times = |x| Expr::apply("*", [x, Expr::field("T", "score")]);
+        let inside = index(statement(
+            [("r", dimension(rows, "row"))],
+            vec![
+                input("R", &found, [("row", var("r"))]),
+                input("T", table, [("row", through("R", "at"))]),
+            ],
+            at([("row", through("R", "at"))]),
+            [
+                ("inside", Some("sum"), term([times(Expr::field("R", "AF"))])),
+                ("sum", Some("sum"), term([Expr::field("R", "AF")])),
+            ],
+        ));
+        let both = evaluate(&dataset, &index(statement(
+            [("t", dimension(table, "row"))],
+            vec![
+                input("S", &inside, [("row", var("t"))]),
+                input("T", table, [("row", var("t"))]),
+            ],
+            at([("row", var("t"))]),
+            [
+                ("inside", None, term([Expr::field("S", "inside")])),
+                ("outside", None, term([times(Expr::field("S", "sum"))])),
+            ],
+        )));
+        let scores = values(&evaluate(&dataset, table), "score");
+        let expected: Vec<Value> = values(&both, "outside")
+            .into_iter()
+            .zip(scores)
+            .map(|(value, score)| {
+                assert_eq!(value.is_na(), score.is_na());
+                match value {
+                    // The sum of nothing times a negative number is a negative zero.
+                    Value::Float64(value) => Value::Float64(value + 0.0),
+                    _ => Value::Float64(0.0),
+                }
+            })
+            .collect();
+        prop_assert_eq!(values(&both, "inside"), expected);
+    }
+
     #[test]
     fn what_is_known_about_an_index_field_is_true(
         (dataset, action) in generated(700, |c| {

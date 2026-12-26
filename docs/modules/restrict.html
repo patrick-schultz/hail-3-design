@@ -130,6 +130,10 @@ mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
       Wherever it stops, the statements below it work on the old dimension and those above it on the new one.
       So stopping early costs work and is never wrong.
     </p>
+    <p>
+      Any body can be moved this way, because the index field of a Compact is <a href="frames.html#facts">never <code>NA</code></a>.
+      A gather through a Lookup could move only through a body that is strict in what it reads there, or with a test that the index is defined (<a href="../topics/algebra.html#never-na">why</a>).
+    </p>
     <h4 id="reading-through-copies">Frames that only copy</h4>
     <p>
       A method such as <code>annotate_rows</code> copies every field it does not change, and those copies would count as readers.

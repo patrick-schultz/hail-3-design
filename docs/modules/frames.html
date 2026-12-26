@@ -297,7 +297,7 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
 
     <h4 id="facts">What is known about an index field</h4>
     <p>
-      Most rewrites and most cheap plans depend on three facts about an index field:
+      Most rewrites and most cheap plans depend on four facts about an index field:
     </p>
     <ul>
       <li><strong>One-to-one:</strong> no two coordinates point to the same place.
@@ -306,6 +306,8 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
       Writing through it leaves no gaps to fill.</li>
       <li><strong>Keeps order:</strong> a later coordinate never points to an earlier place.
       Sorted input stays sorted, so several inputs need a merge and not a sort.</li>
+      <li><strong>Never <code>NA</code>:</strong> every coordinate points somewhere.
+      A gather through it can move below any body, a subscript that the field does not depend on can be dropped, and a reduction read through it can be done after the gather (<a href="../topics/algebra.html#never-na">why the others cannot</a>).</li>
     </ul>
     <p>
       They follow from the constructor and the keys, and nobody declares them:
@@ -319,6 +321,7 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
             <th>One-to-one</th>
             <th>Onto</th>
             <th>Keeps order</th>
+            <th>Never <code>NA</code></th>
           </tr>
         </thead>
         <tbody>
@@ -328,6 +331,7 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
             <td>Yes</td>
             <td>No</td>
             <td>Yes</td>
+            <td>Yes</td>
           </tr>
           <tr>
             <td>Sort</td>
@@ -335,6 +339,7 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
             <td>Yes</td>
             <td>Yes</td>
             <td>No</td>
+            <td>Yes</td>
           </tr>
           <tr>
             <td>Join</td>
@@ -342,12 +347,14 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
             <td>If the other side’s key is unique</td>
             <td>For a side that keeps its unmatched rows</td>
             <td>By key, not among equal keys</td>
+            <td>If the unmatched rows of the other side are not kept</td>
           </tr>
           <tr>
             <td>Unnest</td>
             <td>new → parent</td>
             <td>No</td>
             <td>No: an array can be empty</td>
+            <td>Yes</td>
             <td>Yes</td>
           </tr>
           <tr>
@@ -356,12 +363,14 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
             <td>From a dimension on which the fields are unique</td>
             <td>Yes</td>
             <td>If grouped by a prefix of the key</td>
+            <td>Yes</td>
           </tr>
           <tr>
             <td>Concat</td>
             <td>each old → new</td>
             <td>Yes</td>
             <td>Together: each new coordinate is pointed to exactly once</td>
+            <td>Yes</td>
             <td>Yes</td>
           </tr>
           <tr>
@@ -370,6 +379,7 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
             <td>If the asking fields are unique</td>
             <td>No</td>
             <td>If the asking dimension is sorted by them</td>
+            <td>No</td>
           </tr>
         </tbody>
       </table>
@@ -973,31 +983,28 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       </p>
     </div>
 
-    <div class="decision open" id="na-never-contributes">
-      <div class="decision-title">Open: whether <code>NA</code> ever contributes to an aggregator or a group</div>
+    <div class="decision" id="na-as-a-value">
+      <div class="decision-title">An aggregator or a Group that sees <code>NA</code> means the one that skips it, given a wrapped value</div>
       <p>
         Most aggregators skip <code>NA</code>, but <code>collect</code>, <code>counter</code>, <code>first</code> and Group treat it as a value, as Hail&nbsp;2 does.
-        The proposal is one rule for all of them: an <code>NA</code> is never sent, and a row whose key has an <code>NA</code> in it has no group.
-        A front end that wants <code>NA</code> as a value wraps it, because a struct with an <code>NA</code> field is not itself <code>NA</code>:
-      </p>
-      <pre><code>xs[g]  += collect(x[r])          # the values that are there
-xs[g]  += collect({x[r]})        # Hail 2's collect, once each {x} is unwrapped
-G       = group(T, {gene})       # Hail 2's group_by, with a group for NA; still keyed by gene</code></pre>
-      <p>
-        The wrapped forms give what Hail&nbsp;2 gives for <code>collect</code>, <code>take</code>, <code>collect_as_set</code>, <code>counter</code> and <code>agg.group_by</code> <em>(run on 0.2.139, on one small table)</em>.
-        Group and <a href="#lookup-and-join">Lookup</a> would then agree, and Group’s own index would need no rule that matches <code>NA</code> with <code>NA</code>.
-        An <code>NA</code> fill could be skipped by every aggregator, with nothing to declare.
-        What users of the Hail 2 layer see is a <a href="hail2.html#missing-keys">question of its own</a>.
+        We keep that, and define it by the simpler rule that <code>NA</code> is never sent: <code>collect(x)</code> means the skipping <code>collect</code> of <code>{x}</code> with each struct then opened, and <code>group(T, gene)</code> means a Group by <code>{gene}</code>.
+        A struct with an <code>NA</code> field is not itself <code>NA</code>, so one model covers both kinds, and no plan holds the struct.
       </p>
       <p>
-        The danger is <code>first</code>: where <a href="#branches">a missing call has to hide the reference value</a>, it has to be sent as <code>{call}</code>, and forgetting that gives a wrong answer and no error.
-        We lean toward the rule.
-        The work is in the issue <a href="../../issues/extend-the-algebra.md">extend the algebra</a>.
+        A rewrite that is correct only for an aggregator that skips <code>NA</code> <a href="../topics/algebra.html#skipping-na">asks for that</a>.
+        What users of the Hail 2 layer see for a missing key is a <a href="hail2.html#missing-keys">question of its own</a>.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        Keep a rule per aggregator, as now.
-        It needs no wrappers in the plans of the Hail 2 layer, which will be most plans at first.
+        Make the rule the behaviour: no aggregator sees <code>NA</code>, a key with an <code>NA</code> in it has no group, and a front end writes the wrapper.
+        Then a map over an array, which is an Unnest and a Collect, drops the elements that are <code>NA</code> unless it is written with a wrapper, and <code>first</code> puts the reference value where <a href="#branches">a call is missing</a>.
+        Both mistakes give a wrong answer and no error.
+        Group’s index field could also be <code>NA</code>.
+        The gain is small, because <code>sum</code>, <code>mean</code> and <code>max</code> skip <code>NA</code> already.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Deciding that users should see the rule too, so that rows with a missing key are in no group.
       </p>
     </div>
 

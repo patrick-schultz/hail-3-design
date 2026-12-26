@@ -101,6 +101,7 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
     <p>
       One generic law suite over the registry and one over the combinators applied to every registered aggregator.
       Per aggregator, one check of <code>finish</code> against a direct formula, and one of <code>empty</code>.
+      For one that sees <code>NA</code>, a check against <a href="#na-as-a-value">its definition</a>, and against Hail&nbsp;2.
       The formula is also checked on lists longer than the vector loops take at a time, which begin inside their buffers and have leftover numbers under each <code>NA</code>.
     </p>
 
@@ -201,6 +202,51 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
       <strong>Risk:</strong> the table is our own classification and has not been checked aggregator by aggregator.
       A wrong declaration gives wrong answers on run and sparse data only, so each one needs a property test against the expanded input.
     </p>
+
+    <h3 id="na-as-a-value">Aggregators that see <code>NA</code></h3>
+    <p>
+      Most aggregators skip <code>NA</code>, and say so in <code>skips</code>.
+      One that does not is <a href="frames.html#na-as-a-value">defined as</a> the skipping aggregator given <code>{x}</code>, with the structs opened in the result.
+      For <code>x</code> = 3, <code>NA</code>, <code>NA</code>, 5, 5 and <code>k</code> = a, <code>NA</code>, a, <code>NA</code>, <code>NA</code>, Hail&nbsp;2 gives the same as that definition <em>(run on 0.2.139)</em>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>It gives</th>
+            <th>If it skipped <code>NA</code></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>collect(x)</code></td>
+            <td><code>[3, NA, NA, 5, 5]</code></td>
+            <td><code>[3, 5, 5]</code></td>
+          </tr>
+          <tr>
+            <td><code>take(x, 2)</code></td>
+            <td><code>[3, NA]</code></td>
+            <td><code>[3, 5]</code></td>
+          </tr>
+          <tr>
+            <td><code>collect_as_set(x)</code></td>
+            <td><code>{3, 5, NA}</code></td>
+            <td><code>{3, 5}</code></td>
+          </tr>
+          <tr>
+            <td><code>counter(x)</code></td>
+            <td><code>{3: 1, 5: 2, NA: 2}</code></td>
+            <td><code>{3: 1, 5: 2}</code></td>
+          </tr>
+          <tr>
+            <td><code>agg.group_by(k, count())</code></td>
+            <td><code>{a: 2, NA: 3}</code></td>
+            <td><code>{a: 2}</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <h3 id="group-arguments">No argument belongs to the group</h3>
     <p>

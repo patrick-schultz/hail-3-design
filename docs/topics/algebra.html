@@ -28,7 +28,7 @@
     <h2 id="dimensions-and-maps">Dimensions and maps</h2>
     <p>
       A discrete dimension is a finite ordered set.
-      An index field from <em>A</em> to <em>B</em> is a function <code>f : A → B</code>.
+      An index field from <em>A</em> to <em>B</em> is a function <code>f : A → B</code>, defined on all of <em>A</em> or, if it may be <code>NA</code>, on part of it.
       Dimensions can be put together in two ways:
     </p>
     <ul>
@@ -40,13 +40,15 @@
     <p>
       The product comes with projections, such as <code>variant × sample → sample</code>, and with diagonals, such as <code>variant → variant × variant</code>.
       Both are used all the time: reading a sample field in an entry expression goes through a projection, and using one variable twice, as in <code>X[r, c] * X[r, c2]</code>, goes through a diagonal.
-      So the category of dimensions is cartesian and not only monoidal.
+      So the category of dimensions and total maps is cartesian and not only monoidal.
+      With maps defined on part of a dimension it is not: a pair of subscripts names a cell only where both are defined, so neither can be dropped, even if the field does not vary along it.
     </p>
 
     <h2 id="pull-and-push">Pull and push</h2>
     <p>
       A field of type <em>T</em> over <em>A</em> is a function from <em>A</em> to <em>T</em>.
-      Each map <code>f : A → B</code> moves fields in both directions:
+      Each map <code>f : A → B</code> moves fields in both directions.
+      Where <em>f</em> is <code>NA</code>, a pull gives <code>NA</code> and a push sends nothing:
     </p>
     <div class="table-wrap">
       <table>
@@ -162,7 +164,8 @@
           <tr>
             <td><strong>Pulls compose</strong></td>
             <td><code>f*(g* x) = (g ∘ f)* x</code></td>
-            <td>All fields</td>
+            <td>All fields.
+            With a body between the two, <a href="#never-na">if <em>f</em> is never <code>NA</code> or the body is strict</a></td>
             <td><a href="../modules/restrict.html#moving-a-gather">Moving a gather</a> toward the reads.
             <a href="../modules/restrict.html#lookup-into-a-compact">A Lookup into a filtered dimension</a>.</td>
           </tr>
@@ -170,26 +173,27 @@
             <td><strong>Pushes compose</strong></td>
             <td><code>g₊(f₊ x) = (g ∘ f)₊ x</code></td>
             <td>Commutative aggregators.
-            Others if <em>f</em> keeps order</td>
+            Others if <em>f</em> keeps order where it is defined</td>
             <td>Aggregating in two phases.
             A reduction after a reduce-by, done as one.</td>
           </tr>
           <tr>
             <td><strong>Base change</strong></td>
-            <td><code>h*(f₊ x) = f′₊(h′* x)</code>, where <code>f′</code> and <code>h′</code> come from the matching pairs of <em>f</em> and <em>h</em></td>
-            <td>All aggregators</td>
+            <td><code>h*(f₊ x) = f′₊(h′* x)</code>, where <code>f′</code> and <code>h′</code> come from the matching pairs of <em>f</em> and <em>h</em>, and <code>NA</code> matches nothing</td>
+            <td>All aggregators, <a href="#empty-is-not-na">if <em>h</em> is never <code>NA</code></a> or the empty result is <code>NA</code></td>
             <td><a href="../modules/restrict.html#filter-through-a-write">A filter through a reduce-by</a>: <em>h</em> is the index field of a Compact.</td>
           </tr>
           <tr>
             <td><strong>Factoring</strong> (projection formula)</td>
             <td><code>f₊(x · f* y) = (f₊ x) · y</code></td>
-            <td>A product that distributes over the aggregator</td>
+            <td>A product that distributes over the aggregator, <a href="#empty-is-not-na">if <em>y</em> is never <code>NA</code></a> or the empty result is <code>NA</code></td>
             <td>Moving a factor or a <a href="../modules/aggregators.html#design-detail">weight</a> out of a sum (<a class="opt-ref" href="optimizations.html#opt-9">Opt 9 →</a>).</td>
           </tr>
           <tr>
             <td><strong>Splitting</strong></td>
             <td>A field on <code>A + B</code> is a field on <em>A</em> and one on <em>B</em></td>
-            <td>All fields</td>
+            <td>All fields.
+            A gather cut by the blocks it reads from needs <a href="#never-na">a place for <code>NA</code></a></td>
             <td>Lowering each branch by itself.
             Cutting work into tasks: a dimension is the sum of its blocks.</td>
           </tr>
@@ -204,17 +208,68 @@
       </table>
     </div>
     <p>
-      Each was tested in Python on 20,000 random cases, and the laws about pushes also with an aggregator that depends on order.
-      Factoring was tried with sums of products and with maxima of sums.
+      Each was tested in Python on 20,000 random cases with index fields and values that may be <code>NA</code>, and the laws about pushes also with aggregators that depend on order.
+      Factoring was tried with sums of products and with maxima and minima of sums.
       A law says that two results are equal, not which is cheaper, and it holds for floating-point sums up to rounding.
     </p>
+
+    <h3 id="never-na">An index field that may be <code>NA</code></h3>
+    <p>
+      Two rewrites are correct for a total map and wrong for one that may be <code>NA</code>, such as that of a Lookup:
+    </p>
+    <pre><code>B[t]    = coalesce(T.score[t], 0)
+x[r]    = B[at[r]]                          # NA where at is NA
+x[r]    = coalesce(T.score[at[r]], 0)       # wrong: 0 there
+
+W[r, c] = w[r]
+y[a]    = W[f[a], g[a]]                     # NA where g is NA
+y[a]    = w[f[a]]                           # wrong: g is no longer asked</code></pre>
+    <p>
+      The cause is the same.
+      A pull gives <code>NA</code> because the index is <code>NA</code>, and after the rewrite the body has to do it.
+      A body that is strict in what it reads there does, and any other needs a test that the index is defined.
+    </p>
+    <p>
+      Splitting has a catch of the same kind.
+      If a gather is cut by the blocks of the dimension it reads <em>from</em>, the coordinates whose index is <code>NA</code> are in no block, and their rows are lost unless one task takes them.
+      Our ranges of a key put <code>NA</code> in the last <em>(checked: ranges.rs:187)</em>.
+    </p>
+
+    <h3 id="empty-is-not-na">An empty result that is not <code>NA</code></h3>
+    <p>
+      Base change and factoring each have a side where nothing is sent, and one where a result is read or multiplied:
+    </p>
+    <pre><code>n[t[r]]  += sum(x[r])
+m[a]      = n[h[a]]                         # base change:  NA where h is NA; summing the matching rows gives 0
+
+s[t[r]]  += sum(x[r] * y[t[r]])             # factoring:    0 where y is NA, since no product is sent
+s[k]      = sum_x[k] * y[k]                 #               NA there</code></pre>
+    <p>
+      They agree if the aggregator’s empty result is <code>NA</code>, as for <code>max</code>, <code>min</code> and <code>first</code>.
+      For <code>sum</code>, <code>count</code>, <code>mean</code> and <code>collect</code> the index field or the factor has to be never <code>NA</code>, or the <code>NA</code> has to be replaced by the empty result.
+      Factoring a sum has one more exception: 0 times an infinite or NaN factor is NaN, so a group with no values differs there too.
+    </p>
+
+    <h3 id="skipping-na">Aggregators that see <code>NA</code></h3>
+    <p>
+      The laws need the same conditions for an aggregator that skips <code>NA</code> and for one that sees it, such as <code>collect</code> and <code>first</code>.
+      The second kind is <a href="../modules/frames.html#na-as-a-value">defined by the first</a>: it is the skipping aggregator given <code>{x}</code>, which is never <code>NA</code>.
+      So wrapping is a body that is not strict, and two rewrites hold only for an aggregator that skips <code>NA</code>:
+    </p>
+    <ul>
+      <li><strong>Dropping the coordinates whose index is <code>NA</code></strong> before a reduction of what is read through it.
+      <code>xs[g[a]] += collect(T.score[at[a]])</code> has an <code>NA</code> for each of them.</li>
+      <li><strong>Reducing results again.</strong>
+      The <code>first</code> of several results of <code>first</code> cannot tell a group with no values from one whose first value is <code>NA</code>.
+      Merging partial states is always correct, because a state <a href="../modules/aggregators.html#tiles-as-state">tells them apart</a>.</li>
+    </ul>
 
     <h3 id="order">Order</h3>
     <p>
       An aggregator that is only associative, such as <code>collect</code>, sees the values that land on one coordinate in their dimension’s order.
       Every law still holds except that pushes compose only if the first map <a href="../modules/frames.html#facts">keeps order</a>.
-      With arbitrary maps and an aggregator that builds lists, composing them gave a different result in 5,575 of the 20,000 cases, and in none when the first map kept order.
-      That is why the third fact about an index field is recorded, next to one-to-one and onto.
+      With arbitrary maps and an aggregator that builds lists, composing them gave a different result in 5,575 of 20,000 cases with maps that are never <code>NA</code>, and in none, with <code>NA</code> or without, when the first map kept order.
+      That is why keeping order is one of the facts recorded about an index field.
     </p>
 
     <h2 id="constructors">The constructors</h2>
@@ -269,13 +324,13 @@
 
     <h2 id="not-covered">What this does not cover</h2>
     <p>
-      The model is worked out for discrete dimensions, total maps and plain aggregators.
+      The model is worked out for discrete dimensions and plain aggregators.
       The rest is the issue <a href="../../issues/extend-the-algebra.md">extend the algebra</a>:
     </p>
     <ul>
-      <li><strong>Missing values.</strong>
-      An index field may be <code>NA</code>, so it is a map on part of its dimension.
-      A value that is <code>NA</code>, a value that is not sent, and a cell nothing reaches are three different things.</li>
+      <li><strong>What <code>NA</code> is.</strong>
+      The laws say what holds when an index field or a value may be <code>NA</code>.
+      They do not say how a value that is <code>NA</code>, a value that is not sent, and a cell nothing reaches relate.</li>
       <li><strong>Weights.</strong>
       The <a href="../modules/aggregators.html#design-detail">scaling laws</a> say how a weight acts on an aggregator’s state, and they are not yet part of this picture.</li>
       <li><strong>Continuous dimensions.</strong>
@@ -307,7 +362,7 @@
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        Useful rewrites that are not instances of any law, once missing values, weights and continuous dimensions are covered.
+        Useful rewrites that are not instances of any law, once weights and continuous dimensions are covered.
       </p>
     </div>
 
