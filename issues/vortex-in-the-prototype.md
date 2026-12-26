@@ -1,6 +1,6 @@
 # Store the prototype's datasets in Vortex
 
-Blocked by: `issues/dense-calls-from-a-vds.md`, `issues/matrix-product-in-the-prototype.md`
+Blocked by: `issues/matrix-product-in-the-prototype.md`
 
 ## The problem
 

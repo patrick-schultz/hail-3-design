@@ -180,6 +180,9 @@ pub enum AggError {
     OutOfRange { place: i64, length: i64 },
     #[error("a tile of {0} by {1} got a value for one of {2} by {3}")]
     TilesDiffer(usize, usize, usize, usize),
+    /// Arrow counts the elements of a list with an int32.
+    #[error("a tile of {0} by {1} has more cells than a list can hold")]
+    TileTooLarge(usize, usize),
     /// An aggregator with no arguments, such as `count`, over a list nobody gave.
     #[error("there is no list, so the number of elements is unknown")]
     NoList,

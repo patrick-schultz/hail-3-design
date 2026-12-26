@@ -199,7 +199,7 @@
       <div class="opt-card-head">
         <h3 class="opt-card-title">Opt 6.
         Fused Physical Sweep Operator for Run-to-Dense Conversion</h3>
-        <span class="pill pill-v">VDS Win: Est. ~2× on Densification</span>
+        <span class="pill pill-v">VDS Win: 2–4× on Densification</span>
       </div>
       <div class="opt-meta">
         <span><strong>Applies to:</strong> <a href="run-groups.html">Run Groups</a> &amp; <a href="../modules/lower.html#design-detail">Canary 2</a></span>
@@ -207,6 +207,7 @@
       </div>
       <p>
         <strong>Baseline trade-off:</strong> The generic conversion from the call and reference-block groups to dense tiles (<code>searchsorted Projection → Union → scatter Aggregate</code>, <a href="run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a>) moves run-form rows through intermediate Arrow batches before scattering into the output tile.
+        A hand-written sweep was <a href="walkthroughs.html#dense-calls-against-a-sweep">2 to 4 times as fast</a>, more so the fewer rows a run covers.
       </p>
       <p>
         <strong>Incremental fix:</strong> Add one physical optimizer rule that recognizes that conversion subplan and substitutes a single <strong>fused sweep operator</strong> reading compressed column-major strips directly into the dense tile buffer.
@@ -368,7 +369,7 @@
           <tr>
             <td><a href="#opt-6"><strong>Opt 6</strong></a></td>
             <td>Generic batch overhead converting run and sparse groups to dense tiles</td>
-            <td><span class="mid">~2× on VDS densify</span></td>
+            <td><span class="mid">2–4× on VDS densify</span></td>
             <td>1 physical rule + sweep Exec</td>
           </tr>
           <tr>

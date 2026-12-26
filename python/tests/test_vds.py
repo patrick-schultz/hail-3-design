@@ -103,6 +103,12 @@ def test_groups_of_dense_calls(mt, hail2):
     assert values(grouped.rows(), ["group", "cells", "total"]) == hail2["by_group"]
 
 
+def test_a_path_can_go_up(path, hail2):
+    mt = hl.vds.to_dense_mt(hl.vds.read_vds(path / "calls" / ".."))
+    names = list(statistics(mt))
+    assert values(mt.annotate_rows(**statistics(mt)).rows(), names) == hail2["by_row"]
+
+
 def test_what_is_not_there_is_an_error(path, hail2, tmp_path):
     with pytest.raises(hl.HailError, match="a VDS at .*, not a matrix table"):
         hl.read_matrix_table(path)

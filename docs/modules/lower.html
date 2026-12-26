@@ -360,7 +360,9 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
           </tr>
           <tr>
             <td>Unnest</td>
-            <td><code>Unnest</code>, with the element position as a column</td>
+            <td><code>Unnest</code>, with the element position as a column.
+            DataFusion copies the elements of the lists <em>(read in 56.0.0: unnest.rs:1298)</em>.
+            Where those are lists themselves, such as the rows of a tile, it gets them as a <code>ListView</code>, and copies only where each one is.</td>
           </tr>
           <tr>
             <td>Collect</td>

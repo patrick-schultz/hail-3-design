@@ -4,11 +4,11 @@ use std::cmp::Ordering;
 use std::sync::{Arc, LazyLock};
 
 use arrow::array::{
-    Array, ArrayRef, ArrowPrimitiveType, AsArray, Int64Array, ListArray, NullBufferBuilder,
-    UInt64Array, make_comparator,
+    Array, ArrayRef, ArrowPrimitiveType, AsArray, Int64Array, ListArray, ListViewArray,
+    NullBufferBuilder, UInt64Array, make_comparator,
 };
 use arrow::buffer::OffsetBuffer;
-use arrow::compute::{SortOptions, take, take_arrays};
+use arrow::compute::{SortOptions, cast as cast_array, take, take_arrays};
 use arrow::datatypes::{DataType, Field, FieldRef, Int32Type, Int64Type};
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err, exec_err, plan_err};
 use datafusion_expr::expr::{HigherOrderFunction, LambdaVariable};
@@ -277,18 +277,20 @@ impl Lists {
     }
 
     /// Where the list of a row starts in the elements, and its length. `None` if it is `NA`.
-    fn at(&self, row: usize) -> Option<(usize, usize)> {
-        let row = if self.is_one { 0 } else { row };
-        let (start, length) = match self.lists.as_list_view_opt::<i32>() {
-            Some(views) => (views.value_offset(row), views.value_size(row)),
-            None => {
-                let lists = self.lists.as_list::<i32>();
-                (lists.value_offsets()[row], lists.value_length(row))
-            }
+    fn places(&self) -> impl Fn(usize) -> Option<(usize, usize)> {
+        let (starts, lengths) = match self.lists.as_list_view_opt::<i32>() {
+            Some(views) => (&views.offsets()[..], Some(&views.sizes()[..])),
+            None => (self.lists.as_list::<i32>().value_offsets(), None),
         };
+        let nulls = self.lists.nulls();
         let place = |of: i32| of.cast_unsigned() as usize;
-        let is_valid = self.lists.is_valid(row);
-        is_valid.then(|| (place(start), place(length)))
+        move |row| {
+            let row = if self.is_one { 0 } else { row };
+            let start = starts[row];
+            let length = lengths.map_or_else(|| starts[row + 1] - start, |lengths| lengths[row]);
+            let is_valid = nulls.is_none_or(|nulls| nulls.is_valid(row));
+            is_valid.then(|| (place(start), place(length)))
+        }
     }
 }
 
@@ -336,8 +338,9 @@ impl ScalarUDFImpl for TakePlace {
         let places = args.args[1].to_array(rows)?;
         let places = places.as_primitive::<Int64Type>();
         let mut indices = Vec::with_capacity(rows);
+        let at = lists.places();
         for (row, place) in places.iter().enumerate() {
-            let (Some((start, length)), Some(place)) = (lists.at(row), place) else {
+            let (Some((start, length)), Some(place)) = (at(row), place) else {
                 indices.push(None);
                 continue;
             };
@@ -359,6 +362,75 @@ impl ScalarUDFImpl for TakePlace {
 pub fn shared(list: DfExpr, element: &DataType) -> DfExpr {
     let element = Arc::new(Field::new_list_field(element.clone(), true));
     cast(list, DataType::ListView(element))
+}
+
+/// Lists that hold their elements, from [`shared`] ones. If the elements are in the order of the rows
+/// already, they are not copied.
+pub fn unshared(list: DfExpr) -> DfExpr {
+    unshared_udf().call(vec![list])
+}
+
+pub(super) fn unshared_udf() -> Arc<ScalarUDF> {
+    static UNSHARED: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+        Arc::new(ScalarUDF::new_from_impl(Unshared {
+            signature: Signature::any(1, Volatility::Immutable),
+        }))
+    });
+    Arc::clone(&UNSHARED)
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Unshared {
+    signature: Signature,
+}
+
+impl ScalarUDFImpl for Unshared {
+    fn name(&self) -> &'static str {
+        "unshared"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, args: &[DataType]) -> Result<DataType> {
+        match &args[0] {
+            DataType::ListView(element) => Ok(DataType::List(Arc::clone(element))),
+            other => plan_err!("unshared takes a list view, and got {other}"),
+        }
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let (rows, is_constant) = rows_of(&args);
+        let views = args.args[0].to_array(rows)?;
+        let list = in_order(views.as_list_view::<i32>());
+        let list = list.map_or_else(|| cast_array(&views, args.return_type()), Ok)?;
+        returned(list, is_constant)
+    }
+}
+
+/// The lists as they are, if each starts where the one before it ends.
+fn in_order(views: &ListViewArray) -> Option<ArrayRef> {
+    let mut next = views.offsets().first().copied().unwrap_or(0);
+    let mut offsets = Vec::with_capacity(views.len() + 1);
+    offsets.push(next);
+    for (start, length) in views.offsets().iter().zip(views.sizes()) {
+        if *start != next {
+            return None;
+        }
+        next += length;
+        offsets.push(next);
+    }
+    let DataType::ListView(element) = views.data_type() else {
+        return None;
+    };
+    let list = ListArray::try_new(
+        Arc::clone(element),
+        OffsetBuffer::new(offsets.into()),
+        Arc::clone(views.values()),
+        views.nulls().cloned(),
+    );
+    Some(Arc::new(list.ok()?))
 }
 
 /// The place of some values in the lists of a key, which are sorted by it with `NA` last. There is a
@@ -411,12 +483,21 @@ fn count_before<T: ArrowPrimitiveType>(key: &Lists, values: &ArrayRef) -> Option
         return None;
     }
     let values = values.as_primitive::<T>();
-    let place = |(row, value): (usize, Option<T::Native>)| {
-        let (value, (start, length)) = value.zip(key.at(row))?;
+    let mut places = Vec::with_capacity(values.len());
+    let mut nulls = NullBufferBuilder::new(values.len());
+    let at = key.places();
+    for (row, value) in values.values().iter().enumerate() {
+        let Some((start, length)) = at(row).filter(|_| values.is_valid(row)) else {
+            places.push(0);
+            nulls.append_null();
+            continue;
+        };
         let list = &elements.values()[start..start + length];
-        i64::try_from(list.partition_point(|element| *element < value)).ok()
-    };
-    Some(values.iter().enumerate().map(place).collect())
+        let place = list.partition_point(|element| element < value);
+        places.push(i64::try_from(place).ok()?);
+        nulls.append_non_null();
+    }
+    Some(Int64Array::new(places.into(), nulls.finish()))
 }
 
 impl ScalarUDFImpl for Search {
@@ -453,11 +534,11 @@ impl ScalarUDFImpl for Search {
         for (key, value) in keys.iter().zip(values) {
             let values = value.to_array(rows)?;
             let compare = make_comparator(key.elements(), &values, order)?;
-            parts.push((key, values, compare));
+            parts.push((key.places(), values, compare));
         }
         let counts = self.name == SEARCHSORTED_NAME;
         if counts
-            && let [(key, values, _)] = &parts[..]
+            && let ([key], [(_, values, _)]) = (&keys[..], &parts[..])
             && let Some(places) = count_before::<Int32Type>(key, values)
                 .or_else(|| count_before::<Int64Type>(key, values))
         {
@@ -466,8 +547,8 @@ impl ScalarUDFImpl for Search {
         let place = |row: usize| -> Result<Option<i64>> {
             let mut starts = Vec::with_capacity(parts.len());
             let mut length = None;
-            for (key, values, _) in &parts {
-                let (Some((start, count)), true) = (key.at(row), values.is_valid(row)) else {
+            for (at, values, _) in &parts {
+                let (Some((start, count)), true) = (at(row), values.is_valid(row)) else {
                     return Ok(None);
                 };
                 if *length.get_or_insert(count) != count {

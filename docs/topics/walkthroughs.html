@@ -296,7 +296,7 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       <li id="frame-in-the-union"><strong>Every strip of <code>S</code> is in <code>T</code>,</strong> because <code>S</code> is an input of the union.
       A strip can have variants and no data for any sample, and those variants still belong in the matrix.
       A left join of <code>S</code> with the tiles would give the same rows, but DataFusion’s merge join collects its output into full batches, and here a row is a whole strip.
-      A partition of eight strips then took 3.5&nbsp;GB, and takes 0.7&nbsp;GB with the union <em>(run on 56.0.0)</em>.</li>
+      A partition of eight strips then took 3.5&nbsp;GB, and takes 0.5&nbsp;GB with the union <em>(run on 56.0.0)</em>.</li>
       <li><strong>One aggregate writes the tile.</strong>
       Its output has <code>v1</code> and <code>s</code> in the second bracket, so <a href="../modules/aggregators.html#tiles-as-state">its state is a tile</a>, one byte per cell.
       The rows arrive a strip at a time, calls first, and a run writes only the cells no call has written, so a call that is <code>NA</code> stays <code>NA</code>.</li>
@@ -308,7 +308,8 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       <li id="shared-loci"><strong>The runs of a strip share its list of loci.</strong>
       An ordinary Arrow list would be copied to every run by the join: with 4,096 loci, 16&nbsp;kB for a row of a few numbers.
       <code>shared</code> casts it to a <code>ListView</code>, where a row holds only where its list is.
-      For two strips of 10,000 samples in memory, with 1.6 million calls and as many runs, making the tiles took 0.33&nbsp;s with shared lists, 0.82&nbsp;s with copied ones, and 0.30&nbsp;s with positions computed and no list at all <em>(run on 56.0.0)</em>.
+      With copied lists, making the tiles took more than twice as long.
+      With positions computed and no list at all it was only a tenth faster <em>(run on 56.0.0)</em>.
       It depends on how the merge join and Arrow’s kernels build their output, so a test in <code>df_ext</code> checks that the lists are not copied.</li>
       <li><code>S</code> has three readers, the union and the two branches, and is recomputed for each from the row fields only.</li>
       <li>Nothing crosses strips, so there is no exchange.
@@ -318,7 +319,7 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       For (b) with up to about 20,000 samples a box spans every sample, and each strip is multiplied in this pass with no file:
       <code>rrm[][s, s2] += dot(z[v2][s], z[v2][s2])</code>, which is <code>γ[; each(each(dot))(z, z)]</code>.</li>
       <li>A task holds one strip at full width.
-      For 4,096 variants and 100,000 samples <code>T</code> is 0.4&nbsp;GB, and twice that while the tile is turned.
+      For 4,096 variants and 100,000 samples <code>T</code> is 0.4&nbsp;GB, and the tile is <a href="../modules/aggregators.html#tiles-as-state">turned in place</a>.
       The sink collects as much again for the tiles of <code>G</code>.
       An exon filter leaves 100 variants or so, and then both are small.
       Both grow with the samples, and when they do not fit <a href="../modules/schedule.html#full-width-boxes">the strip is cut</a>, or <code>q</code> is joined back.</li>
@@ -326,10 +327,63 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
 
     <p>
       The prototype makes this plan from <code>to_dense_mt</code>, without the filter by exon <em>(run on generated VDSs)</em>.
-      On the two strips above, reading Parquet, making dense <code>DP</code> and taking its mean for each row took 0.45&nbsp;s in one partition and 0.23&nbsp;s in two.
-      Memory peaked at 0.46&nbsp;GB for one strip, and at 0.7&nbsp;GB for two, four or eight in one partition <em>(run on 56.0.0)</em>.
-      From Python, eight such strips, with 6.6 million calls and 5.9 million runs, took 1.5&nbsp;s on one worker process, 0.8&nbsp;s on two and 0.3&nbsp;s on eight.
-      A worker needed 0.5&nbsp;GB.
+      It took 0.9&nbsp;s for the first dataset below on one worker process, 0.5&nbsp;s on two and 0.2&nbsp;s on eight, from Python.
+    </p>
+
+    <h4 id="dense-calls-against-a-sweep">Against a hand-written sweep</h4>
+    <p>
+      The sweep is a Rust loop over the same Parquet files that makes the same dense strips.
+      It goes through the calls and the runs of 64 samples at a time, and has no joins, searches or batches.
+      Both then take the mean of <code>DP</code> for each row, on one thread:
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>Generated data, calls in 2% of the cells</th>
+          <th>Calls and runs</th>
+          <th>Sweep</th>
+          <th>Plan</th>
+          <th>Ratio</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>32,768 rows, 10,000 samples, runs that cover 50 rows</td>
+          <td>12 million</td>
+          <td>0.45&nbsp;s</td>
+          <td>0.94&nbsp;s</td>
+          <td>2.1</td>
+        </tr>
+        <tr>
+          <td>16,384 rows, 10,000 samples, runs that cover 5 rows</td>
+          <td>33 million</td>
+          <td>0.39&nbsp;s</td>
+          <td>1.55&nbsp;s</td>
+          <td>4.0</td>
+        </tr>
+        <tr>
+          <td>8,192 rows, 100,000 samples, runs that cover 50 rows</td>
+          <td>31 million</td>
+          <td>1.17&nbsp;s</td>
+          <td>2.28&nbsp;s</td>
+          <td>1.9</td>
+        </tr>
+      </tbody>
+    </table>
+    <ul>
+      <li><strong>The plan costs more for each call and run, and not for each cell.</strong>
+      So the ratio grows as runs get shorter.
+      No step stands out: with short runs a quarter of the time is spent on searches, a quarter on filling tiles, and a sixth on the merge joins.</li>
+      <li><strong>The ratio is the same on eight threads,</strong> for the first two datasets.</li>
+      <li><strong>Memory is that of one tile.</strong>
+      With 100,000 samples the plan peaked at 2.1&nbsp;GB and the sweep at 2.0, of which the tile is 1.6.
+      With 10,000 samples the plan needed 0.3&nbsp;GB for each partition.</li>
+      <li><strong>A real VDS was not measured.</strong>
+      How many rows its runs cover decides where it falls in this table.</li>
+    </ul>
+    <p>
+      So the plan stands, and one operator in place of the joins, the union and the aggregate is <a href="optimizations.html#opt-6">an optimization for later</a>.
+      <code>benchmarks/dense_calls</code> runs the comparison again <em>(run on 56.0.0, on an Apple M5 Max)</em>.
     </p>
 
     <h3 id="canary-2-products">(b) and (c) The matrix products</h3>
@@ -366,7 +420,7 @@ ld  = π[band(…)](γ[strip, strip2; each(each(over(dot)))(z, z2)](
     <div class="opt-note">
       <a class="opt-ref" href="optimizations.html#opt-6">Opt 6 →</a>
       <a class="opt-ref" href="optimizations.html#opt-1">Opt 1 →</a>
-      <span><strong>Opt&nbsp;6</strong> replaces the union and the aggregate with one operator that sweeps a compressed strip into dense rows.
+      <span><strong>Opt&nbsp;6</strong> replaces the joins, the union and the aggregate with one operator that sweeps a compressed strip into dense rows.
       If the user ran <code>variant_qc</code> instead of the GRM, <strong>Opt&nbsp;1</strong> would compute it with no dense form at all.</span>
     </div>
 

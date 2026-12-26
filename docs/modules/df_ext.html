@@ -138,8 +138,11 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       <li><code>SortPreservingMergeExec</code> keeps order, but it merges every partition into one <em>(sort_preserving_merge.rs:172)</em>.</li>
     </ul>
     <p>
-      So the operator is small: one public <code>StreamingMergeBuilder</code> for each partition.
-      By default the builder alternates between inputs on equal keys, and we turn that off to keep ties in the order of the inputs.
+      So the operator merges each partition itself.
+      It takes a stretch of rows from one input, up to the first that comes after a row of another, and rows with equal keys in the order of the inputs.
+      A stretch of at least half a batch is passed on without a copy, and shorter ones are put together.
+      Where the key is a strip, almost every stretch is a whole batch.
+      DataFusion’s own <code>StreamingMergeBuilder</code> copies every row, which was 14% to 23% of the time of <a href="../topics/walkthroughs.html#dense-calls-against-a-sweep">dense calls</a> <em>(run on 56.0.0)</em>.
       It lets filters and column pruning through to its inputs, as <code>Union</code> does.
       DataFusion can then drop a column from one input and keep it in another, where a filter reads it, so the node projects its inputs to the columns that they all have.
       In <a href="../topics/physical-planning.html#plans-built">the plan for dense calls</a> nothing is sorted and no exchange is added <em>(run on 56.0.0)</em>.

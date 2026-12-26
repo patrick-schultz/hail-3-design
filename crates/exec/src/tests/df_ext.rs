@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use arrow::array::{ArrayRef, AsArray, BooleanArray, Int64Array, RecordBatch};
 use arrow::compute::concat_batches;
-use arrow::datatypes::{DataType, Field, Int64Type, Schema};
+use arrow::datatypes::{DataType, Field, Int32Type, Int64Type, Schema};
 use datafusion::catalog::MemTable;
 use datafusion::catalog::memory::MemorySourceConfig;
 use datafusion::common::ScalarValue;
@@ -38,7 +38,7 @@ use crate::df_ext::{
     Codec, OrderedUnion, OrderedUnionExec, RangesExec, TILE_OF_FIRST, aggregate_udf, in_row_udf,
 };
 use crate::lower::Step;
-use crate::primitives::column;
+use crate::primitives::{column, unnest};
 
 /// An aggregator of the registry with arguments it takes, over rows that hold lists of one length.
 #[derive(Debug)]
@@ -479,7 +479,9 @@ proptest! {
     /// Partition `i` has the rows that every input has in range `i`, and that is what it declares.
     #[test]
     fn an_ordered_union_merges_the_same_ranges_of_its_inputs(
-        (inputs, cuts) in generated(60, sorted_inputs)
+        (inputs, cuts) in generated(60, sorted_inputs),
+        // Some stretches of rows are passed on, and some are put together.
+        batch_size in 1..8_usize,
     ) {
         let part_of = |key: Option<i64>| {
             key.map_or(cuts.len(), |key| cuts.iter().filter(|cut| **cut <= key).count())
@@ -496,7 +498,9 @@ proptest! {
         let union = OrderedUnionExec::try_new(ranges.clone(), vec![0]).unwrap();
         let union: Arc<dyn ExecutionPlan> = Arc::new(union);
         prop_assert_eq!(union.output_partitioning(), ranges[0].output_partitioning());
-        let found = block_on(collect_partitioned(union, SessionContext::new().task_ctx()));
+        let config = SessionConfig::new().with_batch_size(batch_size);
+        let context = SessionContext::new_with_config(config).task_ctx();
+        let found = block_on(collect_partitioned(union, context));
         let found: Vec<Vec<Row>> = found.unwrap().iter().map(|rows| rows_of(rows)).collect();
         let expected = (0..=cuts.len()).map(|part| {
             in_order(inputs.concat().into_iter().filter(|row| part_of(row.0) == part).collect())
@@ -647,6 +651,80 @@ fn a_merge_join_does_not_copy_shared_lists() {
         values <= found.len() * 4 * 3 * LENGTH,
         "{values} in {} batches",
         found.len()
+    );
+}
+
+/// Each of two inputs has 1000 rows of each of three keys, in batches of 256.
+#[test]
+fn an_ordered_union_does_not_copy_long_stretches() {
+    const SIZE: usize = 256;
+    let schema = Arc::new(Schema::new(vec![Field::new("k", DataType::Int64, false)]));
+    let input = || {
+        let keys: Vec<i64> = (0..3000).map(|i| i / 1000).collect();
+        let batches = keys.chunks(SIZE).map(|keys| {
+            let column: ArrayRef = Arc::new(Int64Array::from(keys.to_vec()));
+            RecordBatch::try_new(Arc::clone(&schema), vec![column]).unwrap()
+        });
+        batches.collect::<Vec<_>>()
+    };
+    let inputs = [input(), input()];
+    let scans = inputs.iter().map(|batches| -> Arc<dyn ExecutionPlan> {
+        let batches = std::slice::from_ref(batches);
+        MemorySourceConfig::try_new_exec(batches, Arc::clone(&schema), None).unwrap()
+    });
+    let union = OrderedUnionExec::try_new(scans.collect(), vec![0]).unwrap();
+    let config = SessionConfig::new().with_batch_size(SIZE);
+    let context = SessionContext::new_with_config(config).task_ctx();
+    let found = block_on(collect(Arc::new(union), context)).unwrap();
+    let keys = |batch: &RecordBatch| batch.column(0).as_primitive::<Int64Type>().values().clone();
+    let is_shared = |batch: &&RecordBatch| {
+        let start = keys(batch).as_ptr();
+        let mut stored = inputs.iter().flatten();
+        stored.any(|stored| keys(stored).as_ptr_range().contains(&start))
+    };
+    let count = |rows: usize, batch: &RecordBatch| rows + batch.num_rows();
+    assert_eq!(found.iter().fold(0, count), 6000);
+    let shared = found.iter().filter(is_shared).fold(0, count);
+    assert!(shared > 4500, "{shared} of 6000 rows were not copied");
+}
+
+/// A row of a tile is a list, and DataFusion's `Unnest` would write out the elements of each.
+#[test]
+fn an_unnest_does_not_copy_the_rows_of_a_tile() {
+    let ty = HailType::array(HailType::array(HailType::Int32));
+    let row = |row: i32| Value::Array((0..10).map(|col| Value::Int32(10 * row + col)).collect());
+    let tile = |rows: std::ops::Range<i32>| Value::Array(rows.map(row).collect());
+    let tiles = to_arrow(&ty, &[tile(0..5), tile(5..9)]);
+    let places = to_arrow(
+        &HailType::array(HailType::Int64),
+        &[5, 4].map(|rows| Value::Array((0..rows).map(Value::Int64).collect())),
+    );
+    let batch = RecordBatch::try_from_iter([("tile", Arc::clone(&tiles)), ("at", places)]).unwrap();
+    let table = MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap();
+    let plan = LogicalPlanBuilder::scan("t", provider_as_source(Arc::new(table)), None);
+    let plan = plan.unwrap().build().unwrap();
+    let plan = unnest(plan, &["tile".into(), "at".into()]).unwrap();
+    let frame = engine(1, 2).frame(&Step { plan, width: 1 });
+    let found = block_on(frame.collect()).unwrap();
+    let elements = |lists: &ArrayRef| {
+        let values = lists.as_list::<i32>().values();
+        values
+            .as_primitive::<Int32Type>()
+            .values()
+            .inner()
+            .data_ptr()
+    };
+    for batch in &found {
+        let rows = batch.column_by_name("tile").unwrap();
+        assert_eq!(elements(rows), elements(tiles.as_list::<i32>().values()));
+    }
+    let rows = found.iter().flat_map(|batch| {
+        let rows = batch.column_by_name("tile").unwrap();
+        from_arrow(&HailType::array(HailType::Int32), rows.as_ref())
+    });
+    assert_eq!(
+        rows.collect::<Vec<_>>(),
+        (0..9).map(row).collect::<Vec<_>>()
     );
 }
 

@@ -11,7 +11,7 @@ The relatedness of the samples of a dense MatrixTable, `K[s, s2] = sum over v of
 2. Store the input as tiles by strip and column block, one byte per entry (`docs/topics/matrix-products.html#what-is-stored`).
 3. List the products, cut the list into boxes, and load the tiles in the scan (`docs/modules/schedule.html#tasks-are-boxes`, `docs/modules/tiles.html#loading`).
 4. Merge the partial tiles through an exchange. Watch how DataFusion's partial aggregates handle a few very large values, which nobody has looked at (`docs/topics/matrix-products.html#risks`).
-5. Run experiment 4 of `issues/run-the-first-experiments.md` on it, and choose the default limits.
+5. Run experiment 3 of `issues/run-the-first-experiments.md` on it, and choose the default limits.
 
 ## Done when
 

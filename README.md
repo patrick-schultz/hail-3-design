@@ -30,6 +30,7 @@ Built so far, for dense data:
 - `crates/exec`: stored datasets, scheduled frames as DataFusion plans, and running them, in one process or on workers.
 - `crates/py` and `python/hail`: the bridge, and the Python package over it.
 - `benchmarks/hail2`: a comparison with Hail 2 and a hand-written loop.
+- `benchmarks/dense_calls`: dense calls from a VDS, against a hand-written sweep.
 
 To try it, with [uv](https://docs.astral.sh/uv/):
 

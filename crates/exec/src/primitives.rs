@@ -14,7 +14,7 @@ use datafusion::logical_expr::{Expr as DfExpr, ExprFunctionExt, LogicalPlan, Log
 use datafusion::logical_expr::{SortExpr, cast, lit};
 use hail_core::aggregators::{self, Aggregator, WeightType};
 use hail_core::expr::{FieldRef, TypedExpr, translate};
-use hail_core::functions::lists::{element, zip_map};
+use hail_core::functions::lists::{element, unshared, zip_map};
 use hail_core::functions::{if_else, literal};
 use hail_core::layout::COORDINATE;
 use hail_core::types::{HailType, Name, Value};
@@ -256,13 +256,37 @@ pub fn project(plan: LogicalPlan, columns: Vec<(Name, DfExpr)>) -> Result<Logica
 }
 
 /// One row for each place of these lists, which have one length on each row.
+///
+/// DataFusion copies the elements. If they are lists, such as the rows of a tile, it is given them as
+/// shared ones, so that it copies where each is.
 pub fn unnest(plan: LogicalPlan, lists: &[Name]) -> Result<LogicalPlan> {
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    for field in plan.schema().fields() {
+        let name = Name::from(field.name().as_str());
+        let mut columns = [column(&name), column(&name)];
+        if let DataType::List(row) = field.data_type()
+            && let DataType::List(element) = row.data_type()
+            && lists.contains(&name)
+        {
+            let view = DataType::ListView(Arc::clone(element));
+            let rows = DataType::List(Arc::new(row.as_ref().clone().with_data_type(view)));
+            let [before, after] = &mut columns;
+            *before = cast(before.clone(), rows);
+            *after = unshared(after.clone());
+        }
+        let [of_list, of_row] = columns;
+        before.push((name.clone(), of_list));
+        after.push((name, of_row));
+    }
+    let plan = project(plan, before)?;
     let columns = lists
         .iter()
         .map(|list| Column::from_name(list.as_ref()))
         .collect();
     let options = UnnestOptions::new().with_null_handling(NullHandling::Drop);
-    LogicalPlanBuilder::from(plan)
+    let plan = LogicalPlanBuilder::from(plan)
         .unnest_columns_with_options(columns, options)?
-        .build()
+        .build()?;
+    project(plan, after)
 }

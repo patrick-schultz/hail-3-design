@@ -6,12 +6,13 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use arrow::array::{DynComparator, RecordBatch, make_comparator};
+use arrow::compute::BatchCoalescer;
 use arrow::datatypes::{Field, Schema, SchemaRef};
 use async_trait::async_trait;
 use datafusion::catalog::Session;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::common::{DFSchema, DFSchemaRef, Result, internal_datafusion_err, internal_err};
-use datafusion::execution::memory_pool::MemoryConsumer;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::logical_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion::logical_expr::{
@@ -24,14 +25,15 @@ use datafusion::physical_expr::{
 };
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
 use datafusion::physical_plan::metrics::{BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet};
-use datafusion::physical_plan::sorts::streaming_merge::StreamingMergeBuilder;
+use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
     ChildrenPropertiesMode, DisplayAs, DisplayFormatType, ExecutionPlan, ExecutionPlanProperties,
     PlanProperties, ReplaceChildrenOptions,
 };
 use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, PhysicalPlanner};
+use futures::{TryStreamExt, stream};
 
-use super::ranges::in_key_order;
+use super::ranges::{KEY_ORDER, in_key_order};
 use crate::primitives::column;
 
 /// Every row of every input, in the order of a key that each of them is in the order of. Rows with the
@@ -291,22 +293,150 @@ impl ExecutionPlan for OrderedUnionExec {
     ) -> Result<SendableRecordBatchStream> {
         let inputs = self.inputs.iter();
         let inputs = inputs.map(|input| input.execute(partition, Arc::clone(&context)));
-        let consumer = MemoryConsumer::new(format!("OrderedUnionExec[{partition}]"));
-        StreamingMergeBuilder::new()
-            .with_streams(inputs.collect::<Result<_>>()?)
-            .with_schema(self.schema())
-            .with_expressions(&self.order)
-            .with_metrics(BaselineMetrics::new(&self.metrics, partition))
-            .with_batch_size(context.session_config().batch_size())
-            .with_reservation(consumer.register(&context.runtime_env().memory_pool))
-            // It would take rows with one key from each input in turn.
-            .with_round_robin_tie_breaker(false)
-            .build()
+        let size = context.session_config().batch_size();
+        let inputs = inputs.collect::<Result<_>>()?;
+        let merge = Merge::new(self.key.clone(), inputs, self.schema(), size);
+        let metrics = BaselineMetrics::new(&self.metrics, partition);
+        let batches = stream::try_unfold(merge, |mut merge| async {
+            let batch = merge.next().await?;
+            Ok(batch.map(|batch| (batch, merge)))
+        });
+        let batches = batches.inspect_ok(move |batch| metrics.record_output(batch.num_rows()));
+        let stream = RecordBatchStreamAdapter::new(self.schema(), batches);
+        Ok(Box::pin(stream))
     }
 
     fn metrics(&self) -> Option<MetricsSet> {
         Some(self.metrics.clone_inner())
     }
+}
+
+/// One partition of the union.
+///
+/// It takes a stretch of rows from one input, up to the first that comes after a row of another. Where a
+/// key has many rows, as the number of a strip does, a stretch is most of a batch, and is passed on
+/// without a copy. Short ones are put together.
+struct Merge {
+    key: Vec<usize>,
+    inputs: Vec<SendableRecordBatchStream>,
+    /// The rows of a batch of each input that were not taken yet. `None` if it has no more.
+    heads: Vec<Option<RecordBatch>>,
+    /// What puts short stretches together, and what is ready to be passed on.
+    merged: BatchCoalescer,
+    /// The number of rows from which a stretch is passed on as it is.
+    long: usize,
+}
+
+impl Merge {
+    fn new(
+        key: Vec<usize>,
+        inputs: Vec<SendableRecordBatchStream>,
+        schema: SchemaRef,
+        size: usize,
+    ) -> Merge {
+        let long = size.div_ceil(2);
+        Merge {
+            key,
+            heads: vec![None; inputs.len()],
+            inputs,
+            merged: BatchCoalescer::new(schema, size)
+                .with_biggest_coalesce_batch_size(Some(long - 1)),
+            long,
+        }
+    }
+
+    async fn next(&mut self) -> Result<Option<RecordBatch>> {
+        loop {
+            if let Some(batch) = self.merged.next_completed_batch() {
+                return Ok(Some(batch));
+            }
+            let Some(stretch) = self.stretch().await? else {
+                self.merged.finish_buffered_batch()?;
+                return Ok(self.merged.next_completed_batch());
+            };
+            if stretch.num_rows() >= self.long {
+                self.merged.finish_buffered_batch()?;
+            }
+            self.merged.push_batch(stretch)?;
+        }
+    }
+
+    /// The next rows of the input whose next row is first.
+    async fn stretch(&mut self) -> Result<Option<RecordBatch>> {
+        for (head, input) in self.heads.iter_mut().zip(&mut self.inputs) {
+            while head.as_ref().is_none_or(|head| head.num_rows() == 0) {
+                match input.try_next().await? {
+                    Some(batch) => *head = Some(batch),
+                    None => {
+                        *head = None;
+                        break;
+                    }
+                }
+            }
+        }
+        let heads = self.heads.iter().enumerate();
+        let mut heads = heads.filter_map(|(i, head)| head.as_ref().map(|head| (i, head)));
+        let Some((mut first, mut from)) = heads.next() else {
+            return Ok(None);
+        };
+        // The inputs that are not first, each with its next row.
+        let mut others = Vec::new();
+        for (i, head) in heads {
+            if self.compare(head, from)?(0).is_lt() {
+                others.push((first, from));
+                (first, from) = (i, head);
+            } else {
+                others.push((i, head));
+            }
+        }
+        let mut length = from.num_rows();
+        for (i, head) in others {
+            let compare = self.compare(from, head)?;
+            // Rows with one key are in the order of the inputs.
+            let is_before = |row: usize| match compare(row) {
+                Ordering::Equal => first < i,
+                order => order.is_lt(),
+            };
+            if !is_before(length - 1) {
+                length = partition_point(length - 1, is_before);
+            }
+        }
+        let (stretch, rest) = (
+            from.slice(0, length),
+            from.slice(length, from.num_rows() - length),
+        );
+        self.heads[first] = Some(rest);
+        Ok(Some(stretch))
+    }
+
+    /// Compares the key of a row of a batch with that of the first row of another.
+    fn compare(
+        &self,
+        batch: &RecordBatch,
+        other: &RecordBatch,
+    ) -> Result<impl Fn(usize) -> Ordering> {
+        let key = self.key.iter();
+        let parts = key.map(|&i| make_comparator(batch.column(i), other.column(i), KEY_ORDER));
+        let parts = parts.collect::<Result<Vec<DynComparator>, _>>()?;
+        Ok(move |row| {
+            let parts = parts.iter().map(|part| part(row, 0));
+            parts.fold(Ordering::Equal, Ordering::then)
+        })
+    }
+}
+
+/// How many of the numbers `0..length` are in the part at their start where `is_before` holds.
+fn partition_point(length: usize, is_before: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, length);
+    while low < high {
+        let middle = usize::midpoint(low, high);
+        if is_before(middle) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
 }
 
 /// DataFusion's planner, and our nodes.

@@ -524,11 +524,13 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
       <li><strong>A tile of <code>first</code> is one aggregator and not two <code>each</code>.</strong>
       A row that no call and no run reaches would get an empty list from the inner <code>each</code>, which never learns how many columns there are.
       So each input row says how large the tile is, and every row of it is a full list.</li>
-      <li><strong>The tile is held column by column while it fills,</strong> and turned when it is given out.
-      A run is then one stretch of memory.
-      Filling and turning 4,096 rows by 20,000 columns of <code>int32</code> took 0.13&nbsp;s, with runs of 50 rows and calls in 2% of the cells <em>(run)</em>.
-      Writing the same cells row by row took 0.23&nbsp;s.
-      Both copies are in memory while it is turned, so its peak is twice its size.</li>
+      <li><strong>The tile is held in blocks of 64 rows while it fills,</strong> each column by column, and turned when it is given out.
+      A run is then a few stretches of memory, and the bits of a column in a block are one word.
+      A block is turned in place, so the tile is never in memory twice.
+      Filling and turning 4,096 rows by 20,000 columns of <code>int32</code> took 0.09&nbsp;s, with runs of 50 rows and calls in 2% of the cells <em>(run)</em>.
+      Writing the same cells row by row took 0.23&nbsp;s.</li>
+      <li><strong>A tile has fewer than 2<sup>31</sup> cells,</strong> because Arrow counts the elements of a list with an <code>int32</code>.
+      A strip of 4,096 rows reaches that at 524,288 samples, and a larger tile is an error.</li>
       <li><strong><code>dot(x, y)</code> is the sum of <code>x * y</code>.</strong>
       It is an ordinary leaf with a <code>fused</code> state for both stacks above, which calls BLAS through <a href="tiles.html"><code>tiles</code></a>.
       In the second line a batch of rows is a matrix already: the lists of one column lie end to end in one buffer.

@@ -8,23 +8,20 @@ Every part of the core design has run in the prototype at least once, and the qu
 Only then do we decide what to deliver to users first.
 
 The prototype runs dense pipelines, with lookups in tables and groups of rows, and dense calls from a VDS (`docs/topics/code-structure.html#built`).
-The parts most likely to change the design are sparse data, products and storage, so they come first.
+The parts most likely to change the design are products and storage, so they come first.
 
 ## Phase 1: prove the design
 
 In order. Each step adds as few new parts as it can, so that a failure points at one of them.
 
-1. **Dense calls from a VDS:** `issues/dense-calls-from-a-vds.md`.
-   This tests sparse layouts, continuous dimensions, and statements with several branches.
-   - Would change the design: a plan much slower than a hand-written sweep.
-2. **A matrix product:** `issues/matrix-product-in-the-prototype.md`.
+1. **A matrix product:** `issues/matrix-product-in-the-prototype.md`.
    This tests blocks, boxes and tiles.
    - Would change the design: DataFusion's aggregates or exchanges not coping with tiles as values.
-3. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
-   This comes last because steps 1 and 2 show what the format has to support.
+2. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
+   This comes last because the steps before it show what the format has to support.
    - Would change the design: Vortex not giving the scans what they need (`docs/modules/storage.html#zipped-scan`).
 
-After step 2, look at the design as a whole again, starting from `docs/topics/risks.html`: do we still believe in it?
+After step 1, look at the design as a whole again, starting from `docs/topics/risks.html`: do we still believe in it?
 
 ## Phase 2: settle what cuts across modules
 

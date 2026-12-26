@@ -950,5 +950,9 @@ fn a_tile_rejects_places_it_does_not_have() {
         update(&[[0, 3, 3, 1, 2], [0, 3, 3, 1, 4]]),
         Err(AggError::TilesDiffer(3, 2, 3, 4))
     );
+    assert_eq!(
+        update(&[[0, 1, 1 << 16, 1, 1 << 15]]),
+        Err(AggError::TileTooLarge(1 << 16, 1 << 15))
+    );
     assert!(tile_of_first(&HailType::Str).is_none());
 }

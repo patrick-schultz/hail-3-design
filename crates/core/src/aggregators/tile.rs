@@ -1,8 +1,8 @@
 //! `first` for each cell of a tile, where an input row is a value for some rows of the tile, one after
 //! another, in one of its columns.
 //!
-//! Those cells are next to each other if a tile is held column by column, so it is, until the result is
-//! made. Each group has its own tile, so that groups can be handed over as they are done.
+//! A tile is held so that those cells are next to each other, and is turned when the result is made. Each
+//! group has its own tile, so that groups can be handed over as they are done.
 
 use std::array::from_fn;
 use std::borrow::Cow;
@@ -10,8 +10,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, ArrowPrimitiveType, AsArray, BooleanArray, BooleanBufferBuilder, ListArray,
-    PrimitiveArray,
+    Array, ArrayRef, AsArray, BooleanArray, BooleanBufferBuilder, ListArray, PrimitiveArray,
 };
 use arrow::buffer::{BooleanBuffer, NullBuffer, OffsetBuffer};
 use arrow::datatypes::{Float32Type, Float64Type, Int32Type, Int64Type};
@@ -85,21 +84,58 @@ fn tiles<T: Cell>(ty: &HailType) -> Box<dyn GroupedState> {
     })
 }
 
-/// A value that a tile holds as it is.
-trait Cell: Copy + Default + Send + Sync + 'static {
+/// The bits of a word, which are the cells of this many rows in one column.
+const WORD: usize = 64;
+
+/// A value that a tile can hold.
+trait Cell: Copy + Send + Sync + 'static {
+    /// The values of whole words.
+    type Words: Send + Sync;
+
     fn read(column: &ArrayRef) -> Cow<'_, [Self]>;
-    fn array(values: Vec<Self>, nulls: Option<NullBuffer>) -> ArrayRef;
+
+    /// Words that were given no value.
+    fn words(count: usize) -> Self::Words;
+
+    /// Give the cells of a word that have a bit in `cells` this value.
+    fn fill(words: &mut Self::Words, word: usize, cells: u64, value: Self);
+
+    /// The values of the tiles, one after another, each row by row.
+    fn array(tiles: Vec<Tile<Self>>, nulls: Option<NullBuffer>) -> ArrayRef;
 }
 
 macro_rules! cell {
     ($native:ty, $arrow:ty) => {
         impl Cell for $native {
+            type Words = Vec<$native>;
+
             fn read(column: &ArrayRef) -> Cow<'_, [Self]> {
                 Cow::Borrowed(column.as_primitive::<$arrow>().values())
             }
 
-            fn array(values: Vec<Self>, nulls: Option<NullBuffer>) -> ArrayRef {
-                primitive::<$arrow>(values, nulls)
+            fn words(count: usize) -> Vec<$native> {
+                vec![Default::default(); count * WORD]
+            }
+
+            fn fill(words: &mut Vec<$native>, word: usize, cells: u64, value: $native) {
+                let values = &mut words[word * WORD..][..WORD];
+                // A stretch, unless some of its cells had a value.
+                let start = cells.trailing_zeros() as usize;
+                let count = cells.count_ones() as usize;
+                let is_stretch = (cells >> start).trailing_ones() as usize == count;
+                if is_stretch {
+                    values[start..start + count].fill(value);
+                } else {
+                    ones(cells).for_each(|i| values[i] = value);
+                }
+            }
+
+            fn array(tiles: Vec<Tile<$native>>, nulls: Option<NullBuffer>) -> ArrayRef {
+                let mut tiles = tiles.into_iter().map(Tile::into_rows);
+                // The usual case is one tile, whose values stay where they are.
+                let mut values = tiles.next().unwrap_or_default();
+                tiles.for_each(|tile| values.extend(tile));
+                Arc::new(PrimitiveArray::<$arrow>::new(values.into(), nulls))
             }
         }
     };
@@ -110,30 +146,35 @@ cell!(i64, Int64Type);
 cell!(f32, Float32Type);
 cell!(f64, Float64Type);
 
-fn primitive<T: ArrowPrimitiveType>(values: Vec<T::Native>, nulls: Option<NullBuffer>) -> ArrayRef {
-    Arc::new(PrimitiveArray::<T>::new(values.into(), nulls))
-}
-
 impl Cell for bool {
+    type Words = Vec<u64>;
+
     fn read(column: &ArrayRef) -> Cow<'_, [bool]> {
         Cow::Owned(column.as_boolean().values().iter().collect())
     }
 
-    fn array(values: Vec<bool>, nulls: Option<NullBuffer>) -> ArrayRef {
-        Arc::new(BooleanArray::new(BooleanBuffer::from(values), nulls))
+    fn words(count: usize) -> Vec<u64> {
+        vec![0; count]
+    }
+
+    fn fill(words: &mut Vec<u64>, word: usize, cells: u64, value: bool) {
+        if value {
+            words[word] |= cells;
+        }
+    }
+
+    fn array(tiles: Vec<Tile<bool>>, nulls: Option<NullBuffer>) -> ArrayRef {
+        Arc::new(BooleanArray::new(bits(&tiles, |tile| &tile.values), nulls))
     }
 }
 
-/// The bits of a word, which are the cells of this many rows in one column.
-const WORD: usize = 64;
-
-/// Its columns are one after another, and each starts at a word.
-struct Tile<T> {
+/// Its rows are in blocks, of as many as a word has bits. A block has a word for each column, one after
+/// another. So the rows that an input row is sent to are next to each other, as far as they are in one
+/// block, and a block can be turned in place.
+struct Tile<T: Cell> {
     rows: usize,
     cols: usize,
-    /// The words of a column.
-    words: usize,
-    values: Vec<T>,
+    values: T::Words,
     /// The cells that were sent a value.
     found: Vec<u64>,
     /// The cells whose value is not `NA`.
@@ -142,87 +183,93 @@ struct Tile<T> {
 
 impl<T: Cell> Tile<T> {
     fn new(rows: usize, cols: usize) -> Tile<T> {
-        let words = rows.div_ceil(WORD);
+        let words = rows.div_ceil(WORD) * cols;
         Tile {
             rows,
             cols,
-            words,
-            values: vec![T::default(); words * WORD * cols],
-            found: vec![0; words * cols],
-            valid: vec![0; words * cols],
+            values: T::words(words),
+            found: vec![0; words],
+            valid: vec![0; words],
         }
     }
 
     /// Give the cells of a column that have no value yet this one.
     fn fill(&mut self, rows: Range<usize>, col: usize, value: Option<T>) {
-        let first = col * self.words * WORD;
-        let (from, to) = (first + rows.start, first + rows.end);
-        let mut start = from;
-        while start < to {
-            let (word, bit) = (start / WORD, start % WORD);
-            let end = to.min((word + 1) * WORD);
-            let bits = (u64::MAX >> (WORD - (end - start))) << bit;
-            let new = bits & !self.found[word];
+        let mut start = rows.start;
+        while start < rows.end {
+            let (block, bit) = (start / WORD, start % WORD);
+            let end = rows.end.min((block + 1) * WORD);
+            let word = block * self.cols + col;
+            let cells = (u64::MAX >> (WORD - (end - start))) << bit;
+            let new = cells & !self.found[word];
             self.found[word] |= new;
-            if let Some(value) = value {
+            if let Some(value) = value
+                && new != 0
+            {
                 self.valid[word] |= new;
-                if new == bits {
-                    self.values[start..end].fill(value);
-                } else {
-                    for i in ones(new) {
-                        self.values[word * WORD + i] = value;
-                    }
-                }
+                T::fill(&mut self.values, word, new, value);
             }
             start = end;
         }
     }
+}
 
-    /// Add the values to the end of `to`, row by row.
-    fn push_values(&self, to: &mut Vec<T>) {
-        // This many columns and the rows of a word are in the processor's cache together.
+impl<V: Copy, T: Cell<Words = Vec<V>>> Tile<T> {
+    /// The values row by row, where there is one for each cell.
+    fn into_rows(self) -> Vec<V> {
+        // This many columns and the rows of a block are in the processor's cache together.
         const COLUMNS: usize = 16;
-        let done = to.len();
-        to.resize(done + self.rows * self.cols, T::default());
-        let to = &mut to[done..];
-        if self.cols == 0 {
-            return;
+        let Tile {
+            rows,
+            cols,
+            mut values,
+            ..
+        } = self;
+        if cols == 0 {
+            return values;
         }
-        for (block, to) in to.chunks_mut(WORD * self.cols).enumerate() {
-            for start in (0..self.cols).step_by(COLUMNS) {
-                let cols = start..self.cols.min(start + COLUMNS);
-                for (row, to) in to.chunks_mut(self.cols).enumerate() {
-                    for (to, col) in to[cols.clone()].iter_mut().zip(cols.clone()) {
-                        *to = self.values[(col * self.words + block) * WORD + row];
+        let mut block = Vec::with_capacity(WORD * cols);
+        for to in values.chunks_mut(WORD * cols) {
+            block.clear();
+            block.extend_from_slice(to);
+            for start in (0..cols).step_by(COLUMNS) {
+                let part = start..cols.min(start + COLUMNS);
+                let from = &block[part.start * WORD..part.end * WORD];
+                for (row, to) in to.chunks_mut(cols).enumerate() {
+                    for (to, col) in to[part.clone()].iter_mut().zip(from.chunks(WORD)) {
+                        *to = col[row];
                     }
                 }
             }
         }
+        values.truncate(rows * cols);
+        values
     }
+}
 
-    /// Add one bit for each cell to the end of `to`, row by row.
-    fn push_bits(&self, bits: &[u64], to: &mut BooleanBufferBuilder) {
-        let of_a_row = self.cols.div_ceil(WORD);
-        let mut turned = vec![0_u64; WORD * of_a_row];
-        for block in 0..self.words {
-            for part in 0..of_a_row {
+/// One bit for each cell of the tiles, each row by row.
+fn bits<T: Cell>(tiles: &[Tile<T>], of: impl Fn(&Tile<T>) -> &[u64]) -> BooleanBuffer {
+    let cells = tiles.iter().map(|tile| tile.rows * tile.cols).sum();
+    let mut all = BooleanBufferBuilder::new(cells);
+    for tile in tiles {
+        let of_a_row = tile.cols.div_ceil(WORD).max(1);
+        let mut turned = vec![0_u8; WORD * of_a_row * 8];
+        for (block, words) in of(tile).chunks(tile.cols.max(1)).enumerate() {
+            for (part, words) in words.chunks(WORD).enumerate() {
                 let mut square = [0; WORD];
-                let cols = part * WORD..self.cols.min((part + 1) * WORD);
-                for (word, col) in square.iter_mut().zip(cols) {
-                    *word = bits[col * self.words + block];
-                }
+                square[..words.len()].copy_from_slice(words);
                 transpose(&mut square);
-                for (row, word) in square.into_iter().enumerate() {
-                    turned[row * of_a_row + part] = word.to_le();
+                for (row, word) in turned.chunks_mut(of_a_row * 8).zip(square) {
+                    row[part * 8..][..8].copy_from_slice(&word.to_le_bytes());
                 }
             }
-            let rows = WORD.min(self.rows - block * WORD);
-            for row in turned.chunks(of_a_row.max(1)).take(rows) {
-                let bytes: Vec<u8> = row.iter().flat_map(|word| word.to_ne_bytes()).collect();
-                to.append_packed_range(0..self.cols, &bytes);
+            let rows = WORD.min(tile.rows - block * WORD);
+            for row in turned.chunks(of_a_row * 8).take(rows) {
+                all.append_packed_range(0..tile.cols, row);
             }
         }
     }
+    all.finish()
 }
 
 /// The places of the bits that are set.
@@ -249,7 +296,7 @@ fn transpose(square: &mut [u64; WORD]) {
     }
 }
 
-struct Tiles<T> {
+struct Tiles<T: Cell> {
     ty: HailType,
     /// One for each group that a row has reached.
     tiles: Vec<Option<Tile<T>>>,
@@ -258,6 +305,10 @@ struct Tiles<T> {
 impl<T: Cell> Tiles<T> {
     /// The tile of a group. The first row that reaches it says how large it is.
     fn tile(&mut self, group: usize, rows: usize, cols: usize) -> Result<&mut Tile<T>, AggError> {
+        let cells = rows.checked_mul(cols);
+        if cells.is_none_or(|cells| i32::try_from(cells).is_err()) {
+            return Err(AggError::TileTooLarge(rows, cols));
+        }
         let tile = self.tiles[group].get_or_insert_with(|| Tile::new(rows, cols));
         if (tile.rows, tile.cols) != (rows, cols) {
             return Err(AggError::TilesDiffer(tile.rows, tile.cols, rows, cols));
@@ -269,44 +320,34 @@ impl<T: Cell> Tiles<T> {
         self.tiles.resize_with(num_groups, || None);
     }
 
-    /// The tiles that some row reached.
-    fn reached(&self) -> impl Iterator<Item = &Tile<T>> {
-        self.tiles.iter().flatten()
+    /// Take the tiles out: one bit for each cell that was sent a value, if `with_found`, and the values.
+    fn take(&mut self, num_groups: usize, with_found: bool) -> (Option<ArrayRef>, ArrayRef) {
+        self.resize(num_groups);
+        let tiles = std::mem::take(&mut self.tiles);
+        let size =
+            |tile: &Option<Tile<T>>| tile.as_ref().map_or((0, 0), |tile| (tile.rows, tile.cols));
+        let sizes: Vec<(usize, usize)> = tiles.iter().map(size).collect();
+        let tiles: Vec<Tile<T>> = tiles.into_iter().flatten().collect();
+        let found = with_found.then(|| {
+            let found = BooleanArray::new(bits(&tiles, |tile| &tile.found), None);
+            lists(&HailType::Bool, &sizes, Arc::new(found))
+        });
+        let nulls = NullBuffer::new(bits(&tiles, |tile| &tile.valid));
+        let values = T::array(tiles, Some(nulls).filter(|nulls| nulls.null_count() > 0));
+        (found, lists(&self.ty, &sizes, values))
     }
+}
 
-    fn cells(&self) -> usize {
-        self.reached().map(|tile| tile.rows * tile.cols).sum()
-    }
-
-    fn values(&self) -> ArrayRef {
-        let mut values = Vec::with_capacity(self.cells());
-        for tile in self.reached() {
-            tile.push_values(&mut values);
-        }
-        let nulls = NullBuffer::new(self.bits(|tile| &tile.valid));
-        T::array(values, Some(nulls).filter(|nulls| nulls.null_count() > 0))
-    }
-
-    fn bits(&self, of: impl Fn(&Tile<T>) -> &[u64]) -> BooleanBuffer {
-        let mut bits = BooleanBufferBuilder::new(self.cells());
-        for tile in self.reached() {
-            tile.push_bits(of(tile), &mut bits);
-        }
-        bits.finish()
-    }
-
-    /// One value for each cell as a list for each row, and those as a list for each group.
-    fn lists(&self, ty: &HailType, cells: ArrayRef) -> ArrayRef {
-        let cols = self.reached();
-        let cols = cols.flat_map(|tile| std::iter::repeat_n(tile.cols, tile.rows));
-        let of_cols = OffsetBuffer::from_lengths(cols);
-        let of_cols: ArrayRef = Arc::new(ListArray::new(list_field(ty), of_cols, cells, None));
-        let of_rows = self.tiles.iter();
-        let of_rows = of_rows.map(|tile| tile.as_ref().map_or(0, |tile| tile.rows));
-        let of_rows = OffsetBuffer::from_lengths(of_rows);
-        let field = list_field(&HailType::array(ty.clone()));
-        Arc::new(ListArray::new(field, of_rows, of_cols, None))
-    }
+/// One value for each cell as a list for each row, and those as a list for each group. A size is the
+/// number of rows, and of columns.
+fn lists(ty: &HailType, sizes: &[(usize, usize)], cells: ArrayRef) -> ArrayRef {
+    let cols = sizes.iter();
+    let cols = cols.flat_map(|&(rows, cols)| std::iter::repeat_n(cols, rows));
+    let of_cols = OffsetBuffer::from_lengths(cols);
+    let of_cols: ArrayRef = Arc::new(ListArray::new(list_field(ty), of_cols, cells, None));
+    let of_rows = OffsetBuffer::from_lengths(sizes.iter().map(|(rows, _)| *rows));
+    let field = list_field(&HailType::array(ty.clone()));
+    Arc::new(ListArray::new(field, of_rows, of_cols, None))
 }
 
 impl<T: Cell> GroupedState for Tiles<T> {
@@ -324,16 +365,19 @@ impl<T: Cell> GroupedState for Tiles<T> {
             .collect();
         let (column, values) = (&values[0], T::read(&values[0]));
         let is_sent = sent(weights)?;
+        let can_be_na = places.iter().any(|column| column.null_count() > 0);
+        let nulls = column.nulls();
         self.resize(num_groups.max(self.tiles.len()));
         for (i, &group) in groups.of_each_value().iter().enumerate() {
-            if places.iter().any(|column| column.is_null(i)) {
+            if can_be_na && places.iter().any(|column| column.is_null(i)) {
                 continue;
             }
             let [from, to, rows, col, cols] = from_fn(|place| places[place].value(i));
             let (rows, cols) = (extent(rows)?, extent(cols)?);
             let tile = self.tile(group, rows, cols)?;
             if from < to && is_sent(i) {
-                let value = column.is_valid(i).then(|| values[i]);
+                let is_valid = nulls.is_none_or(|nulls| nulls.is_valid(i));
+                let value = is_valid.then(|| values[i]);
                 let range = place(from, rows)?..place(to - 1, rows)? + 1;
                 tile.fill(range, place(col, cols)?, value);
             }
@@ -367,21 +411,12 @@ impl<T: Cell> GroupedState for Tiles<T> {
     }
 
     fn partial(&mut self, num_groups: usize) -> Vec<ArrayRef> {
-        self.resize(num_groups);
-        let found = BooleanArray::new(self.bits(|tile| &tile.found), None);
-        let partial = vec![
-            self.lists(&self.ty, self.values()),
-            self.lists(&HailType::Bool, Arc::new(found)),
-        ];
-        self.tiles.clear();
-        partial
+        let (found, values) = self.take(num_groups, true);
+        [values].into_iter().chain(found).collect()
     }
 
     fn finish(&mut self, num_groups: usize) -> ArrayRef {
-        self.resize(num_groups);
-        let result = self.lists(&self.ty, self.values());
-        self.tiles.clear();
-        result
+        self.take(num_groups, false).1
     }
 
     fn split(&mut self, first: usize) -> Option<Box<dyn GroupedState>> {

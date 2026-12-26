@@ -4,13 +4,14 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use arrow::array::RecordBatch;
+use arrow::array::{RecordBatch, UInt64Array};
+use arrow::compute::take;
 use arrow::datatypes::{DataType, Field, Schema};
 use datafusion_expr::{Expr as DfExpr, cast, col};
 use proptest::prelude::*;
 use serde_json::Value as Json;
 
-use crate::functions::lists::{search, searchsorted, shared, take_place, take_places};
+use crate::functions::lists::{search, searchsorted, shared, take_place, take_places, unshared};
 use crate::functions::{ScalarFunction, evaluate, literal, registry, resolve};
 use crate::testing::{Choices, generated, values};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
@@ -419,6 +420,42 @@ proptest! {
         let asked = cast(col("c1"), DataType::Int64);
         let found = evaluate(&searchsorted(vec![long], vec![asked]), &batch).unwrap();
         prop_assert_eq!(&from_arrow(&HailType::Int64, found.as_ref()), &expected);
+    }
+}
+
+proptest! {
+    /// Taking rows changes the order of the elements, or leaves some out.
+    #[test]
+    fn unshared_lists_are_the_lists_that_were_shared(
+        (lists, taken, before) in generated(100, |c| {
+            let element = |c: &mut Choices| match i32::try_from(c.below(6)).unwrap() {
+                5 => Value::NA,
+                small => Value::Int32(small),
+            };
+            let list = |c: &mut Choices| match c.below(6) {
+                5 => Value::NA,
+                length => Value::Array((0..length).map(|_| element(c)).collect()),
+            };
+            let lists: Vec<Value> = (0..1 + c.below(5)).map(|_| list(c)).collect();
+            let taken: Option<Vec<usize>> = (c.below(2) == 0)
+                .then(|| (0..c.below(6)).map(|_| c.below(lists.len())).collect());
+            (lists, taken, c.below(3))
+        })
+    ) {
+        let ty = HailType::array(HailType::Int32);
+        let batch = batch_after(before, &[(&ty, &lists)]);
+        let views = evaluate(&shared(col("c0"), &DataType::Int32), &batch).unwrap();
+        let (views, expected) = match taken {
+            None => (views, lists),
+            Some(rows) => {
+                let places = UInt64Array::from_iter_values(rows.iter().map(|row| *row as u64));
+                let expected = rows.iter().map(|row| lists[*row].clone()).collect();
+                (take(&views, &places, None).unwrap(), expected)
+            }
+        };
+        let batch = RecordBatch::try_from_iter([("c0", views)]).unwrap();
+        let found = evaluate(&unshared(col("c0")), &batch).unwrap();
+        prop_assert_eq!(from_arrow(&ty, found.as_ref()), expected);
     }
 }
 

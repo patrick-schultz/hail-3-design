@@ -26,6 +26,7 @@
 mod strips;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Component, PathBuf};
 use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, AsArray, Int64Array, RecordBatch};
@@ -293,7 +294,14 @@ pub(crate) fn directory(path: &str) -> Result<ListingTableUrl> {
     let url = if path.contains("://") {
         Url::parse(&format!("{}/", path.trim_end_matches('/'))).map_err(|_| bad())?
     } else {
-        let absolute = std::path::absolute(path).map_err(|_| bad())?;
+        // A store takes no `..` in a path.
+        let mut absolute = PathBuf::new();
+        for part in std::path::absolute(path).map_err(|_| bad())?.components() {
+            match part {
+                Component::ParentDir => _ = absolute.pop(),
+                part => absolute.push(part),
+            }
+        }
         Url::from_directory_path(absolute).map_err(|()| bad())?
     };
     Ok(ListingTableUrl::try_new(url, None)?)
