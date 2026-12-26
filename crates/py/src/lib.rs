@@ -341,13 +341,13 @@ struct Table(hail2::Table);
 
 #[pymethods]
 impl Table {
-    /// The fields of the row that has this key, without those of the key.
-    fn index(&self, key: Vec<Expr>) -> PyResult<Fields> {
+    /// Whether there is a row that has this key, and its fields without those of the key.
+    fn index(&self, key: Vec<Expr>) -> PyResult<(Expr, Fields)> {
         let key: Vec<hail2::Expr> = key.into_iter().map(|key| key.0).collect();
-        let fields = self.0.index(&key).map_err(of_hail2)?.into_iter();
-        Ok(fields
-            .map(|(name, value)| (name.to_string(), Expr(value)))
-            .collect())
+        let row = self.0.index(&key).map_err(of_hail2)?;
+        let fields = row.fields.into_iter();
+        let fields = fields.map(|(name, value)| (name.to_string(), Expr(value)));
+        Ok((Expr(row.is_defined), fields.collect()))
     }
 
     /// The fields of every row, in order, as a `pyarrow.RecordBatchReader`.

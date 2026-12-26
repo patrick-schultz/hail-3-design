@@ -38,6 +38,17 @@ class Struct(Mapping[str, Any]):
         return f"Struct({fields})"
 
 
+class Row(Struct):
+    """The row of a table that has some key: an expression for each field.
+
+    `hl.is_defined` says whether there is one.
+    """
+
+    def __init__(self, is_defined: Any, fields: Mapping[str, Any]):
+        super().__init__(**fields)
+        self.__dict__["_is_defined"] = is_defined
+
+
 def of_arrow(value: Any) -> Any:
     """What `pyarrow` gives for a value, with its dicts as structs."""
     if isinstance(value, dict):

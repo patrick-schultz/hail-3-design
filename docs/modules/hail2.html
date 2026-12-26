@@ -73,7 +73,7 @@ impl Expr {                      // each checks its types, and converts numbers 
     </p>
     <pre><code>impl Table {
     pub fn lookup(&amp;self, key: Vec&lt;Expr&gt;, field: &amp;str) -&gt; Result&lt;Expr&gt;;     // table[key].field
-    pub fn index(&amp;self, key: &amp;[Expr]) -&gt; Result&lt;Vec&lt;(Name, Expr)&gt;&gt;;         // table[key], without the fields of the key
+    pub fn index(&amp;self, key: &amp;[Expr]) -&gt; Result&lt;Row&gt;;                      // table[key]: is_defined, and the fields that are not of the key
 }
 impl MatrixTable { pub fn group_rows_by(&amp;self, key: &amp;[(Name, Expr)]) -&gt; Result&lt;GroupedMatrixTable&gt;; }
 impl GroupedMatrixTable { pub fn aggregate(&amp;self, entries: &amp;[(Name, Expr)]) -&gt; Result&lt;MatrixTable&gt;; }</code></pre>
@@ -589,6 +589,7 @@ Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
         A lookup by <code>NA</code> finds nothing, even in a table that has an <code>NA</code> key.
         Grouping puts all rows whose key is <code>NA</code> in one group, the last.
         So <code>groups[mt.gene]</code> does not find the group that a row with no gene is in.
+        <code>hl.is_defined(table[key])</code> depends on this: it asks whether the key of the row that was found is defined.
       </p>
       <p>
         SQL makes the same distinction between a join and <code>GROUP BY</code>, and the prototype follows Hail&nbsp;2.

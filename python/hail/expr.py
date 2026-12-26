@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import _bridge
+from .struct import Row
 
 # A type is written as Hail prints it.
 tbool = "bool"
@@ -142,6 +143,9 @@ def missing(dtype: str) -> Expression:
 
 
 def is_defined(expression: Any) -> Expression:
+    """Whether it is not missing, or for `table[key]`, whether the table has a row with the key."""
+    if isinstance(expression, Row):
+        return expression._is_defined
     return apply("is_defined", expression)
 
 

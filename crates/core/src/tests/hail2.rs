@@ -241,8 +241,30 @@ fn the_row_of_a_table_is_without_its_key() {
     let table = Table::new(dataset.table.clone());
     let mt = matrix_table(&dataset);
     let row = table.index(&[mt.field("gene").unwrap()]).unwrap();
-    let names: Vec<_> = row.iter().map(|(name, _)| &**name).collect();
+    let names: Vec<_> = row.fields.iter().map(|(name, _)| &**name).collect();
     assert_eq!(names, ["score", "size"]);
+}
+
+/// ```python
+/// mt.filter_rows(hl.is_defined(table[mt.gene]))
+/// ```
+#[test]
+fn a_row_is_defined_where_its_key_is_found() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let table = Table::new(dataset.table.clone());
+    let mt = matrix_table(&dataset);
+    let row = table.index(&[mt.field("gene").unwrap()]).unwrap();
+    let mt = mt.filter_rows(&row.is_defined, true).unwrap();
+    let restricted = restrict(&mt.rows().collect()).unwrap().to_string();
+    let expected = "is_defined(T.name[F2.at[row]])";
+    assert!(restricted.contains(expected), "{restricted}");
+
+    let unkeyed = Table::new(dataset.cols.clone());
+    let found = unkeyed.index(&[mt.field("gene").unwrap()]);
+    assert!(matches!(
+        found,
+        Err(Hail2Error::Frame(FrameError::NoKey(_)))
+    ));
 }
 
 #[test]

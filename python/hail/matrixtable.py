@@ -8,7 +8,7 @@ from typing import Any
 
 from . import _bridge
 from .expr import Expression, literal
-from .struct import Struct, of_arrow
+from .struct import Row, Struct, of_arrow
 
 
 class MatrixTable:
@@ -108,18 +108,19 @@ class Table:
     def __init__(self, table: _bridge.Table):
         self._table = table
 
-    def index(self, *exprs: Any) -> Struct:
+    def index(self, *exprs: Any) -> Row:
         """The fields of the row with this key, for each row or column that the key is a field of.
 
-        They are missing where there is no such row, and the key is not one of them. The key is an
-        expression for each field of the key of this table, or a struct of them, as `mt.row_key` is.
+        They are missing where there is no such row, which `hl.is_defined` tells. The key is not one
+        of them. It is given as an expression for each field of the key of this table, or a struct
+        of them, as `mt.row_key` is.
         """
         if len(exprs) == 1 and isinstance(exprs[0], Struct):
             exprs = tuple(exprs[0].values())
-        fields = self._table.index([literal(expr)._expr for expr in exprs])
-        return Struct(**{name: Expression(value) for name, value in fields})
+        is_defined, fields = self._table.index([literal(expr)._expr for expr in exprs])
+        return Row(Expression(is_defined), {name: Expression(value) for name, value in fields})
 
-    def __getitem__(self, key: Any) -> Struct:
+    def __getitem__(self, key: Any) -> Row:
         """`table[a, b]` is `table.index(a, b)`."""
         if isinstance(key, str):
             raise _bridge.NotBuiltError("a field of a table, as an expression, is not built yet")

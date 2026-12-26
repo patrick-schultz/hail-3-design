@@ -5,8 +5,8 @@
 //! `restrict` moves both to where they belong, so nothing here tries to emit few frames.
 //!
 //! Not built yet: globals; filtered entries; most methods, also of [`Table`]; aggregations inside
-//! aggregations; conversions to `float32`; lookups in a table with repeated keys, by a key that varies
-//! with the entry, and of a whole row, which is missing where there is no match.
+//! aggregations; conversions to `float32`; lookups in a table with repeated keys, and by a key that
+//! varies with the entry; a looked-up row as one value.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -821,20 +821,36 @@ fn bodies(outputs: &[Output]) -> Vec<&expr::Expr> {
     terms.flatten().collect()
 }
 
+/// `table[key]`: the row of a table for each row or each column.
+#[derive(Clone, Debug)]
+pub struct Row {
+    /// Whether there is one. A field of a row that is there can be `NA` too.
+    pub is_defined: Expr,
+    /// Its fields, without those of the key of the table.
+    pub fields: Vec<(Name, Expr)>,
+}
+
 impl Table {
     /// A table of a stored frame.
     pub fn new(rows: Frame) -> Table {
         Table { rows }
     }
 
-    /// `table[key]`, as each field that is not of the key of the table.
-    pub fn index(&self, key: &[Expr]) -> Result<Vec<(Name, Expr)>, Hail2Error> {
-        let fields = self.rows.fields();
-        let found = fields.map(|(name, _)| Ok((name.clone(), self.lookup(key.to_vec(), name)?)));
-        // The key is looked up as well, so that a wrong one is an error if there is nothing else.
-        let mut found = found.collect::<Result<Vec<_>, Hail2Error>>()?;
-        found.retain(|(name, _)| !self.rows.key_names().contains(name));
-        Ok(found)
+    /// `table[key]`
+    pub fn index(&self, key: &[Expr]) -> Result<Row, Hail2Error> {
+        let key_names = self.rows.key_names();
+        let Some(first) = key_names.first() else {
+            return Err(FrameError::NoKey(self.rows.to_string()).into());
+        };
+        // A key that is `NA` finds nothing, so no field of the key of a row that is found is `NA`.
+        let first = self.lookup(key.to_vec(), first)?;
+        let fields = self.rows.fields().map(|(name, _)| name);
+        let fields = fields.filter(|name| !key_names.contains(name));
+        let fields = fields.map(|name| Ok((name.clone(), self.lookup(key.to_vec(), name)?)));
+        Ok(Row {
+            is_defined: Expr::apply("is_defined", vec![first])?,
+            fields: fields.collect::<Result<_, Hail2Error>>()?,
+        })
     }
 
     /// `table[key].field`, which is `NA` where no row has the key, or part of the key is `NA`.

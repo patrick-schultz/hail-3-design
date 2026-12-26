@@ -191,6 +191,34 @@ def test_fields_of_the_row_of_a_table(mt, data, tables):
         assert found.near == sum(row["DP"][i] or 0 for row in near)
 
 
+def test_whether_a_table_has_a_row(mt, data, tables):
+    rows, cols = data
+    genes = hl.read_table(tables / "genes.ht")
+    places = hl.read_table(tables / "places.ht")
+    ages = hl.read_table(tables / "ages.ht")
+    found = hl.is_defined(genes[mt.gene])
+    scored = mt.annotate_rows(found=found, score=genes[mt.gene].score).rows().collect()
+    # The table has the gene BCD, whose score is missing.
+    assert [row.found for row in scored] == [row["gene"] in GENES for row in rows]
+    assert any(row.found and row.score is None for row in scored)
+
+    def positions(mt):
+        return [row.position for row in mt.rows().collect()]
+
+    every = [row["position"] for row in rows]
+    is_third = hl.is_defined(places[mt.row_key])
+    assert positions(mt.filter_rows(is_third)) == every[::3]
+    others = [x for i, x in enumerate(every) if i % 3]
+    assert positions(mt.filter_rows(is_third, keep=False)) == others
+    assert positions(mt.filter_rows(hl.is_missing(places[mt.row_key]))) == others
+
+    kept = mt.filter_cols(hl.is_defined(ages[mt.pop, mt.s]))
+    kept = kept.annotate_cols(n=hl.agg.count_where(hl.is_defined(places[mt.position])))
+    found_cols = kept.key_cols_by().cols().collect()
+    assert [col.s for col in found_cols] == [col["s"] for col in cols if col["pop"]]
+    assert {col.n for col in found_cols} == {len(rows[::3])}
+
+
 def test_a_table_of_results(mt, data):
     rows, _ = data
     common = mt.filter_rows(mt.AF > 0.01)
@@ -281,6 +309,8 @@ def test_a_table_with_nothing_but_a_key(mt, tmp_path):
     hl.write_table(tmp_path / "names.ht", pa.table({"name": ["ABC"]}), key=["name"])
     names = hl.read_table(tmp_path / "names.ht")
     assert list(names[mt.gene]) == []
+    found = mt.filter_rows(hl.is_defined(names[mt.gene])).rows().collect()
+    assert {row.gene for row in found} == {"ABC"}
     with pytest.raises(hl.HailError, match="cannot be looked up in a key of"):
         names[mt.position]
 
@@ -291,8 +321,11 @@ def test_a_lookup_that_is_not_built_is_an_error(mt, tables):
         genes[mt.position]
     with pytest.raises(AttributeError, match="no field name"):
         _ = genes[mt.gene].name  # the key, which is not in the row, as in Hail 2
-    with pytest.raises(hl.NotBuiltError, match="Struct"):
+    with pytest.raises(hl.NotBuiltError, match="Row"):
         mt.annotate_rows(gene_info=genes[mt.gene])
+    with pytest.raises(hl.HailError, match="key"):
+        hl.write_table(tables / "unkeyed.ht", pa.table({"x": [1]}))
+        hl.read_table(tables / "unkeyed.ht")[mt.position]
     with pytest.raises(hl.NotBuiltError, match="field of a table"):
         genes["score"]
     with pytest.raises(hl.HailError, match="no frame called cols"):
