@@ -6,7 +6,8 @@
 //! with production, and nothing else.
 //!
 //! A coordinate is a place in its dimension's order, counting from 0. That is this module's choice:
-//! the IR promises nothing about what a coordinate is.
+//! the IR promises nothing about what a coordinate is. A continuous dimension has a coordinate for each
+//! of its points, so its domain has to be small.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -15,8 +16,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::aggregators::{self, AggError, GroupedState, Groups};
 use crate::expr::{self, EvalError, TypedExpr};
 use crate::frames::{
-    Action, Body, Branch, Dimension, FieldType, Frame, FrameKind, Match, SourceId, Statement,
-    Subscript, THIS,
+    Action, Body, Branch, Dimension, Domain, FieldType, Frame, FrameKind, Match, SourceId,
+    Statement, Subscript, THIS,
 };
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
 
@@ -86,6 +87,21 @@ pub fn eval(
         .expect("the action's frame is its last"))
 }
 
+fn length(domain: &Domain) -> usize {
+    usize::try_from(domain.length).expect("a length is not negative")
+}
+
+fn points(frame: &Frame) -> ModelFrame {
+    let (role, dimension) = frame.only_role().expect("it is over the points");
+    let domain = dimension.domain().expect("a continuous dimension");
+    let points = ModelField::Values((1..=domain.length).map(Value::Int32).collect());
+    let key = frame.fields().map(|(name, _)| name.clone());
+    ModelFrame {
+        extents: [(role.clone(), length(domain))].into(),
+        fields: key.map(|name| (name, points.clone())).collect(),
+    }
+}
+
 struct Evaluator<'a> {
     source: &'a dyn Fn(&SourceId, &Name) -> ModelFrame,
     on_error: OnError,
@@ -111,6 +127,7 @@ impl Evaluator<'_> {
                     })?;
                 Ok(read)
             }
+            FrameKind::Points => Ok(points(frame)),
             FrameKind::Compact { of, keep, index } => self.compact(of, keep, index),
             FrameKind::Sort { of, by, index } => Ok(self.sort(of, by, index)),
             FrameKind::Group { of, by } => Ok(self.group(of, by)),
@@ -131,7 +148,11 @@ impl Evaluator<'_> {
         }
         for (role, dimension) in frame.roles() {
             let extent = read.extents[role];
-            let known = self.extents.get(dimension).copied().unwrap_or(extent);
+            let known = match dimension.domain() {
+                Some(domain) => Some(length(domain)),
+                None => self.extents.get(dimension).copied(),
+            };
+            let known = known.unwrap_or(extent);
             if extent != known {
                 return Err(format!(
                     "{role} has {extent} coordinates, and {known} in another frame"

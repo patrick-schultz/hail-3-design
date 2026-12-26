@@ -299,8 +299,10 @@ impl Scheduled {
         let [top] = self.top() else {
             return Err(FrameError::NotOneDimension(self.top().len()));
         };
-        let DimensionKind::Discrete { key, .. } = top.dimension.kind();
-        let is_key = matches!(key, Key::Fields(key) if key.starts_with(&cuts.by));
+        let is_key = matches!(
+            top.dimension.kind(),
+            DimensionKind::Discrete { key: Key::Fields(key), .. } if key.starts_with(&cuts.by)
+        );
         let is_read = |name| {
             self.field(name)
                 .is_some_and(|field| field.nested.is_empty())

@@ -9,8 +9,8 @@ use proptest::prelude::*;
 
 use crate::expr::{Expr, FieldRef, TypeError};
 use crate::frames::{
-    Action, Body, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError, Key, SourceId,
-    Statement, Subscript,
+    Action, Body, Clause, Dimension, DimensionKind, Domain, FieldType, Frame, FrameError, Key,
+    SourceId, Statement, Subscript,
 };
 use crate::testing::frames::{
     Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
@@ -416,6 +416,66 @@ fn a_stored_dimension_is_the_same_whenever_it_is_read() {
     assert_ne!(row, read("a.mt", "1", "col"));
     assert_ne!(row, read("a.mt", "2", "row"));
     assert_ne!(row, read("b.mt", "1", "row"));
+}
+
+fn genome(contig: &str, length: i32) -> Dimension {
+    let domain = Domain {
+        contig: contig.into(),
+        length,
+    };
+    Dimension::continuous("genome", domain)
+}
+
+#[test]
+fn a_continuous_dimension_is_the_same_wherever_its_domain_is() {
+    let chr1 = genome("chr1", 6);
+    assert_eq!(HashSet::from([chr1.clone(), genome("chr1", 6)]).len(), 1);
+    assert_ne!(chr1, genome("chr2", 6));
+    assert_ne!(chr1, genome("chr1", 7));
+    assert_ne!(chr1, dimension(&stored().rows, "row"));
+}
+
+/// Its fields are sampled at the coordinates of another dimension.
+#[test]
+fn a_continuous_dimension_is_read_through_an_index_field_only() {
+    let (dataset, _, reference) = stored().with_variants(&mut Choices::new(vec![]));
+    let points = Frame::points(&dimension(&reference, "genome")).unwrap();
+    let located = dataset.rows.lookup(&["rid".into()], &points, "at").unwrap();
+    // No two rows are at one locus here, since it is their whole key.
+    assert_eq!(last_index(&located), [true, false, true]);
+    let sample = |over: Dimension, frame, inner: Subscript| {
+        let inputs = vec![
+            input(
+                "P",
+                frame,
+                [(if frame == &points { "genome" } else { "row" }, var("p"))],
+            ),
+            input("B", &reference, [("genome", inner), ("col", var("c"))]),
+        ];
+        let vars = [("p", over), ("c", dimension(&dataset.cols, "col"))];
+        let to = at([("p", var("p")), ("c", var("c"))]);
+        Frame::index(statement(
+            vars,
+            inputs,
+            to,
+            [("x", None, term([Expr::field("B", "DP")]))],
+        ))
+    };
+    let row = dimension(&dataset.rows, "row");
+    assert!(sample(row, &located, through("P", "at")).is_ok());
+
+    let each_point = || FrameError::AtEachPoint("genome".into());
+    let over = sample(dimension(&points, "genome"), &points, var("p"));
+    assert_eq!(over.unwrap_err(), each_point());
+    let locus = ["locus".into()];
+    let yes = Expr::apply("is_defined", [Expr::field("this", "locus")]);
+    assert_eq!(points.compact(&yes, "up").unwrap_err(), each_point());
+    assert_eq!(points.sort(&locus, "up").unwrap_err(), each_point());
+    assert_eq!(points.group(&locus, "to").unwrap_err(), each_point());
+    let looked_up = points.lookup(&locus, &dataset.sites, "at");
+    assert_eq!(looked_up.unwrap_err(), each_point());
+    let by_text = dataset.rows.lookup(&["gene".into()], &points, "at");
+    assert!(matches!(by_text, Err(FrameError::WrongKey { .. })));
 }
 
 proptest! {

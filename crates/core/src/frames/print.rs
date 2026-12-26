@@ -61,6 +61,7 @@ fn write_frame(f: &mut fmt::Formatter<'_>, frame: &Frame, names: &Names) -> fmt:
         FrameKind::Read { source, name } => {
             writeln!(f, "{this} = read {name} of {} {frame}", source.path)
         }
+        FrameKind::Points => writeln!(f, "{this} = points {frame}"),
         FrameKind::Compact { of, keep, index } => {
             write!(f, "{this} = compact({}, ", names[of])?;
             keep.write(f, &|f, read| write!(f, "{}", read.field))?;

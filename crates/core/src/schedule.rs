@@ -29,6 +29,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
+use crate::aggregators;
 use crate::expr::{Expr, FieldRef, TypedExpr, TypedKind};
 use crate::frames::{
     Action, Body, Cell, Cuts, Dimension, DimensionKind, FieldType, Frame, FrameError, FrameKind,
@@ -327,7 +328,7 @@ impl<'a> Scheduler<'a> {
                     }
                     looked_up.push((frame, into));
                 }
-                FrameKind::Index(_) => {}
+                FrameKind::Index(_) | FrameKind::Points => {}
             }
         }
         for (i, (lookup, _)) in looked_up.iter().enumerate() {
@@ -546,7 +547,7 @@ impl<'a> Scheduler<'a> {
         let mut found: Vec<(Dimension, Field)> = Vec::new();
         for &frame in &self.frames {
             match frame.kind() {
-                FrameKind::Read { .. } => {}
+                FrameKind::Read { .. } | FrameKind::Points => {}
                 FrameKind::Group { of, .. } => {
                     if self.is_cols(of.only_role()?.1) {
                         return not_built(frame, "groups of what is held as lists");
@@ -737,6 +738,19 @@ impl<'a> Scheduler<'a> {
         let [branch] = &statement.branches[..] else {
             return not_built(frame, "a statement with several branches");
         };
+        for ((_, name), body) in statement.outputs.iter().zip(&branch.values) {
+            if let (Some(name), Body::Term(term)) = (name, body) {
+                let types: Vec<_> = term.args.iter().map(|arg| arg.ty().clone()).collect();
+                let aggregator = aggregators::resolve(name, &types);
+                let aggregator = aggregator.expect("the type checker found the aggregator");
+                if !aggregator.properties().commutative {
+                    return not_built(
+                        frame,
+                        "an aggregator that depends on the order of its input",
+                    );
+                }
+            }
+        }
         let is_index = |body: &Body| matches!(body, Body::Index(_));
         if branch.values.iter().any(is_index) {
             return not_built(frame, "computing an index field");

@@ -37,8 +37,11 @@ struct Case {
     rows: Vec<Vec<Value>>,
 }
 
+/// No aggregator that depends on the order of its input, since these plans promise none.
 fn case(choices: &mut Choices) -> Case {
-    let (name, _) = *choices.pick(registry());
+    let leaves = registry().iter().map(|(name, _)| *name);
+    let leaves: Vec<&str> = leaves.filter(|name| *name != "first").collect();
+    let name = *choices.pick(&leaves);
     let numbers = [
         HailType::Int32,
         HailType::Int64,

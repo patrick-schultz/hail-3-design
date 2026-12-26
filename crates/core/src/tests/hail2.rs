@@ -1,22 +1,37 @@
 //! A pipeline of methods means what Hail 2 says it does, and what Hail 2 rejects is an error.
 
-use proptest::prelude::*;
+use std::collections::BTreeMap;
 
-use crate::expr::TypeError;
-use crate::frames::{Action, FrameError};
-use crate::hail2::{Axis, Expr, Hail2Error, MatrixTable, Table};
-use crate::model::{ModelFrame, OnError, eval};
+use proptest::prelude::*;
+use serde_json::Value as Json;
+
+use crate::expr::{self, TypeError};
+use crate::frames::{Action, Dimension, DimensionKind, Domain, Frame, FrameError, Key, SourceId};
+use crate::hail2::{Axis, COVERED, Expr, Hail2Error, MatrixTable, PRESENT, Table, VariantDataset};
+use crate::model::{ModelField, ModelFrame, OnError, eval};
 use crate::restrict::restrict;
 use crate::testing::frames::{Dataset, dataset};
 use crate::testing::hail2::{
-    Method, Named, Reference, annotate, field, keep, matrix_table, pipeline, run,
+    Method, Named, Reference, annotate, field, keep, matrix_table, pipeline, pipeline_on, run,
+    run_on, variant_dataset,
 };
 use crate::testing::{Choices, generated};
-use crate::types::{HailType, Value};
+use crate::types::{HailType, Name, Value};
 
 fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
     let read = |source: &_, frame: &_| dataset.read(source, frame);
     eval(action, &read, OnError::Raise).unwrap()
+}
+
+/// The rows and the columns that a pipeline returns, before and after `restrict`.
+fn check(mt: &MatrixTable, reference: &Reference, dataset: &Dataset) -> Result<(), TestCaseError> {
+    for (axis, table) in [(Axis::Rows, mt.rows()), (Axis::Cols, mt.cols().unwrap())] {
+        let (action, expected) = (table.collect(), reference.table(axis));
+        prop_assert_eq!(&evaluate(&action, dataset), &expected, "{}", action);
+        let restricted = restrict(&action).unwrap();
+        prop_assert_eq!(&evaluate(&restricted, dataset), &expected, "{}", restricted);
+    }
+    Ok(())
 }
 
 proptest! {
@@ -31,14 +46,424 @@ proptest! {
         })
     ) {
         let reference = methods.iter().fold(Reference::new(&dataset), |on, method| on.call(method));
-        let mt = run(&methods, &dataset);
-        for (axis, table) in [(Axis::Rows, mt.rows()), (Axis::Cols, mt.cols().unwrap())] {
-            let (action, expected) = (table.collect(), reference.table(axis));
-            prop_assert_eq!(&evaluate(&action, &dataset), &expected, "{}", action);
-            let restricted = restrict(&action).unwrap();
-            prop_assert_eq!(&evaluate(&restricted, &dataset), &expected, "{}", restricted);
+        check(&run(&methods, &dataset), &reference, &dataset)?;
+    }
+
+    /// Every field of the entries reaches the result, which few of the pipelines below let happen.
+    #[test]
+    fn dense_calls_have_the_call_or_the_block(
+        (dataset, calls, blocks) in generated(400, |c| dataset(c).with_variants(c))
+    ) {
+        let first = |name: &str| {
+            let value = Named::aggregate("first", [field(name)], None);
+            (Name::from(format!("first {name}")), value)
+        };
+        let sum = |name: &str| {
+            let value = Named::aggregate("sum", [field(name)], None);
+            (Name::from(format!("sum {name}")), value)
+        };
+        let mut fields = vec![("n".into(), Named::aggregate("count", [], None))];
+        fields.extend(["GT", "DP", "y"].map(first));
+        fields.extend(["DP", "y"].map(sum));
+        let of_cols = |(name, value): &(Name, Named)| (format!("{name} by col").into(), value.clone());
+        let of_cols = Method::Annotate(Axis::Cols, fields.iter().map(of_cols).collect());
+        let methods = [Method::Annotate(Axis::Rows, fields), of_cols];
+        let reference = Reference::dense(&dataset, &calls);
+        let reference = methods.iter().fold(reference, |on, method| on.call(method));
+        let mt = variant_dataset(&dataset, &calls, &blocks).to_dense_mt().unwrap();
+        check(&run_on(&methods, mt), &reference, &dataset)?;
+    }
+
+    #[test]
+    fn a_pipeline_on_dense_calls_means_what_hail_2_defines(
+        ((dataset, calls, blocks), methods) in generated(700, |c| {
+            let variants = dataset(c).with_variants(c);
+            let methods = pipeline_on(c, Reference::dense(&variants.0, &variants.1));
+            (variants, methods)
+        })
+    ) {
+        let reference = Reference::dense(&dataset, &calls);
+        let reference = methods.iter().fold(reference, |on, method| on.call(method));
+        let mt = variant_dataset(&dataset, &calls, &blocks).to_dense_mt().unwrap();
+        check(&run_on(&methods, mt), &reference, &dataset)?;
+    }
+}
+
+/// ```python
+/// mt = hl.vds.to_dense_mt(vds)
+/// mt = mt.annotate_rows(n = hl.agg.count(), dp = hl.agg.filter(mt.DP > 1, hl.agg.mean(mt.DP)))
+/// ```
+#[test]
+fn dense_calls_are_a_statement_with_two_branches() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
+    let mt = variant_dataset(&dataset, &calls, &blocks)
+        .to_dense_mt()
+        .unwrap();
+    let one = expr::Expr::Literal(HailType::Int32, Value::Int32(1));
+    let deep = expr::Expr::apply(">", [field("DP"), one]);
+    let fields = [
+        annotate(Axis::Rows, "n", Named::aggregate("count", [], None)),
+        annotate(
+            Axis::Rows,
+            "dp",
+            Named::aggregate("mean", [field("DP")], Some(deep)),
+        ),
+    ];
+    let action = restrict(&run_on(&fields, mt).rows().collect()).unwrap();
+    let expected = "\
+F2 = points (genome).{locus}
+F3 = lookup(R, rid, F2)    # with at_locus
+B = read B of vds (col, genome).{DP, covered}
+F5.DP[row, col] += first(V.DP[row, col])  weight V.present[row, col]
+F5.the entry exists[row, col] += first(True)  weight V.present[row, col]
+F5.DP[row, col] += first(B.DP[F3.at_locus[row], col])  weight B.covered[F3.at_locus[row], col]
+F5.the entry exists[row, col] += first(True)  weight B.covered[F3.at_locus[row], col]
+";
+    assert!(action.to_string().contains(expected), "{action}");
+    let weight = "weight (F5.the entry exists[row, col] & (F5.DP[row, col] > 1))";
+    assert!(action.to_string().contains(weight), "{action}");
+}
+
+/// A field of the reference data stands for one of the calls by its name, and `GT` for `LGT`.
+#[test]
+fn a_block_has_the_genotype_that_it_stores() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, calls, _) = dataset(choices).with_variants(choices);
+    let roles = |frame: &Frame| frame.roles().clone();
+    let frame = |of: &str, roles, genotype: &str, flag: &str| {
+        let source = SourceId {
+            path: "vds".into(),
+            version: "1".into(),
+        };
+        let fields = [(genotype, HailType::Call), (flag, HailType::Bool)];
+        let fields = fields.map(|(name, ty)| (name.into(), ty));
+        Frame::read(&source, of, roles, fields.into()).unwrap()
+    };
+    let domain = Domain {
+        contig: "chr1".into(),
+        length: 6,
+    };
+    let along = [
+        ("genome".into(), Dimension::continuous("genome", domain)),
+        ("col".into(), roles(&dataset.cols)["col"].clone()),
+    ];
+    let dense = |of_calls, of_blocks| {
+        let calls = frame("V", roles(&calls), of_calls, PRESENT);
+        let blocks = frame("B", along.clone().into(), of_blocks, COVERED);
+        let mt = variant_dataset(&dataset, &calls, &blocks)
+            .to_dense_mt()
+            .unwrap();
+        let first = Named::aggregate(
+            "count",
+            [],
+            Some(expr::Expr::apply("is_defined", [field(of_calls)])),
+        );
+        let action = run_on(&[annotate(Axis::Rows, "x", first)], mt)
+            .rows()
+            .collect();
+        restrict(&action).unwrap().to_string()
+    };
+    assert!(dense("LGT", "LGT").contains("first(B.LGT["));
+    assert!(dense("LGT", "GT").contains("first(B.GT["));
+    assert!(dense("GT", "LGT").contains("first(B.LGT["));
+}
+
+#[test]
+fn a_variant_dataset_says_where_it_has_something() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
+    let vds = |calls: &Frame, blocks: &Frame| {
+        let [rows, cols] = [&dataset.rows, &dataset.cols].map(Frame::clone);
+        VariantDataset::new(rows, cols, calls.clone(), blocks.clone(), vec![])
+    };
+    assert!(vds(&calls, &blocks).is_ok());
+    let error = vds(&dataset.entries, &blocks).unwrap_err();
+    assert_eq!(error, Hail2Error::UnknownField(PRESENT.into()));
+    let error = vds(&calls, &dataset.entries).unwrap_err();
+    assert_eq!(error, Hail2Error::UnknownField(COVERED.into()));
+}
+
+/// The dataset of `fixtures/to_dense_mt.json`, which `fixtures/generate_vds.py` writes.
+struct Fixture(Json);
+
+impl Fixture {
+    const CALLED: [(&str, HailType); 4] = [
+        ("LGT", HailType::Call),
+        ("DP", HailType::Int32),
+        ("GQ", HailType::Int32),
+        ("PID", HailType::Str),
+    ];
+
+    fn list(&self, name: &str) -> &[Json] {
+        self.0[name].as_array().unwrap()
+    }
+
+    fn number(json: &Json) -> usize {
+        usize::try_from(json.as_u64().unwrap()).unwrap()
+    }
+
+    fn value(ty: &HailType, json: &Json) -> Value {
+        let number = || i32::try_from(json.as_i64().unwrap()).unwrap();
+        match ty {
+            _ if json.is_null() => Value::NA,
+            HailType::Call => Value::Call(number()),
+            HailType::Int32 => Value::Int32(number()),
+            HailType::Int64 => Value::Int64(json.as_i64().unwrap()),
+            HailType::Str => Value::Str(json.as_str().unwrap().into()),
+            other => unreachable!("no {other} in this fixture"),
         }
     }
+
+    fn column(ty: &HailType, values: impl Iterator<Item = Json>) -> ModelField {
+        ModelField::Values(values.map(|value| Fixture::value(ty, &value)).collect())
+    }
+
+    /// Fields that are `NA`, and a flag that is false, but at the cells of some items.
+    fn sparse<'a>(
+        cells: usize,
+        fields: &[(&str, HailType)],
+        flag: &str,
+        items: impl Iterator<Item = (usize, &'a Json)>,
+    ) -> BTreeMap<Name, ModelField> {
+        let mut values = vec![vec![Value::NA; cells]; fields.len()];
+        let mut flags = vec![Value::Bool(false); cells];
+        for (cell, item) in items {
+            flags[cell] = Value::Bool(true);
+            for ((name, ty), column) in fields.iter().zip(&mut values) {
+                column[cell] = Fixture::value(ty, &item[name]);
+            }
+        }
+        let names = fields.iter().map(|(name, _)| Name::from(*name));
+        let mut fields: BTreeMap<_, _> = names
+            .zip(values.into_iter().map(ModelField::Values))
+            .collect();
+        fields.insert(flag.into(), ModelField::Values(flags));
+        fields
+    }
+
+    /// What is stored, by the names `R`, `C`, `V` and `B`.
+    fn data(&self) -> BTreeMap<Name, ModelFrame> {
+        let [length, cols] = ["length", "n_cols"].map(|name| Fixture::number(&self.0[name]));
+        let rows = self.list("rows");
+        let of_rows =
+            |name: &str, ty| Fixture::column(&ty, rows.iter().map(|row| row[name].clone()));
+        let samples = (0..cols)
+            .map(|c| Value::Str(format!("s{c:02}").into()))
+            .collect();
+        let place = |item: &Json, name: &str| Fixture::number(&item[name]);
+        // The roles of a model frame are in the order of their names.
+        let calls = self.list("calls").iter();
+        let calls = calls.map(|x| (place(x, "col") * rows.len() + place(x, "row"), x));
+        let blocks = self.list("blocks").iter().flat_map(|x| {
+            let first = place(x, "col") * length + place(x, "start") - 1;
+            (first..first + place(x, "length")).map(move |cell| (cell, x))
+        });
+        let frame = |extents: &[(&str, usize)], fields| {
+            let extents = extents
+                .iter()
+                .map(|(role, extent)| ((*role).into(), *extent));
+            let extents = extents.collect();
+            ModelFrame { extents, fields }
+        };
+        let of_blocks = [
+            ("DP", HailType::Int32),
+            ("GQ", HailType::Int32),
+            ("MIN_DP", HailType::Int32),
+        ];
+        [
+            (
+                "R".into(),
+                frame(
+                    &[("row", rows.len())],
+                    [
+                        ("locus".into(), of_rows("locus", HailType::Int32)),
+                        ("alt".into(), of_rows("alt", HailType::Str)),
+                        ("group".into(), of_rows("group", HailType::Str)),
+                    ]
+                    .into(),
+                ),
+            ),
+            (
+                "C".into(),
+                frame(
+                    &[("col", cols)],
+                    [("s".into(), ModelField::Values(samples))].into(),
+                ),
+            ),
+            (
+                "V".into(),
+                frame(
+                    &[("row", rows.len()), ("col", cols)],
+                    Fixture::sparse(rows.len() * cols, &Fixture::CALLED, PRESENT, calls),
+                ),
+            ),
+            (
+                "B".into(),
+                frame(
+                    &[("genome", length), ("col", cols)],
+                    Fixture::sparse(length * cols, &of_blocks, COVERED, blocks),
+                ),
+            ),
+        ]
+        .into()
+    }
+
+    fn dense(&self) -> MatrixTable {
+        let source = SourceId {
+            path: "vds".into(),
+            version: "1".into(),
+        };
+        let discrete = |name, key: &[&str]| {
+            let kind = DimensionKind::Discrete {
+                key: Key::Fields(key.iter().map(|name| Name::from(*name)).collect()),
+                ties: false,
+            };
+            (Name::from(name), Dimension::read(&source, name, kind))
+        };
+        let domain = Domain {
+            contig: "chr1".into(),
+            length: i32::try_from(Fixture::number(&self.0["length"])).unwrap(),
+        };
+        let [row, col] = [discrete("row", &["locus", "alt"]), discrete("col", &["s"])];
+        let genome = ("genome".into(), Dimension::continuous("genome", domain));
+        let read = |name: &str, roles: &[&(Name, Dimension)], fields: &[(&str, HailType)]| {
+            let roles = roles.iter().map(|role| (*role).clone()).collect();
+            let fields = fields.iter().map(|(name, ty)| ((*name).into(), ty.clone()));
+            Frame::read(&source, name, roles, fields.collect()).unwrap()
+        };
+        let (int, text, flag) = (HailType::Int32, HailType::Str, HailType::Bool);
+        let mut called = Fixture::CALLED.to_vec();
+        called.push((PRESENT, flag.clone()));
+        let rows = [
+            ("locus", int.clone()),
+            ("alt", text.clone()),
+            ("group", text.clone()),
+        ];
+        let blocks = [
+            ("DP", int.clone()),
+            ("GQ", int.clone()),
+            ("MIN_DP", int),
+            (COVERED, flag),
+        ];
+        let vds = VariantDataset::new(
+            read("R", &[&row], &rows),
+            read("C", &[&col], &[("s", text)]),
+            read("V", &[&row, &col], &called),
+            read("B", &[&genome, &col], &blocks),
+            vec!["s".into()],
+        );
+        vds.unwrap().to_dense_mt().unwrap()
+    }
+}
+
+/// Some fields of a table, as rows.
+fn rows_of(table: &Table, fields: &[&str], fixture: &Fixture) -> Vec<Vec<Value>> {
+    let data = fixture.data();
+    let read = |_: &SourceId, frame: &Name| data[frame].clone();
+    let action = restrict(&table.collect()).unwrap();
+    let frame = eval(&action, &read, OnError::Raise).unwrap();
+    let columns = fields.iter().map(|name| match &frame.fields[*name] {
+        ModelField::Values(values) => values,
+        ModelField::Index(_) => panic!("{name} is an index field"),
+    });
+    let columns: Vec<_> = columns.collect();
+    let count = columns[0].len();
+    (0..count)
+        .map(|i| columns.iter().map(|column| column[i].clone()).collect())
+        .collect()
+}
+
+#[test]
+fn dense_calls_are_what_hail_2_makes_of_them() {
+    let json = include_str!("../../fixtures/to_dense_mt.json");
+    let fixture = Fixture(serde_json::from_str(json).unwrap());
+    let mt = fixture.dense();
+    let field = |mt: &MatrixTable, name| mt.field(name).unwrap();
+    let aggregate = |name, args| Expr::aggregate(name, args).unwrap();
+    let is_true = |condition| count().filter(&condition).unwrap();
+    let int = |x| Expr::literal(HailType::Int32, Value::Int32(x)).unwrap();
+    let statistics = [
+        ("n", count()),
+        (
+            "called",
+            is_true(Expr::apply("is_defined", vec![field(&mt, "LGT")]).unwrap()),
+        ),
+        (
+            "deep",
+            is_true(Expr::apply(">", vec![field(&mt, "DP"), int(20)]).unwrap()),
+        ),
+        ("dp", aggregate("sum", vec![field(&mt, "DP")])),
+    ];
+    let names = statistics.clone().map(|(name, _)| name);
+    let statistics = statistics.map(|(name, value)| (Name::from(name), value));
+    let numbers = |name: &str| -> Vec<Vec<Value>> {
+        let rows = fixture.list(name).iter();
+        let row = |row: &Json| {
+            let values = row.as_array().unwrap().iter();
+            values
+                .map(|x| Fixture::value(&HailType::Int64, x))
+                .collect()
+        };
+        rows.map(row).collect()
+    };
+    let by_row = mt.annotate_rows(&statistics).unwrap().rows();
+    assert_eq!(rows_of(&by_row, &names, &fixture), numbers("by_row"));
+    let by_col = mt.annotate_cols(&statistics).unwrap().cols().unwrap();
+    assert_eq!(rows_of(&by_col, &names, &fixture), numbers("by_col"));
+
+    // The entries of a column, as an aggregation over that column alone. A filtered one counts as none.
+    let columns = Fixture::number(&fixture.0["n_cols"]);
+    for (c, name) in (0..columns).map(|c| (c, format!("s{c:02}"))) {
+        let name = Expr::literal(HailType::Str, Value::Str(name.into())).unwrap();
+        let is_it = Expr::apply("==", vec![field(&mt, "s"), name]).unwrap();
+        let own = |value: Expr| value.filter(&is_it).unwrap();
+        let fields = Fixture::CALLED.iter();
+        let fields = fields.map(|(name, _)| {
+            (
+                Name::from(*name),
+                own(aggregate("first", vec![field(&mt, name)])),
+            )
+        });
+        let fields: Vec<_> = fields.chain([("n".into(), own(count()))]).collect();
+        let names = ["LGT", "DP", "GQ", "PID", "n"].map(|name| Name::from(format!("one {name}")));
+        let fields: Vec<_> = names
+            .iter()
+            .cloned()
+            .zip(fields.into_iter().map(|(_, x)| x))
+            .collect();
+        let names: Vec<&str> = names.iter().map(|name| &**name).collect();
+        let found = rows_of(&mt.annotate_rows(&fields).unwrap().rows(), &names, &fixture);
+        let types = Fixture::CALLED.iter().map(|(_, ty)| ty.clone());
+        let types: Vec<HailType> = types.chain([HailType::Int64]).collect();
+        let expected = fixture.list("entries").iter().map(|row| {
+            let entry = &row[c];
+            let value = |(i, ty): (usize, &HailType)| match (entry.is_null(), i) {
+                (true, 4) => Value::Int64(0),
+                (true, _) => Value::NA,
+                _ => Fixture::value(ty, &entry[i]),
+            };
+            types.iter().enumerate().map(value).collect()
+        });
+        assert_eq!(found, expected.collect::<Vec<Vec<Value>>>());
+    }
+
+    let by_group = [("group".into(), field(&mt, "group"))];
+    let n = [("n".into(), count())];
+    let grouped = mt.group_rows_by(&by_group).unwrap().aggregate(&n).unwrap();
+    let total = aggregate("sum", vec![field(&grouped, "n")]);
+    let grouped = grouped.annotate_rows(&[("cells".into(), count()), ("total".into(), total)]);
+    let found = rows_of(
+        &grouped.unwrap().rows(),
+        &["group", "cells", "total"],
+        &fixture,
+    );
+    let types = [HailType::Str, HailType::Int64, HailType::Int64];
+    let expected = fixture.list("by_group").iter().map(|row| {
+        let values = types.iter().enumerate();
+        values.map(|(i, ty)| Fixture::value(ty, &row[i])).collect()
+    });
+    assert_eq!(found, expected.collect::<Vec<Vec<Value>>>());
 }
 
 fn error(method: &Method) -> Hail2Error {

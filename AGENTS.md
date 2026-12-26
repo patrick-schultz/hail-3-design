@@ -104,6 +104,7 @@ Its code is kept, so a module starts small but with its real interface.
 - **A suite tests a module through its interface alone,** in `crates/core/src/tests/<module>.rs`. Prefer a law over generated input to a list of cases. Generators are in the `testing` module.
 - **After writing a property, check that it can fail:** look at what the generator produces, and break the code once.
 - **Scalar functions are checked against Hail 2** by `crates/core/fixtures/scalar_functions.json`. To add a function, extend `generate.py` beside it and run it.
+- **So is `to_dense_mt`,** by `to_dense_mt.json` there, which `generate_vds.py` writes.
 
 Before finishing, run `cargo fmt`, `cargo clippy --all-targets --all-features` and `cargo test`, and leave no warnings.
 For Python, run these in `python/`: `uv run maturin develop --uv`, `uv run pytest`, `uv run ruff check .` and `uv run ruff format .`.

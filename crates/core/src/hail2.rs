@@ -4,7 +4,11 @@
 //! A method that filters emits a Compact, and a gather of the entries through its index field.
 //! `restrict` moves both to where they belong, so nothing here tries to emit few frames.
 //!
-//! Not built yet: globals; filtered entries; most methods, also of [`Table`]; aggregations inside
+//! An entry can be filtered in Hail 2, which is not the same as an entry whose fields are `NA`. That is
+//! a field of the entries here, and a weight of every aggregation over them.
+//!
+//! Not built yet: globals; `filter_entries`, and whatever else tells a user which entries are filtered;
+//! most methods, also of [`Table`] and [`VariantDataset`]; aggregations inside
 //! aggregations; conversions to `float32`; lookups in a table with repeated keys, and by a key that
 //! varies with the entry; a looked-up row as one value.
 
@@ -14,8 +18,8 @@ use std::sync::Arc;
 
 use crate::expr::{self, Env, FieldRef, TypeError};
 use crate::frames::{
-    Action, Body, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError, Input,
-    Key, Statement, Subscript, THIS, Term,
+    Action, Body, Branch, Clause, Dimension, FieldType, Frame, FrameError, Input, Statement,
+    Subscript, THIS, Term,
 };
 use crate::types::{HailType, Name, Value};
 use crate::{aggregators, functions};
@@ -286,7 +290,35 @@ pub struct MatrixTable {
     cols: Frame,
     entries: Frame,
     col_key: Vec<Name>,
+    /// Whether the entries have [`EXISTS`]. They all exist if not.
+    has_filtered: bool,
 }
+
+/// The entry field that is true where the entry is not filtered, and `NA` or false where it is. A user
+/// does not see it, and no field of theirs has a name with spaces in the scripts we know.
+const EXISTS: &str = "the entry exists";
+
+/// Calls that are stored only where there is one, and reference data that is stored as runs along the
+/// genome. A reader presents both as fields that are `NA` elsewhere, and a field that says where there is
+/// something: [`PRESENT`] and [`COVERED`].
+#[derive(Clone, Debug)]
+pub struct VariantDataset {
+    /// The first field of their key is the locus.
+    rows: Frame,
+    cols: Frame,
+    /// Over the rows and the columns.
+    calls: Frame,
+    /// Over the genome and the columns.
+    reference: Frame,
+    col_key: Vec<Name>,
+}
+
+/// The field of the calls that is true where one is stored.
+pub const PRESENT: &str = "present";
+/// The field of the reference data that is true where a block covers the locus.
+pub const COVERED: &str = "covered";
+/// The role that the genome has in the reference data.
+const GENOME: &str = "genome";
 
 /// A frame over one dimension, sorted by its key if it has one.
 #[derive(Clone, Debug)]
@@ -334,6 +366,121 @@ impl GroupedMatrixTable {
     }
 }
 
+impl VariantDataset {
+    /// Stored frames, over the roles `row`, `col` and `genome`.
+    pub fn new(
+        rows: Frame,
+        cols: Frame,
+        calls: Frame,
+        reference: Frame,
+        col_key: Vec<Name>,
+    ) -> Result<VariantDataset, Hail2Error> {
+        for (frame, flag) in [(&calls, PRESENT), (&reference, COVERED)] {
+            if frame.field(flag) != Some(&FieldType::Value(HailType::Bool)) {
+                return Err(Hail2Error::UnknownField(flag.into()));
+            }
+        }
+        Ok(VariantDataset {
+            rows,
+            cols,
+            calls,
+            reference,
+            col_key,
+        })
+    }
+
+    /// `hl.vds.to_dense_mt`: an entry for each row and column, which is the call if one is stored, even
+    /// if its fields are `NA`, and otherwise the reference block that covers the locus. If there is
+    /// neither, the entry is filtered.
+    pub fn to_dense_mt(&self) -> Result<MatrixTable, Hail2Error> {
+        let genome = &self.reference.roles()[GENOME];
+        let locus = self.rows.key_names().first().cloned();
+        let locus = locus.ok_or_else(|| FrameError::NoKey(self.rows.to_string()))?;
+        let at_locus = unused(&self.rows, "at_locus");
+        let located = self
+            .rows
+            .lookup(&[locus], &Frame::points(genome)?, &at_locus)?;
+
+        let is_shown = |flag: &'static str| move |name: &&Name| ***name != *flag;
+        let names = self.calls.fields().map(|(name, _)| name);
+        let names: Vec<&Name> = names.filter(is_shown(PRESENT)).collect();
+        let first = |value, flag| {
+            Body::Term(Term {
+                args: vec![value],
+                weight: Some(flag),
+            })
+        };
+        let yes = || expr::Expr::Literal(HailType::Bool, Value::Bool(true));
+        let present = || expr::Expr::field("V", PRESENT);
+        let covered = || expr::Expr::field("B", COVERED);
+        let called = names
+            .iter()
+            .map(|name| first(expr::Expr::field("V", name), present()));
+        let block = names
+            .iter()
+            .map(|name| first(self.of_block(name), covered()));
+
+        let mut reference = input("B", &self.reference);
+        let through = Subscript::Through(FieldRef::new("R", &at_locus));
+        reference.at.insert(GENOME.into(), through);
+        let to = || [ROW, COL].map(|role| (role.into(), variable(role))).into();
+        let branches = vec![
+            branch(
+                vec![input("V", &self.calls)],
+                to(),
+                &[],
+                called.chain([first(yes(), present())]).collect(),
+            ),
+            branch(
+                vec![input("R", &located), reference],
+                to(),
+                &[],
+                block.chain([first(yes(), covered())]).collect(),
+            ),
+        ];
+        let outputs = names.iter().map(|name| (*name).clone());
+        let outputs = outputs.chain([EXISTS.into()]);
+        let entries = Frame::index(Statement {
+            branches,
+            outputs: outputs.map(|name| (name, Some("first".into()))).collect(),
+        })?;
+        let mt = MatrixTable {
+            rows: self.rows.clone(),
+            cols: self.cols.clone(),
+            entries,
+            col_key: self.col_key.clone(),
+            has_filtered: true,
+        };
+        mt.check()?;
+        Ok(mt)
+    }
+
+    /// What a field of the calls is where there is only a reference block: the field it has of that name,
+    /// or `NA`. The genotype is `0/0` if it has none.
+    fn of_block(&self, name: &Name) -> expr::Expr {
+        const GENOTYPES: [&str; 2] = ["GT", "LGT"];
+        let has = |name: &&str| self.reference.field(name).is_some();
+        let has_gt = self.calls.field("GT").is_some();
+        let is_genotype = **name == *GENOTYPES[usize::from(!has_gt)];
+        if has(&&**name) {
+            return expr::Expr::field("B", name);
+        }
+        if is_genotype {
+            return match GENOTYPES.iter().find(|name| has(name)) {
+                Some(other) => expr::Expr::field("B", other),
+                None => expr::Expr::Literal(HailType::Call, Value::Call(HOM_REF)),
+            };
+        }
+        let Some(FieldType::Value(ty)) = self.calls.field(name) else {
+            unreachable!("a stored field has values")
+        };
+        expr::Expr::Literal(ty.clone(), Value::NA)
+    }
+}
+
+/// `hl.call(0, 0)`: diploid and not phased.
+const HOM_REF: i32 = 2 << 1;
+
 impl MatrixTable {
     /// A matrix table of stored frames, over the roles `row` and `col`.
     pub fn new(
@@ -347,6 +494,7 @@ impl MatrixTable {
             cols,
             entries,
             col_key,
+            has_filtered: false,
         };
         mt.check()?;
         Ok(mt)
@@ -372,7 +520,7 @@ impl MatrixTable {
     /// A field of the rows, the columns or the entries, which have no name in common.
     pub fn field(&self, name: &str) -> Result<Expr, Hail2Error> {
         let find = |axis: &Axis| match self.frame(*axis).field(name) {
-            Some(FieldType::Value(ty)) => {
+            Some(FieldType::Value(ty)) if name != EXISTS => {
                 let field = Kind::Field(self.frame(*axis).clone(), name.into());
                 Some(Expr::new(field, ty.clone()))
             }
@@ -418,12 +566,10 @@ impl MatrixTable {
 
     /// Another key for the columns, or none. They stay in the order they have.
     pub fn key_cols_by(&self, key: &[Name]) -> Result<MatrixTable, Hail2Error> {
-        MatrixTable::new(
-            self.rows.clone(),
-            self.cols.clone(),
-            self.entries.clone(),
-            key.to_vec(),
-        )
+        let mut mt = self.clone();
+        mt.col_key = key.to_vec();
+        mt.check()?;
+        Ok(mt)
     }
 
     /// Put rows with equal values of these fields in a group. `NA` is a value like any other, and its
@@ -491,12 +637,7 @@ impl MatrixTable {
 
     fn is_key(&self, axis: Axis, name: &Name) -> bool {
         match axis {
-            Axis::Rows => {
-                let mut kinds = self.rows.roles().values().map(Dimension::kind);
-                kinds.any(|DimensionKind::Discrete { key, .. }| {
-                    matches!(key, Key::Fields(key) if key.contains(name))
-                })
-            }
+            Axis::Rows => self.row_key().contains(name),
             Axis::Cols => self.col_key.contains(name),
             Axis::Entries => false,
         }
@@ -650,11 +791,19 @@ impl MatrixTable {
         to: BTreeMap<Name, Subscript>,
         reduced: &[&str],
     ) -> Result<Frame, Hail2Error> {
+        let exists = || {
+            let exists = || expr::Expr::field(Axis::Entries.input(), EXISTS);
+            self.has_filtered.then(exists)
+        };
         let outputs = found.aggregations.iter().enumerate();
         let outputs = outputs.map(|(i, aggregation)| {
+            let weight = match (exists(), aggregation.filter.clone()) {
+                (Some(exists), Some(filter)) => Some(expr::Expr::apply("&", [exists, filter])),
+                (exists, filter) => exists.or(filter),
+            };
             let body = Body::Term(Term {
                 args: aggregation.args.clone(),
-                weight: aggregation.filter.clone(),
+                weight,
             });
             (result(i).field, Some(aggregation.aggregator.clone()), body)
         });
@@ -947,6 +1096,22 @@ fn write(
     reduced: &[&str],
     outputs: Vec<Output>,
 ) -> Result<Frame, FrameError> {
+    let (values, outputs) = outputs
+        .into_iter()
+        .map(|(name, aggregator, body)| (body, (name, aggregator)))
+        .unzip();
+    Frame::index(Statement {
+        branches: vec![branch(inputs, to, reduced, values)],
+        outputs,
+    })
+}
+
+fn branch(
+    inputs: Vec<Input>,
+    to: BTreeMap<Name, Subscript>,
+    reduced: &[&str],
+    values: Vec<Body<expr::Expr>>,
+) -> Branch<expr::Expr> {
     let over = |role: &str| {
         let mut read = inputs
             .iter()
@@ -955,21 +1120,13 @@ fn write(
     };
     let vars: Vec<(Name, Dimension)> = [ROW, COL].into_iter().filter_map(over).collect();
     let clauses = reduced.iter().map(|&var| (var.into(), Clause::Reduce));
-    let clauses = clauses.collect();
-    let (values, outputs) = outputs
-        .into_iter()
-        .map(|(name, aggregator, body)| (body, (name, aggregator)))
-        .unzip();
-    Frame::index(Statement {
-        branches: vec![Branch {
-            vars,
-            inputs,
-            clauses,
-            values,
-            to,
-        }],
-        outputs,
-    })
+    Branch {
+        vars,
+        clauses: clauses.collect(),
+        inputs,
+        values,
+        to,
+    }
 }
 
 /// A name that no field of the frame has.

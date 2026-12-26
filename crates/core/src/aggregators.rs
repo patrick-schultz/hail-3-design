@@ -6,11 +6,12 @@
 //!
 //! The combinators are Rust functions and no form of the IR names one.
 //!
-//! Not built yet: every leaf but `count`, `sum` and `mean`; `by` and `runs`; `each` by single
+//! Not built yet: every leaf but `count`, `sum`, `mean` and `first`; `by` and `runs`; `each` by single
 //! position or range; grouping by a key that is shared by every row; states fused with their
 //! combinators.
 
 mod combinators;
+mod first;
 mod kernels;
 mod leaves;
 mod weights;
@@ -181,6 +182,7 @@ pub fn registry() -> &'static [(&'static str, Constructor)] {
         ("count", leaves::count),
         ("sum", leaves::sum),
         ("mean", leaves::mean),
+        ("first", first::first),
     ]
 }
 

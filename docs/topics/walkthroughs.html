@@ -203,7 +203,9 @@ ld[v1, w1]          = sum over s of z[v1, s] * z[w1, s]           weight near(R1
       <li>Dense calls are a statement with two <a href="../modules/frames.html#branches">branches</a>.
       The first one that has a value for a cell decides it, even if that value is <code>NA</code>.</li>
       <li>The <code>exists</code> field of the dense matrix is left out.
-      It is true exactly where a call or a reference block is, and <code>LGT</code> is already <code>NA</code> elsewhere.</li>
+      It is true exactly where a call or a reference block is.
+      <code>LGT</code> is already <code>NA</code> elsewhere, and both results here skip an <code>NA</code> genotype.
+      <code>hl.agg.count()</code> would need the field, because it <a href="../modules/hail2.html#entry-filtering">counts the entries that exist</a>.</li>
       <li>Nothing here can raise, so the <a href="../modules/expr.html#errors">error contract</a> is not tested.</li>
     </ul>
 

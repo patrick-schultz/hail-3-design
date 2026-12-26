@@ -43,6 +43,12 @@ pub struct MatrixTable {
     entries: Frame,              // spans {row, col}
     exists: Option&lt;FieldRef&gt;,    // None: every entry exists
 }
+pub struct VariantDataset {
+    rows: Frame,                 // spans {row}: locus and alleles
+    cols: Frame,                 // spans {col}
+    calls: Frame,                // spans {row, col}, with the Boolean present
+    reference: Frame,            // spans {genome, col}, with the Boolean covered
+}
 
 impl MatrixTable {
     pub fn annotate_rows(&amp;self, fields: &amp;[(Name, Expr)]) -&gt; Result&lt;MatrixTable&gt;;
@@ -51,6 +57,10 @@ impl MatrixTable {
     pub fn localize_entries(&amp;self, entries: Name, cols: Name) -&gt; Result&lt;Table&gt;;
     // … one method per Hail 2 method
     pub fn write(&amp;self, target: WriteTarget) -&gt; Action;
+}
+impl VariantDataset {
+    pub fn to_dense_mt(&amp;self) -&gt; Result&lt;MatrixTable&gt;;
+    // … and the other methods of hl.vds
 }</code></pre>
     <p>
       An <code>Expr</code> here is a Hail&nbsp;2 expression and may contain aggregations.
@@ -218,6 +228,15 @@ impl GroupedMatrixTable { pub fn aggregate(&amp;self, entries: &amp;[(Name, Expr
       <code>exists</code> has to be turned into a value, or built from one, wherever entries leave or enter the grid:
       <code>localize_entries</code> (the entry struct is <code>NA</code>), <code>_unlocalize_entries</code> and <code>to_matrix_table</code> (<code>exists</code> is whether a struct was there), entry joins, <code>trio_matrix</code>, and <code>group_rows_by</code> and <code>group_cols_by</code>.
       A few methods report the difference directly: <code>concordance</code>, <code>densify</code> and <code>to_dense_mt</code>, and the <code>n_filtered</code> of <code>variant_qc</code> and <code>sample_qc</code>.
+    </p>
+    <p>
+      A matrix table of dense calls has filtered entries from the start: <code>to_dense_mt</code> filters the ones with neither a call nor a reference block <em>(run on 0.2.139)</em>.
+      So <code>hl.agg.count()</code> over a row counts the samples that have something there, and <code>hl.agg.fraction</code> divides by that count.
+      The <code>call_rate</code> of <code>variant_qc</code> and <code>sample_qc</code> does not: it adds <code>n_filtered</code> back, and divides by every entry <em>(checked: <code>methods/qc.py:188</code>, <code>:343</code>)</em>.
+      <code>exists</code> is one more output of the <a href="../topics/continuous-dimensions.html#a-vds-as-fields">statement that makes the calls dense</a>.
+    </p>
+    <p>
+      <code>annotate_entries</code> leaves a filtered entry filtered, and <code>group_rows_by(…).aggregate(…)</code> gives every group an entry in every column, even one with nothing in it <em>(run on 0.2.139)</em>.
     </p>
     <p>
       This matches what Hail&nbsp;2 itself does: <code>filter_entries</code> lowers to <code>If(pred, entry, NA)</code> on a nullable entry struct (checked: <code>LowerMatrixIR.scala:769</code>), and <code>unfilter_entries</code> replaces an undefined entry with a struct of <code>NA</code>s (checked: <code>matrixtable.py:1987</code>).
@@ -452,7 +471,7 @@ Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
     <ul>
       <li><strong>That a filtered entry’s value is never observed is not checked against Hail&nbsp;2 method by method.</strong>
       Hail&nbsp;2’s lowering evaluates the new entry expression on the nullable struct, so a method that builds a fresh struct may bring a filtered entry back.
-      The reference model has to copy whatever Hail&nbsp;2 does, and that has not been read.</li>
+      <code>annotate_entries</code> does not; <code>select_entries</code> and the rest have not been tried.</li>
       <li><strong>Hail&nbsp;2’s partitioning methods are not mapped.</strong>
       <code>repartition</code>, <code>naive_coalesce</code> and the <code>n_partitions</code> arguments could set the <a href="schedule.html#task-settings">minimum number of tasks</a>, but that applies to a whole action and not to one table.
       What <code>n_partitions()</code> should then return is not decided.</li>

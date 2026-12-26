@@ -9,9 +9,9 @@
 //! Unscheduled frames are here, and scheduled ones in the child `scheduled`.
 //!
 //! Not built yet: scans; Join, Unnest, Concat and Range; a Lookup of a key that repeats, of a prefix
-//! of a key, or of an interval; a Group of a frame over several dimensions; continuous dimensions;
-//! asking whether an index field is `NA`; sorting in descending order, or by fields that do not become
-//! the key.
+//! of a key, or of an interval; a Group of a frame over several dimensions; a statement or a constructor
+//! over the points of a continuous dimension, which so far is only read through an index field; asking
+//! whether an index field is `NA`; sorting in descending order, or by fields that do not become the key.
 
 mod cells;
 mod print;
@@ -21,7 +21,7 @@ mod statement;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 pub(crate) use cells::{Cell, Place, Rewrite, rebuild, rebuild_made};
 pub use scheduled::{
@@ -39,7 +39,8 @@ use crate::types::{HailType, Name};
 /// the same one.
 ///
 /// Every call of a dimension constructor makes a new dimension, so two are equal if they come from
-/// the same call. A dimension of a stored dataset is the same whenever that dataset is read.
+/// the same call. A dimension of a stored dataset is the same whenever that dataset is read, and a
+/// continuous one is the same wherever its domain is.
 #[derive(Clone, Debug)]
 pub struct Dimension(Arc<DimensionNode>);
 
@@ -58,7 +59,20 @@ pub enum DimensionKind {
         /// Whether coordinates may share a key.
         ties: bool,
     },
+    /// Every point of a domain. They are not listed anywhere, and are their own key.
+    Continuous { domain: Domain },
 }
+
+/// The points of a continuous dimension: the loci of one contig, which are the integers from 1 to its
+/// length.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Domain {
+    pub contig: Name,
+    pub length: i32,
+}
+
+/// What the key of a continuous dimension is called.
+static LOCUS: LazyLock<[Name; 1]> = LazyLock::new(|| ["locus".into()]);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -87,7 +101,12 @@ impl Dimension {
         }))
     }
 
-    /// A new dimension, equal to no other.
+    /// The dimension that has every point of a domain.
+    pub fn continuous(label: &str, domain: Domain) -> Dimension {
+        Dimension::new(label.into(), DimensionKind::Continuous { domain })
+    }
+
+    /// A new dimension, equal to no other unless it is continuous.
     fn new(label: Name, kind: DimensionKind) -> Dimension {
         Dimension(Arc::new(DimensionNode {
             label,
@@ -108,12 +127,20 @@ impl Dimension {
     pub fn stored(&self) -> Option<&(SourceId, Name)> {
         self.0.stored.as_ref()
     }
+
+    pub fn domain(&self) -> Option<&Domain> {
+        match self.kind() {
+            DimensionKind::Continuous { domain } => Some(domain),
+            DimensionKind::Discrete { .. } => None,
+        }
+    }
 }
 
 impl PartialEq for Dimension {
     fn eq(&self, other: &Dimension) -> bool {
         let stored = self.0.stored.is_some() && self.0.stored == other.0.stored;
-        stored || Arc::ptr_eq(&self.0, &other.0)
+        let domain = self.domain().is_some() && self.domain() == other.domain();
+        stored || domain || Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -121,9 +148,10 @@ impl Eq for Dimension {}
 
 impl Hash for Dimension {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match &self.0.stored {
-            Some(stored) => stored.hash(state),
-            None => Arc::as_ptr(&self.0).hash(state),
+        match (&self.0.stored, self.domain()) {
+            (_, Some(domain)) => domain.hash(state),
+            (Some(stored), _) => stored.hash(state),
+            (None, None) => Arc::as_ptr(&self.0).hash(state),
         }
     }
 }
@@ -166,6 +194,8 @@ pub enum FrameKind {
         source: SourceId,
         name: Name,
     },
+    /// The key of a continuous dimension.
+    Points,
     Index(Statement),
     /// The fields of `of` where `keep` is true, and `index`, an index field into its dimension.
     Compact {
@@ -303,6 +333,8 @@ pub enum FrameError {
         "the coordinates of {0} are the key of a group, and a field that holds one is not built yet"
     )]
     HoldsAKey(Name),
+    #[error("{0} is continuous, and doing something at each of its points is not built yet")]
+    AtEachPoint(Name),
     #[error("{0} is two nested dimensions of one relation")]
     TwoDimensions(Name),
     #[error("a frame whose rows are filtered needs something over its rows alone")]
@@ -337,6 +369,22 @@ impl Frame {
         Frame::new(roles, fields, kind)
     }
 
+    /// The frame that has the points of a continuous dimension, as its key. A Lookup in it gives an
+    /// index field into the dimension.
+    ///
+    /// # Panics
+    ///
+    /// If the dimension is discrete.
+    pub fn points(dimension: &Dimension) -> Result<Frame, FrameError> {
+        assert!(dimension.domain().is_some(), "a continuous dimension");
+        let fields = LOCUS.iter().map(|name| {
+            let ty = FieldType::Value(HailType::Int32);
+            (name.clone(), ty)
+        });
+        let roles = [(dimension.label().clone(), dimension.clone())];
+        Frame::new(roles.into(), fields.collect(), FrameKind::Points)
+    }
+
     /// The frame an index statement computes.
     pub fn index(statement: Statement<Expr>) -> Result<Frame, FrameError> {
         let (roles, fields, statement) = statement::check(statement)?;
@@ -346,7 +394,7 @@ impl Frame {
     /// The coordinates where `keep` is true, in the same order: this frame's fields there, and an
     /// index field called `index` into the dimension it had. `keep` calls this frame [`THIS`].
     pub fn compact(&self, keep: &Expr, index: &str) -> Result<Frame, FrameError> {
-        let (_, old) = self.only_role()?;
+        let old = self.listed()?;
         let new = Dimension::new(old.label().clone(), old.kind().clone());
         self.compact_onto(keep, index, new)
     }
@@ -401,7 +449,7 @@ impl Frame {
     /// there, and an index field called `index` into the dimension it had. A coordinate where a field
     /// is `NA` is after those where it is not, and ties keep the order they have.
     pub fn sort(&self, by: &[Name], index: &str) -> Result<Frame, FrameError> {
-        let (_, old) = self.only_role()?;
+        let old = self.listed()?;
         let kind = DimensionKind::Discrete {
             key: Key::Fields(by.to_vec()),
             ties: true,
@@ -463,7 +511,7 @@ impl Frame {
     /// value that is last. The first frame has those fields, which are its key. The second is this one
     /// with an index field called `index` into the first.
     pub fn group(&self, by: &[Name], index: &str) -> Result<(Frame, Frame), FrameError> {
-        let (_, old) = self.only_role()?;
+        let old = self.listed()?;
         let kind = DimensionKind::Discrete {
             key: Key::Fields(by.to_vec()),
             ties: false,
@@ -496,6 +544,7 @@ impl Frame {
     /// This frame, with an index field called `index` to where the key of `into` has the values of the
     /// fields `at`. It is `NA` where there is no such key, or one of the values is `NA`.
     pub fn lookup(&self, at: &[Name], into: &Frame, index: &str) -> Result<Frame, FrameError> {
+        self.listed()?;
         into.unique_key()?;
         self.lookup_matching(at, into, index, Match::Equal)
     }
@@ -582,6 +631,7 @@ impl Frame {
                 key: Key::Fields(key),
                 ..
             }) => key,
+            Ok(DimensionKind::Continuous { .. }) => &*LOCUS,
             _ => &[],
         }
     }
@@ -589,20 +639,24 @@ impl Frame {
     /// The key of the frame's one dimension and whether it repeats, if the frame holds it.
     fn key(&self) -> Option<(&[Name], bool)> {
         let (_, dimension) = self.only_role().ok()?;
-        let DimensionKind::Discrete { key, ties } = dimension.kind();
-        match key {
-            Key::Fields(key) if key.iter().all(|name| self.key_in(name) == Some(name)) => {
-                Some((key, *ties))
-            }
-            _ => None,
-        }
+        let ties = match dimension.kind() {
+            DimensionKind::Discrete {
+                key: Key::Fields(_),
+                ties,
+            } => *ties,
+            DimensionKind::Discrete { .. } => return None,
+            DimensionKind::Continuous { .. } => false,
+        };
+        let key = self.key_names();
+        let holds = key.iter().all(|name| self.key_in(name) == Some(name));
+        holds.then_some((key, ties))
     }
 
     /// The field of the key whose values a field has. It can have another name, and a computed field
     /// can have the name and other values.
     fn key_in(&self, field: &Name) -> Option<&Name> {
         let mut key = match self.kind() {
-            FrameKind::Read { .. } => self.key_names().iter(),
+            FrameKind::Read { .. } | FrameKind::Points => self.key_names().iter(),
             FrameKind::Sort { by, .. } | FrameKind::Group { by, .. } => by.iter(),
             FrameKind::Compact { of, .. } | FrameKind::Lookup { of, .. } => {
                 return of.key_in(field);
@@ -623,6 +677,7 @@ impl Frame {
                 Some((of, index))
             }
             FrameKind::Read { .. }
+            | FrameKind::Points
             | FrameKind::Index(_)
             | FrameKind::Group { .. }
             | FrameKind::Lookup { .. } => None,
@@ -636,7 +691,7 @@ impl Frame {
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }
             | FrameKind::Lookup { of, .. } => Some(of),
-            FrameKind::Read { .. } | FrameKind::Index(_) => None,
+            FrameKind::Read { .. } | FrameKind::Points | FrameKind::Index(_) => None,
         }
     }
 
@@ -646,7 +701,10 @@ impl Frame {
             FrameKind::Compact { index, .. }
             | FrameKind::Sort { index, .. }
             | FrameKind::Lookup { index, .. } => Some(index),
-            FrameKind::Read { .. } | FrameKind::Index(_) | FrameKind::Group { .. } => None,
+            FrameKind::Read { .. }
+            | FrameKind::Points
+            | FrameKind::Index(_)
+            | FrameKind::Group { .. } => None,
         }
     }
 
@@ -660,7 +718,16 @@ impl Frame {
             }
             FrameKind::Sort { by, .. } | FrameKind::Group { by, .. } => by.clone(),
             FrameKind::Lookup { at, .. } => at.clone(),
-            FrameKind::Read { .. } | FrameKind::Index(_) => vec![],
+            FrameKind::Read { .. } | FrameKind::Points | FrameKind::Index(_) => vec![],
+        }
+    }
+
+    /// The dimension of a frame that has one, whose coordinates are listed.
+    fn listed(&self) -> Result<&Dimension, FrameError> {
+        let (_, dimension) = self.only_role()?;
+        match dimension.domain() {
+            Some(_) => Err(FrameError::AtEachPoint(dimension.label().clone())),
+            None => Ok(dimension),
         }
     }
 
@@ -712,7 +779,7 @@ impl Frame {
     /// The frames this one is made from.
     pub fn inputs(&self) -> Vec<&Frame> {
         match self.kind() {
-            FrameKind::Read { .. } => vec![],
+            FrameKind::Read { .. } | FrameKind::Points => vec![],
             FrameKind::Index(statement) => statement
                 .branches
                 .iter()

@@ -397,7 +397,7 @@ pub(crate) fn rebuild_made(frame: &Frame, moves: bool, by: &Rewrite) -> Result<F
             let at: Vec<Name> = at.iter().map(name).collect();
             frame.lookup_from(new, &at, &(by.frame)(into))
         }
-        FrameKind::Read { .. } | FrameKind::Index(_) => {
+        FrameKind::Read { .. } | FrameKind::Points | FrameKind::Index(_) => {
             unreachable!("no constructor made it")
         }
     };

@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
-    Action, Body, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, FrameKind, Input,
-    Key, SourceId, Statement, Subscript, THIS, Term,
+    Action, Body, Branch, Clause, Dimension, DimensionKind, Domain, FieldType, Frame, FrameKind,
+    Input, Key, SourceId, Statement, Subscript, THIS, Term,
 };
+use crate::hail2::{COVERED, PRESENT};
 use crate::model::{ModelField, ModelFrame};
 use crate::schedule::Metadata;
 use crate::types::{HailType, Name, Value, key_order};
@@ -260,6 +261,97 @@ pub fn dataset(choices: &mut Choices) -> Dataset {
         table,
         sites,
         data,
+    }
+}
+
+/// The contig that generated reference data is along. Some rows are outside it, or have no locus.
+fn contig() -> Domain {
+    Domain {
+        contig: "chr1".into(),
+        length: 6,
+    }
+}
+
+impl Dataset {
+    /// Calls at some of the entries, called `V`, and blocks of reference data for each column, called
+    /// `B`. The first field of the row key is the locus.
+    pub fn with_variants(mut self, choices: &mut Choices) -> (Dataset, Frame, Frame) {
+        let source = SourceId {
+            path: "vds".into(),
+            version: "1".into(),
+        };
+        let genome = Dimension::continuous("genome", contig());
+        let length = usize::try_from(contig().length).expect("small");
+        let (rows, cols) = (self.extent("row"), self.extent("col"));
+        let mut stored = |name: &str,
+                          roles: [(&str, &Dimension, usize); 2],
+                          fields: Vec<(&str, HailType, Vec<Value>)>| {
+            let of_roles = roles.map(|(role, over, _)| (role.into(), over.clone()));
+            let types = fields.iter();
+            let types = types.map(|(field, ty, _)| ((*field).into(), ty.clone()));
+            let frame = Frame::read(&source, name, of_roles.into(), types.collect());
+            let values = fields.into_iter();
+            let values = values.map(|(name, _, values)| (name.into(), ModelField::Values(values)));
+            let data = ModelFrame {
+                extents: roles.map(|(role, _, extent)| (role.into(), extent)).into(),
+                fields: values.collect(),
+            };
+            self.data.insert(name.into(), data);
+            frame.expect("the fields have different names")
+        };
+
+        let is_present: Vec<bool> = (0..rows * cols).map(|_| choices.one_in(3)).collect();
+        let mut called = |ty: HailType| {
+            let cells = is_present.iter();
+            let values = cells.map(|is_present| match is_present {
+                true => values::exact_value(choices, &ty),
+                false => Value::NA,
+            });
+            let values = values.collect();
+            (ty, values)
+        };
+        let [gt, dp, y] = [HailType::Call, HailType::Int32, HailType::Float64].map(&mut called);
+        let present = is_present.iter().map(|x| Value::Bool(*x)).collect();
+        let [row, col] = ["row", "col"].map(|role| dimension(&self.entries, role));
+        let calls = stored(
+            "V",
+            [("row", &row, rows), ("col", &col, cols)],
+            vec![
+                ("GT", gt.0, gt.1),
+                ("DP", dp.0, dp.1),
+                ("y", y.0, y.1),
+                (PRESENT, HailType::Bool, present),
+            ],
+        );
+
+        // The roles of a model frame are in the order of their names, so the genome is the last.
+        let (mut covered, mut depths, mut least) = (vec![], vec![], vec![]);
+        for _ in 0..cols {
+            let mut left = 0;
+            let mut block = None;
+            for _ in 0..length {
+                if left == 0 {
+                    left = 1 + choices.below(4);
+                    block = (!choices.one_in(3))
+                        .then(|| [0; 2].map(|_| values::exact_value(choices, &HailType::Int32)));
+                }
+                left -= 1;
+                covered.push(Value::Bool(block.is_some()));
+                let [depth, min] = block.clone().unwrap_or([Value::NA, Value::NA]);
+                depths.push(depth);
+                least.push(min);
+            }
+        }
+        let reference = stored(
+            "B",
+            [("genome", &genome, length), ("col", &col, cols)],
+            vec![
+                ("MIN_DP", HailType::Int32, least),
+                ("DP", HailType::Int32, depths),
+                (COVERED, HailType::Bool, covered),
+            ],
+        );
+        (self, calls, reference)
     }
 }
 

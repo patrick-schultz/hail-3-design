@@ -233,7 +233,10 @@ impl<E> Branch<E> {
             self.dimension(subscript)?;
             written.extend(self.varies(subscript, &mut vec![])?);
         }
-        for (var, _) in &self.vars {
+        for (var, over) in &self.vars {
+            if over.domain().is_some() {
+                return Err(FrameError::AtEachPoint(over.label().clone()));
+            }
             let read = self.inputs.iter().any(|input| {
                 input
                     .at

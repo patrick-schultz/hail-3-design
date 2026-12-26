@@ -110,6 +110,7 @@ impl Edit<'_> {
                 let fields: Vec<(Name, HailType)> = fields.collect();
                 Frame::read(source, name, frame.roles().clone(), fields)
             }
+            FrameKind::Points => Ok(frame.clone()),
             FrameKind::Index(statement) => rebuild(statement, &by),
             FrameKind::Compact { of, .. }
             | FrameKind::Sort { of, .. }
@@ -136,7 +137,7 @@ fn prune(action: &Action) -> Result<Action, FrameError> {
         let is_used =
             |used: &HashSet<_>, name: &Name| used.contains(&(frame.clone(), name.clone()));
         match frame.kind() {
-            FrameKind::Read { .. } => {}
+            FrameKind::Read { .. } | FrameKind::Points => {}
             FrameKind::Compact { of, .. }
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }
@@ -240,7 +241,7 @@ impl Gather {
         let mut whole: HashSet<&Frame> = [result].into();
         for frame in &frames {
             match frame.kind() {
-                FrameKind::Read { .. } => {}
+                FrameKind::Read { .. } | FrameKind::Points => {}
                 FrameKind::Compact { of, .. }
                 | FrameKind::Sort { of, .. }
                 | FrameKind::Group { of, .. } => {

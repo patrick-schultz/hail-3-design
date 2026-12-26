@@ -96,7 +96,7 @@ fn key(frame: &Frame) -> Vec<Name> {
             key: Key::Fields(key),
             ..
         } => key.clone(),
-        DimensionKind::Discrete { .. } => vec![],
+        DimensionKind::Discrete { .. } | DimensionKind::Continuous { .. } => vec![],
     }
 }
 

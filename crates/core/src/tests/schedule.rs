@@ -15,7 +15,9 @@ use crate::testing::frames::{
     Dataset, action, at, dataset, dimension, input, same, statement, term, through, var, with_sites,
 };
 use crate::testing::generated;
-use crate::testing::hail2::{Method, Named, annotate, field, keep, pipeline, run, tracer};
+use crate::testing::hail2::{
+    Method, Named, annotate, field, keep, pipeline, run, run_on, tracer, variant_dataset,
+};
 use crate::types::{Name, Value};
 
 fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
@@ -800,4 +802,19 @@ fn a_form_that_is_not_built_is_an_error_that_names_it() {
     let error = schedule(&Action::Collect(sorted), &dataset, Limits::default()).unwrap_err();
     let expected = "(row).{rid, AF, gene, up}: returning an index field is not built yet";
     assert_eq!(error.to_string(), expected);
+}
+
+#[test]
+fn dense_calls_are_not_built_yet() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, calls, reference) = dataset(choices).with_variants(choices);
+    let mt = variant_dataset(&dataset, &calls, &reference)
+        .to_dense_mt()
+        .unwrap();
+    let depth = Named::aggregate("mean", [field("DP")], None);
+    let mt = run_on(&[annotate(Axis::Rows, "x", depth)], mt);
+    let action = restrict(&mt.rows().collect()).unwrap();
+    let error = schedule(&action, &dataset, Limits::default()).unwrap_err();
+    let form = "a statement with several branches";
+    assert!(matches!(error, ScheduleError::NotBuilt { form: found, .. } if found == form));
 }

@@ -309,7 +309,10 @@ proptest! {
         (case, groups, parts) in generated(170, |c| {
             let case = case(c);
             let groups: Vec<usize> = case.rows.iter().map(|_| c.below(3)).collect();
-            let parts: Vec<usize> = case.rows.iter().map(|_| c.below(3)).collect();
+            let mut parts: Vec<usize> = case.rows.iter().map(|_| c.below(3)).collect();
+            if !case.leaf.properties().commutative {
+                parts.sort_unstable();
+            }
             (case, groups, parts)
         })
     ) {
@@ -506,9 +509,14 @@ fn factor(value: &Value) -> f64 {
 }
 
 impl LongCase {
-    /// The result over some elements, from the formula of each leaf.
+    /// The result over some elements, by the definition of each leaf.
     #[expect(clippy::cast_possible_truncation, reason = "the sums are small")]
     fn formula<'a>(&self, elements: impl Iterator<Item = &'a (Value, Value)>) -> Value {
+        if !self.leaf.properties().commutative {
+            let mut counted =
+                elements.filter(|(_, weight)| self.weight.map_or(1.0, |_| factor(weight)) != 0.0);
+            return counted.next().map_or(Value::NA, |(value, _)| value.clone());
+        }
         let is_count = self.leaf.signature().args.is_empty();
         let (mut sum, mut weights) = (0.0, 0.0);
         for (value, weight) in elements {
@@ -681,6 +689,13 @@ fn each_leaf_computes_its_formula() {
         reduce("mean", &HailType::Int32, &missing),
         Value::Float64(f64::NAN)
     );
+    assert_eq!(reduce("first", &HailType::Int32, &ints), Value::Int32(3));
+    // It does not go on to the next.
+    let [three, na, _] = ints;
+    assert_eq!(reduce("first", &HailType::Int32, &[na, three]), Value::NA);
+    let text = ["b", "a"].map(|text| Value::Str(text.into()));
+    assert_eq!(reduce("first", &HailType::Str, &text), text[0]);
+
     // Wraps, as in Hail 2.
     let large = [Value::Int64(i64::MAX), Value::Int64(1)];
     assert_eq!(

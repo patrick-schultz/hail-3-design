@@ -1,7 +1,7 @@
 //! A reference model of Hail 2's matrix tables, the methods as values, and generated pipelines.
 //!
-//! The model is a list of rows, a list of columns and a grid of entries, and each method is a loop
-//! over them. It shares expressions and aggregators with the frames, and nothing else.
+//! The model is a list of rows, a list of columns and a grid of entries, some of which can be filtered,
+//! and each method is a loop over them. It shares expressions and aggregators with the frames, and nothing else.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -12,7 +12,9 @@ use super::{Choices, values};
 use crate::aggregators::{self, Groups};
 use crate::expr::{self, Env, FieldRef, TypedExpr, check, eval};
 use crate::frames::{FieldType, Frame, SourceId, THIS};
-use crate::hail2::{Aggregation, Axis, Expr, Hail2Error, MatrixTable, Table, part};
+use crate::hail2::{
+    Aggregation, Axis, COVERED, Expr, Hail2Error, MatrixTable, PRESENT, Table, VariantDataset, part,
+};
 use crate::model::{ModelField, ModelFrame};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
 
@@ -224,6 +226,17 @@ pub fn matrix_table(dataset: &Dataset) -> MatrixTable {
         .expect("three frames that share their dimensions")
 }
 
+/// The dataset as a variant dataset, with no column key.
+///
+/// # Panics
+///
+/// If its frames are not those of one.
+pub fn variant_dataset(dataset: &Dataset, calls: &Frame, reference: &Frame) -> VariantDataset {
+    let [rows, cols] = [&dataset.rows, &dataset.cols].map(Frame::clone);
+    VariantDataset::new(rows, cols, calls.clone(), reference.clone(), vec![])
+        .expect("four frames that share their dimensions")
+}
+
 type Fields = BTreeMap<Name, Value>;
 
 /// What a matrix table holds.
@@ -232,8 +245,9 @@ pub struct Reference {
     types: [Vec<(Name, HailType)>; 3],
     rows: Vec<Fields>,
     cols: Vec<Fields>,
-    /// By row and then by column.
+    /// By row and then by column. One that is filtered has `NA` for every field, and nothing reads it.
     entries: Vec<Vec<Fields>>,
+    exists: Vec<Vec<bool>>,
     row_key: Vec<Name>,
     col_key: Vec<Name>,
     /// The tables that are looked up in, which no method changes.
@@ -307,10 +321,62 @@ impl Reference {
                         .collect()
                 })
                 .collect(),
+            exists: vec![vec![true; n_cols]; n_rows],
             row_key: dataset.rows.key_names().to_vec(),
             col_key: vec![],
             tables: [stored("T", &dataset.table), stored("S", &dataset.sites)],
         }
+    }
+
+    /// What `to_dense_mt` gives for the calls and the reference data of a dataset, which are called `V`
+    /// and `B`.
+    ///
+    /// # Panics
+    ///
+    /// If the dataset has neither.
+    pub fn dense(dataset: &Dataset, calls: &Frame) -> Reference {
+        let source = SourceId {
+            path: "vds".into(),
+            version: "1".into(),
+        };
+        let [calls_data, blocks] = ["V", "B"].map(|name| dataset.read(&source, &name.into()));
+        let value = |frame: &ModelFrame, name: &str, cell: usize| match &frame.fields[name] {
+            ModelField::Values(values) => values[cell].clone(),
+            ModelField::Index(_) => panic!("{name} is an index field"),
+        };
+        let mut mt = Reference::new(dataset);
+        let (n_rows, length) = (mt.rows.len(), blocks.extents["genome"]);
+        let types = calls.fields().filter(|(name, _)| ***name != *PRESENT);
+        let types = types.map(|(name, ty)| match ty {
+            FieldType::Value(ty) => (name.clone(), ty.clone()),
+            FieldType::Index(_) => panic!("{name} is an index field"),
+        });
+        let types: Vec<_> = types.collect();
+        for (r, row) in mt.rows.iter().enumerate() {
+            let locus = match row[&mt.row_key[0]] {
+                Value::Int32(locus) => usize::try_from(locus).ok(),
+                _ => None,
+            };
+            let point = locus.filter(|locus| (1..=length).contains(locus));
+            for c in 0..mt.cols.len() {
+                let call = c * n_rows + r;
+                let block = point.map(|point| c * length + point - 1);
+                let block =
+                    block.filter(|cell| value(&blocks, COVERED, *cell) == Value::Bool(true));
+                let is_called = value(&calls_data, PRESENT, call) == Value::Bool(true);
+                let of = |name: &Name| match (is_called, block, &**name) {
+                    (true, ..) => value(&calls_data, name, call),
+                    (false, Some(block), "DP") => value(&blocks, "DP", block),
+                    (false, Some(_), "GT") => Value::Call(4),
+                    _ => Value::NA,
+                };
+                let fields = types.iter().map(|(name, _)| (name.clone(), of(name)));
+                mt.entries[r][c] = fields.collect();
+                mt.exists[r][c] = is_called || block.is_some();
+            }
+        }
+        mt.types[place(Axis::Entries)] = types;
+        mt
     }
 
     pub fn fields(&self, axis: Axis) -> &[(Name, HailType)] {
@@ -440,13 +506,15 @@ impl Reference {
         match axis {
             Axis::Rows => rows
                 .map(|r| {
-                    let over = cols.clone().map(|c| self.all(r, c)).collect();
+                    let cols = cols.clone().filter(|c| self.exists[r][*c]);
+                    let over = cols.map(|c| self.all(r, c)).collect();
                     (self.rows[r].clone(), over)
                 })
                 .collect(),
             Axis::Cols => cols
                 .map(|c| {
-                    let over = rows.clone().map(|r| self.all(r, c)).collect();
+                    let rows = rows.clone().filter(|r| self.exists[*r][c]);
+                    let over = rows.map(|r| self.all(r, c)).collect();
                     (self.cols[c].clone(), over)
                 })
                 .collect(),
@@ -494,9 +562,11 @@ impl Reference {
                 if *axis == Axis::Rows {
                     retain(&mut new.rows, &kept);
                     retain(&mut new.entries, &kept);
+                    retain(&mut new.exists, &kept);
                 } else {
                     retain(&mut new.cols, &kept);
                     new.entries.iter_mut().for_each(|row| retain(row, &kept));
+                    new.exists.iter_mut().for_each(|row| retain(row, &kept));
                 }
             }
             Method::KeyColsBy(key) => new.col_key.clone_from(key),
@@ -515,6 +585,7 @@ impl Reference {
                 groups.dedup();
                 let entry = |group: &Vec<Value>, c: usize| -> Fields {
                     let rows = (0..keys.len()).filter(|r| keys[*r] == *group);
+                    let rows = rows.filter(|r| self.exists[*r][c]);
                     let over: Vec<Fields> = rows.map(|r| self.all(r, c)).collect();
                     let value = |value| self.value(value, &self.cols[c], &over).1;
                     let fields = entries.iter();
@@ -528,6 +599,8 @@ impl Reference {
                 let cols = 0..self.cols.len();
                 let of_group = |group| cols.clone().map(|c| entry(group, c)).collect();
                 new.entries = groups.iter().map(of_group).collect();
+                // Even one that nothing was aggregated into.
+                new.exists = vec![vec![true; self.cols.len()]; groups.len()];
                 let types = |fields: &[(Name, Named)]| {
                     let fields = fields.iter();
                     fields
@@ -569,7 +642,11 @@ const SHAPE: Shape = Shape {
 /// A pipeline of up to six methods, all of them accepted, which can look up in the dataset's table and
 /// group the rows.
 pub fn pipeline(choices: &mut Choices, dataset: &Dataset) -> Vec<Method> {
-    let mut reference = Reference::new(dataset);
+    pipeline_on(choices, Reference::new(dataset))
+}
+
+/// The same, on any matrix table.
+pub fn pipeline_on(choices: &mut Choices, mut reference: Reference) -> Vec<Method> {
     let mut methods = Vec::new();
     for step in 0..=choices.below(6) {
         let found = step == 0 && choices.one_in(3);
@@ -851,6 +928,15 @@ pub fn tracer(min_af: f64, min_cr: f64) -> Vec<Method> {
 ///
 /// If one of its methods returns an error.
 pub fn run(methods: &[Method], dataset: &Dataset) -> MatrixTable {
+    run_on(methods, matrix_table(dataset))
+}
+
+/// The same, on any matrix table.
+///
+/// # Panics
+///
+/// If one of its methods returns an error.
+pub fn run_on(methods: &[Method], mt: MatrixTable) -> MatrixTable {
     let call = |mt: MatrixTable, method: &Method| method.call(&mt).expect("an accepted method");
-    methods.iter().fold(matrix_table(dataset), call)
+    methods.iter().fold(mt, call)
 }

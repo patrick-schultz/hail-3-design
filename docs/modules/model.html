@@ -80,6 +80,8 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;Mod
       A statement is evaluated as written: loop over every combination of its index variables, evaluate the body, and keep, reduce or scan.
       Fills do not appear, because a model field has a value everywhere.
       A statement over a continuous variable is evaluated on the common refinement of its inputs’ pieces, with the measure applied per piece.
+      The prototype instead gives a continuous dimension a coordinate for each of its points, so its test genomes are a few dozen loci long.
+      Then where the pieces are cut cannot matter, because the model never sees them.
     </p>
 
     <h3 id="correct-result">What a correct result is</h3>

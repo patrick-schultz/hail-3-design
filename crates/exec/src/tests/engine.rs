@@ -361,8 +361,10 @@ fn with_two_tables(c: &mut Choices) -> Option<[Dataset; 2]> {
     let (short, whole) = (dataset(c), dataset(c));
     let lengths = [&short.rows, &short.sites, &whole.sites].map(|frame| {
         let (_, dimension) = frame.only_role().unwrap();
-        let DimensionKind::Discrete { key, .. } = dimension.kind();
-        matches!(key, Key::Fields(key) if key.len() == 2)
+        matches!(
+            dimension.kind(),
+            DimensionKind::Discrete { key: Key::Fields(key), .. } if key.len() == 2
+        )
     });
     (lengths == [true, false, true]).then_some([short, whole])
 }

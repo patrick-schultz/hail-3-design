@@ -64,6 +64,7 @@ fields:  at_locus               spans {variant}           an index field into ge
     <pre><code># hl.vds.to_dense_mt: the call if one is stored, otherwise the covering block
 dense.DP[v, s] += first(DP[v, s])                  where present[v, s]
 dense.DP[v, s] += first(ref.DP[at_locus[v], s])    where covered[at_locus[v], s]
+dense.exists   = whether either branch sent anything, which every aggregation over the entries takes as a weight
 
 # bases per sample at GQ ≥ 20: a reduction over genome, so it names a measure
 n[s]       = sum over p of (ref.GQ[p, s] ≥ 20), measured in base pairs
