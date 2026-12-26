@@ -8,6 +8,7 @@ use crate::frames::{
     Input, Key, SourceId, Statement, Subscript, THIS, Term,
 };
 use crate::hail2::{COVERED, PRESENT};
+use crate::layout::{Coord, Layout, Rows, Stored, StoredField};
 use crate::model::{ModelField, ModelFrame};
 use crate::schedule::Metadata;
 use crate::types::{HailType, Name, Value, key_order};
@@ -149,6 +150,51 @@ impl Metadata for Dataset {
             panic!("{field} is an index field")
         };
         8 * values.len() as u64
+    }
+
+    /// As a VDS is stored, in three strips.
+    fn strips(&self, frame: &Frame) -> Option<(Layout, usize)> {
+        let FrameKind::Read { name, .. } = frame.kind() else {
+            return None;
+        };
+        let col = ("col".into(), Coord::Position);
+        let along = match &**name {
+            "R" => vec![("row".into(), Coord::Position)],
+            "V" => vec![col, ("row".into(), Coord::Position)],
+            "B" => vec![col, ("genome".into(), Coord::Run)],
+            _ => return None,
+        };
+        let is_sparse = &**name != "R";
+        let fields = frame.fields().map(|(name, ty)| {
+            let FieldType::Value(value) = ty else {
+                panic!("{name} is an index field")
+            };
+            let is_flag = [PRESENT, COVERED].contains(&&**name);
+            StoredField {
+                name: name.clone(),
+                value: value.clone(),
+                nested: vec![],
+                fill: match is_flag {
+                    _ if !is_sparse => None,
+                    true => Some(Value::Bool(false)),
+                    false => Some(Value::NA),
+                },
+                stored: if is_flag {
+                    Stored::Constant(Value::Bool(true))
+                } else {
+                    Stored::Column
+                },
+            }
+        });
+        let layout = Layout {
+            top: [("strip".into(), Coord::Block)]
+                .into_iter()
+                .chain(along)
+                .collect(),
+            rows: if is_sparse { Rows::Some } else { Rows::Every },
+            fields: fields.collect(),
+        };
+        Some((layout, 3))
     }
 
     /// Two rows are a file.

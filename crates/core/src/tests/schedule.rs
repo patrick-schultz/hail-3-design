@@ -7,6 +7,7 @@ use proptest::prelude::*;
 use crate::expr;
 use crate::frames::{Action, Cuts, Dimension, Frame, FrameKind, ScheduledKind, Subscript, THIS};
 use crate::hail2::{Axis, MatrixTable, Table};
+use crate::layout::Layout;
 use crate::model::{ModelField, ModelFrame, OnError, eval};
 use crate::restrict::restrict;
 use crate::schedule::{Limits, Metadata, ScheduleError, schedule};
@@ -16,7 +17,8 @@ use crate::testing::frames::{
 };
 use crate::testing::generated;
 use crate::testing::hail2::{
-    Method, Named, annotate, field, keep, pipeline, run, run_on, tracer, variant_dataset,
+    Method, Named, Reference, annotate, field, keep, pipeline, pipeline_on, run, run_on, tracer,
+    variant_dataset,
 };
 use crate::types::{Name, Value};
 
@@ -425,6 +427,10 @@ impl Metadata for InFiles<'_> {
         let files = self.1.iter().cloned();
         files.map(|ends| ends.map(|end| vec![end])).collect()
     }
+
+    fn strips(&self, frame: &Frame) -> Option<(Layout, usize)> {
+        self.0.strips(frame)
+    }
 }
 
 /// Files that start and end with these numbers, and one whose rows have none.
@@ -804,17 +810,79 @@ fn a_form_that_is_not_built_is_an_error_that_names_it() {
     assert_eq!(error.to_string(), expected);
 }
 
+/// ```python
+/// mt = hl.vds.to_dense_mt(vds)
+/// mt = mt.annotate_rows(x = hl.agg.mean(mt.DP))
+/// mt = mt.filter_rows(mt.x > mt.AF)
+/// ```
 #[test]
-fn dense_calls_are_not_built_yet() {
+fn dense_calls_are_made_strip_by_strip() {
     let choices = &mut Choices::new(vec![4, 3]);
     let (dataset, calls, reference) = dataset(choices).with_variants(choices);
     let mt = variant_dataset(&dataset, &calls, &reference)
         .to_dense_mt()
         .unwrap();
     let depth = Named::aggregate("mean", [field("DP")], None);
-    let mt = run_on(&[annotate(Axis::Rows, "x", depth)], mt);
+    let high = expr::Expr::apply(">", [field("x"), field("AF")]);
+    let mt = run_on(
+        &[annotate(Axis::Rows, "x", depth), keep(Axis::Rows, high)],
+        mt,
+    );
     let action = restrict(&mt.rows().collect()).unwrap();
-    let error = schedule(&action, &dataset, Limits::default()).unwrap_err();
-    let form = "a statement with several branches";
-    assert!(matches!(error, ScheduleError::NotBuilt { form: found, .. } if found == form));
+    let scheduled = schedule(&action, &dataset, Limits::default()).unwrap();
+    let expected = "\
+F0[strip, row] = read R.{rid, AF, gene}[strip, row]    # cut into 3 by strip
+F1.rid[strip][row] = F0.rid[strip, row]
+F1.AF[strip][row] = F0.AF[strip, row]
+F1.gene[strip][row] = F0.gene[strip, row]
+F1.at[strip][row] = row
+F1.at_rid[strip][row] = point(F0.rid[strip, row], genome)
+F2[strip, col, row] = read V.{DP, present}[strip, col, row]    # cut into 3 by strip
+F3[strip, col, genome] = read B.{DP, covered}[strip, col, genome]    # cut into 3 by strip
+F4 = F1 + DP[strip][row, col] += first(F2.DP[strip, col, F1.at[strip][row]])  \
+weight F2.present[strip, col, F1.at[strip][row]]
+        + DP[strip][row, col] += first(F3.DP[strip, col, F1.at_rid[strip][row]])  \
+weight F3.covered[strip, col, F1.at_rid[strip][row]]
+        + the entry exists[strip][row, col] += first(True)  \
+weight F2.present[strip, col, F1.at[strip][row]]
+        + the entry exists[strip][row, col] += first(True)  \
+weight F3.covered[strip, col, F1.at_rid[strip][row]]
+F5.DP[F4.at[strip][row]][col] = F4.DP[strip][row, col]
+F5.the entry exists[F4.at[strip][row]][col] = F4.the entry exists[strip][row, col]
+F5.rid[F4.at[strip][row]] = F4.rid[strip][row]
+F5.AF[F4.at[strip][row]] = F4.AF[strip][row]
+F5.gene[F4.at[strip][row]] = F4.gene[strip][row]
+F6 = F5 + a0[row] += mean(F5.DP[row][col]) over col  weight F5.the entry exists[row][col]
+F7 = compact(F6, (a0 > AF))    # with up
+F8.rid[row] = F7.rid[row]
+F8.AF[row] = F7.AF[row]
+F8.gene[row] = F7.gene[row]
+F8.x[row] = F7.a0[row]
+collect F8
+";
+    assert_eq!(scheduled.to_string(), expected);
+}
+
+#[test]
+fn a_scheduled_pipeline_on_dense_calls_means_the_same() {
+    let share = Share::default();
+    let programs = generated(700, |c| {
+        let variants = dataset(c).with_variants(c);
+        let methods = pipeline_on(c, Reference::dense(&variants.0, &variants.1));
+        (variants, methods)
+    });
+    let config = ProptestConfig::with_cases(300);
+    proptest!(config, |(
+        ((dataset, calls, blocks), methods) in programs,
+        partitions in 1..5_usize,
+    )| {
+        let mt = variant_dataset(&dataset, &calls, &blocks).to_dense_mt().unwrap();
+        let mt = run_on(&methods, mt);
+        for table in [mt.rows(), mt.cols().unwrap()] {
+            let restricted = restrict(&table.collect()).unwrap();
+            let limits = Limits { partitions, ..Limits::default() };
+            share.count(check_within(&restricted, &dataset, limits)?);
+        }
+    });
+    share.assert_above(90);
 }

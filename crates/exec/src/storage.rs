@@ -61,8 +61,8 @@ use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::projection::{ProjectionExec, ProjectionExpr};
 use hail_core::frames::{
-    Cuts, Dimension, DimensionKind, Frame, FrameError, FrameKind, Key, Scheduled, ScheduledKind,
-    SourceId,
+    Cuts, Dimension, DimensionKind, Frame, FrameError, FrameKind, Key, ReadStrips, Scheduled,
+    ScheduledKind, SourceId,
 };
 use hail_core::layout::{
     self, Coord, Layout, LayoutError, Level, Rows, Stored, StoredField, schema,
@@ -574,6 +574,17 @@ impl StoredDataset {
         Ok(Frame::read(&self.source, name, roles.collect(), fields)?)
     }
 
+    /// What a plan calls the dataset.
+    fn label(&self) -> &str {
+        self.url.prefix().filename().unwrap_or("dataset")
+    }
+
+    /// The directory that has a frame, which is named by its rows unless the frame is sparse.
+    fn directory<'a>(&'a self, frame: &'a Name) -> &'a Name {
+        let stored = self.description.frames.get(frame);
+        stored.map_or(frame, |stored| &stored.top)
+    }
+
     pub fn col_key(&self) -> &[Name] {
         &self.description.col_key
     }
@@ -798,12 +809,48 @@ impl Metadata for Datasets {
         let (dataset, name) = self.of(dimension);
         dataset.ends[name].iter().flatten().cloned().collect()
     }
+
+    fn strips(&self, frame: &Frame) -> Option<(Layout, usize)> {
+        let (dataset, name) = self.stored(frame)?;
+        let layout = dataset.strips_layout(dataset.directory(name))?;
+        Some((layout, dataset.strips()?))
+    }
+}
+
+impl Datasets {
+    /// The stored dataset of a frame, and the name it has there.
+    fn stored<'a>(&'a self, frame: &'a Frame) -> Option<(&'a StoredDataset, &'a Name)> {
+        let FrameKind::Read { source, name } = frame.kind() else {
+            return None;
+        };
+        Some((&self.0[source], name))
+    }
+
+    fn scan_strips(&self, read: &ReadStrips) -> Result<LogicalPlan, DataFusionError> {
+        let Some((dataset, name)) = self.stored(&read.frame) else {
+            return exec_err!("only a stored frame is in strips");
+        };
+        let (_, table) = dataset.in_strips(dataset.directory(name), &read.cuts)?;
+        let schema = table.schema();
+        let coordinates = read.layout.coordinates().into_iter();
+        let mut columns: Vec<Name> = coordinates.map(|(name, _)| name).collect();
+        let fields = read.layout.fields.iter();
+        let fields = fields.filter(|field| field.stored == Stored::Column);
+        let is_read = |name: &&Name| fields.clone().any(|field| field.name == **name);
+        columns.extend(read.fields.iter().filter(is_read).cloned());
+        let columns = columns.iter().map(|name| schema.index_of(name));
+        let columns = columns.collect::<Result<Vec<_>, _>>()?;
+        let name = format!("{}.{name}", dataset.label());
+        LogicalPlanBuilder::scan(name, provider_as_source(table), Some(columns))?.build()
+    }
 }
 
 impl Source for Datasets {
     fn scan(&self, frame: &Scheduled) -> Result<LogicalPlan, DataFusionError> {
-        let ScheduledKind::Read { parts, cuts } = frame.kind() else {
-            panic!("only a read is scanned")
+        let (parts, cuts) = match frame.kind() {
+            ScheduledKind::Read { parts, cuts } => (parts, cuts),
+            ScheduledKind::Strips(read) => return self.scan_strips(read),
+            _ => panic!("only a read is scanned"),
         };
         let not_stored = || {
             let form = format!("{frame} does not have the layout it is stored in");
@@ -844,8 +891,7 @@ impl Source for Datasets {
                 })
             }
         };
-        let name = dataset.url.prefix().filename().unwrap_or("dataset");
-        let name = format!("{name}.{dimension}");
+        let name = format!("{}.{dimension}", dataset.label());
         LogicalPlanBuilder::scan(name, provider_as_source(table), Some(columns))?.build()
     }
 }

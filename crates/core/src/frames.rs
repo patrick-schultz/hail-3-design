@@ -25,9 +25,9 @@ use std::sync::{Arc, LazyLock};
 
 pub(crate) use cells::{Cell, Place, Rewrite, rebuild, rebuild_made};
 pub use scheduled::{
-    Cuts, Lookup, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody, ScheduledField,
-    ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement, ScheduledSubscript, Target,
-    TopLevel,
+    Cuts, Lookup, Places, ReadPart, ReadStrips, Scheduled, ScheduledAction, ScheduledBody,
+    ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement,
+    ScheduledSubscript, Target, TopLevel,
 };
 pub use statement::{Body, Branch, Clause, Input, Statement, Subscript, Term};
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arrow::array::RecordBatch;
 use arrow::datatypes::{DataType, Field, Schema};
-use datafusion_expr::{Expr as DfExpr, col};
+use datafusion_expr::{Expr as DfExpr, cast, col};
 use proptest::prelude::*;
 use serde_json::Value as Json;
 
@@ -415,6 +415,10 @@ proptest! {
             let found = evaluate(&searchsorted(vec![list], vec![col("c1")]), &batch).unwrap();
             prop_assert_eq!(&from_arrow(&HailType::Int64, found.as_ref()), &expected);
         }
+        let long = shared(col("c0"), &DataType::Int64);
+        let asked = cast(col("c1"), DataType::Int64);
+        let found = evaluate(&searchsorted(vec![long], vec![asked]), &batch).unwrap();
+        prop_assert_eq!(&from_arrow(&HailType::Int64, found.as_ref()), &expected);
     }
 }
 

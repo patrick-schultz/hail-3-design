@@ -370,6 +370,17 @@ impl StoredDataset {
         Some(strips.edges.len() + 1)
     }
 
+    /// How the rows of a VDS, its calls or its reference data are stored, by name.
+    pub(super) fn strips_layout(&self, name: &Name) -> Option<Layout> {
+        let strips = self.description.strips.as_ref()?;
+        let mut frames = strips.frames().into_iter();
+        let sparse = frames.find(|(frame, _)| frame.name == *name);
+        match sparse {
+            Some((frame, along)) => Some(strips.layout(frame, along)),
+            None => (*name == strips.rows).then(|| self.description.layout(name)),
+        }
+    }
+
     /// The rows of a VDS, its calls or its reference data by name, and how they are stored. Partition `i`
     /// has the strips from `cuts[i - 1]` up to `cuts[i]`, whole.
     pub fn in_strips(
@@ -377,18 +388,9 @@ impl StoredDataset {
         name: &Name,
         cuts: &[usize],
     ) -> Result<(Layout, Arc<dyn TableProvider>), DataFusionError> {
-        let Some(strips) = &self.description.strips else {
-            return exec_err!("the dataset has no strips");
-        };
-        let frames = strips.frames().into_iter();
-        let sparse = frames
-            .filter(|(frame, _)| frame.name == *name)
-            .map(|(frame, along)| strips.layout(frame, along))
-            .next();
-        let layout = match sparse {
-            Some(layout) => layout,
-            None if *name == strips.rows => self.description.layout(name),
-            None => return exec_err!("{name} is not stored in strips"),
+        let strips = self.description.strips.as_ref();
+        let (Some(strips), Some(layout)) = (strips, self.strips_layout(name)) else {
+            return exec_err!("{name} is not stored in strips");
         };
         // The end of a run says nothing about the order.
         let end = Coord::Run.columns(&strips.genome).remove(1).0;

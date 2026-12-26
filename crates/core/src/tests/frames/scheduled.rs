@@ -4,11 +4,13 @@ use proptest::prelude::*;
 
 use crate::expr::{Expr, FieldRef, TypeError};
 use crate::frames::{
-    Body, Cuts, FieldType, Frame, FrameError, Lookup, Places, ReadPart, Scheduled, ScheduledBody,
-    ScheduledInput, ScheduledKind, ScheduledStatement, Subscript, THIS, Target,
+    Body, Cuts, FieldType, Frame, FrameError, Lookup, Places, ReadPart, ReadStrips, Scheduled,
+    ScheduledBody, ScheduledInput, ScheduledKind, ScheduledStatement, ScheduledSubscript,
+    Subscript, THIS, Target, Term,
 };
-use crate::layout::{Coord, Stored};
+use crate::layout::{Coord, Level, Stored};
 use crate::model::{OnError, eval};
+use crate::schedule::Metadata;
 use crate::testing::frames::{Dataset, dataset, term, with_sites};
 use crate::testing::scheduled::{
     dimension, found_by, output, read_at, scheduled_action, sites, statement,
@@ -423,6 +425,86 @@ fn a_read_is_cut_by_rising_values_of_its_key() {
         at: one(),
     };
     assert_eq!(kept.cut(cuts).unwrap_err(), FrameError::NotStored);
+}
+
+/// A list of the rows of a strip has places of its own, which are not the numbers that the calls have.
+#[test]
+fn a_place_in_a_strip_is_not_the_number_of_a_row() {
+    let (dataset, calls, _) =
+        dataset(&mut Choices::new(vec![4, 3])).with_variants(&mut Choices::new(vec![1, 2, 0, 3]));
+    let read = |frame: &Frame, fields: &[&str]| {
+        let (layout, _) = dataset.strips(frame).unwrap();
+        Scheduled::strips(ReadStrips {
+            frame: frame.clone(),
+            fields: fields.iter().map(|name| (*name).into()).collect(),
+            layout,
+            counts: [("row".into(), 4), ("col".into(), 3)].into(),
+            cuts: vec![],
+        })
+    };
+    let rows = read(&dataset.rows, &["rid"]).unwrap();
+    let at = Body::Index(Subscript::Var("r".into()));
+    let lists = statement(
+        None,
+        ["st", "r"],
+        vec![read_at("R", &rows, [("strip", "st"), ("row", "r")])],
+        [("strip", "st")],
+        vec![
+            output("rid", [("row", "r")], None, term([Expr::field("R", "rid")])),
+            output("at", [("row", "r")], None, at),
+        ],
+    );
+    let lists = Scheduled::statement(lists).unwrap();
+    let levels = lists.layout().fields.into_iter().map(|field| field.nested);
+    for nested in levels {
+        assert_eq!(nested, vec![("row".into(), Level::InBlock)]);
+    }
+
+    let calls = read(&calls, &["DP", "present"]).unwrap();
+    let tile = |row: ScheduledSubscript, branches: [usize; 2]| {
+        let mut of_calls = read_at("V", &calls, [("strip", "st"), ("col", "c")]);
+        of_calls.at.insert("row".into(), row);
+        let sent = |name: &str| Term {
+            args: vec![Expr::field("V", name)],
+            weight: Some(Expr::field("V", "present")),
+        };
+        let first = |name: &str, field: &str, count: usize| {
+            let body = ScheduledBody::Branches(vec![sent(field); count]);
+            output(name, [("row", "r"), ("col", "c")], Some("first"), body)
+        };
+        Scheduled::statement(ScheduledStatement {
+            extends: Some("S".into()),
+            vars: vec![
+                ("st".into(), dimension(&lists, "strip")),
+                ("r".into(), dimension(&lists, "row")),
+                ("c".into(), dimension(&calls, "col")),
+            ],
+            inputs: vec![
+                read_at("S", &lists, [("strip", "st"), ("row", "r")]),
+                of_calls,
+            ],
+            top: vec![("strip".into(), Target::Var("st".into()))],
+            outputs: vec![
+                first("DP", "DP", branches[0]),
+                first("exists", "present", branches[1]),
+            ],
+        })
+    };
+    let through = || ScheduledSubscript::Through(FieldRef::new("S", "at"));
+    let made = tile(through(), [2, 2]).unwrap();
+    let nested = &made.layout().fields[2].nested;
+    let expected = [("row", Level::InBlock), ("col", Level::Dense)];
+    assert_eq!(*nested, expected.map(|(role, level)| (role.into(), level)));
+    assert_eq!(
+        tile(ScheduledSubscript::Var("r".into()), [2, 2]).unwrap_err(),
+        FrameError::TwoNumberings("r".into())
+    );
+    let one_less = tile(through(), [2, 1]).unwrap_err();
+    assert_eq!(one_less, FrameError::WrongNumberOfValues);
+
+    let missing = read(&dataset.rows, &["DP"]).unwrap_err();
+    let unknown = TypeError::UnknownField(FieldRef::new(THIS, "DP"));
+    assert_eq!(missing, FrameError::Type(unknown));
 }
 
 proptest! {

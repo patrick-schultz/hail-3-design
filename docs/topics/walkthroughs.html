@@ -271,18 +271,17 @@ out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
 <pre><code>loops:  strips (box), strip, v1 in the strip;  nested: column blocks, columns in each
 
 S[st][v1]        = R1.{up_v, at_locus}[v1]
-T[st][v1, s]    += first(n_alt(V.LGT[st, s, S.up_v[st][v1]]))   where V.present[…]                              # a row is one call
-T[st][v1, s]    += first(0)                                     where Ref.covered[st, s, p][S.at_locus[st][v1]]   # a row is one run p
-                   in order of st, calls before runs            for every st in S
-F0.g[v1][s]      = T[st][v1, s]
+T = S + g[st][v1, s] += first(n_alt(V.LGT[st, s, S.up_v[st][v1]]))   where V.present[…]                              # a row is one call
+      + g[st][v1, s] += first(0)                                     where Ref.covered[st, s, p][S.at_locus[st][v1]]   # a row is one run p
+F0.g[v1][s]      = T.g[st][v1, s]
 F1 = F0 + q[v1] += (count, sum, sumsq)(g[v1][s])                weight defined(g[v1][s])
         + mean[v1], len[v1]
 F2               = compact(F1, len &gt; 0.1)                                       # over v2
 G[st, cb][v2, c] = F2.g[v2][cb, c]                                              # materialize: for a product, with mean and len</code></pre>
-<pre><code>S   = γ[strip; up_v, at_locus = shared(array_agg(… ORDER BY locus, alleles))](σ[in_intervals(locus, X1)](R))
-A   = π[strip, b = 1, lo = pos, hi = pos + 1, s, g = n_alt(LGT)](V ⋈[strip] S)            -- pos = position of v in S.up_v; none: dropped
-B   = π[strip, b = 2, lo, hi = searchsorted(S.at_locus, lo | hi), s, g = 0](Covered ⋈[strip] S)     -- lo = hi: dropped
-T   = S ⟕[strip] γ[strip; tile(first)(lo .. hi, s, g)](OrderedUnion[strip, b](A, B))
+<pre><code>S   = γ[strip; v1, up_v, at_locus = array_agg(… ORDER BY v1)](σ[in_intervals(locus, X1)](R))
+A   = π[strip, from, to = searchsorted(shared(S.up_v), v | v + 1), s, g = n_alt(LGT)](V ⋈[strip] S)      -- from = to: writes nothing
+B   = π[strip, from, to = searchsorted(shared(S.at_locus), lo | hi), s, g = 0](Covered ⋈[strip] S)
+T   = γ[strip; first(v1, …), tile(first)(from .. to, s, g)](OrderedUnion[strip](S, A, B))               -- a row of S covers nothing
 F0  = Unnest[v1](T)                                               -- no call and no run in the strip: all NA
 F2  = σ[len &gt; 0.1](π[…, q = over(…)(g), mean, len](F0))
 G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code></pre>
@@ -290,23 +289,28 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       <li><strong>Each branch reads only what is stored.</strong>
       A cell where <code>present</code> or <code>covered</code> is false sends nothing, so neither branch needs an outer join, and the two sparse inputs are never aligned with each other.
       Both fields are true on every stored row, so <a href="../modules/layout.html#stored-constants">they take no column</a>.</li>
-      <li><strong>Every strip of <code>S</code> is in <code>T</code>.</strong>
-      A strip can have variants and no data for any sample, and those variants still belong in the matrix.</li>
+      <li><strong>Calls and runs find their variants in the same way.</strong>
+      Each covers a stretch of a coordinate, and a search for its two ends gives the range of variants in it.
+      A call covers a stretch of one variant number, a run a stretch of loci.
+      The range is one row until the tile is written, and an empty one writes nothing.</li>
+      <li id="frame-in-the-union"><strong>Every strip of <code>S</code> is in <code>T</code>,</strong> because <code>S</code> is an input of the union.
+      A strip can have variants and no data for any sample, and those variants still belong in the matrix.
+      A left join of <code>S</code> with the tiles would give the same rows, but DataFusion’s merge join collects its output into full batches, and here a row is a whole strip.
+      A partition of eight strips then took 3.5&nbsp;GB, and takes 0.7&nbsp;GB with the union <em>(run on 56.0.0)</em>.</li>
       <li><strong>One aggregate writes the tile.</strong>
       Its output has <code>v1</code> and <code>s</code> in the second bracket, so <a href="../modules/aggregators.html#tiles-as-state">its state is a tile</a>, one byte per cell.
       The rows arrive a strip at a time, calls first, and a run writes only the cells no call has written, so a call that is <code>NA</code> stays <code>NA</code>.</li>
       <li><strong>The order is there already.</strong>
-      Both scans are sorted by strip, and <a href="../modules/df_ext.html#ordered-union"><code>OrderedUnion</code></a> keeps the two inputs of a box in one partition.
+      Both scans are sorted by strip, and <a href="../modules/df_ext.html#ordered-union"><code>OrderedUnion</code></a> keeps the inputs of a box in one partition.
       Without the order the aggregate would hold every strip of the box at once.</li>
       <li>After <code>F0</code> every step is one that Canary&nbsp;1 has.
       <code>g</code> is computed once: its aggregates and the filter on them are in <a href="../modules/schedule.html#what-shares-a-relation">one frame</a>.</li>
-      <li>A reference run becomes a range of positions and stays one row until the tile is written.</li>
       <li id="shared-loci"><strong>The runs of a strip share its list of loci.</strong>
       An ordinary Arrow list would be copied to every run by the join: with 4,096 loci, 16&nbsp;kB for a row of a few numbers.
       <code>shared</code> casts it to a <code>ListView</code>, where a row holds only where its list is.
-      For two strips of 10,000 samples, with 1.6 million calls and as many runs, <code>T</code> takes 0.33&nbsp;s with shared lists, 0.82&nbsp;s with copied ones, and 0.30&nbsp;s when positions are computed with no list at all <em>(run on 56.0.0)</em>.
+      For two strips of 10,000 samples in memory, with 1.6 million calls and as many runs, making the tiles took 0.33&nbsp;s with shared lists, 0.82&nbsp;s with copied ones, and 0.30&nbsp;s with positions computed and no list at all <em>(run on 56.0.0)</em>.
       It depends on how the merge join and Arrow’s kernels build their output, so a test in <code>df_ext</code> checks that the lists are not copied.</li>
-      <li><code>S</code> has three readers and is recomputed for each, from the row fields only.</li>
+      <li><code>S</code> has three readers, the union and the two branches, and is recomputed for each from the row fields only.</li>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>
       <li><code>G</code> is <a href="matrix-products.html#what-is-stored">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
@@ -314,11 +318,17 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       For (b) with up to about 20,000 samples a box spans every sample, and each strip is multiplied in this pass with no file:
       <code>rrm[][s, s2] += dot(z[v2][s], z[v2][s2])</code>, which is <code>γ[; each(each(dot))(z, z)]</code>.</li>
       <li>A task holds one strip at full width.
-      For 4,096 variants and 100,000 samples <code>T</code> is 0.4&nbsp;GB.
+      For 4,096 variants and 100,000 samples <code>T</code> is 0.4&nbsp;GB, and twice that while the tile is turned.
       The sink collects as much again for the tiles of <code>G</code>.
       An exon filter leaves 100 variants or so, and then both are small.
       Both grow with the samples, and when they do not fit <a href="../modules/schedule.html#full-width-boxes">the strip is cut</a>, or <code>q</code> is joined back.</li>
     </ul>
+
+    <p>
+      The prototype makes this plan from <code>to_dense_mt</code>, without the filter by exon <em>(run on generated VDSs)</em>.
+      On the two strips above, reading Parquet, making dense <code>DP</code> and taking its mean for each row took 0.45&nbsp;s in one partition and 0.23&nbsp;s in two.
+      Memory peaked at 0.46&nbsp;GB for one strip, and at 0.7&nbsp;GB for two, four or eight in one partition <em>(run on 56.0.0)</em>.
+    </p>
 
     <h3 id="canary-2-products">(b) and (c) The matrix products</h3>
     <p>

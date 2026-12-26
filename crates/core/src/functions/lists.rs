@@ -4,8 +4,8 @@ use std::cmp::Ordering;
 use std::sync::{Arc, LazyLock};
 
 use arrow::array::{
-    Array, ArrayRef, AsArray, Int64Array, ListArray, NullBufferBuilder, UInt64Array,
-    make_comparator,
+    Array, ArrayRef, ArrowPrimitiveType, AsArray, Int64Array, ListArray, NullBufferBuilder,
+    UInt64Array, make_comparator,
 };
 use arrow::buffer::OffsetBuffer;
 use arrow::compute::{SortOptions, take, take_arrays};
@@ -403,15 +403,15 @@ impl Search {
     }
 }
 
-/// `searchsorted` in lists of one int32 with no `NA`, such as the loci of a strip. A comparator costs
+/// `searchsorted` in lists of one number with no `NA`, such as the loci of a strip. A comparator costs
 /// more than the rest of the search.
-fn count_int32(key: &Lists, values: &ArrayRef) -> Option<Int64Array> {
-    let elements = key.elements().as_primitive_opt::<Int32Type>()?;
+fn count_before<T: ArrowPrimitiveType>(key: &Lists, values: &ArrayRef) -> Option<Int64Array> {
+    let elements = key.elements().as_primitive_opt::<T>()?;
     if elements.null_count() > 0 {
         return None;
     }
-    let values = values.as_primitive::<Int32Type>();
-    let place = |(row, value): (usize, Option<i32>)| {
+    let values = values.as_primitive::<T>();
+    let place = |(row, value): (usize, Option<T::Native>)| {
         let (value, (start, length)) = value.zip(key.at(row))?;
         let list = &elements.values()[start..start + length];
         i64::try_from(list.partition_point(|element| *element < value)).ok()
@@ -458,7 +458,8 @@ impl ScalarUDFImpl for Search {
         let counts = self.name == SEARCHSORTED_NAME;
         if counts
             && let [(key, values, _)] = &parts[..]
-            && let Some(places) = count_int32(key, values)
+            && let Some(places) = count_before::<Int32Type>(key, values)
+                .or_else(|| count_before::<Int64Type>(key, values))
         {
             return returned(Arc::new(places), is_constant);
         }

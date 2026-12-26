@@ -17,14 +17,16 @@
 //! - A reduction over the rows ends a pass. Those that could run side by side share one.
 //! - A group of the rows is a row of a new relation, by its key. All that is reduced by one Group is one
 //!   statement, which lists the groups too, and a pass can go on from there.
+//! - Calls and reference blocks that are stored in strips become entries strip by strip, in a statement with
+//!   a branch for each, and then a pass goes on as from a read. A task has whole strips.
 //! - A frame that two passes need is computed in both.
 //! - A sort is of a small frame, or of a table that has no entries.
 //!
 //! Anything else is an error that names the frame. Not built yet: the blocked order; boxes and their
-//! limits; missing rows; sparse layouts; reductions of the rows at two sets of columns in one pass; a
-//! lookup in a large table by another key than that of the rows, or from the columns; groups of the
-//! columns, a lookup in groups, and reductions by one Group at two sets of columns; other joins, products,
-//! and everything else on the design page.
+//! limits; missing rows; sparse layouts, but for dense calls from strips; reductions of the rows at two
+//! sets of columns in one pass; a lookup in a large table by another key than that of the rows, or from
+//! the columns, or next to dense calls; groups of the columns, a lookup in groups, and reductions by one
+//! Group at two sets of columns; other joins, products, and everything else on the design page.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -32,12 +34,12 @@ use std::collections::{BTreeMap, HashMap};
 use crate::aggregators;
 use crate::expr::{Expr, FieldRef, TypedExpr, TypedKind};
 use crate::frames::{
-    Action, Body, Cell, Cuts, Dimension, DimensionKind, FieldType, Frame, FrameError, FrameKind,
-    Key, Lookup, Match, Place, Places, ReadPart, Scheduled, ScheduledAction, ScheduledBody,
-    ScheduledInput, ScheduledOutput, ScheduledStatement, ScheduledSubscript, Statement, Subscript,
-    THIS, Target, Term,
+    Action, Body, Branch, Cell, Cuts, Dimension, DimensionKind, FieldType, Frame, FrameError,
+    FrameKind, Key, Lookup, Match, Place, Places, ReadPart, ReadStrips, Scheduled, ScheduledAction,
+    ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement, ScheduledSubscript,
+    Statement, Subscript, THIS, Target, Term,
 };
-use crate::layout::Coord;
+use crate::layout::{Coord, Layout};
 use crate::types::{Name, Value, key_order};
 
 /// What is known of the stored datasets.
@@ -51,6 +53,9 @@ pub trait Metadata {
     /// The keys of the first and the last row of each file of a stored dimension, in order. A file with
     /// no rows is left out.
     fn files(&self, dimension: &Dimension) -> Vec<[Vec<Value>; 2]>;
+    /// The layout of a frame that is stored in strips of the genome, and how many there are. The strip is
+    /// its first variable, and the columns are the next if it is over them.
+    fn strips(&self, frame: &Frame) -> Option<(Layout, usize)>;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -213,12 +218,25 @@ impl Form<'_> {
 
 /// The value of an output, and its aggregator.
 fn line<'a>(statement: &'a Statement, output: &Name) -> (&'a Body, Option<&'a Name>) {
+    branch_line(statement, 0, output)
+}
+
+fn branch_line<'a>(
+    statement: &'a Statement,
+    branch: usize,
+    output: &Name,
+) -> (&'a Body, Option<&'a Name>) {
     let outputs = statement.outputs.iter();
-    let mut lines = outputs.zip(&statement.branches[0].values);
+    let mut lines = outputs.zip(&statement.branches[branch].values);
     let ((_, aggregator), body) = lines
         .find(|((name, _), _)| name == output)
         .expect("the frame has the field");
     (body, aggregator.as_ref())
+}
+
+/// Whether these are the points of a continuous dimension.
+fn is_points(frame: &Frame) -> bool {
+    matches!(frame.kind(), FrameKind::Points)
 }
 
 /// Whether a field is one that its frame computes, and not one that a constructor made or carries.
@@ -226,8 +244,18 @@ fn is_computed(frame: &Frame) -> bool {
     matches!(frame.kind(), FrameKind::Index(_) | FrameKind::Lookup { .. })
 }
 
+/// What a branch reads: a frame that is stored in strips, at the rows, or at the loci they have. Then it is
+/// also the field that has those, and the genome.
+#[derive(Clone, PartialEq, Eq)]
+struct Branched {
+    frame: Frame,
+    locus: Option<(Field, Dimension)>,
+}
+
 struct Scheduler<'a> {
     metadata: &'a dyn Metadata,
+    /// The most ranges that rows are cut into.
+    partitions: usize,
     frames: Vec<&'a Frame>,
     /// The filter, the sort or the Group that made each dimension that is not stored.
     made: HashMap<Dimension, &'a Frame>,
@@ -289,6 +317,7 @@ impl<'a> Scheduler<'a> {
         let mut with_entries: Vec<Dimension> = Vec::new();
         let mut scheduler = Scheduler {
             metadata,
+            partitions: limits.partitions,
             made: HashMap::new(),
             cols: vec![],
             joined: vec![],
@@ -300,14 +329,28 @@ impl<'a> Scheduler<'a> {
             lists: RefCell::default(),
             frames,
         };
+        // The columns of what is stored in strips become lists.
+        let mut in_strips: Vec<Dimension> = Vec::new();
+        for frame in &scheduler.frames {
+            if let FrameKind::Read { .. } = frame.kind()
+                && frame.roles().len() > 1
+                && let Some((layout, _)) = metadata.strips(frame)
+            {
+                in_strips.push(frame.roles()[&layout.top[1].0].clone());
+            }
+        }
+        let is_in_lists = |dimension: &Dimension| {
+            in_strips.contains(dimension) || metadata.is_in_lists(dimension)
+        };
         for &frame in &scheduler.frames {
             match frame.kind() {
                 FrameKind::Read { .. } => {
-                    for dimension in frame.roles().values() {
+                    let listed = frame.roles().values();
+                    for dimension in listed.filter(|dimension| dimension.domain().is_none()) {
                         if !stored.contains(dimension) {
                             stored.push(dimension.clone());
                         }
-                        if frame.roles().len() > 1 && !metadata.is_in_lists(dimension) {
+                        if frame.roles().len() > 1 && !is_in_lists(dimension) {
                             with_entries.push(dimension.clone());
                         }
                     }
@@ -321,6 +364,8 @@ impl<'a> Scheduler<'a> {
                     matches: Match::Group,
                     ..
                 } => {}
+                // It is an index field to the locus itself.
+                FrameKind::Lookup { into, .. } if is_points(into) => {}
                 FrameKind::Lookup { into, .. } => {
                     let into = scheduler.stored(into.only_role()?.1);
                     if scheduler.made.contains_key(&into) {
@@ -344,7 +389,7 @@ impl<'a> Scheduler<'a> {
         stored.retain(|dimension| !is_table(dimension));
         // Columns alone are the rows of a table.
         if stored.len() > 1 {
-            stored.retain(|dimension| metadata.is_in_lists(dimension));
+            stored.retain(&is_in_lists);
         } else {
             stored.clear();
         }
@@ -557,6 +602,9 @@ impl<'a> Scheduler<'a> {
                     matches: Match::Group,
                     ..
                 } => {}
+                FrameKind::Lookup { into, .. } if is_points(into) => {}
+                // What it reads is in strips, and not small.
+                FrameKind::Index(statement) if statement.branches.len() > 1 => {}
                 FrameKind::Compact { of, .. } | FrameKind::Sort { of, .. } => {
                     let (_, over) = of.only_role()?;
                     let over = self.is_cols(over).then(|| (THIS.into(), over.clone()));
@@ -648,7 +696,9 @@ impl<'a> Scheduler<'a> {
         for &frame in &self.frames {
             let below = frame.inputs().into_iter().map(|input| depths[input]).max();
             let mut depth = below.unwrap_or(0);
-            if let FrameKind::Index(_) = frame.kind() {
+            if let FrameKind::Index(statement) = frame.kind()
+                && statement.branches.len() == 1
+            {
                 let form = self.form(frame)?;
                 if form.ends() {
                     let (_, row) = form.row.expect("it reduces the rows");
@@ -931,6 +981,7 @@ impl<'a> Scheduler<'a> {
         let mut computed: Vec<(&Frame, Vec<Name>)> = Vec::new();
         let mut joins: Vec<(&Frame, Vec<Want>)> = Vec::new();
         let mut by_group: Vec<(&Frame, Vec<Name>)> = Vec::new();
+        let mut dense: Vec<(&Frame, Vec<Name>)> = Vec::new();
         let mut before: Vec<Want> = Vec::new();
         let mut open = wanted;
         while let Some(want) = open.pop() {
@@ -963,6 +1014,15 @@ impl<'a> Scheduler<'a> {
                 }
                 continue;
             }
+            if let FrameKind::Index(statement) = frame.kind()
+                && statement.branches.len() > 1
+            {
+                let outputs = of_frame(&mut dense, self.of_action(frame));
+                if !outputs.contains(name) {
+                    outputs.push(name.clone());
+                }
+                continue;
+            }
             if self.form(frame)?.by_group {
                 let outputs = of_frame(&mut by_group, self.of_action(frame));
                 if !outputs.contains(name) {
@@ -979,6 +1039,7 @@ impl<'a> Scheduler<'a> {
 
         let cut = cut || !joins.is_empty();
         let mut columns = match self.made.get(over) {
+            None if !dense.is_empty() => self.dense_rows(over, &stored, dense)?,
             None => self.stored_rows(over, &stored, cut)?,
             Some(made) if matches!(made.kind(), FrameKind::Group { .. }) => {
                 self.groups(made, by_group)?
@@ -1242,6 +1303,277 @@ impl<'a> Scheduler<'a> {
             None => read,
         };
         Ok(Columns { frame, names, sets })
+    }
+
+    /// The rows with the entries that one statement makes of what is stored in strips, and some fields of
+    /// their own.
+    fn dense_rows(
+        &self,
+        over: &Dimension,
+        wanted: &[Want],
+        mut dense: Vec<(&Frame, Vec<Name>)>,
+    ) -> Result<Columns> {
+        let (frame, mut outputs) = dense.remove(0);
+        if !dense.is_empty() {
+            return not_built(frame, "two frames of dense calls in one pass");
+        }
+        let mut joins = self.frames.iter().filter(|frame| match frame.kind() {
+            FrameKind::Lookup { into, .. } => !is_points(into),
+            _ => false,
+        });
+        let is_joined = joins.any(|lookup| {
+            let (from, into) = self.ends(lookup);
+            self.is_joined(into) && [from, into].iter().any(|end| self.stored(end) == *over)
+        });
+        if is_joined {
+            return not_built(frame, "a lookup in a large table next to dense calls");
+        }
+        let FrameKind::Index(statement) = frame.kind() else {
+            unreachable!("it has branches")
+        };
+        in_order(frame, &mut outputs);
+        let branches = statement.branches.iter();
+        let branches = branches.map(|branch| self.branch(frame, branch));
+        let branches = branches.collect::<Result<Vec<Branched>>>()?;
+
+        // The rows, with the loci that the reference blocks are found by.
+        let mut fields: Vec<Field> = Vec::new();
+        let on_rows = wanted.iter().map(|want| want.held.of.clone());
+        let loci = branches.iter().filter_map(|branch| branch.locus.clone());
+        for field in on_rows.clone().chain(loci.clone().map(|(field, _)| field)) {
+            if !fields.contains(&field) {
+                fields.push(field);
+            }
+        }
+        let rows = self.stored_over(over)?;
+        if fields.iter().any(|(of, _)| of != rows) || rows.roles().len() > 1 {
+            return not_built(frame, "dense calls next to stored entries");
+        }
+        let mut names: Vec<Name> = fields.into_iter().map(|(_, name)| name).collect();
+        in_order(rows, &mut names);
+        let sites = self.in_strips(frame, rows, names.clone())?;
+        let [strip, row] = [0, 1].map(|i| sites.top()[i].clone());
+        let var = |name: &Name| ScheduledSubscript::Var(name.clone());
+
+        // The rows of each strip, as lists.
+        let list = |name: &Name, body| ScheduledOutput {
+            name: name.clone(),
+            nested: vec![(row.role.clone(), row.role.clone())],
+            aggregator: None,
+            body,
+        };
+        let copy_of = |name: &Name| copy(&(rows.clone(), name.clone()), FieldRef::new(ROWS, name));
+        let mut lists: Vec<_> = names.iter().map(|name| list(name, copy_of(name))).collect();
+        let unused_in = |lists: &[ScheduledOutput<Expr>], name: &str| {
+            let taken = lists.iter().map(|list| &list.name);
+            let taken = taken.chain([&strip.role, &row.role]);
+            unused_name(&taken.collect::<Vec<_>>(), name)
+        };
+        let at = unused_in(&lists, "at");
+        let own = ScheduledBody::Index(Subscript::Var(row.role.clone()));
+        lists.push(list(&at, own));
+        let mut places: Vec<(Option<(Field, Dimension)>, Name)> = vec![(None, at.clone())];
+        for (locus, genome) in loci {
+            let known = Some((locus.clone(), genome.clone()));
+            if places.iter().all(|(other, _)| *other != known) {
+                let name = unused_in(&lists, &format!("at_{}", locus.1));
+                let body = ScheduledBody::Point(FieldRef::new(ROWS, &locus.1), genome);
+                lists.push(list(&name, body));
+                places.push((known, name));
+            }
+        }
+        let on_strips = |top: Vec<(Name, Target)>, with_cols: Option<&(Name, Dimension)>| {
+            let vars = [&strip, &row].map(|top| (top.role.clone(), top.dimension.clone()));
+            ScheduledStatement {
+                extends: None,
+                vars: vars.into_iter().chain(with_cols.cloned()).collect(),
+                inputs: vec![],
+                top,
+                outputs: vec![],
+            }
+        };
+        let of_strip = || vec![(strip.role.clone(), Target::Var(strip.role.clone()))];
+        let input = |name: &str, frame: &Scheduled, at: Vec<(&Name, ScheduledSubscript)>| {
+            let at = at.into_iter().map(|(role, at)| (role.clone(), at));
+            ScheduledInput {
+                name: name.into(),
+                frame: frame.clone(),
+                at: at.collect(),
+            }
+        };
+        let here = [&strip.role, &row.role].map(|role| (role, var(role)));
+        let packed = Scheduled::statement(ScheduledStatement {
+            inputs: vec![input(ROWS, &sites, here.to_vec())],
+            outputs: lists,
+            ..on_strips(of_strip(), None)
+        })?;
+
+        // A tile for each strip, from what the branches send to it.
+        let (_, cols) = self.role(frame, true)?.expect("entries have columns");
+        let col = unused_name(&[&strip.role, &row.role], cols.label());
+        let of_cols = (col.clone(), cols.clone());
+        let mut inputs = vec![input(ROWS, &packed, here.to_vec())];
+        for (i, branch) in branches.iter().enumerate() {
+            let mut fields: Vec<Name> = Vec::new();
+            for output in &outputs {
+                let (body, _) = branch_line(statement, i, output);
+                fields.extend(body.fields_read().into_iter().map(|field| field.field));
+            }
+            in_order(&branch.frame, &mut fields);
+            fields.dedup();
+            let stored = self.in_strips(frame, &branch.frame, fields)?;
+            let mut places = places.iter();
+            let place = places.find(|(locus, _)| *locus == branch.locus);
+            let (_, place) = place.expect("every branch has one");
+            let through = ScheduledSubscript::Through(FieldRef::new(ROWS, place));
+            let roles = [0, 1, 2].map(|i| &stored.top()[i].role);
+            let at = vec![
+                (roles[0], var(&strip.role)),
+                (roles[1], var(&col)),
+                (roles[2], through),
+            ];
+            inputs.push(input(&format!("V{}", i + 1), &stored, at));
+        }
+        let mut names_of: HashMap<Held, Name> = HashMap::new();
+        let mut tiles: Vec<ScheduledOutput<Expr>> = Vec::new();
+        for output in &outputs {
+            let terms = (0..branches.len()).map(|i| {
+                let (Body::Term(term), _) = branch_line(statement, i, output) else {
+                    unreachable!("no aggregator combines coordinates")
+                };
+                let renamed = |expr: &TypedExpr| {
+                    expr.rename(&|field| FieldRef::new(&format!("V{}", i + 1), &field.field))
+                };
+                Term {
+                    args: term.args.iter().map(renamed).collect(),
+                    weight: term.weight.as_ref().map(renamed),
+                }
+            });
+            let known = packed.fields().iter().map(|field| &field.name);
+            let known = known.chain(tiles.iter().map(|tile| &tile.name));
+            let known = known.chain([&strip.role, &row.role, &col]);
+            let name = unused_name(&known.collect::<Vec<_>>(), output);
+            names_of.insert((frame.clone(), output.clone()).into(), name.clone());
+            let nested = [&row.role, &col].map(|role| (role.clone(), role.clone()));
+            tiles.push(ScheduledOutput {
+                name,
+                nested: nested.to_vec(),
+                aggregator: branch_line(statement, 0, output).1.cloned(),
+                body: ScheduledBody::Branches(terms.collect()),
+            });
+        }
+        let copies = tiles.iter().map(|tile| ScheduledOutput {
+            name: tile.name.clone(),
+            nested: vec![(col.clone(), col.clone())],
+            aggregator: None,
+            body: ScheduledBody::Term(Term {
+                args: vec![Expr::field(ROWS, &tile.name)],
+                weight: None,
+            }),
+        });
+        let mut opened: Vec<_> = copies.collect();
+        let tiles = Scheduled::statement(ScheduledStatement {
+            extends: Some(ROWS.into()),
+            inputs,
+            outputs: tiles,
+            ..on_strips(of_strip(), Some(&of_cols))
+        })?;
+
+        // The rows again. One field is enough to list them.
+        let mut on_rows: Vec<Field> = on_rows.collect();
+        on_rows.sort_by_key(|(_, name)| names.iter().position(|other| other == name));
+        if on_rows.is_empty() {
+            on_rows.extend(names.first().map(|name| (rows.clone(), name.clone())));
+        }
+        for field in on_rows {
+            opened.push(ScheduledOutput {
+                name: field.1.clone(),
+                nested: vec![],
+                aggregator: None,
+                body: copy(&field, FieldRef::new(ROWS, &field.1)),
+            });
+            let name = field.1.clone();
+            names_of.insert(field.into(), name);
+        }
+        let every = here.into_iter().chain([(&col, var(&col))]);
+        let top = vec![(row.role.clone(), Target::Through(FieldRef::new(ROWS, &at)))];
+        let frame = Scheduled::statement(ScheduledStatement {
+            inputs: vec![input(ROWS, &tiles, every.collect())],
+            outputs: opened,
+            ..on_strips(top, Some(&of_cols))
+        })?;
+        Ok(Columns {
+            frame,
+            names: names_of,
+            sets: vec![(cols, col)],
+        })
+    }
+
+    /// Some fields of a frame that is stored in strips. A partition has whole strips, and about as many as
+    /// another. `of` is the frame that needs them.
+    fn in_strips(&self, of: &Frame, stored: &Frame, fields: Vec<Name>) -> Result<Scheduled> {
+        let Some((layout, strips)) = self.metadata.strips(stored) else {
+            return not_built(of, "several branches over what is not stored in strips");
+        };
+        let listed = stored.roles().iter();
+        let listed = listed.filter(|(_, dimension)| dimension.domain().is_none());
+        let partitions = self.partitions.clamp(1, strips.max(1));
+        Ok(Scheduled::strips(ReadStrips {
+            frame: stored.clone(),
+            fields,
+            layout,
+            counts: listed
+                .map(|(role, dimension)| (role.clone(), self.metadata.coordinates(dimension)))
+                .collect(),
+            cuts: (1..partitions).map(|i| i * strips / partitions).collect(),
+        })?)
+    }
+
+    /// What a branch of dense calls reads.
+    fn branch(&self, frame: &Frame, branch: &Branch) -> Result<Branched> {
+        let mut found: Option<Branched> = None;
+        for body in &branch.values {
+            for field in body.fields_read() {
+                let cell = Cell::of(branch, &field.input);
+                let Some(read) = self.branched(&cell) else {
+                    return not_built(frame, "a branch that reads something other than strips");
+                };
+                if found.get_or_insert_with(|| read.clone()) != &read {
+                    return not_built(frame, "a branch that reads two frames");
+                }
+            }
+        }
+        let is_kept = branch.to.values().all(|at| matches!(at, Subscript::Var(_)));
+        match found {
+            Some(found) if is_kept && branch.clauses.is_empty() => Ok(found),
+            _ => not_built(frame, "a branch that does not write at each row and column"),
+        }
+    }
+
+    fn branched(&self, cell: &Cell) -> Option<Branched> {
+        let FrameKind::Read { .. } = cell.frame.kind() else {
+            return None;
+        };
+        let mut locus = None;
+        for place in cell.at.values() {
+            let Place::Through(asking, index) = place.source() else {
+                continue;
+            };
+            let FrameKind::Lookup { at, into, .. } = asking.frame.kind() else {
+                return None;
+            };
+            let is_at_rows = asking.at.values().all(|at| matches!(at, Place::Var(_)));
+            let is_own = asking.frame.own_index() == Some(&index);
+            let field = whole(&asking.frame, &at[0]);
+            if !is_points(into) || !is_at_rows || !is_own || !is_read(&field) {
+                return None;
+            }
+            locus = Some((field, into.only_role().ok()?.1.clone()));
+        }
+        Some(Branched {
+            frame: cell.frame.clone(),
+            locus,
+        })
     }
 
     /// The stored frame over the fewest dimensions that has these coordinates.

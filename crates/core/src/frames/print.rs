@@ -8,8 +8,8 @@ use std::fmt;
 
 use super::{
     Action, Body, Branch, Cuts, Frame, FrameKind, Lookup, Match, Places, ReadPart, Scheduled,
-    ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledStatement,
-    ScheduledSubscript, Subscript, Target,
+    ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledOutput,
+    ScheduledStatement, ScheduledSubscript, Subscript, Target, Term,
 };
 use crate::expr::{FieldRef, TypedExpr, TypedKind};
 use crate::types::Name;
@@ -285,6 +285,15 @@ fn write_scheduled(
             }
             writeln!(f, "{mark}")
         }
+        ScheduledKind::Strips(read) => {
+            let FrameKind::Read { name, .. } = read.frame.kind() else {
+                unreachable!("only stored frames are read")
+            };
+            let top = join(frame.top().iter().map(|top| &top.role));
+            let (fields, cuts) = (join(&read.fields), read.cuts.len() + 1);
+            write!(f, "{this}[{top}] = read {name}.{{{fields}}}[{top}]")?;
+            writeln!(f, "    # cut into {cuts} by {}{mark}", frame.top()[0].role)
+        }
         ScheduledKind::Compact { of, keep, index } => {
             write!(f, "{this} = compact({}, ", names[of])?;
             keep.write(f, &|f, read| write!(f, "{}", read.field))?;
@@ -424,6 +433,7 @@ fn write_outputs(
             f.write_str(if i == 0 { "" } else { ", " })?;
             match target {
                 Target::Var(var) => f.write_str(var)?,
+                Target::Through(index) => field(f, index)?,
                 Target::Group(key) => {
                     for (i, (_, read)) in key.iter().enumerate() {
                         f.write_str(if i == 0 { "" } else { ", " })?;
@@ -435,7 +445,7 @@ fn write_outputs(
         f.write_str("]")
     };
     let keys = statement.top.iter().flat_map(|(_, target)| match target {
-        Target::Var(_) => &[][..],
+        Target::Var(_) | Target::Through(_) => &[][..],
         Target::Group(key) => key,
     });
     let keys: Vec<&(Name, FieldRef)> = keys.collect();
@@ -446,7 +456,43 @@ fn write_outputs(
         field(f, read)?;
         writeln!(f, "{}", if i == 0 { mark } else { "" })?;
     }
-    for (i, output) in statement.outputs.iter().enumerate() {
+    let write_term = |f: &mut fmt::Formatter<'_>, output: &ScheduledOutput, term: &Term| {
+        if let Some(aggregator) = &output.aggregator {
+            write!(f, "{aggregator}(")?;
+        }
+        for (i, arg) in term.args.iter().enumerate() {
+            f.write_str(if i == 0 { "" } else { ", " })?;
+            write_value(f, arg)?;
+        }
+        f.write_str(if output.aggregator.is_some() { ")" } else { "" })?;
+        // Those that are not on the left.
+        let kept = |var: &Name| {
+            let mut top = statement.top.iter();
+            top.any(|(_, target)| match target {
+                Target::Var(other) => other == var,
+                // Nothing is combined there.
+                Target::Through(_) => true,
+                Target::Group(key) => key.iter().any(|(_, read)| {
+                    let input = input(&read.input);
+                    let mut rows = input.frame.top().iter();
+                    rows.any(|top| input.var(&top.role) == Some(var))
+                }),
+            }) || output.nested.iter().any(|(_, other)| other == var)
+        };
+        let vars = statement.vars.iter().map(|(var, _)| var);
+        let reduced = join(vars.filter(|var| !kept(var)));
+        if !reduced.is_empty() {
+            write!(f, " over {reduced}")?;
+        }
+        if let Some(weight) = &term.weight {
+            f.write_str("  weight ")?;
+            write_value(f, weight)?;
+        }
+        Ok(())
+    };
+    let outputs = statement.outputs.iter();
+    let lines = outputs.flat_map(|output| (0..output.body.branches()).map(move |i| (output, i)));
+    for (i, (output, branch)) in lines.enumerate() {
         match (&statement.extends, i) {
             (None, _) => write!(f, "{this}.")?,
             (Some(base), 0) => write!(f, "{this} = {} + ", names[&input(base).frame])?,
@@ -474,37 +520,13 @@ fn write_outputs(
                 })?;
                 f.write_str(")")?;
             }
-            ScheduledBody::Term(term) => {
-                if let Some(aggregator) = &output.aggregator {
-                    write!(f, "{aggregator}(")?;
-                }
-                for (i, arg) in term.args.iter().enumerate() {
-                    f.write_str(if i == 0 { "" } else { ", " })?;
-                    write_value(f, arg)?;
-                }
-                f.write_str(if output.aggregator.is_some() { ")" } else { "" })?;
-                // Those that are not on the left.
-                let kept = |var: &Name| {
-                    let mut top = statement.top.iter();
-                    top.any(|(_, target)| match target {
-                        Target::Var(other) => other == var,
-                        Target::Group(key) => key.iter().any(|(_, read)| {
-                            let input = input(&read.input);
-                            let mut rows = input.frame.top().iter();
-                            rows.any(|top| input.var(&top.role) == Some(var))
-                        }),
-                    }) || output.nested.iter().any(|(_, other)| other == var)
-                };
-                let vars = statement.vars.iter().map(|(var, _)| var);
-                let reduced = join(vars.filter(|var| !kept(var)));
-                if !reduced.is_empty() {
-                    write!(f, " over {reduced}")?;
-                }
-                if let Some(weight) = &term.weight {
-                    f.write_str("  weight ")?;
-                    write_value(f, weight)?;
-                }
+            ScheduledBody::Point(locus, genome) => {
+                f.write_str("point(")?;
+                field(f, locus)?;
+                write!(f, ", {})", genome.label())?;
             }
+            ScheduledBody::Term(term) => write_term(f, output, term)?,
+            ScheduledBody::Branches(terms) => write_term(f, output, &terms[branch])?,
         }
         writeln!(f, "{}", if i == 0 && keys.is_empty() { mark } else { "" })?;
     }

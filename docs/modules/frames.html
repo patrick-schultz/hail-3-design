@@ -642,7 +642,7 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       The fallback if that grows too complicated is local to this module and <code>lower</code>: split the statement back into a few node kinds.</li>
       <li><strong>Concat and branches were tested for meaning only.</strong>
       Both unions, a union of up to four datasets on both dimensions, dense calls from reference and variant data, and moving a filter through each were compared with direct evaluation in Python, on 20,000 small random cases.
-      A plan was built for dense calls only (<a href="../topics/physical-planning.html#plans-built">what building the plans showed</a>).</li>
+      Of these, only dense calls are <a href="../topics/walkthroughs.html#canary-2-standardize">scheduled and lowered</a>.</li>
       <li><strong>Filtering a range-keyed dimension keeps its integers.</strong>
       A key survives a filter, so the rows of a filtered matrix keep their original numbers.
       NumPy renumbers from 0; doing so here is a scan the front end adds.

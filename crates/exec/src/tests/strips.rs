@@ -1,6 +1,6 @@
-//! A small VDS that is written and read strip by strip, and dense calls made from it by a plan that is
-//! written by hand.
+//! A small VDS that is written and read strip by strip, and dense calls made from it.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -8,29 +8,23 @@ use arrow::array::{Array, AsArray, Int32Array, RecordBatch, UInt64Array};
 use arrow::compute::take_record_batch;
 use arrow::datatypes::{Int32Type, Int64Type};
 use datafusion::datasource::provider_as_source;
-use datafusion::functions_aggregate::expr_fn::{array_agg, min};
-use datafusion::logical_expr::{
-    Expr as DfExpr, ExprFunctionExt, JoinType, LogicalPlan, LogicalPlanBuilder, lit,
-};
+use datafusion::logical_expr::LogicalPlanBuilder;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
-use datafusion::physical_plan::{ExecutionPlanProperties, collect_partitioned};
-use hail_core::aggregators::tile_of_first;
-use hail_core::frames::{Frame, SourceId};
-use hail_core::functions::lists::{searchsorted, shared};
-use hail_core::hail2::{COVERED, PRESENT};
+use hail_core::frames::{Action, Frame, FrameKind, SourceId};
+use hail_core::hail2::{Axis, COVERED, MatrixTable, PRESENT, VariantDataset};
 use hail_core::layout::{Coord, Layout, Rows, Stored, StoredField};
 use hail_core::model::{ModelField, ModelFrame};
-use hail_core::testing::frames::{Dataset, dataset};
-use hail_core::testing::stored::{denote_sparse, materialize_sparse};
+use hail_core::schedule::ScheduleError;
+use hail_core::testing::frames::{Dataset, dataset, same};
+use hail_core::testing::hail2::{Method, Named, Reference, annotate, pipeline_on};
+use hail_core::testing::stored::{denote, denote_sparse, materialize_sparse};
 use hail_core::testing::{Choices, generated};
 use hail_core::types::{HailType, Name, Value, from_arrow};
 use proptest::prelude::*;
 
-use super::stored::{PATH, block_on, engine, fields, new_dataset};
-use crate::df_ext::{OrderedUnion, TILE_OF_FIRST, aggregate_udf};
-use crate::engine::Engine;
-use crate::lower::Step;
-use crate::primitives::{column, int, length};
+use super::stored::{PATH, block_on, engine, fields, new_dataset, store_tables};
+use crate::engine::{Engine, EngineError, PlanError};
+use crate::lower::{LowerError, Step};
 use crate::storage::{NewDataset, NewSparse, NewStrips, StorageError, StoredDataset};
 
 /// A dataset with calls and reference data, and how to store it.
@@ -169,6 +163,14 @@ impl Case {
         new
     }
 
+    async fn dense_mt(&self, engine: &Engine) -> MatrixTable {
+        let stored = self.store(engine).await.unwrap();
+        let frame = |name: &str| stored.frame(name).unwrap();
+        let [rows, cols, calls, blocks] = ["rows", "cols", "V", "B"].map(frame);
+        let vds = VariantDataset::new(rows, cols, calls, blocks, vec![]);
+        vds.unwrap().to_dense_mt().unwrap()
+    }
+
     async fn store(&self, engine: &Engine) -> Result<StoredDataset, StorageError> {
         engine.write(PATH, &self.new_dataset()).await?;
         engine.open(PATH).await
@@ -254,137 +256,98 @@ proptest! {
         prop_assert_eq!(numbers, (0..every).collect::<Vec<_>>());
     }
 
-    /// The plan of the walkthrough, but for the fields: a row for each strip, with a tile of each field.
+    /// The strips are the partitions, and nothing is moved or sorted but the result.
     #[test]
-    fn dense_calls_come_from_a_plan_of_these_parts(
+    fn dense_calls_have_a_list_for_every_row(
         case in generated(700, case),
+        partitions in 1..5_usize,
         batch_size in 1..5_usize,
     ) {
-        let engine = engine(3, batch_size);
-        let cols = case.dataset.extent("col");
-        let stored = block_on(case.store(&engine)).unwrap();
-        let locus = case.new_dataset().keys["row"][0].clone();
-        let frame = engine.frame(&Step {
-            plan: dense_calls(&stored, &case.cuts, &locus, cols),
-            width: 1,
+        let engine = engine(partitions, batch_size);
+        let mt = block_on(case.dense_mt(&engine));
+        let count = annotate(Axis::Rows, "n", Named::aggregate("count", [], None));
+        let action = count.call(&mt).unwrap().rows().collect();
+        let mut frames = action.frames().into_iter();
+        let entries = frames.find(|frame| {
+            matches!(frame.kind(), FrameKind::Index(made) if made.branches.len() > 1)
         });
-        let context = Arc::new(frame.task_ctx());
-        let (plan, found) = block_on(async {
-            let plan = frame.create_physical_plan().await.unwrap();
-            let found = collect_partitioned(Arc::clone(&plan), context).await.unwrap();
-            (plan, found)
+        let entries = Action::Collect(entries.unwrap().clone());
+        let (lowered, plans) = block_on(async {
+            let lowered = engine.lower(&entries).await.unwrap();
+            let plans = engine.physical_plans(&lowered).await.unwrap();
+            (lowered, plans)
         });
-        // The strips are the partitions, and nothing is moved or sorted.
-        let shown = DisplayableExecutionPlan::new(plan.as_ref()).indent(false).to_string();
-        prop_assert_eq!(plan.output_partitioning().partition_count(), case.cuts.len() + 1);
-        for step in ["RepartitionExec", "SortExec", "HashJoinExec", "CoalescePartitions"] {
-            prop_assert!(!shown.contains(step), "{}", shown);
+        let plan = DisplayableExecutionPlan::new(plans.last().unwrap().as_ref());
+        let plan = plan.indent(false).to_string();
+        for step in ["RepartitionExec", "HashJoinExec", "CoalescePartitions", "mode=Partial"] {
+            prop_assert!(!plan.contains(step), "{}", plan);
         }
-        prop_assert!(!shown.contains("mode=Partial"), "{}", shown);
+        prop_assert_eq!(plan.matches("SortExec").count(), 1, "{}", plan);
+        let partitions = partitions.min(case.edges.len() + 1);
+        let ranges = format!("RangesExec: {partitions} of strip");
+        prop_assert_eq!(plan.matches(&ranges).count(), 5, "{}", plan);
+        // One for each branch. A join above the tiles would hold many strips at once.
+        prop_assert_eq!(plan.matches("SortMergeJoinExec").count(), 2, "{}", plan);
 
-        let list = |ty| HailType::array(HailType::array(ty));
-        let mut rows: Vec<Vec<(Value, bool)>> = Vec::new();
-        for batch in found.iter().flatten() {
-            let counts = batch.column(1).as_primitive::<Int64Type>().values();
-            let tiles = from_arrow(&list(HailType::Int32), batch.column(2));
-            let exist = from_arrow(&list(HailType::Bool), batch.column(3));
-            for ((count, tile), exists) in counts.iter().zip(tiles).zip(exist) {
-                let count = usize::try_from(*count).unwrap();
-                // A strip with no call and no block.
-                let empty = || Value::Array(vec![Value::Array(vec![Value::NA; cols]); count]);
-                let [tile, exists] = [tile, exists].map(|tile| match tile {
-                    Value::NA => empty(),
-                    tile => tile,
-                });
-                let (Value::Array(tile), Value::Array(exists)) = (tile, exists) else {
-                    unreachable!("they are lists")
-                };
-                prop_assert_eq!(tile.len(), count);
-                for (values, exists) in tile.into_iter().zip(exists) {
-                    let (Value::Array(values), Value::Array(exists)) = (values, exists) else {
-                        unreachable!("they are lists of lists")
-                    };
-                    let exists = exists.into_iter().map(|exists| exists == Value::Bool(true));
-                    rows.push(values.into_iter().zip(exists).collect());
-                }
-            }
+        let batches = block_on(engine.run(&lowered)).unwrap();
+        let found = denote(&batches, &lowered.layout).unwrap();
+        let expected = case.dense("DP");
+        let (rows, cols) = (case.dataset.extent("row"), case.dataset.extent("col"));
+        let exists = entries.frames().last().unwrap().fields().last().unwrap().0.clone();
+        for (name, of) in [
+            ("DP", &(|cell: &(Value, bool)| cell.0.clone()) as &dyn Fn(&(Value, bool)) -> Value),
+            (&exists, &|cell| if cell.1 { Value::Bool(true) } else { Value::NA }),
+        ] {
+            let ModelField::Values(found) = &found.fields[name] else {
+                unreachable!("it has values")
+            };
+            let cells = (0..cols).flat_map(|col| (0..rows).map(move |row| (row, col)));
+            let expected: Vec<_> = cells.map(|(row, col)| of(&expected[row][col])).collect();
+            prop_assert_eq!(found, &expected);
         }
-        prop_assert_eq!(rows, case.dense("DP"));
     }
 }
 
-/// ```text
-/// S = γ[strip; first = min(row), loci = shared(array_agg(locus ORDER BY row))](R)
-/// A = π[strip, from = row - first, to = from + 1, …](V ⋈[strip] S)
-/// B = π[strip, from, to = searchsorted(loci, lo | hi), …](Ref ⋈[strip] S)
-/// T = S ⟕[strip] γ[strip; tile(first)(…, DP), tile(first)(…, true)](OrderedUnion[strip](A, B))
-/// ```
-fn dense_calls(stored: &StoredDataset, cuts: &[usize], locus: &Name, cols: usize) -> LogicalPlan {
-    let scan = |name: &str| {
-        let table = stored.in_strips(&name.into(), cuts).unwrap().1;
-        LogicalPlanBuilder::scan(name, provider_as_source(table), None).unwrap()
-    };
-    let sites = || {
-        let by_row = vec![column("row").sort(true, false)];
-        let loci = array_agg(column(locus)).order_by(by_row).build().unwrap();
-        let element = HailType::Int32.arrow();
-        scan("row")
-            .aggregate(
-                [column("strip")],
-                [min(column("row")).alias("first"), loci.alias("loci")],
-            )
-            .unwrap()
-            .project([
-                column("strip").alias("of"),
-                column("first"),
-                shared(column("loci"), &element).alias("loci"),
-                length(column("loci")).alias("rows"),
-            ])
-            .unwrap()
-            .build()
-            .unwrap()
-    };
-    let branch = |name: &str, from: DfExpr, to: DfExpr| {
-        let on = (vec!["strip"], vec!["of"]);
-        let ends = [from.alias("from"), to.alias("to")];
-        let others = ["strip", "rows", "col", "DP"].map(column);
-        let joined = scan(name).join(sites(), JoinType::Inner, on, None).unwrap();
-        let rows = joined.project(others.into_iter().chain(ends)).unwrap();
-        rows.build().unwrap()
-    };
-    let place = |end: &str| searchsorted(vec![column("loci")], vec![column(end)]);
-    let from = || column("row") - column("first");
-    let calls = branch("V", from(), from() + int(1));
-    let blocks = branch("B", place("genome lo"), place("genome hi"));
-    let union = OrderedUnion::try_new(vec![calls, blocks], vec!["strip".into()]).unwrap();
-    let tile = |ty: &HailType, value: DfExpr| {
-        let places = [
-            column("from"),
-            column("to"),
-            column("rows"),
-            column("col"),
-            int(cols),
-        ];
-        let tile = aggregate_udf(TILE_OF_FIRST.into(), tile_of_first(ty).unwrap(), false);
-        tile.call(places.into_iter().chain([value]).collect())
-    };
-    let tiles = LogicalPlanBuilder::from(union.into_plan())
-        .aggregate(
-            [column("strip")],
-            [
-                tile(&HailType::Int32, column("DP")).alias("DP"),
-                tile(&HailType::Bool, lit(true)).alias("exists"),
-            ],
-        )
-        .unwrap()
-        .build()
-        .unwrap();
-    let on = (vec!["of"], vec!["strip"]);
-    LogicalPlanBuilder::from(sites())
-        .join(tiles, JoinType::Left, on, None)
-        .unwrap()
-        .project(["of", "rows", "DP", "exists"].map(column))
-        .unwrap()
-        .build()
-        .unwrap()
+/// `to_dense_mt` and what follows it, from Hail 2 to a result.
+#[test]
+fn a_pipeline_on_dense_calls_gives_what_hail_2_defines() {
+    let (ran, not_built) = (Cell::new(0), Cell::new(0));
+    let programs = generated(1000, |c| {
+        let case = case(c);
+        let methods = pipeline_on(c, Reference::dense(&case.dataset, &case.calls));
+        (case, methods)
+    });
+    let config = ProptestConfig::with_cases(300);
+    proptest!(config, |(
+        (case, methods) in programs,
+        partitions in 1..5_usize,
+        batch_size in 1..5_usize,
+    )| {
+        let engine = engine(partitions, batch_size);
+        let mt = block_on(case.dense_mt(&engine));
+        let tables = block_on(store_tables(&engine, &case.dataset, 1)).unwrap();
+        let call = |mt: MatrixTable, method: &Method| method.in_tables(&tables).call(&mt).unwrap();
+        let mt = methods.iter().fold(mt, call);
+        let reference = Reference::dense(&case.dataset, &case.calls);
+        let reference = methods.iter().fold(reference, |on, method| on.call(method));
+        for (axis, table) in [(Axis::Rows, mt.rows()), (Axis::Cols, mt.cols().unwrap())] {
+            let action = table.collect();
+            let output = match block_on(engine.collect(&action)) {
+                Err(EngineError::Plan(
+                    PlanError::Schedule(ScheduleError::NotBuilt { .. })
+                    | PlanError::Lower(LowerError::NotBuilt { .. }),
+                )) => {
+                    not_built.set(not_built.get() + 1);
+                    continue;
+                }
+                output => output.map_err(|error| error.to_string()),
+            };
+            let found = output.and_then(|output| denote(&output.batches, &output.layout));
+            let checked = found.and_then(|found| same(&reference.table(axis), &found));
+            prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
+            ran.set(ran.get() + 1);
+        }
+    });
+    let (ran, not_built) = (ran.get(), not_built.get());
+    assert!(ran > 9 * not_built, "{ran} ran, and {not_built} did not");
 }

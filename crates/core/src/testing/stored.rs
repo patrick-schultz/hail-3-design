@@ -284,7 +284,7 @@ pub fn materialize_sparse(frame: &ModelFrame, layout: &Layout) -> RecordBatch {
                 let to = rows.iter().map(|(_, end, _)| locus(*end));
                 columns.push(to_arrow(&HailType::Int32, &to.collect::<Vec<_>>()));
             }
-            Coord::Key(_) | Coord::Block => panic!("the model has no {coord:?}"),
+            Coord::Key(_) | Coord::Block | Coord::InBlock => panic!("the model has no {coord:?}"),
         }
     }
     for (i, field) in layout.fields.iter().enumerate() {
@@ -355,7 +355,7 @@ pub fn denote_sparse(
                 Coord::Block => continue,
                 Coord::Run => first..place(values.next().expect("the end of a run")),
                 Coord::Position | Coord::Kept => first..first + 1,
-                Coord::Key(_) => panic!("{role} is a key"),
+                Coord::Key(_) | Coord::InBlock => panic!("{role} is not numbered in the model"),
             };
             let with = |at: &BTreeMap<_, _>| {
                 let at = at.clone();

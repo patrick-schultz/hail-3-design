@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use arrow::datatypes::{Field, Schema};
 
+use crate::frames::Dimension;
 use crate::types::{HailType, Name, Value};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +51,9 @@ pub enum Coord {
     Key(Vec<(Name, HailType)>),
     /// The number of a block that the variables after it are in. They say where a row is without it.
     Block,
+    /// The place it has among those of its block that are there. A coordinate in lists is numbered so, if
+    /// the block is a column.
+    InBlock,
     /// A stretch of a continuous dimension with one value for each field: its first locus, and the first
     /// one after it. It is the last coordinate.
     Run,
@@ -63,7 +67,9 @@ impl Coord {
     /// `NA` last.
     pub fn columns(&self, role: &Name) -> Vec<(Name, HailType)> {
         match self {
-            Coord::Position | Coord::Kept | Coord::Block => vec![(role.clone(), COORDINATE)],
+            Coord::Position | Coord::Kept | Coord::Block | Coord::InBlock => {
+                vec![(role.clone(), COORDINATE)]
+            }
             Coord::Run => RUN
                 .map(|end| (key_column(role, &end.into()), HailType::Int32))
                 .to_vec(),
@@ -88,6 +94,8 @@ pub fn key_column(role: &Name, field: &Name) -> Name {
 pub enum Level {
     /// A value at every place.
     Dense,
+    /// A value at every place that is in the block on the row.
+    InBlock,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +137,14 @@ pub enum LayoutError {
 
 /// What a coordinate is stored as, in a column of its own or in an index field.
 pub const COORDINATE: HailType = HailType::Int64;
+
+/// What an index field is stored as. A coordinate of a continuous dimension is its locus.
+pub fn index_values(into: &Dimension) -> HailType {
+    match into.domain() {
+        Some(_) => HailType::Int32,
+        None => COORDINATE,
+    }
+}
 
 pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
     let mut columns = BTreeSet::new();
@@ -191,7 +207,7 @@ pub fn schema(layout: &Layout) -> Schema {
                 .nested
                 .iter()
                 .fold(field.value.clone(), |ty, (_, level)| match level {
-                    Level::Dense => HailType::array(ty),
+                    Level::Dense | Level::InBlock => HailType::array(ty),
                 });
             Field::new(field.name.as_ref(), ty.arrow(), true)
         });

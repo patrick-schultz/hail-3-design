@@ -287,7 +287,7 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
           <tr>
             <td>An output that holds coordinates</td>
             <td>The column of the index field, or the coordinate’s own column.
-            For a nested variable, the list <code>0, 1, …</code></td>
+            For a nested variable, the list <code>0, 1, …</code>, or the coordinates themselves where <code>γ</code> packs the rows of a strip</td>
           </tr>
           <tr>
             <td>Read with a gather folded in</td>
@@ -390,6 +390,16 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
             Along concatenated columns held in lists, the <code>π</code> shifts the block number and the lists stay as they are.</td>
           </tr>
           <tr>
+            <td><code>F + x</code>, where <code>x</code> has several branches</td>
+            <td><code>F</code> is one more input of the union, and comes first.
+            Its rows send nothing to the aggregate, but give every coordinate a row and carry the columns of <code>F</code> (<a href="../topics/walkthroughs.html#frame-in-the-union">why not a join</a>)</td>
+          </tr>
+          <tr>
+            <td>A stored coordinate read through a list, as in <code>V.DP[st, s, S.up_v[st][v]]</code></td>
+            <td>Join with the frame that has the list, then <code>searchsorted</code> for both ends of the stretch that the stored row covers.
+            The list is <a href="../topics/walkthroughs.html#shared-loci">shared between the rows</a>.</td>
+          </tr>
+          <tr>
             <td>A product over <a href="../topics/matrix-products.html#list-of-boxes">a list of boxes</a></td>
             <td>A scan of the list, which <a href="tiles.html#loading">loads the tiles</a>, and one <code>γ</code> by the output’s block variables</td>
           </tr>
@@ -418,11 +428,18 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
       One general statement moves work from a list of node kinds into this module’s dispatch on form.
       The dense forms with one relation are built, and give what the model gives on generated scheduled actions.
       So are a Lookup, as a search in a small table and as a join with a large one, and an aggregate by the key of a group.
+      One sparse form is built, <a href="../topics/walkthroughs.html#canary-2-standardize">dense calls from a VDS</a>.
+      It needed no node of its own, only two rows in the table above: a frame with several branches added to it, and a coordinate read through a list.
       Each plan followed from its statement and the layouts of its inputs, with one exception: padding needs the length of a packed dimension, which comes from the frame that packed it.
-      Every join in the plans was a Lookup that the scheduled frame writes in a subscript <em>(run on generated actions)</em>.
-      Other joins, and every sparse form, are still a bet.
+      Every join in the plans was a Lookup or an index field that the scheduled frame writes in a subscript <em>(run on generated actions)</em>.
+      Other joins, and the other sparse forms, are still a bet.
       The plan for raising confidence is the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
+      <li><strong>Rows that come out of a strip are sorted once more.</strong>
+      <code>Unnest</code> gives them in order, but DataFusion does not know that the numbers in the lists of a strip increase.
+      So a sink that wants order gets a <code>Sort</code> <em>(run on 56.0.0)</em>.
+      That is cheap for a result per row, but would hold every entry of a partition when dense calls are written.
+      <a href="df_ext.html"><code>AssertOrdered</code></a> above the <code>Unnest</code> would remove it.</li>
       <li><strong>Our logical nodes and DataFusion’s optimizer.</strong>
       <code>OrderedIntervalJoin</code> and any other node of ours blocks filter and projection pushdown unless it implements the hooks for them.</li>
       <li><strong>A filter on a kernel’s result does not save the other lists.</strong>

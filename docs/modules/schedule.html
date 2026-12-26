@@ -64,7 +64,7 @@ pub struct TaskLimits {
 pub fn schedule(action: &amp;Action, metadata: &amp;dyn Metadata, limits: &amp;TaskLimits) -&gt; ScheduledAction;</code></pre>
     <p>
       <strong>Seam.</strong>
-      <code>Metadata</code>, what is known of the stored inputs: their layouts, coordinates per dimension, stored bytes per field and block, and, for a stored index field, how many rows go from each block to each block.
+      <code>Metadata</code>, what is known of the stored inputs: their layouts, strips and coordinates per dimension, stored bytes per field and block, and, for a stored index field, how many rows go from each block to each block.
       Its adapters are stored metadata and fixed values in tests.
     </p>
 
@@ -909,9 +909,10 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
       The box rule was tried in a small simulation on products and on statistics per row and per column.
       For the product above it found the best of all boxes of its volume, at each of the three input sizes.
       The default limits are not chosen, and need the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>
-      <li><strong>Blocks in the two brackets were tried on paper only.</strong>
+      <li><strong>Blocks in the two brackets were run for the strips of a VDS only.</strong>
       Every scheduled statement of the <a href="../topics/walkthroughs.html">canaries</a> is written with the brackets.
-      The prototype has scheduled and lowered them for dense full-width rows, where no variable is split into a block and a place.</li>
+      The prototype schedules and lowers them for dense full-width rows, where no variable is split, and for <a href="../topics/walkthroughs.html#canary-2-standardize">dense calls from a VDS</a>, where the rows are split into a strip and a place in it.
+      Column blocks, and tiles that two tasks add to, were tried on paper only.</li>
       <li><strong>More than two dimensions.</strong>
       Boxes work for any number of them, but the two orders inside a box are written for two.</li>
       <li><strong>Merging is a restructuring, not an annotation.</strong>

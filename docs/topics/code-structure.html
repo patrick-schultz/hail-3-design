@@ -259,7 +259,7 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
     <h2 id="built">What is built</h2>
     <p>
       The prototype takes one thin pipeline through every module, and grows from there.
-      What runs so far is for dense data:
+      What runs so far is for dense data, and for dense calls made from sparse data:
     </p>
     <ul>
       <li><strong>What a frame means:</strong> <code>types</code>, <code>layout</code>, <code>functions</code>, <code>aggregators</code>, <code>expr</code>, <code>frames</code>, <code>model</code> and the generators, in <code>crates/core</code>.</li>
@@ -267,10 +267,9 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
       They take annotations and filters of a matrix table, with aggregations, to one schedule: full-width rows.
       A lookup in a table is scheduled if the table is small, or if the rows are stored by the key it asks for.
       Rows can be grouped, and the groups annotated, filtered and grouped again.
-      <code>hail2</code> also makes dense calls from a VDS, which <code>model</code> evaluates and <code>schedule</code> does not take yet.
-      The parts that its plan needs are built: strips, a tile of <code>first</code> and an ordered union.</li>
+      They also make <a href="walkthroughs.html#canary-2-standardize">dense calls from a VDS</a>, strip by strip, for the same annotations and filters.</li>
       <li><strong>Scheduled frames as plans:</strong> <code>df_ext</code>, <code>primitives</code>, <code>lower</code> and <code>engine</code>, in <code>crates/exec</code>.
-      The one join they run is a lookup in a large table.</li>
+      The joins they run are a lookup in a large table, and calls and runs with the rows of their strip.</li>
       <li><strong>Several processes:</strong> <code>distributed</code>, in <code>crates/exec</code>.
       It cuts a plan into stages, exchanges rows between them, and runs their tasks again when a worker is lost.</li>
       <li><strong>The two ends:</strong> <code>storage</code> in <code>crates/exec</code>, <code>bridge</code> in <code>crates/py</code>, and the package in <code>python/hail</code>.
