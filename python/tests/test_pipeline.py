@@ -1,7 +1,9 @@
 """Pipelines written as users write them, against the same thing computed with loops."""
 
+import math
 import random
 
+import numpy as np
 import pyarrow as pa
 import pytest
 
@@ -333,3 +335,51 @@ def test_a_lookup_that_is_not_built_is_an_error(mt, tables):
     with pytest.raises(hl.HailError, match="not sorted by its key"):
         backwards = pa.table({"x": [2, 1]})
         hl.write_table(tables / "backwards.ht", backwards, key=["x"])
+
+
+def test_relatedness_of_some_samples(path, data):
+    rows, cols = data
+    mt = hl.read_matrix_table(path)
+    mt = mt.filter_cols(mt.pop == "EUR")
+    kept = [j for j, col in enumerate(cols) if col["pop"] == "EUR"]
+    deep = hl.if_else(mt.DP > 10, mt.GT, hl.missing(hl.tcall))
+    n_alt = {call(0, 0): 0.0, call(0, 1): 1.0}
+    x = np.array(
+        [[n_alt[r["GT"][j]] if (r["DP"][j] or 0) > 10 else np.nan for j in kept] for r in rows]
+    )
+    total, called = np.nansum(x, axis=1), (~np.isnan(x)).sum(axis=1)
+    x = x[(total > 0) & (total < 2 * called)]
+    mean = np.nanmean(x, axis=1, keepdims=True)
+    z = np.nan_to_num((x - mean) / np.sqrt(mean * (2 - mean)))
+    found = hl.genetic_relatedness_matrix(deep).to_numpy()
+    assert 0 < len(z) < len(rows) and found.shape == (len(kept), len(kept))
+    np.testing.assert_allclose(found, z.T @ z / (len(z) / 2), rtol=1e-12, atol=1e-12)
+
+
+def test_relatedness_of_no_samples(path):
+    mt = hl.read_matrix_table(path).filter_cols(False)
+    assert hl.genetic_relatedness_matrix(mt.GT).to_numpy().shape == (0, 0)
+
+
+def test_a_matrix_that_is_too_large_is_an_error(path):
+    hl.stop()
+    hl.init(task_memory=30 * 30 * 8 - 1)
+    mt = hl.read_matrix_table(path)
+    with pytest.raises(hl.NotBuiltError, match="a product of 30 columns takes 7200 bytes"):
+        hl.genetic_relatedness_matrix(mt.GT).to_numpy()
+    hl.stop()
+
+
+def test_relatedness_needs_a_call_of_each_entry(path):
+    mt = hl.read_matrix_table(path)
+    with pytest.raises(hl.HailError, match="needs an entry field"):
+        hl.genetic_relatedness_matrix(hl.missing(hl.tcall))
+    with pytest.raises(hl.HailError):
+        hl.genetic_relatedness_matrix(mt.DP)
+
+
+def test_sqrt(path):
+    mt = hl.read_matrix_table(path)
+    rows = mt.annotate_rows(x=hl.sqrt(mt.position), y=hl.sqrt(-1)).rows().collect()
+    assert [row.x for row in rows] == [math.sqrt(row.position) for row in rows]
+    assert all(math.isnan(row.y) for row in rows)

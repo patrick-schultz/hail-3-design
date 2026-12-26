@@ -1,12 +1,12 @@
 //! Expressions and plan steps over relations whose nested variables are dense lists.
 //!
-//! Not built yet: every layout but the dense one, more than one nested variable in a field, and the
+//! Not built yet: every layout but the dense one, a list over one variable next to one over two, and the
 //! primitives that join.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, Field};
 use datafusion::common::{Column, NullHandling, Result, UnnestOptions};
 use datafusion::functions_aggregate::expr_fn::array_agg;
 use datafusion::functions_nested::expr_fn::{array_length, array_repeat, array_resize, range};
@@ -14,12 +14,12 @@ use datafusion::logical_expr::{Expr as DfExpr, ExprFunctionExt, LogicalPlan, Log
 use datafusion::logical_expr::{SortExpr, cast, lit};
 use hail_core::aggregators::{self, Aggregator, WeightType};
 use hail_core::expr::{FieldRef, TypedExpr, translate};
-use hail_core::functions::lists::{element, unshared, zip_map};
+use hail_core::functions::lists::{element, tile_or, unshared, zip_map};
 use hail_core::functions::{if_else, literal};
 use hail_core::layout::COORDINATE;
 use hail_core::types::{HailType, Name, Value};
 
-use crate::df_ext::{aggregate_udf, in_row_udf};
+use crate::df_ext::{TILE_OF_DOT, aggregate_udf, in_row_udf};
 
 /// A column by its name, whatever is in the name.
 pub fn column(name: &str) -> DfExpr {
@@ -50,6 +50,8 @@ pub struct Read {
 #[derive(Debug, Default)]
 pub struct Scope {
     pub reads: BTreeMap<FieldRef, Read>,
+    /// The fields that are read as tiles: lists over one variable of lists over another.
+    pub tiles: BTreeMap<FieldRef, (DfExpr, [Name; 2])>,
     /// The length of the lists over each nested variable.
     pub lengths: BTreeMap<Name, DfExpr>,
 }
@@ -88,6 +90,42 @@ impl Scope {
             },
         );
         zip_map(lists.into_iter().map(|(_, list)| list).collect(), body)
+    }
+
+    /// The values of an expression over two nested variables, as a tile. It reads tiles over them, and values
+    /// that are the same for all. `None` if it reads something else.
+    pub fn tile(&self, expr: &TypedExpr, vars: [&Name; 2]) -> Option<DfExpr> {
+        let types = types_read(expr);
+        let mut tiles: Vec<(FieldRef, DfExpr)> = Vec::new();
+        for field in types.keys() {
+            match self.tiles.get(field) {
+                Some((tile, over)) if over.each_ref() == vars => {
+                    tiles.push((field.clone(), tile.clone()));
+                }
+                None if self.reads[field].over.is_none() => {}
+                _ => return None,
+            }
+        }
+        if tiles.is_empty() {
+            return None;
+        }
+        let ty = |field: &FieldRef| types[field].arrow();
+        let cell = translate(
+            expr,
+            &|field| match tiles.iter().position(|(tile, _)| tile == field) {
+                Some(i) => element(i, &ty(field)),
+                None => self.reads[field].expr.clone(),
+            },
+        );
+        let rows = tiles.iter().enumerate().map(|(i, (field, _))| {
+            let row = Field::new_list_field(ty(field), true);
+            element(i, &DataType::List(Arc::new(row)))
+        });
+        let row = zip_map(rows.collect(), cell);
+        Some(zip_map(
+            tiles.into_iter().map(|(_, tile)| tile).collect(),
+            row,
+        ))
     }
 
     /// A function of some fields, for each row, or for each place of a nested variable that one of them
@@ -131,7 +169,7 @@ fn types_read(expr: &TypedExpr) -> BTreeMap<FieldRef, HailType> {
     }
 }
 
-/// What an aggregator does with the nested variable of its arguments.
+/// What an aggregator does with the nested variables of its arguments.
 #[derive(Clone, Copy, Debug)]
 pub enum Nested<'a> {
     None,
@@ -139,6 +177,9 @@ pub enum Nested<'a> {
     Reduced(&'a Name),
     /// `each`: there is a result for each of its places.
     Kept(&'a Name),
+    /// `tile`: there is a result for each two places. The first argument of `dot` is over the first variable,
+    /// and the second is over the other.
+    Tile([&'a Name; 2]),
 }
 
 /// An aggregator with its arguments, ready to run within a row or over rows.
@@ -148,8 +189,8 @@ pub struct Call {
     aggregator: Arc<dyn Aggregator>,
     weighted: bool,
     args: Vec<DfExpr>,
-    /// For `each`, how long the result is, and an element of it that nothing reached.
-    empty: Option<(DfExpr, DfExpr)>,
+    /// How long the result is along each variable that is kept, and an element of it that nothing reached.
+    empty: Option<(Vec<DfExpr>, DfExpr)>,
 }
 
 impl Call {
@@ -162,7 +203,25 @@ impl Call {
     ) -> Call {
         let types: Vec<HailType> = args.iter().map(|arg| arg.ty().clone()).collect();
         let leaf = aggregators::resolve(name, &types).expect("the type checker found it");
+        let empty = |vars: &[&Name]| {
+            let empty = literal(&leaf.signature().result, &leaf.empty());
+            (vars.iter().map(|var| scope.length(var)).collect(), empty)
+        };
         let var = match nested {
+            Nested::Tile(vars) => {
+                assert!(
+                    name == "dot" && weight.is_none(),
+                    "a tile is of a plain dot"
+                );
+                let args = args.iter().zip(vars);
+                return Call {
+                    name: TILE_OF_DOT.into(),
+                    aggregator: aggregators::tile_of_dot(),
+                    weighted: false,
+                    args: args.map(|(arg, var)| scope.list(arg, var)).collect(),
+                    empty: Some(empty(&vars)),
+                };
+            }
             Nested::None => None,
             Nested::Reduced(var) | Nested::Kept(var) => Some(var),
         };
@@ -194,14 +253,14 @@ impl Call {
             Nested::None => (name.into(), leaf, None),
             Nested::Reduced(_) => (format!("over({name})"), aggregators::over(leaf), None),
             Nested::Kept(var) => {
-                let empty = literal(&leaf.signature().result, &leaf.empty());
-                let empty = (scope.length(var), empty);
+                let empty = empty(&[var]);
                 (
                     format!("each({name})"),
                     aggregators::each(leaf),
                     Some(empty),
                 )
             }
+            Nested::Tile(_) => unreachable!("it was made above"),
         };
         Call {
             name,
@@ -221,7 +280,13 @@ impl Call {
         let aggregate = aggregate_udf(self.name, self.aggregator, self.weighted).call(self.args);
         (aggregate, move |result| match self.empty {
             // If no row reached the aggregate, it has seen no list.
-            Some((length, empty)) => array_resize(result, length, empty),
+            Some((mut lengths, empty)) => match lengths.pop() {
+                Some(cols) if !lengths.is_empty() => {
+                    tile_or(result, lengths.remove(0), cols, empty)
+                }
+                Some(length) => array_resize(result, length, empty),
+                None => result,
+            },
             None => result,
         })
     }

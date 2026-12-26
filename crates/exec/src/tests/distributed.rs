@@ -36,7 +36,9 @@ use hail_core::expr;
 use hail_core::hail2::{Axis, MatrixTable};
 use hail_core::testing::frames::{dataset, same, with_sites};
 use hail_core::testing::generated;
-use hail_core::testing::hail2::{Method, Named, annotate, field, keep, pipeline, tracer};
+use hail_core::testing::hail2::{
+    Method, Named, Reference, annotate, field, keep, pipeline, tracer,
+};
 use hail_core::testing::stored::denote;
 use proptest::prelude::*;
 use url::Url;
@@ -169,7 +171,7 @@ fn a_pipeline_gives_the_same_as_tasks() {
         (dataset, methods, fates)
     });
     let (ran, twice) = (Cell::new(0), Cell::new(0));
-    let (joined, moved) = (Cell::new(0), Cell::new(0));
+    let (joined, moved, multiplied) = (Cell::new(0), Cell::new(0), Cell::new(0));
     proptest!(ProptestConfig::with_cases(400), |(
         (dataset, methods, fates) in programs,
         files in 1..5_usize,
@@ -183,8 +185,13 @@ fn a_pipeline_gives_the_same_as_tasks() {
         let tables = block_on(store_tables(&alone, &dataset, files)).unwrap();
         let call = |mt: MatrixTable, method: &Method| method.in_tables(&tables).call(&mt).unwrap();
         let mt = methods.iter().fold(matrix_table(&stored), call);
-        for table in [mt.rows(), mt.cols().unwrap()] {
-            let action = table.collect();
+        let mut actions = vec![mt.rows().collect(), mt.cols().unwrap().collect()];
+        let reference = methods.iter().fold(Reference::new(&dataset), |on, method| on.call(method));
+        if let Some((call, _)) = reference.relatedness() {
+            let call = mt.field(&call).unwrap();
+            actions.push(mt.genetic_relatedness_matrix(&call).unwrap().collect());
+        }
+        for action in actions {
             // A form that is not built is an error of the other suites.
             let Ok(expected) = block_on(alone.collect(&action)) else { continue };
             let expected = denote(&expected.batches, &expected.layout).unwrap();
@@ -209,6 +216,7 @@ fn a_pipeline_gives_the_same_as_tasks() {
             let has = |operator: &str| usize::from(plans.iter().any(|plan| plan.contains(operator)));
             joined.set(joined.get() + has("SortMergeJoinExec"));
             moved.set(moved.get() + has("RepartitionExec"));
+            multiplied.set(multiplied.get() + has("tile(dot)"));
             // The settings of the driver reach the workers.
             prop_assert!(workers.widest.load(Ordering::Relaxed) <= batch_size);
             prop_assert_eq!(left_in(&memory, "100% scratch"), 0);
@@ -220,6 +228,7 @@ fn a_pipeline_gives_the_same_as_tasks() {
         ran > 150 && twice > 20 && joined > 0 && moved > 20,
         "{ran} ran as tasks, {twice} had several stages, {joined} joined and {moved} moved rows"
     );
+    assert!(multiplied.get() > 50, "{} multiplied", multiplied.get());
 }
 
 /// The files of the rows are the tasks, and the driver reads the columns itself.

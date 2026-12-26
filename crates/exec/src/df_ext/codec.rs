@@ -9,7 +9,7 @@ use datafusion::logical_expr::{AggregateUDF, ScalarUDF};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion_proto::physical_plan::{PhysicalExtensionCodec, PhysicalProtoConverterExtension};
 use datafusion_proto::protobuf;
-use hail_core::aggregators::{Aggregator, each, over, resolve, tile_of_first};
+use hail_core::aggregators::{Aggregator, each, over, resolve, tile_of_dot, tile_of_first};
 use hail_core::types::HailType;
 use prost::{Message, Oneof};
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,9 @@ fn decode(name: &str, from: &[u8]) -> Result<(Arc<dyn Aggregator>, bool)> {
 /// What [`tile_of_first`] is printed as.
 pub const TILE_OF_FIRST: &str = "tile(first)";
 
+/// What [`tile_of_dot`] is printed as.
+pub const TILE_OF_DOT: &str = "tile(dot)";
+
 /// The aggregator that is printed as `each(mean)`.
 fn by_name(name: &str, args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
     let combinators = [("over(", over as fn(_) -> _), ("each(", each)];
@@ -107,6 +110,7 @@ fn by_name(name: &str, args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
     }
     match (name, args) {
         (TILE_OF_FIRST, [.., value]) => tile_of_first(value),
+        (TILE_OF_DOT, _) => Some(tile_of_dot()),
         _ => resolve(name, args),
     }
 }

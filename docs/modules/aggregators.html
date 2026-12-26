@@ -511,18 +511,18 @@ x[r]                 = a dictionary over the keys seen, of arrays of that length
 
     <h3 id="tiles-as-state">Aggregates whose state is a tile</h3>
     <p>
-      Two nested variables that are kept make the state a tile, with one state of the leaf in each cell.
-      For <code>dot</code> that takes no new aggregator, only <code>each</code> twice:
+      Two nested variables that are kept make the state a tile, with one state of the leaf in each cell:
     </p>
     <pre><code>T[st][v, s]         += first(call)                 tile(first)              a row is one call, or one run: a range of v
-K[][s, s2]          += dot(z[v][s], z[v][s2])      each(each(dot))          a row is one variant
-K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))    a row is two tiles</code></pre>
+K[][s, s2]          += dot(z[v][s], z[v][s2])      tile(dot)                a row is one variant
+K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   tile(over(dot))          a row is two tiles</code></pre>
     <ul>
       <li><strong><code>first</code> keeps the first value sent to it,</strong> which may be <code>NA</code>.
       So its state tells “nothing yet” from “<code>NA</code>”, and in a tile that is what keeps a missing call from being replaced by the reference.
       Two bits for each cell hold that, next to the values.</li>
-      <li><strong>A tile of <code>first</code> is one aggregator and not two <code>each</code>.</strong>
-      A row that no call and no run reaches would get an empty list from the inner <code>each</code>, which never learns how many columns there are.
+      <li><strong>A tile is one aggregator and not two <code>each</code>.</strong>
+      The two lists of a <code>dot</code> lie along different variables, so two <code>each</code> would need the first list repeated for every place of the second.
+      With <code>first</code>, a row that no call and no run reaches would get an empty list from the inner <code>each</code>, which never learns how many columns there are.
       So each input row says how large the tile is, and every row of it is a full list.</li>
       <li><strong>The tile is held in blocks of 64 rows while it fills,</strong> each column by column, and turned when it is given out.
       A run is then a few stretches of memory, and the bits of a column in a block are one word.
@@ -530,13 +530,15 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))
       Filling and turning 4,096 rows by 20,000 columns of <code>int32</code> took 0.09&nbsp;s, with runs of 50 rows and calls in 2% of the cells <em>(run)</em>.
       Writing the same cells row by row took 0.23&nbsp;s.</li>
       <li><strong>A tile has fewer than 2<sup>31</sup> cells,</strong> because Arrow counts the elements of a list with an <code>int32</code>.
-      A strip of 4,096 rows reaches that at 524,288 samples, and a larger tile is an error.</li>
+      A strip of 4,096 rows reaches that at 524,288 samples, and a square tile at 46,340.
+      A larger tile is an error.</li>
       <li><strong><code>dot(x, y)</code> is the sum of <code>x * y</code>.</strong>
-      It is an ordinary leaf with a <code>fused</code> state for both stacks above, which calls BLAS through <a href="tiles.html"><code>tiles</code></a>.
-      In the second line a batch of rows is a matrix already: the lists of one column lie end to end in one buffer.
+      It is an ordinary leaf, and its tile multiplies matrices through <a href="tiles.html"><code>tiles</code></a>.
+      When a row is one variant, the state <a href="../topics/matrix-products.html#small-products">collects 256 rows</a> and multiplies them at once.
+      An <code>NA</code> is skipped as in <code>sum</code>: it counts as 0, unless the other list of the row has an infinity or a NaN, and then the row is added cell by cell.
       Hail&nbsp;2 has the same aggregator for its tiles, <code>NDArrayMultiplyAdd</code>.</li>
-      <li><strong>Statistical methods use <code>dot</code> under two more stacks:</strong> <code>over(each(dot))</code>, a batch of rows times one small matrix, for <a href="../topics/statistical-methods.html#linear-regression">regression</a>, and <code>over(each(each(dot)))</code>, a tile times itself, for <a href="../topics/statistical-methods.html#skat">SKAT</a>.
-      Each is one BLAS call too.</li>
+      <li><strong>Statistical methods use <code>dot</code> under two more stacks:</strong> <code>over(each(dot))</code>, a batch of rows times one small matrix, for <a href="../topics/statistical-methods.html#linear-regression">regression</a>, and <code>over(tile(dot))</code>, a tile times itself, for <a href="../topics/statistical-methods.html#skat">SKAT</a>.
+      Each is one call of the library too.</li>
       <li><strong><code>qr_r</code> gives the triangle <code>R</code> of a QR over all rows.</strong>
       Its state is one small triangle, and two states merge by a QR of one on top of the other.
       <a href="../topics/statistical-methods.html#pca">PCA</a> needs it.</li>

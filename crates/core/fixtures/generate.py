@@ -62,6 +62,7 @@ OPERATORS = {
     '~': (operator.invert, [('bool',)]),
     'is_defined': (hl.is_defined, [(t,) for t in VALUES]),
     'coalesce': (hl.coalesce, both(VALUES)),
+    'sqrt': (hl.sqrt, [('float64',)]),
     'to_int64': (hl.int64, [(t,) for t in INTEGER]),
     'to_float64': (hl.float64, [(t,) for t in NUMERIC]),
     'len': (hl.len, [('array<int32>',)]),

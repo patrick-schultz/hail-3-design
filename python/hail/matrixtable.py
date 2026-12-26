@@ -18,7 +18,7 @@ class MatrixTable:
         self._mt = mt
 
     def __getitem__(self, name: str) -> Expression:
-        return Expression(self._mt.field(name))
+        return Expression(self._mt.field(name), self)
 
     def __getattr__(self, name: str) -> Expression:
         if name.startswith("_"):

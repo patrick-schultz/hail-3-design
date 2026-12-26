@@ -126,7 +126,7 @@ res[gene]       = pgenchisq(q[gene], eigenvalues(M[gene], b, weight))</code></pr
 <pre><code>T[gene, cb][c]  += collect(x[r, cb][c])                               else []
 M[gene][i, j]   += dot(T[gene, cb][c][i], T[gene, cb][c][j])          else 0.0
 
-M = γ[gene; over(each(each(dot)))(T, T)](T)</code></pre>
+M = γ[gene; over(tile(dot))(T, T)](T)</code></pre>
     <ul>
       <li><strong>A task never holds a whole gene’s genotypes.</strong>
       For 1,000 variants and 100,000 samples, Hail&nbsp;2 collects 800&nbsp;MB into one row.

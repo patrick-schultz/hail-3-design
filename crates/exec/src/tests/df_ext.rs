@@ -63,6 +63,7 @@ fn case(choices: &mut Choices) -> Case {
     ];
     let args = match resolve(name, &[]) {
         Some(_) => vec![],
+        None if name == "dot" => vec![HailType::Float64; 2],
         None => vec![choices.pick(&numbers).clone()],
     };
     let leaf = resolve(name, &args).expect("it takes a number");

@@ -404,6 +404,48 @@ impl Reference {
         }
     }
 
+    /// `hl.genetic_relatedness_matrix` of the first entry field that is a call, as its documentation defines
+    /// it. `None` if no field is one.
+    #[expect(clippy::cast_precision_loss, reason = "the numbers are small")]
+    pub fn relatedness(&self) -> Option<(Name, ModelFrame)> {
+        let mut fields = self.types[2].iter();
+        let (call, _) = fields.find(|(_, ty)| *ty == HailType::Call)?;
+        let alleles = Named::from(expr::Expr::apply("n_alt_alleles", [field(call)]));
+        let of_row = |r: usize| -> Vec<Option<f64>> {
+            let entries = self.exists[r].iter().enumerate();
+            let entries = entries.map(|(c, exists)| {
+                let (_, value) = self.value(&alleles, &self.all(r, c), &[]);
+                match value {
+                    Value::Int32(alleles) if *exists => Some(f64::from(alleles)),
+                    _ => None,
+                }
+            });
+            entries.collect()
+        };
+        let mut rows = Vec::new();
+        for row in (0..self.rows.len()).map(of_row) {
+            let sum: f64 = row.iter().flatten().sum();
+            let mean = sum / row.iter().flatten().count() as f64;
+            if mean > 0.0 && mean < 2.0 {
+                let deviation = (mean * (2.0 - mean)).sqrt();
+                let scale = |alleles: Option<f64>| alleles.map_or(0.0, |x| (x - mean) / deviation);
+                rows.push(row.into_iter().map(scale).collect::<Vec<f64>>());
+            }
+        }
+        let side = self.cols.len();
+        let cell = |i: usize| {
+            let products = rows.iter().map(|row| row[i / side] * row[i % side]);
+            Value::Float64(products.sum::<f64>() / (rows.len() as f64 / 2.0))
+        };
+        // The roles are in the order of their names, and the matrix is symmetric.
+        let cells = ModelField::Values((0..side * side).map(cell).collect());
+        let matrix = ModelFrame {
+            extents: [("row".into(), side), ("col".into(), side)].into(),
+            fields: [("x".into(), cells)].into(),
+        };
+        Some((call.clone(), matrix))
+    }
+
     fn check(&self, expr: &expr::Expr, results: &[HailType], of: &Named) -> TypedExpr {
         let mut env = Env::default();
         for (i, lookup) in of.lookups.iter().enumerate() {

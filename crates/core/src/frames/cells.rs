@@ -163,7 +163,8 @@ impl Cell {
             .min_by_key(|cell| cell.at.len())
     }
 
-    fn vars(&self) -> Vec<&Name> {
+    /// The variables that decide where it is.
+    pub fn vars(&self) -> Vec<&Name> {
         let places = self.all().into_iter().flat_map(|cell| cell.at.values());
         let vars = places.filter_map(|place| match place {
             Place::Var(var) => Some(var),

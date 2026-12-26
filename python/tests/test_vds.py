@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pyarrow as pa
 import pytest
 
@@ -152,3 +153,8 @@ def test_a_vds_with_nothing_in_it(hail2, tmp_path):
     assert mt.annotate_rows(n=hl.agg.count()).rows().collect() == []
     counts = mt.annotate_cols(n=hl.agg.count()).cols().collect()
     assert [col.n for col in counts] == [0] * hail2["n_cols"]
+
+
+def test_relatedness(mt, hail2):
+    found = hl.genetic_relatedness_matrix(mt.LGT).to_numpy()
+    np.testing.assert_allclose(found, hail2["relatedness"], rtol=1e-12, atol=1e-12)

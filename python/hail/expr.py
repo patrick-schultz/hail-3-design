@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import _bridge
 from .struct import Row
+
+if TYPE_CHECKING:
+    from .matrixtable import MatrixTable
 
 # A type is written as Hail prints it.
 tbool = "bool"
@@ -20,13 +23,15 @@ tcall = "call"
 class Expression:
     """A value for each row, column or entry, or for a group of entries. It has a type already."""
 
-    __slots__ = ("_expr",)
+    __slots__ = ("_expr", "_source")
 
     # `==` makes an expression, so there is no hash that agrees with it.
     __hash__ = None  # type: ignore[assignment]
 
-    def __init__(self, expr: _bridge.Expr):
+    def __init__(self, expr: _bridge.Expr, source: MatrixTable | None = None):
         self._expr = expr
+        # The matrix table that a field of it was taken from.
+        self._source = source
 
     @property
     def dtype(self) -> str:
@@ -110,7 +115,7 @@ class Expression:
     def __getitem__(self, item: Any) -> Expression:
         """A field of a struct, or an element of an array."""
         if isinstance(item, str):
-            return Expression(self._expr.get_field(item))
+            return Expression(self._expr.get_field(item), self._source)
         return apply("[]", self, item)
 
     def __getattr__(self, name: str) -> Expression:
@@ -135,7 +140,12 @@ def literal(value: Any) -> Expression:
 
 
 def apply(function: str, *args: Any) -> Expression:
-    return Expression(_bridge.Expr.apply(function, [literal(arg)._expr for arg in args]))
+    args = [literal(arg) for arg in args]
+    return _of(_bridge.Expr.apply(function, [arg._expr for arg in args]), args)
+
+
+def _of(expr: _bridge.Expr, parts: list[Expression]) -> Expression:
+    return Expression(expr, next((part._source for part in parts if part._source), None))
 
 
 def missing(dtype: str) -> Expression:
@@ -161,8 +171,8 @@ def coalesce(first: Any, *others: Any) -> Expression:
 
 
 def if_else(condition: Any, consequent: Any, alternate: Any) -> Expression:
-    parts = [literal(part)._expr for part in (condition, consequent, alternate)]
-    return Expression(_bridge.Expr.if_else(*parts))
+    parts = [literal(part) for part in (condition, consequent, alternate)]
+    return _of(_bridge.Expr.if_else(*(part._expr for part in parts)), parts)
 
 
 def float64(x: Any) -> Expression:
@@ -171,6 +181,10 @@ def float64(x: Any) -> Expression:
 
 def int64(x: Any) -> Expression:
     return apply("to_int64", x)
+
+
+def sqrt(x: Any) -> Expression:
+    return apply("sqrt", float64(x))
 
 
 def len(x: Any) -> Expression:

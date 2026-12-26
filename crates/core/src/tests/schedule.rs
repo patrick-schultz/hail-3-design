@@ -13,14 +13,15 @@ use crate::restrict::restrict;
 use crate::schedule::{Limits, Metadata, ScheduleError, schedule};
 use crate::testing::Choices;
 use crate::testing::frames::{
-    Dataset, action, at, dataset, dimension, input, same, statement, term, through, var, with_sites,
+    Dataset, action, at, dataset, dimension, input, same, statement, term, through, var, weighted,
+    with_sites,
 };
 use crate::testing::generated;
 use crate::testing::hail2::{
     Method, Named, Reference, annotate, field, keep, pipeline, pipeline_on, run, run_on, tracer,
     variant_dataset,
 };
-use crate::types::{Name, Value};
+use crate::types::{HailType, Name, Value};
 
 fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
     let read = |source: &_, frame: &_| dataset.read(source, frame);
@@ -35,7 +36,7 @@ fn check(action: &Action, dataset: &Dataset) -> Result<bool, TestCaseError> {
 fn check_within(action: &Action, dataset: &Dataset, limits: Limits) -> Result<bool, TestCaseError> {
     let scheduled = match schedule(action, dataset, limits) {
         Err(ScheduleError::NotBuilt { .. }) => return Ok(false),
-        Err(ScheduleError::Frame(error)) => {
+        Err(error) => {
             prop_assert!(false, "{}\n{}", error, action);
             return Ok(false);
         }
@@ -72,6 +73,7 @@ fn tight() -> impl Strategy<Value = Limits> {
     let limits = |(max_small, partitions)| Limits {
         max_small,
         partitions,
+        ..Limits::default()
     };
     (prop::sample::select(vec![0, 0, 20, 60]), 1..5_usize).prop_map(limits)
 }
@@ -125,6 +127,139 @@ fn a_scheduled_action_means_the_same() {
     });
     share.assert_above(40);
     joining.assert_above(30);
+}
+
+/// Methods, and the matrix of relatedness by the calls after them.
+fn relatedness(methods: &[Method], dataset: &Dataset) -> Option<Action> {
+    let reference = Reference::new(dataset);
+    let reference = methods.iter().fold(reference, |on, method| on.call(method));
+    let (call, _) = reference.relatedness()?;
+    let mt = run(methods, dataset);
+    let call = mt.field(&call).unwrap();
+    Some(mt.genetic_relatedness_matrix(&call).unwrap().collect())
+}
+
+#[test]
+fn a_scheduled_matrix_means_the_same() {
+    let share = Share::default();
+    let programs = generated(600, |c| {
+        let dataset = dataset(c);
+        let methods = pipeline(c, &dataset);
+        (dataset, methods)
+    });
+    let config = ProptestConfig::with_cases(400);
+    proptest!(config, |((dataset, methods) in programs, tight in tight())| {
+        if let Some(action) = relatedness(&methods, &dataset) {
+            share.count(check(&action, &dataset)?);
+            share.count(check(&restrict(&action).unwrap(), &dataset)?);
+            check_within(&action, &dataset, tight)?;
+        }
+    });
+    assert!(share.all.get() > 200, "{}", share.all.get());
+    share.assert_above(95);
+}
+
+/// The rows are read at two variables over the columns, and what the dot reads is computed once. The number
+/// of rows is a pass of its own, since every output of a statement reduces the same variables.
+#[test]
+fn a_product_ends_a_pass_and_reads_its_rows_twice() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let action = relatedness(&[keep(Axis::Cols, field("is_case"))], &dataset).unwrap();
+    let action = restrict(&action).unwrap();
+    let scheduled = |max_held| {
+        let limits = Limits {
+            max_held,
+            ..Limits::default()
+        };
+        schedule(&action, &dataset, limits)
+    };
+    let found = scheduled(3 * 3 * 8).unwrap().to_string();
+    let product = found.lines().skip_while(|line| !line.contains("coalesce"));
+    let product: Vec<&str> = product.collect();
+    assert_eq!(
+        product.join("\n"),
+        "\
+F9 = F8 + z[row][col] = coalesce(((to_float64(F8.gt[row][col]) - F8.mean[row]) / F8.sd[row]), 0.0)
+F10.z[][col, col_2] += dot(F9.z[row][col], F9.z[row][col_2]) over row
+F11[row] = read E.{GT}[row][F2.at[][col]]
+F12 = F11 + gt[row][col] = n_alt_alleles(F11.GT[row][col])
+F13 = F12 + a0[row] += sum(F12.gt[row][col]) over col
+         + a1[row] += count() over col  weight is_defined(F12.gt[row][col])
+F14 = compact(F13, ((a0 > 0) & (a0 < (2 * a1))))    # with up
+F15.called[] += count() over row    # materialize
+F16.x[][row, col] = (F10.z[][row, col] / (to_float64(F15.called[]) / 2.0))
+collect F16"
+    );
+    // A task may hold no more than this.
+    assert_eq!(
+        scheduled(3 * 3 * 8 - 1).unwrap_err().to_string(),
+        "a product of 3 columns takes 72 bytes in every task, and the limit is 71: a product in blocks \
+         is not built yet"
+    );
+}
+
+/// `dot` commutes, so the one along the first variable can be put first. One that is along both cannot.
+#[test]
+fn a_product_is_of_the_columns_with_themselves() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let case = expr::Expr::field(THIS, "is_case");
+    let cases = dataset.cols.compact(&case, "up").unwrap();
+    let col = |of: &Frame| dimension(of, "col");
+    let product = |over: [Dimension; 2], at_b: Subscript, to: &[(&str, &str)], body| {
+        let mut inputs = vec![
+            input(
+                "X",
+                &dataset.entries,
+                [("row", var("r")), ("col", var("a"))],
+            ),
+            input("Y", &dataset.entries, [("row", var("r")), ("col", at_b)]),
+        ];
+        if over[1] == col(&cases) {
+            inputs.push(input("C", &cases, [("col", var("b"))]));
+        }
+        let [a, b] = over;
+        let to = to.iter().map(|(role, at)| ((*role).into(), var(at)));
+        let vars = [("r", dimension(&dataset.rows, "row")), ("a", a), ("b", b)];
+        let dot = statement(vars, inputs, to.collect(), [("k", Some("dot"), body)]);
+        let action = Action::Collect(Frame::index(dot).unwrap());
+        let found = schedule(&action, &dataset, Limits::default());
+        found.map(|found| found.to_string()).map_err(|error| {
+            let ScheduleError::NotBuilt { form, .. } = error else {
+                panic!("{error}")
+            };
+            form
+        })
+    };
+    let float = |input| expr::Expr::apply("to_float64", [expr::Expr::field(input, "DP")]);
+    let (x, y) = (float("X"), float("Y"));
+    let all = || [col(&dataset.cols), col(&dataset.cols)];
+    let both = [("row", "a"), ("col", "b")];
+    let plain = |args: [&expr::Expr; 2]| term(args.map(Clone::clone));
+    let of = |body| product(all(), var("b"), &both, body);
+
+    let found = of(plain([&x, &y])).unwrap();
+    assert!(found.contains("over row"), "{found}");
+    assert_eq!(of(plain([&y, &x])).unwrap(), found);
+
+    let sum = expr::Expr::apply("+", [x.clone(), y.clone()]);
+    assert_eq!(
+        of(plain([&sum, &y])).unwrap_err(),
+        "a dot of values that vary along the same columns"
+    );
+    let one = expr::Expr::Literal(HailType::Float64, Value::Float64(1.0));
+    assert_eq!(
+        of(weighted([x.clone(), y.clone()], one)).unwrap_err(),
+        "a reduction to two column variables that is not a plain dot"
+    );
+    let over = [col(&dataset.cols), col(&cases)];
+    assert_eq!(
+        product(over, through("C", "up"), &both, plain([&x, &y])).unwrap_err(),
+        "a frame over two sets of columns"
+    );
+    assert_eq!(
+        product(all(), var("b"), &[("col", "a")], plain([&x, &y])).unwrap_err(),
+        "a statement over two column variables that keeps one"
+    );
 }
 
 fn scheduled(table: &Table) -> String {
@@ -385,6 +520,7 @@ fn a_lookup_in_a_large_table_is_one_join_of_rows_that_are_cut_alike() {
         let limits = Limits {
             max_small: 0,
             partitions,
+            ..Limits::default()
         };
         schedule(&action, &dataset, limits).unwrap().to_string()
     };
@@ -444,6 +580,7 @@ fn cuts(action: &Action, files: &InFiles<'_>, partitions: usize) -> Vec<Cuts> {
     let limits = Limits {
         max_small: 0,
         partitions,
+        ..Limits::default()
     };
     let action = schedule(action, files, limits).unwrap();
     let reads = action.frames().into_iter().map(|frame| match frame.kind() {

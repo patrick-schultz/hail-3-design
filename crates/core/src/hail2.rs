@@ -7,7 +7,8 @@
 //! An entry can be filtered in Hail 2, which is not the same as an entry whose fields are `NA`. That is
 //! a field of the entries here, and a weight of every aggregation over them.
 //!
-//! Not built yet: globals; `filter_entries`, and whatever else tells a user which entries are filtered;
+//! Not built yet: globals; every method of [`BlockMatrix`] but `to_numpy`, and what makes one but
+//! `genetic_relatedness_matrix`; `filter_entries`, and whatever else tells a user which entries are filtered;
 //! most methods, also of [`Table`] and [`VariantDataset`]; aggregations inside
 //! aggregations; conversions to `float32`; lookups in a table with repeated keys, and by a key that
 //! varies with the entry; a looked-up row as one value.
@@ -326,6 +327,23 @@ pub struct Table {
     rows: Frame,
 }
 
+/// A `float64` for each pair of places in two dimensions.
+#[derive(Clone, Debug)]
+pub struct BlockMatrix {
+    /// Over the roles `row` and `col`.
+    entries: Frame,
+}
+
+/// The field of a [`BlockMatrix`].
+const CELL: &str = "x";
+
+impl BlockMatrix {
+    /// `to_numpy`
+    pub fn collect(&self) -> Action {
+        Action::Collect(self.entries.clone())
+    }
+}
+
 /// A matrix table whose rows are put in groups, from [`MatrixTable::group_rows_by`].
 #[derive(Clone, Debug)]
 pub struct GroupedMatrixTable {
@@ -589,6 +607,113 @@ impl MatrixTable {
             groups,
             members,
         })
+    }
+
+    /// `hl.genetic_relatedness_matrix`: for each two columns, the sum over the rows of the product of their
+    /// standardized numbers of alternate alleles, over half of the number of rows. Rows where all calls
+    /// have the same number of alleles, 0 or all, are left out.
+    pub fn genetic_relatedness_matrix(&self, call: &Expr) -> Result<BlockMatrix, Hail2Error> {
+        let method = "genetic_relatedness_matrix";
+        let [gt, sum, called, mean, sd, z] =
+            ["gt", "sum", "called", "mean", "sd", "z"].map(|name| self.unused(name));
+        let apply = |function, args: &[&Expr]| {
+            Expr::apply(function, args.iter().copied().cloned().collect())
+        };
+        let float = |value| Expr::literal(HailType::Float64, Value::Float64(value));
+        let int = |value| Expr::literal(HailType::Int64, Value::Int64(value));
+
+        // The value of an entry that is filtered is `NA` here.
+        let mut alleles = apply("n_alt_alleles", &[call])?;
+        if self.has_filtered {
+            let exists = Kind::Field(self.entries.clone(), EXISTS.into());
+            let missing = Expr::literal(alleles.ty().clone(), Value::NA)?;
+            alleles = Expr::if_else(Expr::new(exists, HailType::Bool), alleles, missing)?;
+        }
+        let mt = self.annotate(Axis::Entries, &[(gt.clone(), alleles)], method)?;
+
+        let alleles = mt.field(&gt)?;
+        let is_called = apply("is_defined", &[&alleles])?;
+        let sums = [
+            (sum.clone(), Expr::aggregate("sum", vec![alleles])?),
+            (
+                called.clone(),
+                Expr::aggregate("count", vec![])?.filter(&is_called)?,
+            ),
+        ];
+        let mt = mt.annotate(Axis::Rows, &sums, method)?;
+
+        let (total, number) = (mt.field(&sum)?, mt.field(&called)?);
+        let some = apply(">", &[&total, &int(0)?])?;
+        let not_all = apply("<", &[&total, &apply("*", &[&int(2)?, &number])?])?;
+        let varies = apply("&", &[&some, &not_all])?;
+        let mt = mt.filter(Axis::Rows, &varies, true, method)?;
+
+        let of_row = apply("/", &[&mt.field(&sum)?, &mt.field(&called)?])?;
+        let mt = mt.annotate(Axis::Rows, &[(mean.clone(), of_row)], method)?;
+        let of_row = mt.field(&mean)?;
+        let variance = apply("*", &[&of_row, &apply("-", &[&float(2.0)?, &of_row])?])?;
+        let deviation = (sd.clone(), apply("sqrt", &[&variance])?);
+        let mt = mt.annotate(Axis::Rows, &[deviation], method)?;
+
+        let centered = apply("-", &[&mt.field(&gt)?, &mt.field(&mean)?])?;
+        let standardized = apply("/", &[&centered, &mt.field(&sd)?])?;
+        let standardized = apply("coalesce", &[&standardized, &float(0.0)?])?;
+        let mt = mt.annotate(Axis::Entries, &[(z.clone(), standardized)], method)?;
+
+        let products = mt.products_of_cols(&z)?;
+        let number = vec![(called.clone(), Some("count".into()), term([]))];
+        let number = write(vec![mt.read(Axis::Rows)], BTreeMap::new(), &[ROW], number)?;
+        let half = expr::Expr::apply("to_float64", [expr::Expr::field("N", &called)]);
+        let two = expr::Expr::Literal(HailType::Float64, Value::Float64(2.0));
+        let half = expr::Expr::apply("/", [half, two]);
+        let scaled = expr::Expr::apply("/", [expr::Expr::field("K", &z), half]);
+        let inputs = vec![input("K", &products), input("N", &number)];
+        let entries = compute(
+            inputs,
+            &[ROW, COL],
+            vec![(CELL.into(), None, term([scaled]))],
+        )?;
+        Ok(BlockMatrix { entries })
+    }
+
+    /// The sum over the rows of the products of an entry field at every two columns.
+    fn products_of_cols(&self, field: &Name) -> Result<Frame, FrameError> {
+        const OTHER: &str = "other";
+        let at = |name: &str, col: &str| {
+            let at = [(ROW.into(), variable(ROW)), (COL.into(), variable(col))];
+            let frame = self.entries.clone();
+            let name = name.into();
+            Input {
+                name,
+                frame,
+                at: at.into(),
+            }
+        };
+        let roles = self.entries.roles();
+        let over = |var: &str, role: &str| (var.into(), roles[role].clone());
+        let args = ["X", "Y"].map(|input| expr::Expr::field(input, field));
+        Frame::index(Statement {
+            branches: vec![Branch {
+                vars: vec![over(ROW, ROW), over(COL, COL), over(OTHER, COL)],
+                inputs: vec![at("X", COL), at("Y", OTHER)],
+                clauses: vec![(ROW.into(), Clause::Reduce)],
+                values: vec![term(args)],
+                to: [(ROW.into(), variable(COL)), (COL.into(), variable(OTHER))].into(),
+            }],
+            outputs: vec![(field.clone(), Some("dot".into()))],
+        })
+    }
+
+    /// A name that no field has.
+    fn unused(&self, name: &str) -> Name {
+        let mut unused = name.to_string();
+        while EVERY_AXIS
+            .iter()
+            .any(|&axis| self.frame(axis).field(&unused).is_some())
+        {
+            unused.push('_');
+        }
+        unused.into()
     }
 
     pub fn rows(&self) -> Table {

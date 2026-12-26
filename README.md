@@ -24,13 +24,14 @@ Clone the repo and open `docs/index.html` in a browser.
 ## Status
 
 The design is being tried out in a prototype, one thin pipeline through every module.
-Built so far, for dense data:
+Built so far, for dense data, dense calls from a VDS, and relatedness matrices of a few thousand samples:
 
 - `crates/core`: types, scalar functions, expressions, aggregators, layouts, the frame IR, the model that defines what a frame means, and the passes from Hail 2 methods to scheduled frames;
 - `crates/exec`: stored datasets, scheduled frames as DataFusion plans, and running them, in one process or on workers.
 - `crates/py` and `python/hail`: the bridge, and the Python package over it.
 - `benchmarks/hail2`: a comparison with Hail 2 and a hand-written loop.
 - `benchmarks/dense_calls`: dense calls from a VDS, against a hand-written sweep.
+- `benchmarks/matrix_product`: a relatedness matrix, against a loop that calls the same library.
 
 To try it, with [uv](https://docs.astral.sh/uv/):
 

@@ -147,6 +147,7 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       <li><strong><code>/</code> on integers</strong> gives a float in Hail and an integer in DataFusion.</li>
       <li><strong><code>//</code></strong> rounds down in Hail and toward zero in DataFusion.
       Dividing the smallest integer by −1 wraps in Hail and is an error in DataFusion.</li>
+      <li><strong><code>sqrt</code> of a negative number</strong> is NaN in Hail and an error in DataFusion.</li>
       <li><strong><code>a[i]</code></strong> counts from 0 in Hail and from 1 in DataFusion, which raises on an index of 2³¹ or more.</li>
     </ul>
 

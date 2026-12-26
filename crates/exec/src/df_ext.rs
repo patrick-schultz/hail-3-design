@@ -43,7 +43,7 @@ use datafusion::prelude::SessionContext;
 use hail_core::aggregators::{Aggregator, GroupedState, Groups};
 use hail_core::functions;
 
-pub use codec::{Codec, TILE_OF_FIRST};
+pub use codec::{Codec, TILE_OF_DOT, TILE_OF_FIRST};
 pub use ranges::{MergeSorted, RangesExec};
 pub use union::{OrderedUnion, OrderedUnionExec, Planner};
 

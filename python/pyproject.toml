@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 dependencies = ["pyarrow>=20"]
 
 [dependency-groups]
-dev = ["maturin>=1.17,<2", "pytest>=8", "ruff>=0.14"]
+dev = ["maturin>=1.17,<2", "numpy>=2", "pytest>=8", "ruff>=0.14"]
 
 [tool.maturin]
 manifest-path = "../crates/py/Cargo.toml"

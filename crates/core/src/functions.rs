@@ -17,7 +17,7 @@ use datafusion_common::{DFSchema, Result, ScalarValue};
 use datafusion_expr::execution_props::ExecutionProps;
 use datafusion_expr::physical_planning_context::PhysicalPlanningContext;
 use datafusion_expr::{Expr as DfExpr, HigherOrderUDF, ScalarUDF, cast, lit, when};
-use datafusion_functions::math::expr_fn::isnan;
+use datafusion_functions::math::expr_fn::{isnan, sqrt};
 use datafusion_functions_nested::expr_fn::{array_element, array_length};
 use datafusion_physical_expr::create_physical_expr;
 
@@ -195,6 +195,18 @@ static REGISTRY: &[ScalarFunction] = &[
         build: |_, args| binary(args, |a, b| if_else(a.clone().is_not_null(), a, b)),
     },
     ScalarFunction {
+        name: "sqrt",
+        signature: |args| (args == [HailType::Float64]).then_some(HailType::Float64),
+        strict: &[true],
+        annihilators: &[],
+        never_raises: true,
+        // DataFusion raises on a negative number, and Hail has NaN.
+        build: |_, args| {
+            let of = unary(args);
+            sqrt(if_else(of.clone().lt(lit(0.0)), lit(f64::NAN), of))
+        },
+    },
+    ScalarFunction {
         name: "to_int64",
         signature: |args| match args {
             [ty] if ty.is_integer() => Some(HailType::Int64),
@@ -285,6 +297,7 @@ pub fn udfs() -> Vec<Arc<ScalarUDF>> {
         lists::search_udf(),
         lists::searchsorted_udf(),
         lists::unshared_udf(),
+        lists::tile_or_udf(),
     ]
 }
 

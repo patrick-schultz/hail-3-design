@@ -10,7 +10,7 @@
 //! the list, and then a search for the range of places that have the coordinates of an input row.
 //!
 //! A form that is not built is an error that names the frame. Not built yet: other joins; a reduction
-//! that keeps a top-level variable; more than one nested variable in a field or an aggregate; giving
+//! that keeps a top-level variable; two nested variables, but for a `dot` and a map of its results; giving
 //! the scan the places of a gather. That is a projection after it, which DataFusion moves into a
 //! Parquet scan but still runs on whole lists.
 
@@ -503,6 +503,20 @@ impl<'l> Lines<'l, '_> {
         for input in &self.statement.inputs {
             for field in input.frame.fields() {
                 let name = FieldRef::new(&input.name, &field.name);
+                if let [(row, _), (col, _)] = &field.nested[..] {
+                    let (Some(row), Some(col), false) =
+                        (input.var(row), input.var(col), input.frame.is_value())
+                    else {
+                        return Err(self.not_built("a tile that is not read at two variables"));
+                    };
+                    let is_column = |var: &Name| from.iter().any(|(_, column)| *column == var);
+                    if row == col || is_column(row) || is_column(col) {
+                        return Err(self.not_built("a part of a tile"));
+                    }
+                    let tile = (stored(&input.frame, field), [row.clone(), col.clone()]);
+                    scope.tiles.insert(name, tile);
+                    continue;
+                }
                 let Some(read) = self.read(from, input, field)? else {
                     continue;
                 };
@@ -538,7 +552,7 @@ impl<'l> Lines<'l, '_> {
         let role = match &field.nested[..] {
             [] => return Ok(Some(Read { expr, over: None })),
             [(role, _)] => role,
-            _ => return Err(self.not_built("a field with two nested variables")),
+            _ => return Err(self.not_built("a field with three nested variables")),
         };
         Ok(match input.at.get(role) {
             None | Some(ScheduledSubscript::Lookup(_)) => None,
@@ -642,7 +656,8 @@ impl<'l> Lines<'l, '_> {
         }
     }
 
-    /// What an aggregator does with the nested variable: at most one, reduced or kept.
+    /// What an aggregator does with the nested variables: at most one, reduced or kept, or two that a dot
+    /// keeps.
     fn nested<'s>(
         &'s self,
         output: &'s ScheduledOutput,
@@ -654,8 +669,49 @@ impl<'l> Lines<'l, '_> {
             (None, _) => Ok(Nested::None),
             (Some(var), None) if output.nested.is_empty() => Ok(Nested::Reduced(var)),
             (Some(var), None) => Ok(Nested::Kept(var)),
-            _ => Err(self.not_built("an aggregate over two nested variables")),
+            (Some(_), Some(_)) => {
+                let is_plain = output.aggregator.as_deref() == Some("dot")
+                    && matches!(&output.body, ScheduledBody::Term(term) if term.weight.is_none());
+                let ([(_, row), (_, col)], None, true) =
+                    (&output.nested[..], inside.next(), is_plain)
+                else {
+                    return Err(self.not_built("an aggregate over two nested variables"));
+                };
+                if !self.is_along(output, [row, col]) {
+                    return Err(
+                        self.not_built("a dot whose arguments are not each along a variable")
+                    );
+                }
+                Ok(Nested::Tile([row, col]))
+            }
         }
+    }
+
+    /// Whether the first argument varies along no nested variable but the first of these, and the second
+    /// along none but the other.
+    fn is_along(&self, output: &ScheduledOutput, vars: [&Name; 2]) -> bool {
+        let terms = output.body.terms();
+        let args = terms[0].args.iter().zip(vars);
+        let mut reads = args.flat_map(|(arg, var)| {
+            let fields = arg.fields_read().into_iter();
+            fields.map(move |field| (field, var))
+        });
+        reads.all(|(field, var)| {
+            let input = self.statement.input(&field.input);
+            let nested = self.statement.field(&field).map(|field| &field.nested);
+            let (Ok(input), Ok(nested)) = (input, nested) else {
+                return false;
+            };
+            nested.iter().all(|(role, _)| match input.at.get(role) {
+                Some(ScheduledSubscript::Var(other)) => other == var,
+                Some(ScheduledSubscript::Through(at)) => {
+                    let through = self.statement.input(&at.input);
+                    let mut vars = through.iter().flat_map(|input| input.at.values());
+                    vars.all(|at| *at == ScheduledSubscript::Var(var.clone()))
+                }
+                _ => false,
+            })
+        })
     }
 
     fn call(
@@ -707,9 +763,18 @@ impl<'l> Lines<'l, '_> {
             columns.extend(kept.map(|field| (field.name.clone(), column(&field.name))));
         }
         for output in &self.statement.outputs {
-            let along = match &output.nested[..] {
-                [] => None,
-                [(_, var)] => Some(var),
+            let along = match (&output.nested[..], &output.body) {
+                ([], _) => None,
+                ([(_, var)], _) => Some(var),
+                ([(_, row), (_, col)], ScheduledBody::Term(term))
+                    if output.aggregator.is_none() =>
+                {
+                    let tile = scope.tile(&term.args[0], [row, col]);
+                    let tile =
+                        tile.ok_or_else(|| self.not_built("a tile computed from what is not one"))?;
+                    columns.push((output.name.clone(), tile));
+                    continue;
+                }
                 _ => return Err(self.not_built("a field with two nested variables")),
             };
             let value = match self.call(output, from, scope)? {
@@ -794,6 +859,7 @@ impl<'l> Lines<'l, '_> {
         // The lengths of lists that are in the rows are not known once the rows are gone.
         let outside = Scope {
             reads: scope.reads.clone(),
+            tiles: scope.tiles.clone(),
             lengths: self.known_lengths(),
         };
         let mut aggregates = Vec::new();
@@ -806,9 +872,12 @@ impl<'l> Lines<'l, '_> {
                     return Err(self.not_built("a list of aggregates along a top-level variable"));
                 }
                 let nested = self.nested(output, from)?;
-                if let Nested::Kept(var) = nested
-                    && !outside.lengths.contains_key(var)
-                {
+                let kept = match &nested {
+                    Nested::None | Nested::Reduced(_) => &[],
+                    Nested::Kept(var) => std::slice::from_ref(var),
+                    Nested::Tile(vars) => &vars[..],
+                };
+                if kept.iter().any(|&var| !outside.lengths.contains_key(var)) {
                     return Err(self.not_built("a list whose length only the rows know"));
                 }
                 let ScheduledBody::Term(term) = &output.body else {
@@ -817,6 +886,7 @@ impl<'l> Lines<'l, '_> {
                 let weight = term.weight.as_ref();
                 let mut inside = Scope {
                     reads: scope.reads.clone(),
+                    tiles: scope.tiles.clone(),
                     lengths: scope.lengths.clone(),
                 };
                 inside.lengths.extend(outside.lengths.clone());

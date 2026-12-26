@@ -7,6 +7,7 @@ use datafusion::physical_plan::displayable;
 use hail_core::expr::Expr;
 use hail_core::frames::{DimensionKind, Key};
 use hail_core::hail2::{Axis, MatrixTable, Table};
+use hail_core::model::ModelField;
 use hail_core::schedule::ScheduleError;
 use hail_core::testing::Choices;
 use hail_core::testing::frames::{Dataset, dataset, same, with_sites};
@@ -87,6 +88,93 @@ fn a_pipeline_gives_what_hail_2_defines() {
     let (joined, grouped) = (joined.get(), grouped.get());
     assert!(joined > 20, "{joined} of {ran} joined");
     assert!(grouped > 20, "{grouped} of {ran} grouped");
+}
+
+#[test]
+fn a_matrix_of_relatedness_is_what_hail_2_defines() {
+    let (ran, not_built) = (Cell::new(0), Cell::new(0));
+    let (no_rows, no_cols) = (Cell::new(0), Cell::new(0));
+    let programs = generated(500, |c| {
+        let dataset = dataset(c);
+        let methods = pipeline(c, &dataset);
+        (dataset, methods)
+    });
+    let config = ProptestConfig::with_cases(400);
+    proptest!(config, |(
+        (dataset, methods) in programs,
+        files in 1..4_usize,
+        partitions in 1..4_usize,
+        batch_size in 1..4_usize,
+    )| {
+        let reference = methods.iter().fold(Reference::new(&dataset), |on, method| on.call(method));
+        let Some((call, expected)) = reference.relatedness() else {
+            return Ok(());
+        };
+        let engine = engine(partitions, batch_size);
+        let stored = block_on(store(&engine, &dataset, files)).unwrap();
+        let tables = block_on(store_tables(&engine, &dataset, files)).unwrap();
+        let on = |mt: MatrixTable, method: &Method| method.in_tables(&tables).call(&mt).unwrap();
+        let mt = methods.iter().fold(matrix_table(&stored), on);
+        let call = mt.field(&call).unwrap();
+        let action = mt.genetic_relatedness_matrix(&call).unwrap().collect();
+        let output = match block_on(engine.collect(&action)) {
+            Err(EngineError::Plan(
+                PlanError::Schedule(ScheduleError::NotBuilt { .. })
+                | PlanError::Lower(LowerError::NotBuilt { .. }),
+            )) => {
+                not_built.set(not_built.get() + 1);
+                return Ok(());
+            }
+            output => output.map_err(|error| error.to_string()),
+        };
+        let found = output.and_then(|output| denote(&output.batches, &output.layout));
+        let checked = found.and_then(|found| same(&expected, &found));
+        prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
+        ran.set(ran.get() + 1);
+        let cols = expected.extents.values().next().copied().unwrap_or(0);
+        no_cols.set(no_cols.get() + u32::from(cols == 0));
+        let ModelField::Values(cells) = &expected.fields["x"] else {
+            panic!("the cells are values")
+        };
+        // Nothing over nothing.
+        let is_nan = |cell: &Value| matches!(cell, Value::Float64(cell) if cell.is_nan());
+        no_rows.set(no_rows.get() + u32::from(cols > 0 && cells.iter().all(is_nan)));
+    });
+    let (ran, not_built) = (ran.get(), not_built.get());
+    assert!(
+        ran > 100 && ran > 9 * not_built,
+        "{ran} ran, and {not_built} did not"
+    );
+    let (no_rows, no_cols) = (no_rows.get(), no_cols.get());
+    assert!(no_rows > 10, "{no_rows} of {ran} have no rows");
+    assert!(no_cols > 5, "{no_cols} of {ran} have no columns");
+}
+
+/// The entries that the two arguments of a dot read are one column, so half of the product is computed.
+/// Each partition multiplies its own rows, and they send only their tiles.
+#[test]
+fn a_product_is_an_aggregate_with_one_column_twice() {
+    let engine = engine(3, 2);
+    let stored = block_on(store(&engine, &five_by_four(), 3)).unwrap();
+    let mt = matrix_table(&stored);
+    let action = mt.genetic_relatedness_matrix(&mt.field("GT").unwrap());
+    let action = action.unwrap().collect();
+    let plans = block_on(async {
+        let lowered = engine.lower(&action).await.unwrap();
+        engine.physical_plans(&lowered).await.unwrap()
+    });
+    let plan = plans.last().unwrap();
+    let plan = displayable(plan.as_ref()).indent(false).to_string();
+    assert_eq!(plan.matches("tile(dot)(z, z)").count(), 2, "{plan}");
+    assert_eq!(plan.matches("file_type=parquet").count(), 1, "{plan}");
+    for operator in ["Join", "Repartition", "SortExec"] {
+        assert!(!plan.contains(operator), "{plan}");
+    }
+    let too_large = engine.with_max_held(4 * 4 * 8 - 1);
+    let error = block_on(too_large.collect(&action))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("takes 128 bytes in every task"), "{error}");
 }
 
 /// The entries are read once and at every column. The aggregates of fewer columns share one gather.

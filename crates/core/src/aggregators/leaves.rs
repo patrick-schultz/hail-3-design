@@ -20,7 +20,7 @@ const INTEGER: Scalars = Scalars {
     integer: true,
     real: false,
 };
-const REAL: Scalars = Scalars {
+pub(super) const REAL: Scalars = Scalars {
     real: true,
     ..INTEGER
 };

@@ -6,6 +6,7 @@ yet raises `NotBuiltError`.
 
 from . import agg, vds
 from ._bridge import HailError, NotBuiltError
+from .blockmatrix import BlockMatrix, genetic_relatedness_matrix
 from .context import init, stop
 from .expr import (
     Expression,
@@ -18,6 +19,7 @@ from .expr import (
     len,
     literal,
     missing,
+    sqrt,
     tbool,
     tcall,
     tfloat32,
@@ -38,6 +40,7 @@ from .matrixtable import (
 from .struct import Struct
 
 __all__ = [
+    "BlockMatrix",
     "Expression",
     "GroupedMatrixTable",
     "HailError",
@@ -48,6 +51,7 @@ __all__ = [
     "agg",
     "coalesce",
     "float64",
+    "genetic_relatedness_matrix",
     "if_else",
     "init",
     "int64",
@@ -58,6 +62,7 @@ __all__ = [
     "missing",
     "read_matrix_table",
     "read_table",
+    "sqrt",
     "stop",
     "tbool",
     "tcall",

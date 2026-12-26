@@ -6,11 +6,12 @@
 //!
 //! The combinators are Rust functions and no form of the IR names one.
 //!
-//! Not built yet: every leaf but `count`, `sum`, `mean` and `first`; `by` and `runs`; grouping by a key
-//! that is shared by every row; states fused with their combinators; a tile of anything but `first`; a
+//! Not built yet: every leaf but `count`, `sum`, `mean`, `first` and `dot`; `by` and `runs`; grouping by a key
+//! that is shared by every row; a tile of anything but `first` and `dot`; a
 //! column of results with more than 2^31 elements in its lists.
 
 mod combinators;
+mod dot;
 mod first;
 mod kernels;
 mod leaves;
@@ -26,6 +27,7 @@ use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::DataType;
 
 pub use combinators::{each, over};
+pub use dot::tile_of_dot;
 pub use tile::tile_of_first;
 
 use crate::types::{HailType, Value};
@@ -197,6 +199,7 @@ pub fn registry() -> &'static [(&'static str, Constructor)] {
         ("sum", leaves::sum),
         ("mean", leaves::mean),
         ("first", first::first),
+        ("dot", dot::dot),
     ]
 }
 

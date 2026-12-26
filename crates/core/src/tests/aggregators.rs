@@ -11,7 +11,8 @@ use arrow::datatypes::{DataType, Field};
 use proptest::prelude::*;
 
 use crate::aggregators::{
-    AggError, Aggregator, Groups, Scalars, WeightType, each, over, registry, resolve, tile_of_first,
+    AggError, Aggregator, Groups, Scalars, WeightType, each, over, registry, resolve, tile_of_dot,
+    tile_of_first,
 };
 use crate::testing::{Choices, generated, values};
 use crate::types::{HailType, Value, from_arrow, to_arrow};
@@ -198,7 +199,8 @@ fn leaf(choices: &mut Choices) -> Arc<dyn Aggregator> {
             HailType::Float32,
             HailType::Float64,
         ] {
-            leaves.extend(resolve(name, &[ty]));
+            leaves.extend(resolve(name, std::slice::from_ref(&ty)));
+            leaves.extend(resolve(name, &[ty.clone(), ty]));
         }
     }
     Arc::clone(choices.pick(&leaves))
@@ -517,12 +519,18 @@ impl LongCase {
                 elements.filter(|(_, weight)| self.weight.map_or(1.0, |_| factor(weight)) != 0.0);
             return counted.next().map_or(Value::NA, |(value, _)| value.clone());
         }
+        // `dot` is given the value twice.
+        let term = |value| match self.leaf.signature().args.len() {
+            0 => 1.0,
+            1 => factor(value),
+            _ => factor(value) * factor(value),
+        };
         let is_count = self.leaf.signature().args.is_empty();
         let (mut sum, mut weights) = (0.0, 0.0);
         for (value, weight) in elements {
             let weight = self.weight.map_or(1.0, |_| factor(weight));
             if weight != 0.0 && (is_count || *value != Value::NA) {
-                sum += if is_count { 1.0 } else { factor(value) } * weight;
+                sum += term(value) * weight;
                 weights += weight;
             }
         }
@@ -671,6 +679,23 @@ fn reduce(name: &str, ty: &HailType, column: &[Value]) -> Value {
 
 #[test]
 fn each_leaf_computes_its_formula() {
+    let mut dot = State::new(
+        resolve("dot", &[HailType::Float64, HailType::Float64]).unwrap(),
+        1,
+    );
+    let columns = [
+        [Value::Float64(2.0), Value::Float64(3.0), Value::NA],
+        [
+            Value::Float64(0.5),
+            Value::Float64(-1.0),
+            Value::Float64(9.0),
+        ],
+    ];
+    let columns = columns.map(|column| to_arrow(&HailType::Float64, &column));
+    let groups = Groups::Explicit(&[0, 0, 0]);
+    dot.state.update(&columns, groups, None, 1).unwrap();
+    assert_eq!(dot.finish(), [Value::Float64(-2.0)]);
+
     let ints = [Value::Int32(3), Value::NA, Value::Int32(4)];
     assert_eq!(reduce("sum", &HailType::Int32, &ints), Value::Int64(7));
     assert_eq!(reduce("mean", &HailType::Int32, &ints), Value::Float64(3.5));
@@ -955,4 +980,162 @@ fn a_tile_rejects_places_it_does_not_have() {
         Err(AggError::TileTooLarge(1 << 16, 1 << 15))
     );
     assert!(tile_of_first(&HailType::Str).is_none());
+}
+
+/// The group, `x`, `y` if it is not `x`, and the weight.
+type DotRow = (usize, Value, Option<Value>, Value);
+
+/// Rows of two lists, for tiles that are of more rows than are multiplied at once, or fewer.
+#[derive(Clone, Debug)]
+struct DotCase {
+    /// The rows and columns of the tile of each group.
+    sizes: Vec<[usize; 2]>,
+    weight: Option<WeightType>,
+    /// The group, the two lists and the weight. If there is no second list, it is the first one again.
+    rows: Vec<DotRow>,
+}
+
+fn dot_case(choices: &mut Choices) -> DotCase {
+    let weight = *choices.pick(&[None, Some(WeightType::Bool), Some(WeightType::Real)]);
+    let sizes = (0..2).map(|_| {
+        let rows = *choices.pick(&[3, 0, 1, 2, 5]);
+        let is_square = choices.below(2) == 1;
+        [rows, if is_square { rows } else { choices.below(5) }]
+    });
+    let sizes: Vec<[usize; 2]> = sizes.collect();
+    // Most are the values of a few rows over and over, which are enough to reach the limit.
+    let is_long = choices.one_in(4);
+    let is_odd = choices.one_in(3);
+    let rows = (0..choices.below(8)).map(|_| {
+        let group = choices.below(2);
+        let [rows, cols] = sizes[group];
+        let mut list = |length: usize| {
+            if choices.one_in(12) {
+                return Value::NA;
+            }
+            let value = |_| match choices.below(12) {
+                0 if is_odd => Value::Float64(f64::INFINITY),
+                1 if is_odd => Value::Float64(f64::NAN),
+                _ => values::exact_value(choices, &HailType::Float64),
+            };
+            Value::Array((0..length).map(value).collect())
+        };
+        let x = list(rows);
+        let y = (rows != cols).then(|| list(cols));
+        let y = y.or_else(|| (is_odd || group == 0).then(|| list(cols)));
+        let scale = weight.map_or(Value::NA, |ty| self::weight(choices, ty));
+        (group, x, y, scale)
+    });
+    let rows: Vec<_> = rows.collect();
+    let times = if is_long { 130 } else { 1 };
+    DotCase {
+        sizes,
+        weight,
+        rows: std::iter::repeat_n(rows, times).flatten().collect(),
+    }
+}
+
+impl DotCase {
+    /// Rows that have the same list twice are given as one column, and the others as two.
+    fn update(&self, state: &mut State, rows: &[DotRow]) {
+        let list = HailType::array(HailType::Float64);
+        for rows in rows.chunk_by(|a, b| a.2.is_none() == b.2.is_none()) {
+            let column = |value: &dyn Fn(&DotRow) -> Value| {
+                to_arrow(&list, &rows.iter().map(value).collect::<Vec<_>>())
+            };
+            let x = column(&|row| row.1.clone());
+            let y = match rows[0].2 {
+                None => Arc::clone(&x),
+                Some(_) => column(&|row| row.2.clone().unwrap()),
+            };
+            let weights = self.weight.map(|ty| {
+                let weights: Vec<Value> = rows.iter().map(|row| row.3.clone()).collect();
+                weights_to_arrow(ty, 0, &weights)
+            });
+            let groups: Vec<usize> = rows.iter().map(|row| row.0).collect();
+            let groups = Groups::Explicit(&groups);
+            state
+                .state
+                .update(&[x, y], groups, weights.as_ref(), 2)
+                .unwrap();
+        }
+    }
+
+    /// The sum for each cell by itself.
+    fn expected(&self, group: usize) -> Value {
+        let own = self.rows.iter().filter(|row| row.0 == group);
+        let own = own.filter_map(|(_, x, y, weight)| match (x, y.as_ref().unwrap_or(x)) {
+            (Value::Array(x), Value::Array(y)) => Some((x, y, weight)),
+            _ => None,
+        });
+        let own: Vec<_> = own.collect();
+        if own.is_empty() {
+            return Value::Array(vec![]);
+        }
+        let cell = |row: usize, col: usize| {
+            let mut sum = 0.0;
+            for (x, y, weight) in &own {
+                let weight = self.weight.map_or(1.0, |_| factor(weight));
+                if let (Value::Float64(x), Value::Float64(y)) = (&x[row], &y[col])
+                    && weight != 0.0
+                {
+                    sum += x * y * weight;
+                }
+            }
+            Value::Float64(sum)
+        };
+        let [rows, cols] = self.sizes[group];
+        let row = |row| Value::Array((0..cols).map(|col| cell(row, col)).collect());
+        Value::Array((0..rows).map(row).collect())
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    #[test]
+    fn a_tile_of_dot_is_a_sum_for_each_cell(
+        case in generated(400, dot_case),
+        at in 0..1000_usize,
+    ) {
+        let expected: Vec<Value> = (0..2).map(|group| case.expected(group)).collect();
+        let mut state = State::new(tile_of_dot(), 2);
+        case.update(&mut state, &case.rows);
+        prop_assert_eq!(&state.finish(), &expected);
+
+        // As two states that are merged into other groups, and then given more.
+        let (first, rest) = case.rows.split_at(at.min(case.rows.len()));
+        let (one, two) = rest.split_at(rest.len() / 2);
+        let mut merged = State::new(tile_of_dot(), 2);
+        for rows in [first, one] {
+            let mut state = State::new(tile_of_dot(), 2);
+            case.update(&mut state, rows);
+            let partial = state.state.partial(2);
+            let ty = &state.aggregator.signature().state[0];
+            prop_assert_eq!(partial[0].data_type(), &ty.arrow());
+            merged.state.merge(&partial, Groups::Explicit(&[0, 1]), 2).unwrap();
+        }
+        case.update(&mut merged, two);
+        prop_assert_eq!(&merged.finish(), &expected);
+    }
+}
+
+#[test]
+fn a_tile_of_dot_has_one_size() {
+    let list = |lengths: &[usize]| {
+        let one = |length: &usize| Value::Array(vec![Value::Float64(1.0); *length]);
+        let lists: Vec<Value> = lengths.iter().map(one).collect();
+        to_arrow(&HailType::array(HailType::Float64), &lists)
+    };
+    let update = |x: &[usize], y: &[usize]| {
+        let groups = Groups::Explicit(&[0, 0]);
+        tile_of_dot()
+            .state()
+            .update(&[list(x), list(y)], groups, None, 1)
+    };
+    assert_eq!(update(&[2, 2], &[3, 3]), Ok(()));
+    let differ = Err(AggError::TilesDiffer(2, 3, 2, 4));
+    assert_eq!(update(&[2, 2], &[3, 4]), differ);
+    let large = Err(AggError::TileTooLarge(1 << 16, 1 << 15));
+    assert_eq!(update(&[1 << 16, 1], &[1 << 15, 1]), large);
 }

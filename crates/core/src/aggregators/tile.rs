@@ -340,7 +340,7 @@ impl<T: Cell> Tiles<T> {
 
 /// One value for each cell as a list for each row, and those as a list for each group. A size is the
 /// number of rows, and of columns.
-fn lists(ty: &HailType, sizes: &[(usize, usize)], cells: ArrayRef) -> ArrayRef {
+pub(super) fn lists(ty: &HailType, sizes: &[(usize, usize)], cells: ArrayRef) -> ArrayRef {
     let cols = sizes.iter();
     let cols = cols.flat_map(|&(rows, cols)| std::iter::repeat_n(cols, rows));
     let of_cols = OffsetBuffer::from_lengths(cols);

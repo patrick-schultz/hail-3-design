@@ -1,4 +1,5 @@
-"""Write to_dense_mt.json: what Hail 2 returns for hl.vds.to_dense_mt on generated data.
+"""Write to_dense_mt.json: what Hail 2 returns for hl.vds.to_dense_mt on generated data, and the relatedness
+of the samples of the result.
 
     JAVA_HOME=<a JDK> uv run --no-project --python 3.11 --with hail==0.2.139 --with setuptools \
         python crates/core/fixtures/generate_vds.py
@@ -108,6 +109,7 @@ def main():
     data['by_row'] = [[x[name] for name in names] for x in mt.select_rows(**statistics(mt)).rows().collect()]
     data['by_col'] = [[x[name] for name in names] for x in mt.select_cols(**statistics(mt)).cols().collect()]
     data['by_group'] = [[x.group, x.cells, x.total] for x in grouped.rows().collect()]
+    data['relatedness'] = hl.genetic_relatedness_matrix(mt.LGT).to_numpy().tolist()
     lines = (f'  {json.dumps(k)}: {json.dumps(v, default=pack)}' for k, v in data.items())
     Path(__file__).with_name('to_dense_mt.json').write_text('{\n' + ',\n'.join(lines) + '\n}\n')
 

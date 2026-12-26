@@ -76,6 +76,7 @@ const ENTRIES_IN_A_BATCH: usize = 128_000;
 pub struct Engine {
     context: SessionContext,
     max_small: u64,
+    max_held: u64,
     cluster: Option<Cluster>,
     /// Runs the tasks of other engines.
     worker: Arc<Worker>,
@@ -114,6 +115,7 @@ impl Engine {
         Engine {
             context,
             max_small: Limits::default().max_small,
+            max_held: Limits::default().max_held,
             cluster: None,
             worker,
         }
@@ -123,6 +125,12 @@ impl Engine {
     #[must_use]
     pub fn with_max_small(mut self, bytes: u64) -> Engine {
         self.max_small = bytes;
+        self
+    }
+
+    /// The most bytes of a result that a task may hold. A product that is larger is an error.
+    pub fn with_max_held(mut self, bytes: u64) -> Engine {
+        self.max_held = bytes;
         self
     }
 
@@ -190,6 +198,7 @@ impl Engine {
         let datasets = Datasets::open(self, &sources).await?;
         let limits = Limits {
             max_small: self.max_small,
+            max_held: self.max_held,
             partitions: self.context.state().config().target_partitions(),
         };
         Ok(plan(action, &datasets, &datasets, limits)?)

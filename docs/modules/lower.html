@@ -402,6 +402,15 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
             The list is <a href="../topics/walkthroughs.html#shared-loci">shared between the rows</a>.</td>
           </tr>
           <tr>
+            <td>A <a href="../topics/matrix-products.html#small-products">small product</a>, <code>K[][a, b] += dot(x[r][a], y[r][b])</code></td>
+            <td><code>γ[; tile(dot)(x, y)]</code>.
+            If there was no row, <code>tile_or</code> makes the tile of zeros after it</td>
+          </tr>
+          <tr>
+            <td>A map of such a tile, <code>M[][a, b] = f(K[][a, b])</code></td>
+            <td><code>π</code> with one <code>zip_map</code> inside another</td>
+          </tr>
+          <tr>
             <td>A product over <a href="../topics/matrix-products.html#list-of-boxes">a list of boxes</a></td>
             <td>A scan of the list, which <a href="tiles.html#loading">loads the tiles</a>, and one <code>γ</code> by the output’s block variables</td>
           </tr>

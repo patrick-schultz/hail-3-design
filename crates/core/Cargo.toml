@@ -17,6 +17,7 @@ datafusion-expr.workspace = true
 datafusion-functions.workspace = true
 datafusion-functions-nested.workspace = true
 datafusion-physical-expr.workspace = true
+faer = { version = "0.24", default-features = false, features = ["linalg", "std"] }
 proptest = { version = "1.7", default-features = false, features = ["std"], optional = true }
 thiserror = "2"
 

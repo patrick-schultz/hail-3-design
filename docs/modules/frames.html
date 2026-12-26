@@ -397,7 +397,7 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
     </p>
     <pre><code>x[r, c]     = AD[r, c] / w[c]                      # no clause: a map, with w broadcast
 af[r]       = mean over c of n_alt(GT[r, c])       # reduce: the dimension is removed
-K[c, c2]    = sum over r of X[r, c] * X[r, c2]     # two inputs: a matrix product
+K[c, c2]    = dot over r of (X[r, c], X[r, c2])    # two inputs: a matrix product
 running[r]  = sum scanned over r of x[r]           # scan: each r gets the sum of x before it
 w[r]        = weight[k[r]]                         # gather: read through an index field
 n[r, to_g[c]] += sum(n_alt(GT[r, c]))              # reduce-by: write through an index field</code></pre>

@@ -19,6 +19,8 @@
 //!   statement, which lists the groups too, and a pass can go on from there.
 //! - Calls and reference blocks that are stored in strips become entries strip by strip, in a statement with
 //!   a branch for each, and then a pass goes on as from a read. A task has whole strips.
+//! - A product of the columns with themselves ends a pass too. Every task holds a whole result, so one that
+//!   is over the limit is an error. The rows are read once, at two variables over the columns.
 //! - A frame that two passes need is computed in both.
 //! - A sort is of a small frame, or of a table that has no entries.
 //!
@@ -26,7 +28,8 @@
 //! limits; missing rows; sparse layouts, but for dense calls from strips; reductions of the rows at two
 //! sets of columns in one pass; a lookup in a large table by another key than that of the rows, or from
 //! the columns, or next to dense calls; groups of the columns, a lookup in groups, and reductions by one
-//! Group at two sets of columns; other joins, products, and everything else on the design page.
+//! Group at two sets of columns; other joins; a product of two sets of columns or of rows, one with a weight,
+//! and several in one pass; and everything else on the design page.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -64,6 +67,8 @@ pub struct Limits {
     pub max_small: u64,
     /// The most ranges of keys that the two sides of a join are cut into.
     pub partitions: usize,
+    /// The most bytes of a result that a task may hold.
+    pub max_held: u64,
 }
 
 impl Default for Limits {
@@ -71,6 +76,7 @@ impl Default for Limits {
         Limits {
             max_small: 64 << 20,
             partitions: 16,
+            max_held: 512 << 20,
         }
     }
 }
@@ -79,6 +85,11 @@ impl Default for Limits {
 pub enum ScheduleError {
     #[error("{frame}: {form} is not built yet")]
     NotBuilt { frame: String, form: &'static str },
+    #[error(
+        "a product of {cols} columns takes {bytes} bytes in every task, and the limit is {limit}: a \
+         product in blocks is not built yet"
+    )]
+    TooLarge { cols: usize, bytes: u64, limit: u64 },
     /// A scheduled frame did not type-check, which is a mistake in this pass.
     #[error(transparent)]
     Frame(#[from] FrameError),
@@ -199,6 +210,8 @@ struct Form<'a> {
     by_group: bool,
     row: Option<(Name, Dimension)>,
     col: Option<(Name, Dimension)>,
+    /// A second variable over the columns, if the frame is over both.
+    other: Option<(Name, Dimension)>,
 }
 
 impl Form<'_> {
@@ -254,8 +267,7 @@ struct Branched {
 
 struct Scheduler<'a> {
     metadata: &'a dyn Metadata,
-    /// The most ranges that rows are cut into.
-    partitions: usize,
+    limits: Limits,
     frames: Vec<&'a Frame>,
     /// The filter, the sort or the Group that made each dimension that is not stored.
     made: HashMap<Dimension, &'a Frame>,
@@ -317,7 +329,7 @@ impl<'a> Scheduler<'a> {
         let mut with_entries: Vec<Dimension> = Vec::new();
         let mut scheduler = Scheduler {
             metadata,
-            partitions: limits.partitions,
+            limits,
             made: HashMap::new(),
             cols: vec![],
             joined: vec![],
@@ -632,8 +644,11 @@ impl<'a> Scheduler<'a> {
         let Action::Collect(result) = action;
         for (name, _) in result.fields() {
             let read = Read::here(whole(result, name));
-            let col = self.role(result, true)?;
-            found.extend(self.at_cols(col.as_ref(), read));
+            // A matrix is not small, so nothing is carried to its columns.
+            if !self.is_square(result) {
+                let col = self.role(result, true)?;
+                found.extend(self.at_cols(col.as_ref(), read));
+            }
         }
         for (at, field) in found {
             let is_computed = is_computed(&field.0);
@@ -700,7 +715,10 @@ impl<'a> Scheduler<'a> {
                 && statement.branches.len() == 1
             {
                 let form = self.form(frame)?;
-                if form.ends() {
+                if form.other.is_some() {
+                    // A product is alone in its pass.
+                    depth += usize::from(form.ends());
+                } else if form.ends() {
                     let (_, row) = form.row.expect("it reduces the rows");
                     let key = (depth, row, form.col.map(|(_, col)| col));
                     match groups.iter_mut().find(|(other, _)| *other == key) {
@@ -758,6 +776,12 @@ impl<'a> Scheduler<'a> {
         frame.roles().len() <= 1 && over.all(|dimension| self.is_cols(dimension))
     }
 
+    /// Whether a frame has a value for each two columns.
+    fn is_square(&self, frame: &Frame) -> bool {
+        let mut over = frame.roles().values();
+        frame.roles().len() == 2 && over.all(|dimension| self.is_cols(dimension))
+    }
+
     fn is_over(&self, frame: &Frame, dimension: &Dimension) -> bool {
         frame.roles().values().any(|other| other == dimension)
     }
@@ -781,6 +805,7 @@ impl<'a> Scheduler<'a> {
                     by_group: false,
                     row: self.role(frame, false)?,
                     col: self.role(frame, true)?,
+                    other: None,
                 });
             }
             _ => unreachable!("only a computed frame has a statement"),
@@ -807,8 +832,11 @@ impl<'a> Scheduler<'a> {
         }
         let (cols, rows): (Vec<_>, Vec<_>) =
             branch.vars.iter().partition(|(_, over)| self.is_cols(over));
-        if rows.len() > 1 || cols.len() > 1 {
-            return not_built(frame, "a statement over two row or two column variables");
+        if rows.len() > 1 || cols.len() > 2 {
+            return not_built(frame, "a statement over two row or three column variables");
+        }
+        if let [(_, one), (_, other)] = &cols[..] {
+            self.check_square(frame, statement, one == other)?;
         }
         let through = branch.to.values();
         let through = through.filter(|at| matches!(at, Subscript::Through(_)));
@@ -846,7 +874,45 @@ impl<'a> Scheduler<'a> {
             by_group: !through.is_empty(),
             row: rows.first().copied().cloned(),
             col: cols.first().copied().cloned(),
+            other: cols.get(1).copied().cloned(),
         })
+    }
+
+    /// Whether a statement over two column variables is a product of the columns with themselves, or a map
+    /// of such a one.
+    fn check_square(&self, frame: &Frame, statement: &Statement, same: bool) -> Result<()> {
+        let branch = &statement.branches[0];
+        if !self.is_square(frame) {
+            return not_built(
+                frame,
+                "a statement over two column variables that keeps one",
+            );
+        }
+        if !same {
+            return not_built(frame, "a frame over two sets of columns");
+        }
+        if branch
+            .to
+            .values()
+            .any(|at| !matches!(at, Subscript::Var(_)))
+        {
+            return not_built(frame, "writing a matrix through an index field");
+        }
+        let reduces = branch.vars.len() > 2;
+        let mut lines = statement.outputs.iter().zip(&branch.values);
+        let is_built = lines.all(|((_, aggregator), body)| match (aggregator, body) {
+            (None, _) => !reduces,
+            (Some(name), Body::Term(term)) => reduces && **name == *"dot" && term.weight.is_none(),
+            _ => false,
+        });
+        if is_built {
+            Ok(())
+        } else {
+            not_built(
+                frame,
+                "a reduction to two column variables that is not a plain dot",
+            )
+        }
     }
 
     /// What some outputs of a computed frame read.
@@ -1517,7 +1583,7 @@ impl<'a> Scheduler<'a> {
         };
         let listed = stored.roles().iter();
         let listed = listed.filter(|(_, dimension)| dimension.domain().is_none());
-        let partitions = self.partitions.clamp(1, strips.max(1));
+        let partitions = self.limits.partitions.clamp(1, strips.max(1));
         Ok(Scheduled::strips(ReadStrips {
             frame: stored.clone(),
             fields,
@@ -1781,6 +1847,200 @@ impl<'a> Scheduler<'a> {
         Ok(columns)
     }
 
+    // Matrices, which have a value for each two columns. There is one row.
+
+    /// What the variables of a statement over two columns are called when it is scheduled. A frame over them
+    /// has the roles that the unscheduled one has, in the order of the variables.
+    fn square(&self, frame: &Frame) -> Result<Scheduled> {
+        if !matches!(frame.kind(), FrameKind::Index(_)) {
+            return not_built(frame, "a stored frame over two sets of columns");
+        }
+        let form = self.form(frame)?;
+        let (Some(statement), Some((one, _)), Some((other, _))) =
+            (form.lines, &form.col, &form.other)
+        else {
+            return not_built(frame, "a matrix that is not computed from the rows");
+        };
+        if form.row.is_some() {
+            self.product(frame, statement, [one, other])
+        } else {
+            self.map_of_square(frame, statement, [one, other])
+        }
+    }
+
+    /// The roles of a matrix, each with the variable that is written to it, in the order of the variables.
+    fn nested(statement: &Statement, vars: [&Name; 2], as_vars: [&Name; 2]) -> Vec<(Name, Name)> {
+        let to = &statement.branches[0].to;
+        let nested = vars.iter().zip(as_vars).map(|(var, new)| {
+            let mut roles = to.iter();
+            let role = roles.find(|(_, at)| **at == Subscript::Var((*var).clone()));
+            let (role, _) = role.expect("the frame is over both");
+            (role.clone(), new.clone())
+        });
+        nested.collect()
+    }
+
+    /// `K[][a, b] += dot(F.x[row][a], F.y[row][b])`
+    fn product(&self, frame: &Frame, statement: &Statement, vars: [&Name; 2]) -> Result<Scheduled> {
+        let form = self.form(frame)?;
+        let (_, over) = form.row.expect("it has rows");
+        let (_, cols) = form.col.expect("it has columns");
+        // Those that are stored are at least as many as there are.
+        let count = self.metadata.coordinates(&self.stored(&cols));
+        let bytes = (count as u64).saturating_mul(count as u64);
+        let bytes = bytes.saturating_mul(size_of::<f64>() as u64);
+        let limit = self.limits.max_held;
+        if bytes > limit {
+            return Err(ScheduleError::TooLarge {
+                cols: count,
+                bytes,
+                limit,
+            });
+        }
+
+        let outputs: Vec<&Name> = statement.outputs.iter().map(|(name, _)| name).collect();
+        let wanted = self.wants(frame, outputs.iter().copied())?;
+        let rows = self.relation(&over, wanted, false)?;
+        // The rows are an input for each of the two, at the variable of its own.
+        let one = Inputs::new(self, frame, Some(&rows), Some(&cols))?;
+        let other = one.beside()?;
+        let mut sides = [one, other];
+        let mut found = Vec::new();
+        for name in outputs {
+            let (Body::Term(term), aggregator) = line(statement, name) else {
+                unreachable!("an index field is not built")
+            };
+            let places = term.args.iter().map(|arg| self.side(statement, arg, vars));
+            let places: Option<Vec<Option<usize>>> = places.collect();
+            // One that does not vary is at whichever is left.
+            let swapped = match places.as_deref() {
+                Some([Some(0) | None, Some(1) | None]) => false,
+                Some([Some(1) | None, Some(0) | None]) => true,
+                _ => return not_built(frame, "a dot of values that vary along the same columns"),
+            };
+            let mut args = Vec::new();
+            for (i, arg) in term.args.iter().enumerate() {
+                let side = &mut sides[usize::from((i == 1) != swapped)];
+                let mut reads = HashMap::new();
+                for field in arg.fields_read() {
+                    let read = self.read(frame, statement, &field)?;
+                    reads.insert(field, side.field(&read)?);
+                }
+                args.push(arg.rename(&|field| reads[field].clone()));
+            }
+            // The one along the first variable comes first, and `dot` does not mind.
+            if swapped {
+                args.reverse();
+            }
+            let body = Term { args, weight: None };
+            found.push((name.clone(), aggregator.cloned(), ScheduledBody::Term(body)));
+        }
+        let [one, other] = sides;
+        let as_vars = [&one, &other].map(|side| side.col.clone().expect("it has columns").0);
+        let nested = Scheduler::nested(statement, vars, [&as_vars[0], &as_vars[1]]);
+        let outputs = found
+            .into_iter()
+            .map(|(name, aggregator, body)| ScheduledOutput {
+                name,
+                nested: nested.clone(),
+                aggregator,
+                body,
+            });
+        one.with(other, outputs.collect())
+    }
+
+    /// Which of two variables over the columns an expression varies along, if it is one of them at most.
+    /// `None` if it is both.
+    fn side(
+        &self,
+        statement: &Statement,
+        expr: &TypedExpr,
+        vars: [&Name; 2],
+    ) -> Option<Option<usize>> {
+        let mut side = None;
+        for field in expr.fields_read() {
+            let cell = Cell::of(&statement.branches[0], &field.input);
+            let (cell, _) = cell.found(&field.field);
+            for var in cell.vars() {
+                if let Some(i) = vars.iter().position(|other| *other == var) {
+                    if side.is_some_and(|side| side != i) {
+                        return None;
+                    }
+                    side = Some(i);
+                }
+            }
+        }
+        Some(side)
+    }
+
+    /// `M[][a, b] = f(K.x[][a, b], V.y[])`
+    fn map_of_square(
+        &self,
+        frame: &Frame,
+        statement: &Statement,
+        vars: [&Name; 2],
+    ) -> Result<Scheduled> {
+        let mut inputs: Vec<ScheduledInput> = Vec::new();
+        let mut outputs = Vec::new();
+        let mut squares: Vec<(Frame, Scheduled)> = Vec::new();
+        for (name, _) in &statement.outputs {
+            let (Body::Term(term), _) = line(statement, name) else {
+                unreachable!("an index field is not built")
+            };
+            let mut reads = HashMap::new();
+            for field in term.args[0].fields_read() {
+                let cell = Cell::of(&statement.branches[0], &field.input);
+                let (cell, of) = cell.found(&field.field);
+                let (input, of) = if self.is_square(&cell.frame) {
+                    let known = squares.iter().find(|(known, _)| *known == cell.frame);
+                    let square = match known {
+                        Some((_, square)) => square.clone(),
+                        None => self.square(&cell.frame)?,
+                    };
+                    squares.push((cell.frame.clone(), square.clone()));
+                    let at = cell.at.iter().map(|(role, at)| match at {
+                        Place::Var(var) => {
+                            Some((role.clone(), ScheduledSubscript::Var(var.clone())))
+                        }
+                        Place::Through(..) => None,
+                    });
+                    let Some(at) = at.collect() else {
+                        return not_built(frame, "a gather from a matrix");
+                    };
+                    (add(&mut inputs, "V", &square, at), of)
+                } else if cell.frame.roles().is_empty() && is_computed(&cell.frame) {
+                    let value = self.value(&cell.frame)?;
+                    let of = value.name(&(cell.frame.clone(), of)).clone();
+                    (add(&mut inputs, "V", &value.frame, BTreeMap::new()), of)
+                } else {
+                    return not_built(frame, "a matrix next to a value for each column");
+                };
+                reads.insert(field, FieldRef::new(&input, &of));
+            }
+            let value = term.args[0].rename(&|field| reads[field].clone());
+            outputs.push(ScheduledOutput {
+                name: name.clone(),
+                nested: Scheduler::nested(statement, vars, vars),
+                aggregator: None,
+                body: ScheduledBody::Term(Term {
+                    args: vec![value],
+                    weight: None,
+                }),
+            });
+        }
+        let Some((_, square)) = squares.first() else {
+            return not_built(frame, "a matrix that is computed from no other");
+        };
+        let over = square.fields()[0].nested[0].1.clone();
+        Ok(Scheduled::statement(ScheduledStatement {
+            extends: None,
+            vars: vars.map(|var| (var.clone(), over.clone())).into(),
+            inputs,
+            top: vec![],
+            outputs,
+        })?)
+    }
+
     /// The small frame that has a field at some columns.
     fn small(&self, field: &Field, cols: Option<&Dimension>) -> Result<Columns> {
         let (frame, _) = field;
@@ -1986,6 +2246,9 @@ impl<'a> Scheduler<'a> {
 
     fn result(&self, action: &Action) -> Result<Scheduled> {
         let Action::Collect(result) = action;
+        if self.is_square(result) {
+            return self.square(result);
+        }
         let (row, col) = (self.role(result, false)?, self.role(result, true)?);
         let cols = col.as_ref().map(|(_, cols)| cols);
         let rows = match &row {
@@ -2103,6 +2366,27 @@ fn copy((frame, name): &Field, from: FieldRef) -> ScheduledBody<Expr> {
 /// What a statement calls the relation it is over.
 const ROWS: &str = "F";
 
+/// The input of a statement that reads a frame at these places, which is added if there is none.
+fn add(
+    inputs: &mut Vec<ScheduledInput>,
+    prefix: &str,
+    frame: &Scheduled,
+    at: BTreeMap<Name, ScheduledSubscript>,
+) -> Name {
+    let known = inputs.iter();
+    let mut known = known.filter(|input| input.frame == *frame && input.at == at);
+    if let Some(input) = known.next() {
+        return input.name.clone();
+    }
+    let name = Name::from(format!("{prefix}{}", inputs.len()));
+    inputs.push(ScheduledInput {
+        name: name.clone(),
+        frame: frame.clone(),
+        at,
+    });
+    name
+}
+
 /// The inputs of a scheduled statement as it is built: a relation over the rows, and small frames.
 /// A variable is called by the role it has there.
 struct Inputs<'s, 'a> {
@@ -2114,6 +2398,8 @@ struct Inputs<'s, 'a> {
     /// The scheduled dimension, and the unscheduled one.
     col: Option<(Name, Dimension)>,
     cols: Option<&'s Dimension>,
+    /// What it calls the rows, and what the names of the others start with.
+    names: [&'static str; 2],
     inputs: Vec<ScheduledInput>,
     /// The sets of columns that entries are gathered from.
     gathered: Vec<Dimension>,
@@ -2126,6 +2412,31 @@ impl<'s, 'a> Inputs<'s, 'a> {
         rows: Option<&'s Columns>,
         cols: Option<&'s Dimension>,
     ) -> Result<Inputs<'s, 'a>> {
+        Inputs::named(scheduler, of, rows, cols, [ROWS, "V"], None)
+    }
+
+    /// The inputs of the same statement at a second variable over the columns.
+    fn beside(&self) -> Result<Inputs<'s, 'a>> {
+        let (var, _) = self.col.as_ref().expect("it has columns");
+        let names = ["G", "W"];
+        Inputs::named(
+            self.scheduler,
+            self.of,
+            self.rows,
+            self.cols,
+            names,
+            Some(var),
+        )
+    }
+
+    fn named(
+        scheduler: &'s Scheduler<'a>,
+        of: &'s Frame,
+        rows: Option<&'s Columns>,
+        cols: Option<&'s Dimension>,
+        names: [&'static str; 2],
+        taken: Option<&Name>,
+    ) -> Result<Inputs<'s, 'a>> {
         let row = rows.map(|rows| {
             let top = &rows.frame.top()[0];
             (top.role.clone(), top.dimension.clone())
@@ -2133,7 +2444,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
         let col = match cols {
             None => None,
             Some(cols) => {
-                let taken: Vec<&Name> = row.iter().map(|(name, _)| name).collect();
+                let taken: Vec<&Name> = row.iter().map(|(name, _)| name).chain(taken).collect();
                 let name = unused_name(&taken, cols.label());
                 // A filter or a sort makes a new dimension when it is scheduled.
                 let dimension = if scheduler.made.contains_key(cols) {
@@ -2152,6 +2463,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
             row,
             col,
             cols,
+            names,
             inputs: vec![],
             gathered: vec![],
         };
@@ -2160,7 +2472,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
             let (var, _) = inputs.row.as_ref().expect("there are rows");
             at.insert(var.clone(), ScheduledSubscript::Var(var.clone()));
             inputs.inputs.push(ScheduledInput {
-                name: ROWS.into(),
+                name: names[0].into(),
                 frame: rows.frame.clone(),
                 at,
             });
@@ -2185,17 +2497,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
     }
 
     fn add(&mut self, frame: &Scheduled, at: BTreeMap<Name, ScheduledSubscript>) -> Name {
-        let mut inputs = self.inputs.iter();
-        if let Some(input) = inputs.find(|input| input.frame == *frame && input.at == at) {
-            return input.name.clone();
-        }
-        let name = Name::from(format!("V{}", self.inputs.len()));
-        self.inputs.push(ScheduledInput {
-            name: name.clone(),
-            frame: frame.clone(),
-            at,
-        });
-        name
+        add(&mut self.inputs, self.names[1], frame, at)
     }
 
     fn field(&mut self, read: &Read) -> Result<FieldRef> {
@@ -2205,7 +2507,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
         if self.scheduler.is_joined(into) {
             let held = self.scheduler.held(read);
             let rows = self.rows.expect("a join is of rows");
-            return Ok(FieldRef::new(ROWS, &rows.names[&held]));
+            return Ok(FieldRef::new(self.names[0], &rows.names[&held]));
         }
         let by = self.field(by)?;
         let columns = self.scheduler.small(&read.of, Some(into))?;
@@ -2231,7 +2533,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
                         self.gather(set, role)?;
                     }
                 }
-                Ok(FieldRef::new(ROWS, name))
+                Ok(FieldRef::new(self.names[0], name))
             }
             _ => self.small(read),
         }
@@ -2256,11 +2558,40 @@ impl<'s, 'a> Inputs<'s, 'a> {
     }
 
     fn statement(
-        mut self,
+        self,
         extends: Option<Name>,
         top: Vec<(Name, Target)>,
         outputs: Vec<ScheduledOutput<Expr>>,
     ) -> Result<Scheduled> {
+        let listed = self.listed()?;
+        Ok(Scheduled::statement(ScheduledStatement {
+            extends,
+            vars: listed.row.into_iter().chain(listed.col).collect(),
+            inputs: listed.inputs,
+            top,
+            outputs,
+        })?)
+    }
+
+    /// A statement over the rows and both variables over the columns, that reduces the rows.
+    fn with(self, other: Inputs, outputs: Vec<ScheduledOutput<Expr>>) -> Result<Scheduled> {
+        let (one, other) = (self.listed()?, other.listed()?);
+        Ok(Scheduled::statement(ScheduledStatement {
+            extends: None,
+            vars: one
+                .row
+                .into_iter()
+                .chain(one.col)
+                .chain(other.col)
+                .collect(),
+            inputs: one.inputs.into_iter().chain(other.inputs).collect(),
+            top: vec![],
+            outputs,
+        })?)
+    }
+
+    /// With an input that lists the columns, if nothing that is read does.
+    fn listed(mut self) -> Result<Inputs<'s, 'a>> {
         if let (Some((var, _)), Some(cols)) = (&self.col, self.cols) {
             let lists = |input: &ScheduledInput| {
                 input
@@ -2289,14 +2620,7 @@ impl<'s, 'a> Inputs<'s, 'a> {
                 return not_built(self.of, ONLY_ENTRIES);
             }
         }
-        let vars = self.row.into_iter().chain(self.col).collect();
-        Ok(Scheduled::statement(ScheduledStatement {
-            extends,
-            vars,
-            inputs: self.inputs,
-            top,
-            outputs,
-        })?)
+        Ok(self)
     }
 }
 

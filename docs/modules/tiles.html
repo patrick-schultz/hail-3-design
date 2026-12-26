@@ -18,7 +18,8 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The tile value, the <code>nd_*</code> kernels over BLAS and LAPACK, tile references, and the loader that reads the tiles a list names.
+      The tile value, the <code>nd_*</code> kernels over a library of matrix arithmetic, tile references, and the loader that reads the tiles a list names.
+      No other module names that library.
     </p>
 
     <h2 id="dependencies">Depends on, and used by</h2>
@@ -38,7 +39,9 @@
 pub struct TileRef { pub path: Path, pub range: Range&lt;u64&gt; }
 
 pub fn matmul(a: &amp;Tile, b: &amp;Tile) -&gt; Tile;
-pub fn gram(a: &amp;Tile, b: &amp;Tile) -&gt; Tile;             // aᵀ b
+pub fn add_gram(to: &amp;mut [f64], x: &amp;[f64], y: &amp;[f64], rows: usize);    // to += xᵀ y, for the state of `dot`
+pub fn add_half_gram(to: &amp;mut [f64], x: &amp;[f64], rows: usize);          // to += xᵀ x, on the diagonal and below it
+pub fn mirror(cells: &amp;mut [f64], side: usize);                         // copy that half to the other
 pub fn add(a: &amp;Tile, b: &amp;Tile) -&gt; Tile;              // and the other element-wise operators
 
 /// The tiles each row names, row by row. Reads up to `ahead_bytes` early, and drops a tile after the last row that names it.
@@ -73,7 +76,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
     <ul>
       <li><strong>Matrix multiplication is an aggregate over pairs of tiles.</strong>
       <a href="../topics/matrix-products.html#list-of-boxes"><code>schedule</code></a> lists the pairs, a scan loads them, and one aggregate, <a href="aggregators.html#tiles-as-state"><code>dot</code></a>, multiplies each pair and adds the product to its output tile:
-        <pre><code>A @ B  =  γ[rb, cb'; each(each(over(dot)))(a, b)]( Scan(pairs (A[rb, k], B[k, cb'])) )</code></pre>
+        <pre><code>A @ B  =  γ[rb, cb'; tile(over(dot))(a, b)]( Scan(pairs (A[rb, k], B[k, cb'])) )</code></pre>
       </li>
       <li><strong>Pairs are found before the tiles are read.</strong>
       A join of tiles would collect thousands of 128&nbsp;MB values into one batch.
@@ -144,7 +147,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
       In a small query every one-row batch reached the aggregate by itself, and the next was made only after it was used <em>(run)</em>.
       That is also why DataFusion’s own async functions do not fit: they collect a full batch of rows first <em>(checked: async_func.rs)</em>.</li>
       <li><strong>A batch of one row costs nothing that matters.</strong>
-      A full product is 1.4 × 10<sup>11</sup> operations, about 3 seconds at 50 GFLOP/s.</li>
+      A full product is 1.4 × 10<sup>11</sup> operations, about 2 seconds at the 62 GFLOP/s of <a href="#product-library">one core</a>.</li>
       <li><strong>There is no cache to tune.</strong>
       The scan knows the whole list, so it drops a tile after the last product that uses it.
       A box of 2 × 2 output blocks holds at most 4 tiles of a strip, and as much again for the strip being read ahead.
@@ -162,6 +165,8 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
+      <li><strong>The product may be slower than it could be.</strong>
+      A task spends nearly all of its time in it, so <a href="#product-library">the library</a> decides what a large product costs.</li>
       <li><strong>A stored tile combined with a computed one is not worked out.</strong>
       The list can name stored tiles only.
       The fallback is to store the computed input first, as <a href="../topics/matrix-products.html#what-is-stored">a product does</a>.</li>
@@ -191,6 +196,57 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
       <p>
         <strong>Would reverse it.</strong>
         DataFusion merging the one-row batches before the aggregate.
+      </p>
+    </div>
+
+    <div class="decision open" id="product-library">
+      <div class="decision-title">Open: which library multiplies</div>
+      <p>
+        The prototype uses <code>faer</code>, a Rust library with a safe interface that needs nothing installed.
+        Libraries with the CBLAS interface are faster where the processor has instructions for matrices, and one adapter for it would cover OpenBLAS, MKL and Apple’s Accelerate.
+        To settle it, time them on an x86 server and a Graviton server.
+        If OpenBLAS wins there, releases use it and <code>faer</code> is the fallback.
+      </p>
+      <p>
+        These are GFLOP/s on an Apple M5 Max, for 256 rows of 10,000 columns at a time, counting a symmetric half as a full product <em>(run)</em>:
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>Library</th>
+            <th>Full, one process</th>
+            <th>Full, six at once</th>
+            <th>Half, one process</th>
+            <th>Half, six at once</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>faer</code> 0.24.4</td>
+            <td>62</td>
+            <td>312</td>
+            <td>123</td>
+            <td>622</td>
+          </tr>
+          <tr>
+            <td>OpenBLAS 0.3.34</td>
+            <td>513</td>
+            <td>818</td>
+            <td>822</td>
+            <td>about 2,500</td>
+          </tr>
+          <tr>
+            <td>Accelerate</td>
+            <td>628</td>
+            <td>692</td>
+            <td>1,301</td>
+            <td>1,662</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>
+        No server was measured.
+        The gap is probably smaller there, because this machine’s matrix unit does the work for the last two.
       </p>
     </div>
 

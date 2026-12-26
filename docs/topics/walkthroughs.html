@@ -189,11 +189,11 @@ g[v1, s]            = n_alt(LGT[v1, s])
 q[v1]               = (n: count, sum, sumsq) over s of g[v1, s]   weight defined(g[v1, s])
 R2                  = compact(R1 + q + (mean, len), len &gt; 0.1)    # drops constant variants: over v2, with up_v1
 z[v2, s]            = coalesce((g[R2.up_v1[v2], s] - R2.mean[v2]) / R2.len[v2], 0.0)
-rrm[s, s2]          = sum over v2 of z[v2, s] * z[v2, s2]
+rrm[s, s2]          = dot over v2 of (z[v2, s], z[v2, s2])
 out[s, s2]          = rrm[s, s2] * (count over s of C) / (count over v2 of R2)
 
 # (c) ld_matrix: z as in (b), but over v1, because no variant is dropped
-ld[v1, w1]          = sum over s of z[v1, s] * z[w1, s]           weight near(R1.locus[v1], R1.locus[w1])</code></pre>
+ld[v1, w1]          = dot over s of (z[v1, s], z[w1, s])          weight near(R1.locus[v1], R1.locus[w1])</code></pre>
     <ul>
       <li>One field, <code>x_of</code>, does all the interval work: it filters the genome, through it the variants, and it groups the bases.
       <code>interval_coverage</code> asks for the same Lookup again, on <code>genome1</code>; it is written once here.</li>
@@ -316,8 +316,8 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>
       <li><code>G</code> is <a href="matrix-products.html#what-is-stored">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
       It holds the counts and not <code>z</code>, because they are the smallest form <code>z</code> can be computed from entry by entry.
-      For (b) with up to about 20,000 samples a box spans every sample, and each strip is multiplied in this pass with no file:
-      <code>rrm[][s, s2] += dot(z[v2][s], z[v2][s2])</code>, which is <code>γ[; each(each(dot))(z, z)]</code>.</li>
+      For (b) with <a href="matrix-products.html#small-products">few enough samples</a> a box spans every sample, and each strip is multiplied in this pass with no file:
+      <code>rrm[][s, s2] += dot(z[v2][s], z[v2][s2])</code>, which is <code>γ[; tile(dot)(z, z)]</code>.</li>
       <li>A task holds one strip at full width.
       For 4,096 variants and 100,000 samples <code>T</code> is 0.4&nbsp;GB, and the tile is <a href="../modules/aggregators.html#tiles-as-state">turned in place</a>.
       The sink collects as much again for the tiles of <code>G</code>.
@@ -398,10 +398,10 @@ B2[b, i]      = boxes over (st, st2, cb), st and st2 near,    with g: tile G[st,
 rrm[cb, cb2][s, s2] += dot(std(B1.g[b, i][v, s], …), std(B1.g2[b, i][v, s2], …))    inputs B1   else 0.0
 ld[st, st2][v, w]   += dot(std(B2.g[b, i][v, s], …), std(B2.g2[b, i][w, s], …))     inputs B2   else 0.0
 out = band(ld)</code></pre>
-<pre><code>rrm = γ[cb, cb2; each(each(over(dot)))(z, z2)](π[z = std(g, …), z2 = std(g2, …)](Scan(B1)))
+<pre><code>rrm = γ[cb, cb2; tile(over(dot))(z, z2)](π[z = std(g, …), z2 = std(g2, …)](Scan(B1)))
 m   = γ[; sum(rows)](σ[cb = 0](Scan(G)))                                    -- variants kept; rrm is then scaled by samples / m
 
-ld  = π[band(…)](γ[strip, strip2; each(each(over(dot)))(z, z2)](
+ld  = π[band(…)](γ[strip, strip2; tile(over(dot))(z, z2)](
           π[z = std(g, …), z2 = std(g2, …)](Scan(B2))))</code></pre>
     <ul>
       <li><strong>Both are driven by a list of <a href="../modules/schedule.html#tasks-are-boxes">boxes</a>.</strong>

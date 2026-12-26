@@ -86,7 +86,10 @@ impl Expr {                      // each checks its types, and converts numbers 
     pub fn index(&amp;self, key: &amp;[Expr]) -&gt; Result&lt;Row&gt;;                      // table[key]: is_defined, and the fields that are not of the key
 }
 impl MatrixTable { pub fn group_rows_by(&amp;self, key: &amp;[(Name, Expr)]) -&gt; Result&lt;GroupedMatrixTable&gt;; }
-impl GroupedMatrixTable { pub fn aggregate(&amp;self, entries: &amp;[(Name, Expr)]) -&gt; Result&lt;MatrixTable&gt;; }</code></pre>
+impl GroupedMatrixTable { pub fn aggregate(&amp;self, entries: &amp;[(Name, Expr)]) -&gt; Result&lt;MatrixTable&gt;; }
+
+impl MatrixTable { pub fn genetic_relatedness_matrix(&amp;self, call: &amp;Expr) -&gt; Result&lt;BlockMatrix&gt;; }
+impl BlockMatrix { pub fn collect(&amp;self) -&gt; Action; }                      // to_numpy</code></pre>
     <p>
       The groups are in the order of the key, and rows whose key is <code>NA</code> are one group, the last <em>(run on Hail 0.2.139)</em>.
     </p>

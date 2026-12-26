@@ -4,7 +4,7 @@
 //! Python's lock, and an interrupt cancels it.
 //!
 //! Not built yet: a run as a value, with its report; results that are not held in memory; calls as
-//! Python values; the settings of a session other than its workers.
+//! Python values; the settings of a session other than its workers and the memory of a task.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -17,7 +17,7 @@ use arrow::ffi_stream::RecordBatchStreamReader;
 use arrow::pyarrow::PyArrowType;
 use datafusion::prelude::SessionConfig;
 use hail_core::expr::TypeError;
-use hail_core::frames::Domain;
+use hail_core::frames::{Action, Domain};
 use hail_core::hail2::{self, COVERED, Hail2Error, PRESENT};
 use hail_core::layout::{COORDINATE, Coord};
 use hail_core::schedule::ScheduleError;
@@ -68,7 +68,7 @@ fn of_storage(error: StorageError) -> PyErr {
 fn of_engine(error: EngineError) -> PyErr {
     match error {
         EngineError::Plan(
-            PlanError::Schedule(ScheduleError::NotBuilt { .. })
+            PlanError::Schedule(ScheduleError::NotBuilt { .. } | ScheduleError::TooLarge { .. })
             | PlanError::Lower(LowerError::NotBuilt { .. }),
         ) => not_built(error),
         _ => hail_error(error),
@@ -101,14 +101,22 @@ fn engine() -> PyResult<Arc<Engine>> {
 }
 
 /// Start the engine. With workers, each is a process that `command` starts, and they exchange files
-/// in `scratch`.
+/// in `scratch`. `task_memory` is the most bytes of a result that a task may hold.
 #[pyfunction]
-fn start(workers: Option<usize>, command: Vec<String>, scratch: &str) -> PyResult<()> {
+fn start(
+    workers: Option<usize>,
+    command: Vec<String>,
+    scratch: &str,
+    task_memory: Option<u64>,
+) -> PyResult<()> {
     let mut started = started();
     if started.is_some() {
         return Err(hail_error("Hail has already started, and can be stopped"));
     }
     let mut engine = new_engine()?;
+    if let Some(bytes) = task_memory {
+        engine = engine.with_max_held(bytes);
+    }
     if let Some(workers) = workers {
         let mut command = command.into_iter();
         let (1.., Some(program)) = (workers, command.next()) else {
@@ -324,6 +332,24 @@ impl MatrixTable {
     fn cols(&self) -> PyResult<Table> {
         self.0.cols().map(Table).map_err(of_hail2)
     }
+
+    fn genetic_relatedness_matrix(&self, call: Expr) -> PyResult<BlockMatrix> {
+        let matrix = self.0.genetic_relatedness_matrix(&call.0);
+        matrix.map(BlockMatrix).map_err(of_hail2)
+    }
+}
+
+/// A matrix of float64.
+#[pyclass(frozen)]
+#[derive(Debug)]
+struct BlockMatrix(hail2::BlockMatrix);
+
+#[pymethods]
+impl BlockMatrix {
+    /// One row, whose one field is the list of the rows of the matrix.
+    fn collect(&self, py: Python<'_>) -> PyResult<Batches> {
+        collect(py, self.0.collect())
+    }
 }
 
 /// A matrix table whose rows are in groups.
@@ -355,29 +381,35 @@ impl Table {
     }
 
     /// The fields of every row, in order, as a `pyarrow.RecordBatchReader`.
-    fn collect(&self, py: Python<'_>) -> PyResult<PyArrowType<Box<dyn RecordBatchReader + Send>>> {
-        let action = self.0.collect();
-        let engine = engine()?;
-        let output = wait(py, async move { engine.collect(&action).await })?;
-        let output = output.map_err(of_engine)?;
-        if output
-            .layout
-            .fields
-            .iter()
-            .any(|field| has_call(&field.value))
-        {
-            return Err(not_built("a call as a Python value is not built yet"));
-        }
-        // The coordinates come first, and are not fields.
-        let first = output.layout.coordinates().len();
-        let schema = hail_core::layout::schema(&output.layout);
-        let fields: Vec<_> = (first..schema.fields().len()).collect();
-        let schema = schema.project(&fields).map_err(hail_error)?;
-        let batches = output.batches.into_iter();
-        let batches = batches.map(move |batch| batch.project(&fields));
-        let reader = RecordBatchIterator::new(batches.collect::<Vec<_>>(), schema.into());
-        Ok(PyArrowType(Box::new(reader)))
+    fn collect(&self, py: Python<'_>) -> PyResult<Batches> {
+        collect(py, self.0.collect())
     }
+}
+
+type Batches = PyArrowType<Box<dyn RecordBatchReader + Send>>;
+
+/// Run an action. The result has its fields, and not its coordinates.
+fn collect(py: Python<'_>, action: Action) -> PyResult<Batches> {
+    let engine = engine()?;
+    let output = wait(py, async move { engine.collect(&action).await })?;
+    let output = output.map_err(of_engine)?;
+    if output
+        .layout
+        .fields
+        .iter()
+        .any(|field| has_call(&field.value))
+    {
+        return Err(not_built("a call as a Python value is not built yet"));
+    }
+    // The coordinates come first.
+    let first = output.layout.coordinates().len();
+    let schema = hail_core::layout::schema(&output.layout);
+    let fields: Vec<_> = (first..schema.fields().len()).collect();
+    let schema = schema.project(&fields).map_err(hail_error)?;
+    let batches = output.batches.into_iter();
+    let batches = batches.map(move |batch| batch.project(&fields));
+    let reader = RecordBatchIterator::new(batches.collect::<Vec<_>>(), schema.into());
+    Ok(PyArrowType(Box::new(reader)))
 }
 
 fn has_call(ty: &HailType) -> bool {
@@ -718,6 +750,7 @@ fn _bridge(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<MatrixTable>()?;
     module.add_class::<GroupedMatrixTable>()?;
     module.add_class::<Table>()?;
+    module.add_class::<BlockMatrix>()?;
     module.add_class::<VariantDataset>()?;
     module.add_function(wrap_pyfunction!(start, module)?)?;
     module.add_function(wrap_pyfunction!(stop, module)?)?;

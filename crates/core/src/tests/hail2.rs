@@ -10,7 +10,7 @@ use crate::frames::{Action, Dimension, DimensionKind, Domain, Frame, FrameError,
 use crate::hail2::{Axis, COVERED, Expr, Hail2Error, MatrixTable, PRESENT, Table, VariantDataset};
 use crate::model::{ModelField, ModelFrame, OnError, eval};
 use crate::restrict::restrict;
-use crate::testing::frames::{Dataset, dataset};
+use crate::testing::frames::{Dataset, dataset, same};
 use crate::testing::hail2::{
     Method, Named, Reference, annotate, field, keep, matrix_table, pipeline, pipeline_on, run,
     run_on, variant_dataset,
@@ -87,6 +87,43 @@ proptest! {
         let mt = variant_dataset(&dataset, &calls, &blocks).to_dense_mt().unwrap();
         check(&run_on(&methods, mt), &reference, &dataset)?;
     }
+}
+
+#[test]
+fn relatedness_is_what_hail_2_defines() {
+    let count = std::cell::Cell::new(0);
+    let programs = generated(700, |c| {
+        let variants = dataset(c).with_variants(c);
+        // Some with entries that are filtered.
+        let is_dense = c.one_in(2);
+        let reference = match is_dense {
+            true => Reference::dense(&variants.0, &variants.1),
+            false => Reference::new(&variants.0),
+        };
+        let methods = pipeline_on(c, reference);
+        (variants, methods, is_dense)
+    });
+    let config = ProptestConfig::with_cases(400);
+    proptest!(config, |(((dataset, calls, blocks), methods, is_dense) in programs)| {
+        let (reference, mt) = if is_dense {
+            let vds = variant_dataset(&dataset, &calls, &blocks);
+            (Reference::dense(&dataset, &calls), vds.to_dense_mt().unwrap())
+        } else {
+            (Reference::new(&dataset), matrix_table(&dataset))
+        };
+        let reference = methods.iter().fold(reference, |on, method| on.call(method));
+        let mt = run_on(&methods, mt);
+        if let Some((call, expected)) = reference.relatedness() {
+            let matrix = mt.genetic_relatedness_matrix(&mt.field(&call).unwrap()).unwrap();
+            let action = matrix.collect();
+            for action in [&restrict(&action).unwrap(), &action] {
+                let checked = same(&expected, &evaluate(action, &dataset));
+                prop_assert!(checked.is_ok(), "{:?}\n{}", checked, action);
+            }
+            count.set(count.get() + 1);
+        }
+    });
+    assert!(count.get() > 200, "{}", count.get());
 }
 
 /// ```python
@@ -464,6 +501,26 @@ fn dense_calls_are_what_hail_2_makes_of_them() {
         values.map(|(i, ty)| Fixture::value(ty, &row[i])).collect()
     });
     assert_eq!(found, expected.collect::<Vec<Vec<Value>>>());
+}
+
+#[test]
+fn relatedness_is_what_hail_2_computes() {
+    let json = include_str!("../../fixtures/to_dense_mt.json");
+    let fixture = Fixture(serde_json::from_str(json).unwrap());
+    let mt = fixture.dense();
+    let calls = mt.field("LGT").unwrap();
+    let action = mt.genetic_relatedness_matrix(&calls).unwrap().collect();
+    let data = fixture.data();
+    let read = |_: &SourceId, frame: &Name| data[frame].clone();
+    let found = eval(&restrict(&action).unwrap(), &read, OnError::Raise).unwrap();
+    let cells = fixture.list("relatedness").iter();
+    let cells = cells.flat_map(|row| row.as_array().unwrap());
+    let cells = cells.map(|cell| Value::Float64(cell.as_f64().unwrap()));
+    let expected = ModelFrame {
+        fields: [("x".into(), ModelField::Values(cells.collect()))].into(),
+        extents: found.extents.clone(),
+    };
+    assert_eq!(same(&expected, &found), Ok(()));
 }
 
 fn error(method: &Method) -> Hail2Error {

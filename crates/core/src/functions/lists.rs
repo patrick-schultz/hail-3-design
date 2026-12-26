@@ -8,7 +8,7 @@ use arrow::array::{
     NullBufferBuilder, UInt64Array, make_comparator,
 };
 use arrow::buffer::OffsetBuffer;
-use arrow::compute::{SortOptions, cast as cast_array, take, take_arrays};
+use arrow::compute::{SortOptions, cast as cast_array, concat, take, take_arrays};
 use arrow::datatypes::{DataType, Field, FieldRef, Int32Type, Int64Type};
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err, exec_err, plan_err};
 use datafusion_expr::expr::{HigherOrderFunction, LambdaVariable};
@@ -431,6 +431,96 @@ fn in_order(views: &ListViewArray) -> Option<ArrayRef> {
         views.nulls().cloned(),
     );
     Some(Arc::new(list.ok()?))
+}
+
+/// A tile with this many rows and columns that hold `value`, unless it has rows. An aggregate that no row
+/// reached does not know how large its tile is.
+pub fn tile_or(tile: DfExpr, rows: DfExpr, cols: DfExpr, value: DfExpr) -> DfExpr {
+    tile_or_udf().call(vec![tile, rows, cols, value])
+}
+
+pub(super) fn tile_or_udf() -> Arc<ScalarUDF> {
+    static TILE_OR: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+        Arc::new(ScalarUDF::new_from_impl(TileOr {
+            signature: Signature::any(4, Volatility::Immutable),
+        }))
+    });
+    Arc::clone(&TILE_OR)
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct TileOr {
+    signature: Signature,
+}
+
+impl ScalarUDFImpl for TileOr {
+    fn name(&self) -> &'static str {
+        "tile_or"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, args: &[DataType]) -> Result<DataType> {
+        Ok(args[0].clone())
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let (count, is_constant) = rows_of(&args);
+        let tiles = args.args[0].to_array(count)?;
+        // Most often there is one tile, and it is large.
+        if tiles.null_count() == 0 && (0..count).all(|i| tiles.as_list::<i32>().value_length(i) > 0)
+        {
+            return returned(tiles, is_constant);
+        }
+        let mut tile_of = Vec::with_capacity(count);
+        for i in 0..count {
+            let tile = tiles.slice(i, 1);
+            if tile.is_valid(0) && tile.as_list::<i32>().value_length(0) > 0 {
+                tile_of.push(tile);
+                continue;
+            }
+            let [rows, cols] = [1, 2].map(|arg| length_at(&args.args[arg], i));
+            let (rows, cols) = (rows?, cols?);
+            let value = ScalarValue::try_from_array(&args.args[3].to_array(count)?, i)?;
+            let values = value.to_array_of_size(rows * cols)?;
+            tile_of.push(tile_with(args.return_type(), values, rows, cols)?);
+        }
+        let tiles: Vec<&dyn Array> = tile_of.iter().map(AsRef::as_ref).collect();
+        returned(concat(&tiles)?, is_constant)
+    }
+}
+
+/// A row of a column of lengths.
+fn length_at(lengths: &ColumnarValue, row: usize) -> Result<usize> {
+    let lengths = match lengths {
+        ColumnarValue::Scalar(length) => length.to_array()?,
+        ColumnarValue::Array(lengths) => lengths.slice(row, 1),
+    };
+    let lengths = cast_array(&lengths, &DataType::Int64)?;
+    let length = lengths.as_primitive::<Int64Type>().value(0);
+    usize::try_from(length)
+        .map_err(|_| exec_datafusion_err!("a tile with {length} rows or columns"))
+}
+
+/// One tile with these values, row by row.
+fn tile_with(ty: &DataType, values: ArrayRef, rows: usize, cols: usize) -> Result<ArrayRef> {
+    let DataType::List(row) = ty else {
+        return plan_err!("a tile is a list of lists, and not {ty}");
+    };
+    let DataType::List(element) = row.data_type() else {
+        return plan_err!("a tile is a list of lists, and not {ty}");
+    };
+    let lengths = OffsetBuffer::from_lengths(std::iter::repeat_n(cols, rows));
+    let lists = ListArray::try_new(Arc::clone(element), lengths, values, None)?;
+    let whole = OffsetBuffer::from_lengths([rows]);
+    Ok(Arc::new(ListArray::try_new(
+        Arc::clone(row),
+        whole,
+        Arc::new(lists),
+        None,
+    )?))
 }
 
 /// The place of some values in the lists of a key, which are sorted by it with `NA` last. There is a

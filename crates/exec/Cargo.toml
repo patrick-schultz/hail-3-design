@@ -34,5 +34,9 @@ path = "../../benchmarks/hail2/plain_loop.rs"
 name = "sweep"
 path = "../../benchmarks/dense_calls/sweep.rs"
 
+[[example]]
+name = "product"
+path = "../../benchmarks/matrix_product/product.rs"
+
 [lints]
 workspace = true

@@ -54,7 +54,10 @@ mt = mt.annotate_rows(score=genes[mt.gene].score)
 by_gene = mt.group_rows_by(mt.gene).aggregate(dp=hl.agg.mean(mt.DP))
 
 mt = hl.vds.to_dense_mt(hl.vds.read_vds(vds_path))
-mt = mt.annotate_rows(cr=hl.agg.fraction(hl.is_defined(mt.LGT)))   # over the entries that there are</code></pre>
+mt = mt.annotate_rows(cr=hl.agg.fraction(hl.is_defined(mt.LGT)))   # over the entries that there are
+
+grm = hl.genetic_relatedness_matrix(mt.LGT)      # a BlockMatrix, of up to 8,192 samples
+grm.to_numpy()</code></pre>
     <p>
       The package is in <code>python/hail</code>.
       An operator or a function is one call of the bridge, and <code>hl.agg.fraction</code> is a composition of others, as in Hail&nbsp;2.
@@ -74,6 +77,11 @@ mt = mt.annotate_rows(cr=hl.agg.fraction(hl.is_defined(mt.LGT)))   # over the en
     <p>
       <code>hl.init(workers=n)</code> runs pipelines as tasks of <a href="distributed.html#worker-processes"><code>n</code> processes</a> on this machine.
       <code>hl.stop()</code> ends them, and <code>hl.init</code> can then be called again.
+      <code>hl.init(task_memory=bytes)</code> raises the limit on <a href="../topics/matrix-products.html#small-products">a matrix that every task holds</a>.
+    </p>
+    <p>
+      A method that is given only an expression, such as <code>hl.genetic_relatedness_matrix(mt.GT)</code>, needs the matrix table it is of.
+      So an expression in Python remembers the matrix table that its first field was taken from.
     </p>
 
     <h2 id="contract">Contract</h2>
