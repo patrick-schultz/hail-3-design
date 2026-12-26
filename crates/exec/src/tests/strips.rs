@@ -16,7 +16,7 @@ use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use datafusion::physical_plan::{ExecutionPlanProperties, collect_partitioned};
 use hail_core::aggregators::tile_of_first;
 use hail_core::frames::{Frame, SourceId};
-use hail_core::functions::lists::searchsorted;
+use hail_core::functions::lists::{searchsorted, shared};
 use hail_core::hail2::{COVERED, PRESENT};
 use hail_core::layout::{Coord, Layout, Rows, Stored, StoredField};
 use hail_core::model::{ModelField, ModelFrame};
@@ -314,7 +314,7 @@ proptest! {
 }
 
 /// ```text
-/// S = γ[strip; first = min(row), loci = array_agg(locus ORDER BY row)](R)
+/// S = γ[strip; first = min(row), loci = shared(array_agg(locus ORDER BY row))](R)
 /// A = π[strip, from = row - first, to = from + 1, …](V ⋈[strip] S)
 /// B = π[strip, from, to = searchsorted(loci, lo | hi), …](Ref ⋈[strip] S)
 /// T = S ⟕[strip] γ[strip; tile(first)(…, DP), tile(first)(…, true)](OrderedUnion[strip](A, B))
@@ -327,6 +327,7 @@ fn dense_calls(stored: &StoredDataset, cuts: &[usize], locus: &Name, cols: usize
     let sites = || {
         let by_row = vec![column("row").sort(true, false)];
         let loci = array_agg(column(locus)).order_by(by_row).build().unwrap();
+        let element = HailType::Int32.arrow();
         scan("row")
             .aggregate(
                 [column("strip")],
@@ -336,7 +337,7 @@ fn dense_calls(stored: &StoredDataset, cuts: &[usize], locus: &Name, cols: usize
             .project([
                 column("strip").alias("of"),
                 column("first"),
-                column("loci"),
+                shared(column("loci"), &element).alias("loci"),
                 length(column("loci")).alias("rows"),
             ])
             .unwrap()

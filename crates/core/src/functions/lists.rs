@@ -9,14 +9,14 @@ use arrow::array::{
 };
 use arrow::buffer::OffsetBuffer;
 use arrow::compute::{SortOptions, take, take_arrays};
-use arrow::datatypes::{DataType, Field, FieldRef, Int64Type};
+use arrow::datatypes::{DataType, Field, FieldRef, Int32Type, Int64Type};
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err, exec_err, plan_err};
 use datafusion_expr::expr::{HigherOrderFunction, LambdaVariable};
 use datafusion_expr::expr_fn::lambda;
 use datafusion_expr::{
     ColumnarValue, Expr as DfExpr, HigherOrderFunctionArgs, HigherOrderReturnFieldArgs,
     HigherOrderSignature, HigherOrderUDF, HigherOrderUDFImpl, LambdaParametersProgress,
-    ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, ValueOrLambda, Volatility,
+    ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, ValueOrLambda, Volatility, cast,
 };
 
 use crate::flat::Flat;
@@ -270,16 +270,25 @@ impl Lists {
     }
 
     fn elements(&self) -> &ArrayRef {
-        self.lists.as_list::<i32>().values()
+        match self.lists.as_list_view_opt::<i32>() {
+            Some(views) => views.values(),
+            None => self.lists.as_list::<i32>().values(),
+        }
     }
 
     /// Where the list of a row starts in the elements, and its length. `None` if it is `NA`.
     fn at(&self, row: usize) -> Option<(usize, usize)> {
         let row = if self.is_one { 0 } else { row };
-        let lists = self.lists.as_list::<i32>();
-        let start = lists.value_offsets()[row].cast_unsigned() as usize;
-        let length = lists.value_length(row).cast_unsigned() as usize;
-        lists.is_valid(row).then_some((start, length))
+        let (start, length) = match self.lists.as_list_view_opt::<i32>() {
+            Some(views) => (views.value_offset(row), views.value_size(row)),
+            None => {
+                let lists = self.lists.as_list::<i32>();
+                (lists.value_offsets()[row], lists.value_length(row))
+            }
+        };
+        let place = |of: i32| of.cast_unsigned() as usize;
+        let is_valid = self.lists.is_valid(row);
+        is_valid.then(|| (place(start), place(length)))
     }
 }
 
@@ -345,6 +354,13 @@ impl ScalarUDFImpl for TakePlace {
     }
 }
 
+/// Lists that a join gives to many rows without copying them: each row holds where its list is.
+/// [`search`] and [`searchsorted`] take them as they take other lists.
+pub fn shared(list: DfExpr, element: &DataType) -> DfExpr {
+    let element = Arc::new(Field::new_list_field(element.clone(), true));
+    cast(list, DataType::ListView(element))
+}
+
 /// The place of some values in the lists of a key, which are sorted by it with `NA` last. There is a
 /// list for each part of the key, and a value. It is `NA` if the key does not have them, or if one is
 /// `NA`.
@@ -387,6 +403,22 @@ impl Search {
     }
 }
 
+/// `searchsorted` in lists of one int32 with no `NA`, such as the loci of a strip. A comparator costs
+/// more than the rest of the search.
+fn count_int32(key: &Lists, values: &ArrayRef) -> Option<Int64Array> {
+    let elements = key.elements().as_primitive_opt::<Int32Type>()?;
+    if elements.null_count() > 0 {
+        return None;
+    }
+    let values = values.as_primitive::<Int32Type>();
+    let place = |(row, value): (usize, Option<i32>)| {
+        let (value, (start, length)) = value.zip(key.at(row))?;
+        let list = &elements.values()[start..start + length];
+        i64::try_from(list.partition_point(|element| *element < value)).ok()
+    };
+    Some(values.iter().enumerate().map(place).collect())
+}
+
 impl ScalarUDFImpl for Search {
     fn name(&self) -> &'static str {
         self.name
@@ -399,7 +431,7 @@ impl ScalarUDFImpl for Search {
     fn return_type(&self, args: &[DataType]) -> Result<DataType> {
         let (keys, values) = args.split_at(args.len() / 2);
         let has = |(key, value): (&DataType, &DataType)| match key {
-            DataType::List(element) => element.data_type() == value,
+            DataType::List(element) | DataType::ListView(element) => element.data_type() == value,
             _ => false,
         };
         if keys.is_empty() || keys.len() != values.len() || !keys.iter().zip(values).all(has) {
@@ -424,6 +456,12 @@ impl ScalarUDFImpl for Search {
             parts.push((key, values, compare));
         }
         let counts = self.name == SEARCHSORTED_NAME;
+        if counts
+            && let [(key, values, _)] = &parts[..]
+            && let Some(places) = count_int32(key, values)
+        {
+            return returned(Arc::new(places), is_constant);
+        }
         let place = |row: usize| -> Result<Option<i64>> {
             let mut starts = Vec::with_capacity(parts.len());
             let mut length = None;

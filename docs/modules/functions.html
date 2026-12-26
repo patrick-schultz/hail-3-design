@@ -116,7 +116,7 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       <li id="solvers"><strong>Solvers and other numerical kernels:</strong> <code>logistic_fit</code>, <code>poisson_fit</code> and their Firth forms, <code>qr</code>, <code>eigenvalues</code>, <code>pgenchisq</code>, <code>ld_prune_local</code> and <code>independent_set</code>.
       They take whole rows or small matrices as values (<a href="../topics/statistical-methods.html">statistical methods as frames</a>).
       Written as expressions, a regression would copy the covariates once for every row of a batch.</li>
-      <li><strong>Genomics &amp; utility scalars:</strong> <code>searchsorted(sorted_list, x)</code>, band/rectangle masks, <code>min_rep</code>, <code>lgt_to_gt</code>, <code>local_to_global</code>, liftover, and FASTA lookups—all plain scalar functions backed by a worker-side registry of reference genomes and external assets.</li>
+      <li><strong>Genomics &amp; utility scalars:</strong> <code>searchsorted(sorted_list, x)</code>, whose lists can be <a href="../topics/walkthroughs.html#shared-loci">shared between rows</a>, band/rectangle masks, <code>min_rep</code>, <code>lgt_to_gt</code>, <code>local_to_global</code>, liftover, and FASTA lookups—all plain scalar functions backed by a worker-side registry of reference genomes and external assets.</li>
     </ul>
 
     <div class="callout">

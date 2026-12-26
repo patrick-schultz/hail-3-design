@@ -5,12 +5,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow::array::RecordBatch;
-use arrow::datatypes::{Field, Schema};
+use arrow::datatypes::{DataType, Field, Schema};
 use datafusion_expr::{Expr as DfExpr, col};
 use proptest::prelude::*;
 use serde_json::Value as Json;
 
-use crate::functions::lists::{search, searchsorted, take_place, take_places};
+use crate::functions::lists::{search, searchsorted, shared, take_place, take_places};
 use crate::functions::{ScalarFunction, evaluate, literal, registry, resolve};
 use crate::testing::{Choices, generated, values};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
@@ -410,9 +410,11 @@ proptest! {
         let lists: Vec<Value> = keys.iter().map(|keys| Value::Array(keys.clone())).collect();
         let ty = HailType::array(HailType::Int32);
         let batch = batch_after(before, &[(&ty, &lists), (&HailType::Int32, &asked)]);
-        let found = evaluate(&searchsorted(vec![col("c0")], vec![col("c1")]), &batch).unwrap();
-        let found = from_arrow(&HailType::Int64, found.as_ref());
-        prop_assert_eq!(found, expected.collect::<Vec<_>>());
+        let expected: Vec<_> = expected.collect();
+        for list in [col("c0"), shared(col("c0"), &DataType::Int32)] {
+            let found = evaluate(&searchsorted(vec![list], vec![col("c1")]), &batch).unwrap();
+            prop_assert_eq!(&from_arrow(&HailType::Int64, found.as_ref()), &expected);
+        }
     }
 }
 

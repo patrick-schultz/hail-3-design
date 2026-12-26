@@ -33,11 +33,7 @@ The parts of its plan are built and tested alone: strips in `storage`, a tile of
    where `st` is a strip, `lo..hi` are the rows that a run covers, and a call is a run of one row.
    `T` is written by hand in `crates/exec/src/tests/strips.rs`, on stored strips, and gives the dense calls with no sort and no exchange.
 
-   - Decide first how a run finds its rows.
-     Joined with the list of loci of its strip, as in the test, each run gets a copy of the list, and that is most of the time (`docs/topics/walkthroughs.html#copied-loci`).
-     Three ways to avoid it: store the range of rows with each run, which ties the runs to the rows of one dataset;
-     carry the list as an Arrow list view, which is copied by reference if DataFusion's joins keep it so;
-     or send the loci of a strip to the aggregate once, before its calls and runs.
+   - A run finds its rows with `searchsorted` in the list of loci of its strip, which the runs share (`docs/topics/walkthroughs.html#shared-loci`).
    - `exists` is a tile of Booleans, `tile(first)(lo..hi, s, true)`, with one byte and two bits for each cell.
      The cells of another tile that hold nothing yet say the same, if that proves too much.
    - Reach it from Python, which needs a way to write and open a VDS, and run `hl.agg.fraction(hl.is_defined(mt.LGT))` per row on the result, which needs `exists`.

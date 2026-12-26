@@ -279,7 +279,7 @@ F1 = F0 + q[v1] += (count, sum, sumsq)(g[v1][s])                weight defined(g
         + mean[v1], len[v1]
 F2               = compact(F1, len &gt; 0.1)                                       # over v2
 G[st, cb][v2, c] = F2.g[v2][cb, c]                                              # materialize: for a product, with mean and len</code></pre>
-<pre><code>S   = γ[strip; up_v, at_locus = array_agg(… ORDER BY locus, alleles)](σ[in_intervals(locus, X1)](R))
+<pre><code>S   = γ[strip; up_v, at_locus = shared(array_agg(… ORDER BY locus, alleles))](σ[in_intervals(locus, X1)](R))
 A   = π[strip, b = 1, lo = pos, hi = pos + 1, s, g = n_alt(LGT)](V ⋈[strip] S)            -- pos = position of v in S.up_v; none: dropped
 B   = π[strip, b = 2, lo, hi = searchsorted(S.at_locus, lo | hi), s, g = 0](Covered ⋈[strip] S)     -- lo = hi: dropped
 T   = S ⟕[strip] γ[strip; tile(first)(lo .. hi, s, g)](OrderedUnion[strip, b](A, B))
@@ -301,10 +301,11 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       <li>After <code>F0</code> every step is one that Canary&nbsp;1 has.
       <code>g</code> is computed once: its aggregates and the filter on them are in <a href="../modules/schedule.html#what-shares-a-relation">one frame</a>.</li>
       <li>A reference run becomes a range of positions and stays one row until the tile is written.</li>
-      <li id="copied-loci"><strong>The join copies the list of loci to every run,</strong> which is most of the time of this plan.
-      With 4,096 loci that is 16&nbsp;kB for a row of a few numbers.
-      For two strips of 10,000 samples, with 1.6 million calls and as many runs, <code>T</code> took 1.57&nbsp;s, and 0.37&nbsp;s with positions computed without the list <em>(run on 56.0.0)</em>.
-      How to avoid it is part of <a href="../../issues/dense-calls-from-a-vds.md">making dense calls in the prototype</a>.</li>
+      <li id="shared-loci"><strong>The runs of a strip share its list of loci.</strong>
+      An ordinary Arrow list would be copied to every run by the join: with 4,096 loci, 16&nbsp;kB for a row of a few numbers.
+      <code>shared</code> casts it to a <code>ListView</code>, where a row holds only where its list is.
+      For two strips of 10,000 samples, with 1.6 million calls and as many runs, <code>T</code> takes 0.33&nbsp;s with shared lists, 0.82&nbsp;s with copied ones, and 0.30&nbsp;s when positions are computed with no list at all <em>(run on 56.0.0)</em>.
+      It depends on how the merge join and Arrow’s kernels build their output, so a test in <code>df_ext</code> checks that the lists are not copied.</li>
       <li><code>S</code> has three readers and is recomputed for each, from the row fields only.</li>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>

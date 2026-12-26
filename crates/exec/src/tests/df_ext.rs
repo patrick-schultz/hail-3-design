@@ -11,8 +11,9 @@ use datafusion::catalog::memory::MemorySourceConfig;
 use datafusion::common::ScalarValue;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::datasource::provider_as_source;
+use datafusion::functions_aggregate::expr_fn::array_agg;
 use datafusion::logical_expr::{
-    Expr as DfExpr, ExprFunctionExt, LogicalPlan, LogicalPlanBuilder, lit,
+    Expr as DfExpr, ExprFunctionExt, JoinType, LogicalPlan, LogicalPlanBuilder, lit,
 };
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use datafusion::physical_plan::empty::EmptyExec;
@@ -25,6 +26,7 @@ use datafusion_proto::bytes::{
 };
 use datafusion_proto::physical_plan::PhysicalExtensionCodec;
 use hail_core::aggregators::{Aggregator, Groups, each, over, registry, resolve, tile_of_first};
+use hail_core::functions::lists::shared;
 use hail_core::testing::values::exact_value;
 use hail_core::testing::{Choices, generated};
 use hail_core::types::{HailType, Value, from_arrow, to_arrow};
@@ -582,6 +584,72 @@ fn an_ordered_union_can_be_sent_and_needs_inputs_that_match() {
 }
 
 /// A tile for each of three groups that arrive in order, a few rows of one at a time.
+/// It holds in Arrow's kernels and in the merge join, so a release of either could end it.
+#[test]
+fn a_merge_join_does_not_copy_shared_lists() {
+    const LENGTH: usize = 1000;
+    const ROWS: usize = 5000;
+    let table = |names: [&str; 2], columns: [Vec<i64>; 2]| {
+        let columns = columns.map(|values| Arc::new(Int64Array::from(values)) as ArrayRef);
+        let batch = RecordBatch::try_from_iter(names.into_iter().zip(columns)).unwrap();
+        let table = MemTable::try_new(batch.schema(), vec![vec![batch]]).unwrap();
+        LogicalPlanBuilder::scan(names[0], provider_as_source(Arc::new(table)), None).unwrap()
+    };
+    let numbers = |count: usize, of: fn(i64) -> i64| -> Vec<i64> {
+        (0..i64::try_from(count).unwrap()).map(of).collect()
+    };
+    let lists = table(
+        ["k", "x"],
+        [
+            numbers(3 * LENGTH, |i| i / 1000),
+            numbers(3 * LENGTH, |i| i),
+        ],
+    );
+    let by_x = vec![column("x").sort(true, false)];
+    let list = array_agg(column("x")).order_by(by_x).build().unwrap();
+    let lists = lists
+        .aggregate([column("k")], [list.alias("list")])
+        .unwrap();
+    let list = shared(column("list"), &DataType::Int64).alias("list");
+    let lists = lists.project([column("k"), list]).unwrap().build().unwrap();
+    let rows = table(
+        ["of", "i"],
+        [numbers(3 * ROWS, |i| i / 5000), numbers(3 * ROWS, |i| i)],
+    );
+    let on = (vec!["of"], vec!["k"]);
+    let plan = rows.join(lists, JoinType::Inner, on, None).unwrap();
+    let step = Step {
+        plan: plan.build().unwrap(),
+        width: 1,
+    };
+    let (shown, found) = block_on(async {
+        let frame = engine(2, 1024).frame(&step);
+        let context = Arc::new(frame.task_ctx());
+        let plan = frame.create_physical_plan().await.unwrap();
+        let shown = DisplayableExecutionPlan::new(plan.as_ref()).indent(false);
+        (
+            shown.to_string(),
+            collect(Arc::clone(&plan), context).await.unwrap(),
+        )
+    });
+    assert!(shown.contains("SortMergeJoinExec"), "{shown}");
+    assert_eq!(
+        found.iter().map(RecordBatch::num_rows).sum::<usize>(),
+        3 * ROWS
+    );
+    let values = found.iter().map(|batch| {
+        let lists = batch.column_by_name("list").unwrap();
+        lists.as_list_view::<i32>().values().len()
+    });
+    // A copy for each row would be 15 million.
+    let values: usize = values.sum();
+    assert!(
+        values <= found.len() * 4 * 3 * LENGTH,
+        "{values} in {} batches",
+        found.len()
+    );
+}
+
 #[test]
 fn a_tile_is_given_out_when_its_group_is_done() {
     let tile = |name: &str| tile_of_first(&HailType::Int32).map(|tile| (name.to_string(), tile));
