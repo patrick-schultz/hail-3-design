@@ -6,8 +6,9 @@ A VDS stores calls sparsely and reference data as runs along the genome (`docs/t
 `hl.vds.to_dense_mt` combines the two, and is the smallest pipeline that needs both.
 It is written out as frames and as a plan at `docs/topics/walkthroughs.html#canary-2-standardize`.
 
-The prototype runs `to_dense_mt`, with row and column annotations and filters after it, on a VDS stored in strips, in one process.
-It needed no node of its own. Nothing of it can be reached from Python yet, and it has not run on workers.
+The prototype runs `to_dense_mt`, with row and column annotations and filters after it, on a VDS stored in strips.
+It runs from Python, in one process or on workers, and needed no node of its own.
+What is left is to find out whether the plan is fast enough.
 
 ## The slice
 
@@ -22,17 +23,13 @@ It needed no node of its own. Nothing of it can be reached from Python yet, and 
 
 ## Steps
 
-1. **From Python, and on workers.**
-   - Write and open a VDS from Python.
-   - Run `hl.agg.fraction(hl.is_defined(mt.LGT))` per row on the result. It needs `exists`, which is a tile of Booleans.
-   - Run the same pipelines on workers, where a task has whole strips.
-2. **The measurement.** Compare it with a hand-written sweep, which is experiment 2 of `issues/run-the-first-experiments.md`, and measure the memory of the tiles.
+1. **A hand-written sweep.** Compare the plan with one, which is experiment 2 of `issues/run-the-first-experiments.md`.
+2. **The memory of the tiles.**
    A strip of 4,096 rows and 100,000 samples takes 1.6 GB for each `int32` field, and twice that while the tile is turned.
 
 The design has to change if the plan is much slower than the sweep.
 
 ## Done when
 
-- `to_dense_mt` followed by a row aggregate gives what the model gives, on generated VDSs, in one process and on workers.
 - The measurement and the placement are on the pages they concern.
 - Forms that needed more than the tables on `docs/modules/lower.html` are recorded there.

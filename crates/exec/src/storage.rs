@@ -21,7 +21,7 @@
 //! ```
 //!
 //! Not built yet: writing the result of an action; boxes; entries in column blocks, so a scan reads every
-//! column of a row; more than one contig; a scheduled read of sparse frames.
+//! column of a row; more than one contig.
 
 mod strips;
 

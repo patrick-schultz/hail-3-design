@@ -82,7 +82,7 @@ pub mod processes {                                  // an executor of processes
     <h2 id="suite">Suite</h2>
     <p>
       Generated pipelines against a run in one process, with workers lost before, within and after a task.
-      They join and group as well.
+      They join and group as well, and make dense calls from a VDS.
       Each kind of join is also run by itself, and gives the same or is refused.
       The workers have a session of their own and share only the store with the driver.
       An attempt that was given up on ends late, and its file must not count.

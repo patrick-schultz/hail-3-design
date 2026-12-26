@@ -9,6 +9,7 @@ use arrow::compute::take_record_batch;
 use arrow::datatypes::{Int32Type, Int64Type};
 use datafusion::datasource::provider_as_source;
 use datafusion::logical_expr::LogicalPlanBuilder;
+use datafusion::object_store::memory::InMemory;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use hail_core::frames::{Action, Frame, FrameKind, SourceId};
 use hail_core::hail2::{Axis, COVERED, MatrixTable, PRESENT, VariantDataset};
@@ -22,7 +23,8 @@ use hail_core::testing::{Choices, generated};
 use hail_core::types::{HailType, Name, Value, from_arrow};
 use proptest::prelude::*;
 
-use super::stored::{PATH, block_on, engine, fields, new_dataset, store_tables};
+use super::distributed::{FATES, SCRATCH, Workers, left_in};
+use super::stored::{PATH, block_on, engine, engine_on, fields, new_dataset, store_tables};
 use crate::engine::{Engine, EngineError, PlanError};
 use crate::lower::{LowerError, Step};
 use crate::storage::{NewDataset, NewSparse, NewStrips, StorageError, StoredDataset};
@@ -308,10 +310,11 @@ proptest! {
     }
 }
 
-/// `to_dense_mt` and what follows it, from Hail 2 to a result.
+/// `to_dense_mt` and what follows it, from Hail 2 to a result, in one process or on workers that can be
+/// lost.
 #[test]
 fn a_pipeline_on_dense_calls_gives_what_hail_2_defines() {
-    let (ran, not_built) = (Cell::new(0), Cell::new(0));
+    let (ran, not_built, on_workers) = (Cell::new(0), Cell::new(0), Cell::new(0));
     let programs = generated(1000, |c| {
         let case = case(c);
         let methods = pipeline_on(c, Reference::dense(&case.dataset, &case.calls));
@@ -322,8 +325,15 @@ fn a_pipeline_on_dense_calls_gives_what_hail_2_defines() {
         (case, methods) in programs,
         partitions in 1..5_usize,
         batch_size in 1..5_usize,
+        fates in prop::option::of(prop::collection::vec(prop::sample::select(FATES.to_vec()), 0..4)),
     )| {
-        let engine = engine(partitions, batch_size);
+        let memory = Arc::new(InMemory::new());
+        let engine = engine_on(&memory, partitions, batch_size);
+        let workers = Workers::new(&memory, fates.clone().unwrap_or_default());
+        let engine = match fates {
+            Some(_) => engine.with_workers(Arc::<Workers>::clone(&workers), SCRATCH).unwrap(),
+            None => engine,
+        };
         let mt = block_on(case.dense_mt(&engine));
         let tables = block_on(store_tables(&engine, &case.dataset, 1)).unwrap();
         let call = |mt: MatrixTable, method: &Method| method.in_tables(&tables).call(&mt).unwrap();
@@ -347,7 +357,12 @@ fn a_pipeline_on_dense_calls_gives_what_hail_2_defines() {
             prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
             ran.set(ran.get() + 1);
         }
+        prop_assert_eq!(left_in(&memory, "100% scratch"), 0);
+        on_workers.set(on_workers.get() + usize::from(!workers.tasks().is_empty()));
     });
-    let (ran, not_built) = (ran.get(), not_built.get());
-    assert!(ran > 9 * not_built, "{ran} ran, and {not_built} did not");
+    let (ran, not_built, on_workers) = (ran.get(), not_built.get(), on_workers.get());
+    assert!(
+        ran > 9 * not_built && on_workers > 50,
+        "{ran} ran, {on_workers} on workers, and {not_built} did not"
+    );
 }

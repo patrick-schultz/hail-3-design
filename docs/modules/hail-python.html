@@ -51,7 +51,10 @@ mt.cols().collect()                              # in the order of the column ke
 genes = hl.read_table(genes_path)                # its key is name
 mt = mt.filter_rows(hl.is_defined(genes[mt.gene]))
 mt = mt.annotate_rows(score=genes[mt.gene].score)
-by_gene = mt.group_rows_by(mt.gene).aggregate(dp=hl.agg.mean(mt.DP))</code></pre>
+by_gene = mt.group_rows_by(mt.gene).aggregate(dp=hl.agg.mean(mt.DP))
+
+mt = hl.vds.to_dense_mt(hl.vds.read_vds(vds_path))
+mt = mt.annotate_rows(cr=hl.agg.fraction(hl.is_defined(mt.LGT)))   # over the entries that there are</code></pre>
     <p>
       The package is in <code>python/hail</code>.
       An operator or a function is one call of the bridge, and <code>hl.agg.fraction</code> is a composition of others, as in Hail&nbsp;2.
@@ -63,8 +66,9 @@ by_gene = mt.group_rows_by(mt.gene).aggregate(dp=hl.agg.mean(mt.DP))</code></pre
       Any other use of the row as one value, such as an annotation with it, is an error, since that is not built.
     </p>
     <p>
-      <code>hl.write_matrix_table</code> and <code>hl.write_table</code> store Arrow tables.
-      They stand in for an import, and Hail&nbsp;2 has neither.
+      <code>hl.write_matrix_table</code>, <code>hl.write_table</code> and <code>hl.vds.write_vds</code> store Arrow tables.
+      They stand in for an import, and Hail&nbsp;2 has none of them.
+      For a VDS, each batch of rows becomes <a href="storage.html#first-strips">a strip</a>, which starts at the locus of its first row.
     </p>
 
     <p>

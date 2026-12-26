@@ -4,7 +4,7 @@ A thin caller of the Rust module `hail2`, which decides what every method means.
 yet raises `NotBuiltError`.
 """
 
-from . import agg
+from . import agg, vds
 from ._bridge import HailError, NotBuiltError
 from .context import init, stop
 from .expr import (
@@ -66,6 +66,7 @@ __all__ = [
     "tint32",
     "tint64",
     "tstr",
+    "vds",
     "write_matrix_table",
     "write_table",
 ]

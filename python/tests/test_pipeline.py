@@ -298,7 +298,7 @@ def test_what_is_not_built_is_an_error(mt, path):
         hl.literal([1, 2])
     with pytest.raises(hl.HailError, match="no dataset"):
         hl.read_matrix_table(path / "row")
-    with pytest.raises(hl.HailError, match="a matrix table at"):
+    with pytest.raises(hl.HailError, match="a matrix table at .*, not a table"):
         hl.read_table(path)
     with pytest.raises(hl.HailError, match="already"):
         empty = pa.table({"x": pa.array([], pa.int32())})
@@ -328,7 +328,7 @@ def test_a_lookup_that_is_not_built_is_an_error(mt, tables):
         hl.read_table(tables / "unkeyed.ht")[mt.position]
     with pytest.raises(hl.NotBuiltError, match="field of a table"):
         genes["score"]
-    with pytest.raises(hl.HailError, match="no frame called cols"):
+    with pytest.raises(hl.HailError, match="a table at .*, not a matrix table"):
         hl.read_matrix_table(tables / "genes.ht")
     with pytest.raises(hl.HailError, match="not sorted by its key"):
         backwards = pa.table({"x": [2, 1]})

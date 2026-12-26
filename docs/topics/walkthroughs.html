@@ -328,6 +328,8 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       The prototype makes this plan from <code>to_dense_mt</code>, without the filter by exon <em>(run on generated VDSs)</em>.
       On the two strips above, reading Parquet, making dense <code>DP</code> and taking its mean for each row took 0.45&nbsp;s in one partition and 0.23&nbsp;s in two.
       Memory peaked at 0.46&nbsp;GB for one strip, and at 0.7&nbsp;GB for two, four or eight in one partition <em>(run on 56.0.0)</em>.
+      From Python, eight such strips, with 6.6 million calls and 5.9 million runs, took 1.5&nbsp;s on one worker process, 0.8&nbsp;s on two and 0.3&nbsp;s on eight.
+      A worker needed 0.5&nbsp;GB.
     </p>
 
     <h3 id="canary-2-products">(b) and (c) The matrix products</h3>

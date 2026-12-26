@@ -10,20 +10,24 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use arrow::array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
-use arrow::compute::cast;
-use arrow::datatypes::{DataType, Schema};
+use arrow::array::{Array, AsArray, RecordBatch, RecordBatchIterator, RecordBatchReader};
+use arrow::compute::{cast, concat_batches};
+use arrow::datatypes::{DataType, Field, Int32Type, Schema};
 use arrow::ffi_stream::RecordBatchStreamReader;
 use arrow::pyarrow::PyArrowType;
 use datafusion::prelude::SessionConfig;
 use hail_core::expr::TypeError;
-use hail_core::hail2::{self, Hail2Error};
+use hail_core::frames::Domain;
+use hail_core::hail2::{self, COVERED, Hail2Error, PRESENT};
+use hail_core::layout::{COORDINATE, Coord};
 use hail_core::schedule::ScheduleError;
 use hail_core::types::{HailType, Name, Value};
 use hail_exec::distributed::processes::Processes;
 use hail_exec::engine::{Engine, EngineError, PlanError};
 use hail_exec::lower::LowerError;
-use hail_exec::storage::{NewDataset, StorageError, StoredFrame};
+use hail_exec::storage::{
+    NewDataset, NewSparse, NewStrips, StorageError, StoredDataset, StoredFrame,
+};
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
@@ -387,14 +391,35 @@ fn has_call(ty: &HailType) -> bool {
 
 /// The frames of a matrix table. A table has only the first.
 const FRAMES: [&str; 3] = ["rows", "cols", "entries"];
+/// The frames that a VDS has in place of the entries.
+const SPARSE: [&str; 2] = ["calls", "reference"];
+
+/// The dataset at a path, which has to be of this kind.
+fn open(py: Python<'_>, path: String, kind: &str) -> PyResult<StoredDataset> {
+    let engine = engine()?;
+    let (at, opened) = (path.clone(), async move { engine.open(&path).await });
+    let stored = wait(py, opened)?.map_err(of_storage)?;
+    let found = if stored.strips().is_some() {
+        VDS
+    } else if stored.frame(FRAMES[2]).is_ok() {
+        MATRIX_TABLE
+    } else {
+        TABLE
+    };
+    if found != kind {
+        return Err(hail_error(format!("there is {found} at {at}, not {kind}")));
+    }
+    Ok(stored)
+}
+
+const TABLE: &str = "a table";
+const MATRIX_TABLE: &str = "a matrix table";
+const VDS: &str = "a VDS";
 
 #[pyfunction]
 fn read_matrix_table(py: Python<'_>, path: String) -> PyResult<MatrixTable> {
-    let engine = engine()?;
-    let stored = wait(py, async move { engine.open(&path).await })?;
-    let stored = stored.map_err(of_storage)?;
-    let frame = |name| stored.frame(name).map_err(of_storage);
-    let [rows, cols, entries] = FRAMES.map(frame);
+    let stored = open(py, path, MATRIX_TABLE)?;
+    let [rows, cols, entries] = FRAMES.map(|name| stored.frame(name).map_err(of_storage));
     let key = stored.col_key().to_vec();
     let mt = hail2::MatrixTable::new(rows?, cols?, entries?, key);
     mt.map(MatrixTable).map_err(of_hail2)
@@ -402,18 +427,30 @@ fn read_matrix_table(py: Python<'_>, path: String) -> PyResult<MatrixTable> {
 
 #[pyfunction]
 fn read_table(py: Python<'_>, path: String) -> PyResult<Table> {
-    let engine = engine()?;
-    let stored = wait(py, {
-        let path = path.clone();
-        async move { engine.open(&path).await }
-    })?;
-    let stored = stored.map_err(of_storage)?;
-    let [rows, _, entries] = FRAMES;
-    if stored.frame(entries).is_ok() {
-        return Err(hail_error(format!("there is a matrix table at {path}")));
+    let rows = open(py, path, TABLE)?.frame(FRAMES[0]);
+    Ok(Table(hail2::Table::new(rows.map_err(of_storage)?)))
+}
+
+#[pyclass(frozen)]
+#[derive(Debug)]
+struct VariantDataset(hail2::VariantDataset);
+
+#[pymethods]
+impl VariantDataset {
+    fn to_dense_mt(&self) -> PyResult<MatrixTable> {
+        self.0.to_dense_mt().map(MatrixTable).map_err(of_hail2)
     }
-    let rows = stored.frame(rows).map_err(of_storage)?;
-    Ok(Table(hail2::Table::new(rows)))
+}
+
+#[pyfunction]
+fn read_vds(py: Python<'_>, path: String) -> PyResult<VariantDataset> {
+    let stored = open(py, path, VDS)?;
+    let frame = |name| stored.frame(name).map_err(of_storage);
+    let [rows, cols, _] = FRAMES.map(frame);
+    let [calls, reference] = SPARSE.map(frame);
+    let key = stored.col_key().to_vec();
+    let vds = hail2::VariantDataset::new(rows?, cols?, calls?, reference?, key);
+    vds.map(VariantDataset).map_err(of_hail2)
 }
 
 /// Write an Arrow table as a table. Each of its batches becomes a file.
@@ -491,9 +528,129 @@ fn write_matrix_table(
     wait(py, async move { engine.write(&path, &dataset).await })?.map_err(of_storage)
 }
 
+/// Write Arrow tables as a VDS. Each batch of `rows` becomes a strip, which starts at its first locus.
+///
+/// `variant_data` has a row for each call, with the numbers of its `row` and its `col`. `reference_data`
+/// has one for each block, with its `col` and the loci from `start` up to `end`, and not that one.
+#[pyfunction]
+#[expect(clippy::too_many_arguments, reason = "Python names them")]
+fn write_vds(
+    py: Python<'_>,
+    path: String,
+    rows: PyArrowType<RecordBatchStreamReader>,
+    cols: PyArrowType<RecordBatchStreamReader>,
+    variant_data: PyArrowType<RecordBatchStreamReader>,
+    reference_data: PyArrowType<RecordBatchStreamReader>,
+    contig: (String, i32),
+    row_key: Vec<String>,
+    col_key: Vec<String>,
+    calls: Vec<String>,
+) -> PyResult<()> {
+    let [row, col, genome] = ["row", "col", "genome"].map(Name::from);
+    let (row_fields, mut rows) = typed(rows.0, &calls)?;
+    let (col_fields, cols) = typed(cols.0, &calls)?;
+    if rows.len() > 1 {
+        rows.retain(|strip| strip.num_rows() > 0);
+    }
+    let locus = row_key.first();
+    let locus = locus.ok_or_else(|| hail_error("the rows of a VDS need a key"))?;
+    let edges = rows.iter().skip(1).map(|strip| first_locus(strip, locus));
+
+    let of_row = |name| (name, (row.clone(), COORDINATE));
+    let of_col = |name| (name, (col.clone(), COORDINATE));
+    let mut run = Coord::Run.columns(&genome).into_iter();
+    let ends = ["start", "end"].map(|name| (name, run.next().expect("a run has two ends")));
+    let variant_data = typed(variant_data.0, &calls)?;
+    let reference_data = typed(reference_data.0, &calls)?;
+    let strips = NewStrips {
+        rows: row.clone(),
+        cols: col.clone(),
+        edges: edges.collect::<PyResult<_>>()?,
+        calls: sparse(
+            [SPARSE[0], PRESENT],
+            variant_data,
+            &[of_row("row"), of_col("col")],
+        )?,
+        reference: sparse(
+            [SPARSE[1], COVERED],
+            reference_data,
+            &[&[of_col("col")], &ends[..]].concat(),
+        )?,
+        genome: (
+            genome,
+            Domain {
+                contig: contig.0.into(),
+                length: contig.1,
+            },
+        ),
+    };
+    let frames = [
+        (FRAMES[0].into(), stored("row", None, row_fields)),
+        (FRAMES[1].into(), stored("col", None, col_fields)),
+    ];
+    let dataset = NewDataset {
+        frames: BTreeMap::from(frames),
+        keys: BTreeMap::from([(row.clone(), names(row_key))]),
+        col_key: names(col_key),
+        files: BTreeMap::from([(row, rows), (col, cols)]),
+        strips: Some(strips),
+    };
+    let engine = engine()?;
+    wait(py, async move { engine.write(&path, &dataset).await })?.map_err(of_storage)
+}
+
+fn first_locus(strip: &RecordBatch, locus: &str) -> PyResult<i32> {
+    let loci = strip.column_by_name(locus);
+    let loci = loci.and_then(|loci| loci.as_primitive_opt::<Int32Type>());
+    let loci = loci.filter(|loci| loci.is_valid(0));
+    let loci = loci.ok_or_else(|| {
+        hail_error(format!(
+            "{locus} has to be an int32 at the start of each strip"
+        ))
+    });
+    Ok(loci?.value(0))
+}
+
+/// The frame with this name and flag, from a table whose coordinates have names that Python gives them.
+fn sparse(
+    [name, flag]: [&str; 2],
+    (fields, batches): Typed,
+    coordinates: &[(&str, (Name, HailType))],
+) -> PyResult<NewSparse> {
+    let is_field =
+        |(name, _): &(Name, HailType)| coordinates.iter().all(|(other, _)| **name != **other);
+    let fields: Vec<_> = fields.into_iter().filter(is_field).collect();
+    let renamed = coordinates.iter().map(|(from, to)| (*from, to));
+    let kept = fields.iter().map(|field| (field.0.as_ref(), field));
+    let columns: Vec<_> = renamed.chain(kept).collect();
+    let schema = columns
+        .iter()
+        .map(|(_, (name, ty))| Field::new(name.as_ref(), ty.arrow(), true));
+    let schema = Arc::new(Schema::new(schema.collect::<Vec<_>>()));
+    let batches = batches.iter().map(|batch| {
+        let columns = columns.iter().map(|(from, (_, ty))| {
+            let column = batch.column_by_name(from);
+            let column =
+                column.ok_or_else(|| hail_error(format!("the {name} have no column {from}")))?;
+            cast(column, &ty.arrow()).map_err(hail_error)
+        });
+        RecordBatch::try_new(Arc::clone(&schema), columns.collect::<PyResult<_>>()?)
+            .map_err(hail_error)
+    });
+    let batches = batches.collect::<PyResult<Vec<_>>>()?;
+    let stored = concat_batches(&schema, &batches).map_err(hail_error)?;
+    Ok(NewSparse {
+        name: name.into(),
+        flag: flag.into(),
+        fields,
+        stored,
+    })
+}
+
 type Typed = (Vec<(Name, HailType)>, Vec<RecordBatch>);
 
-/// The columns of an Arrow table with their Hail types, stored as those types are.
+/// The columns of an Arrow table with their Hail types, stored as those types are. There is a batch even
+/// if there are no rows.
 fn typed(table: RecordBatchStreamReader, calls: &[String]) -> PyResult<Typed> {
     let mut fields = Vec::new();
     for field in table.schema().fields() {
@@ -509,7 +666,7 @@ fn typed(table: RecordBatchStreamReader, calls: &[String]) -> PyResult<Typed> {
     }
     let stored = fields
         .iter()
-        .map(|(name, ty)| arrow::datatypes::Field::new(name.as_ref(), ty.arrow(), true));
+        .map(|(name, ty)| Field::new(name.as_ref(), ty.arrow(), true));
     let schema = Arc::new(Schema::new(stored.collect::<Vec<_>>()));
     let batches = table.map(|batch| {
         let batch = batch?;
@@ -517,7 +674,11 @@ fn typed(table: RecordBatchStreamReader, calls: &[String]) -> PyResult<Typed> {
         let columns = columns.map(|(column, field)| cast(column, field.data_type()));
         RecordBatch::try_new(Arc::clone(&schema), columns.collect::<Result<_, _>>()?)
     });
-    let batches = batches.collect::<Result<_, _>>().map_err(hail_error)?;
+    let batches = batches.collect::<Result<Vec<_>, _>>();
+    let mut batches = batches.map_err(hail_error)?;
+    if batches.is_empty() {
+        batches.push(RecordBatch::new_empty(schema));
+    }
     Ok((fields, batches))
 }
 
@@ -557,6 +718,7 @@ fn _bridge(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<MatrixTable>()?;
     module.add_class::<GroupedMatrixTable>()?;
     module.add_class::<Table>()?;
+    module.add_class::<VariantDataset>()?;
     module.add_function(wrap_pyfunction!(start, module)?)?;
     module.add_function(wrap_pyfunction!(stop, module)?)?;
     module.add_function(wrap_pyfunction!(answer, module)?)?;
@@ -564,5 +726,7 @@ fn _bridge(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(write_matrix_table, module)?)?;
     module.add_function(wrap_pyfunction!(read_table, module)?)?;
     module.add_function(wrap_pyfunction!(write_table, module)?)?;
+    module.add_function(wrap_pyfunction!(read_vds, module)?)?;
+    module.add_function(wrap_pyfunction!(write_vds, module)?)?;
     Ok(())
 }

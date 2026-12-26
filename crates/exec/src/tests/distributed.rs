@@ -49,7 +49,7 @@ use crate::engine::{Engine, Output};
 
 /// What happens to an attempt at a task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fate {
+pub enum Fate {
     Finishes,
     LostBefore,
     /// It leaves part of a file.
@@ -58,7 +58,7 @@ enum Fate {
     LostAfter,
 }
 
-const FATES: [Fate; 4] = [
+pub const FATES: [Fate; 4] = [
     Fate::Finishes,
     Fate::LostBefore,
     Fate::LostWithin,
@@ -67,7 +67,7 @@ const FATES: [Fate; 4] = [
 
 /// Workers with a session of their own, which shares only the store with the driver's.
 #[derive(Debug)]
-struct Workers {
+pub struct Workers {
     engine: Engine,
     store: Arc<InMemory>,
     /// The fates of the first attempts. The later ones finish.
@@ -79,7 +79,7 @@ struct Workers {
 }
 
 impl Workers {
-    fn new(store: &Arc<InMemory>, fates: Vec<Fate>) -> Arc<Workers> {
+    pub fn new(store: &Arc<InMemory>, fates: Vec<Fate>) -> Arc<Workers> {
         Arc::new(Workers {
             engine: engine_on(store, 7, 1000),
             store: Arc::clone(store),
@@ -90,7 +90,7 @@ impl Workers {
         })
     }
 
-    fn tasks(&self) -> Vec<Task> {
+    pub fn tasks(&self) -> Vec<Task> {
         self.finished.lock().unwrap().clone()
     }
 }
@@ -146,12 +146,12 @@ impl Executor for Workers {
     }
 }
 
-fn left_in(store: &InMemory, directory: &str) -> usize {
+pub fn left_in(store: &InMemory, directory: &str) -> usize {
     let files = store.list(Some(&Path::parse(directory).unwrap()));
     block_on(files.try_collect::<Vec<_>>()).unwrap().len()
 }
 
-const SCRATCH: &str = "memory:///100%25 scratch";
+pub const SCRATCH: &str = "memory:///100%25 scratch";
 
 #[test]
 fn a_pipeline_gives_the_same_as_tasks() {
