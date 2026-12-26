@@ -973,6 +973,34 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       </p>
     </div>
 
+    <div class="decision open" id="na-never-contributes">
+      <div class="decision-title">Open: whether <code>NA</code> ever contributes to an aggregator or a group</div>
+      <p>
+        Most aggregators skip <code>NA</code>, but <code>collect</code>, <code>counter</code>, <code>first</code> and Group treat it as a value, as Hail&nbsp;2 does.
+        The proposal is one rule for all of them: an <code>NA</code> is never sent, and a row whose key has an <code>NA</code> in it has no group.
+        A front end that wants <code>NA</code> as a value wraps it, because a struct with an <code>NA</code> field is not itself <code>NA</code>:
+      </p>
+      <pre><code>xs[g]  += collect(x[r])          # the values that are there
+xs[g]  += collect({x[r]})        # Hail 2's collect, once each {x} is unwrapped
+G       = group(T, {gene})       # Hail 2's group_by, with a group for NA; still keyed by gene</code></pre>
+      <p>
+        The wrapped forms give what Hail&nbsp;2 gives for <code>collect</code>, <code>take</code>, <code>collect_as_set</code>, <code>counter</code> and <code>agg.group_by</code> <em>(run on 0.2.139, on one small table)</em>.
+        Group and <a href="#lookup-and-join">Lookup</a> would then agree, and Group’s own index would need no rule that matches <code>NA</code> with <code>NA</code>.
+        An <code>NA</code> fill could be skipped by every aggregator, with nothing to declare.
+        What users of the Hail 2 layer see is a <a href="hail2.html#missing-keys">question of its own</a>.
+      </p>
+      <p>
+        The danger is <code>first</code>: where <a href="#branches">a missing call has to hide the reference value</a>, it has to be sent as <code>{call}</code>, and forgetting that gives a wrong answer and no error.
+        We lean toward the rule.
+        The work is in the issue <a href="../../issues/extend-the-algebra.md">extend the algebra</a>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Keep a rule per aggregator, as now.
+        It needs no wrappers in the plans of the Hail 2 layer, which will be most plans at first.
+      </p>
+    </div>
+
     <div class="decision open" id="lookup-into-unique-keys">
       <div class="decision-title">Open: whether a Lookup only ever needs a unique key</div>
       <p>
