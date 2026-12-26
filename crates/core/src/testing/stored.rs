@@ -1,10 +1,12 @@
 //! Storing a model frame in a layout, and reading one back.
+//!
+//! A frame with missing rows has functions of its own, for fields that no nested variable is in.
 
 use std::collections::BTreeMap;
 
 use arrow::array::{ArrayRef, RecordBatch, RecordBatchOptions};
 
-use crate::layout::{Coord, Layout, Stored, schema};
+use crate::layout::{Coord, Layout, Rows, Stored, schema};
 use crate::model::{ModelField, ModelFrame};
 use crate::types::{HailType, Name, Value, from_arrow, key_order, to_arrow};
 
@@ -37,10 +39,11 @@ fn places<'a>(roles: &[(&'a Name, usize)]) -> Vec<BTreeMap<&'a Name, usize>> {
 /// # Panics
 ///
 /// If the frame does not have the fields of the layout, or one is an index field, or a coordinate is a
-/// key.
+/// key, a block or a run, or rows can be missing.
 pub fn materialize(frame: &ModelFrame, layout: &Layout) -> RecordBatch {
-    let is_key = |(_, coord): &(Name, Coord)| matches!(coord, Coord::Key(_));
-    assert!(!layout.top.iter().any(is_key), "no stored frame has a key");
+    let is_number = |(_, coord): &(Name, Coord)| matches!(coord, Coord::Position | Coord::Kept);
+    assert!(layout.top.iter().all(is_number), "each has a number");
+    assert_eq!(layout.rows, Rows::Every);
     let top: Vec<(&Name, usize)> = layout
         .top
         .iter()
@@ -216,4 +219,178 @@ fn unnest<'a>(
         unnest(value, rest, at, extents, elements)?;
     }
     Ok(())
+}
+
+/// The rows that a layout stores where some are missing: those where a field differs from its fill. If
+/// the last coordinate is a run, equal neighbours are one row.
+///
+/// # Panics
+///
+/// If the frame does not have the fields of the layout, or one is an index field or is nested or has no
+/// fill, or a coordinate is a key or a block.
+pub fn materialize_sparse(frame: &ModelFrame, layout: &Layout) -> RecordBatch {
+    let top = layout.top.iter();
+    let top: Vec<(&Name, usize)> = top.map(|(role, _)| (role, frame.extents[role])).collect();
+    let has_runs = matches!(layout.top.last(), Some((_, Coord::Run)));
+    let values = |at: &BTreeMap<&Name, usize>| -> Vec<Value> {
+        let fields = layout.fields.iter().map(|field| {
+            assert!(field.nested.is_empty(), "{} is nested", field.name);
+            let ModelField::Values(values) = &frame.fields[&field.name] else {
+                panic!("{} is an index field", field.name)
+            };
+            values[cell(&frame.extents, at)].clone()
+        });
+        fields.collect()
+    };
+    let fills: Vec<Value> = layout
+        .fields
+        .iter()
+        .map(|field| field.fill.clone().expect("a fill"))
+        .collect();
+    // The coordinates, the end of the last one, and the values.
+    let mut rows: Vec<(Vec<usize>, usize, Vec<Value>)> = Vec::new();
+    for at in places(&top) {
+        let values = values(&at);
+        if values == fills {
+            continue;
+        }
+        let at: Vec<usize> = top.iter().map(|(role, _)| at[role]).collect();
+        let (last, before) = at.split_last().expect("a coordinate");
+        if let Some((other, end, same)) = rows.last_mut()
+            && has_runs
+            && other[..before.len()] == *before
+            && *end == *last
+            && *same == values
+        {
+            *end += 1;
+            continue;
+        }
+        let end = last + 1;
+        rows.push((at, end, values));
+    }
+    let mut columns: Vec<ArrayRef> = Vec::new();
+    for (i, (_, coord)) in layout.top.iter().enumerate() {
+        let number = |place: usize| i64::try_from(place).expect("small");
+        // The first locus is 1.
+        let locus = |place: usize| Value::Int32(i32::try_from(place + 1).expect("small"));
+        match coord {
+            Coord::Position | Coord::Kept => {
+                let numbers = rows.iter().map(|(at, ..)| Value::Int64(number(at[i])));
+                columns.push(to_arrow(&HailType::Int64, &numbers.collect::<Vec<_>>()));
+            }
+            Coord::Run => {
+                let from = rows.iter().map(|(at, ..)| locus(at[i]));
+                columns.push(to_arrow(&HailType::Int32, &from.collect::<Vec<_>>()));
+                let to = rows.iter().map(|(_, end, _)| locus(*end));
+                columns.push(to_arrow(&HailType::Int32, &to.collect::<Vec<_>>()));
+            }
+            Coord::Key(_) | Coord::Block => panic!("the model has no {coord:?}"),
+        }
+    }
+    for (i, field) in layout.fields.iter().enumerate() {
+        let mut column = rows.iter().map(|(_, _, values)| values[i].clone());
+        match &field.stored {
+            Stored::Constant(value) => assert!(column.all(|other| other == *value)),
+            _ => columns.push(to_arrow(&field.value, &column.collect::<Vec<_>>())),
+        }
+    }
+    let options = RecordBatchOptions::new().with_row_count(Some(rows.len()));
+    RecordBatch::try_new_with_options(schema(layout).into(), columns, &options)
+        .expect("the columns have the types of the layout")
+}
+
+/// The fields that some batches hold in a layout where rows can be missing. The rows do not say how many
+/// coordinates there are. A block is not a coordinate of the fields.
+///
+/// # Errors
+///
+/// If the rows are not in the order of their coordinates, or two of them cover one cell.
+///
+/// # Panics
+///
+/// If a field is nested or has no fill, or a coordinate is a key, or is not among those there are.
+pub fn denote_sparse(
+    batches: &[RecordBatch],
+    layout: &Layout,
+    extents: &BTreeMap<Name, usize>,
+) -> Result<ModelFrame, String> {
+    let mut columns = layout.coordinates();
+    let stored = layout.fields.iter();
+    let stored = stored.filter(|field| field.stored == Stored::Column);
+    columns.extend(stored.map(|field| (field.name.clone(), field.value.clone())));
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for batch in batches {
+        let columns = columns.iter().zip(batch.columns());
+        let columns: Vec<_> = columns
+            .map(|((_, ty), column)| from_arrow(ty, column.as_ref()))
+            .collect();
+        let row = |i: usize| columns.iter().map(|column| column[i].clone()).collect();
+        rows.extend((0..batch.num_rows()).map(row));
+    }
+    let count = layout.coordinates().len();
+    let mut sorted = rows.clone();
+    sorted.sort_by(|a, b| key_order(&a[..count], &b[..count]));
+    if sorted != rows {
+        return Err(format!("the rows are not in order: {rows:?}"));
+    }
+
+    let cells: usize = extents.values().product();
+    let mut covered = vec![false; cells];
+    let mut fields: Vec<Vec<Value>> = layout
+        .fields
+        .iter()
+        .map(|field| vec![field.fill.clone().expect("a fill"); cells])
+        .collect();
+    let place = |value: &Value| match value {
+        Value::Int64(number) => usize::try_from(*number).expect("a coordinate"),
+        Value::Int32(locus) => usize::try_from(*locus - 1).expect("a locus"),
+        other => panic!("{other} is not a coordinate"),
+    };
+    for row in &rows {
+        let mut values = row.iter();
+        let mut at = vec![BTreeMap::new()];
+        for (role, coord) in &layout.top {
+            let first = place(values.next().expect("a coordinate"));
+            let places = match coord {
+                Coord::Block => continue,
+                Coord::Run => first..place(values.next().expect("the end of a run")),
+                Coord::Position | Coord::Kept => first..first + 1,
+                Coord::Key(_) => panic!("{role} is a key"),
+            };
+            let with = |at: &BTreeMap<_, _>| {
+                let at = at.clone();
+                let places = places.clone();
+                places.map(move |place| {
+                    assert!(place < extents[role], "{role} has no place {place}");
+                    let mut at = at.clone();
+                    at.insert(role, place);
+                    at
+                })
+            };
+            at = at.iter().flat_map(with).collect();
+        }
+        let row: Vec<Value> = layout
+            .fields
+            .iter()
+            .map(|field| match &field.stored {
+                Stored::Constant(value) => value.clone(),
+                _ => values.next().expect("a value").clone(),
+            })
+            .collect();
+        for at in at {
+            let cell = cell(extents, &at);
+            if std::mem::replace(&mut covered[cell], true) {
+                return Err(format!("two rows cover {at:?}"));
+            }
+            for (field, value) in fields.iter_mut().zip(&row) {
+                field[cell] = value.clone();
+            }
+        }
+    }
+    let names = layout.fields.iter().map(|field| field.name.clone());
+    let fields = fields.into_iter().map(ModelField::Values);
+    Ok(ModelFrame {
+        extents: extents.clone(),
+        fields: names.zip(fields).collect(),
+    })
 }

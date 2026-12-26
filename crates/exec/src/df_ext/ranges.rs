@@ -37,7 +37,9 @@ pub const KEY_ORDER: SortOptions = SortOptions {
     nulls_first: false,
 };
 
-fn in_key_order(columns: impl IntoIterator<Item = Arc<dyn PhysicalExpr>>) -> Option<LexOrdering> {
+pub(super) fn in_key_order(
+    columns: impl IntoIterator<Item = Arc<dyn PhysicalExpr>>,
+) -> Option<LexOrdering> {
     let columns = columns.into_iter();
     LexOrdering::new(columns.map(|expr| PhysicalSortExpr::new(expr, KEY_ORDER)))
 }

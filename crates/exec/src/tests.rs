@@ -8,3 +8,4 @@ mod processes;
 mod source;
 mod storage;
 mod stored;
+mod strips;

@@ -431,6 +431,7 @@ fn write_table(
         keys: BTreeMap::from([("row".into(), names(key))]),
         col_key: vec![],
         files: BTreeMap::from([("row".into(), rows)]),
+        strips: None,
     };
     let engine = engine()?;
     wait(py, async move { engine.write(&path, &dataset).await })?.map_err(of_storage)
@@ -484,6 +485,7 @@ fn write_matrix_table(
         keys: BTreeMap::from([("row".into(), names(row_key))]),
         col_key: names(col_key),
         files: BTreeMap::from([("row".into(), rows), ("col".into(), cols)]),
+        strips: None,
     };
     let engine = engine()?;
     wait(py, async move { engine.write(&path, &dataset).await })?.map_err(of_storage)

@@ -50,7 +50,7 @@ pub struct StoredField {
     pub stored: Stored,
 }
 pub enum Rows   { Every, Some }
-pub enum Coord  { Position, Kept, Key, Run }  // a number; the same with gaps; the key itself, a column for each field; or `lo` and `hi`
+pub enum Coord  { Position, Kept, Key, Block, Run }  // a number; the same with gaps; the key itself, a column for each field; the block that the rest is in; or `lo` and `hi`
 pub enum Level  { Dense, Sparse(Coord) }      // `[c]`: a value at every place; `{c}`: only at some
 pub enum Stored { Column, Constant(Value), Coordinate, InKey }   // no column of its own if it is the same on every row, or is the row’s coordinate or a field of it
 pub struct Grid(/* … */);                     // has an identity, like a dimension

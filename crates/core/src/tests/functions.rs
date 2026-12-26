@@ -10,7 +10,7 @@ use datafusion_expr::{Expr as DfExpr, col};
 use proptest::prelude::*;
 use serde_json::Value as Json;
 
-use crate::functions::lists::{search, take_place, take_places};
+use crate::functions::lists::{search, searchsorted, take_place, take_places};
 use crate::functions::{ScalarFunction, evaluate, literal, registry, resolve};
 use crate::testing::{Choices, generated, values};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
@@ -382,6 +382,37 @@ proptest! {
             let found = evaluate(&found, &batch).unwrap();
             prop_assert_eq!(from_arrow(&HailType::Int64, found.as_ref()), expected);
         }
+    }
+}
+
+proptest! {
+    #[test]
+    fn searchsorted_counts_the_places_before_a_value(
+        (keys, asked, before) in generated(100, |c| {
+            let int = |c: &mut Choices| match i32::try_from(c.below(6)).unwrap() {
+                5 => Value::NA,
+                small => Value::Int32(small),
+            };
+            let rows = 1 + c.below(4);
+            let keys: Vec<Vec<Value>> = (0..rows).map(|_| {
+                let mut keys: Vec<_> = (0..c.below(8)).map(|_| int(c)).collect();
+                keys.sort_by(Value::sort_order);
+                keys
+            }).collect();
+            let asked: Vec<Value> = (0..rows).map(|_| int(c)).collect();
+            (keys, asked, c.below(3))
+        })
+    ) {
+        let expected = keys.iter().zip(&asked).map(|(keys, asked)| {
+            let earlier = keys.iter().filter(|key| key.sort_order(asked).is_lt()).count();
+            if *asked == Value::NA { Value::NA } else { Value::Int64(i64::try_from(earlier).unwrap()) }
+        });
+        let lists: Vec<Value> = keys.iter().map(|keys| Value::Array(keys.clone())).collect();
+        let ty = HailType::array(HailType::Int32);
+        let batch = batch_after(before, &[(&ty, &lists), (&HailType::Int32, &asked)]);
+        let found = evaluate(&searchsorted(vec![col("c0")], vec![col("c1")]), &batch).unwrap();
+        let found = from_arrow(&HailType::Int64, found.as_ref());
+        prop_assert_eq!(found, expected.collect::<Vec<_>>());
     }
 }
 

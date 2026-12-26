@@ -22,7 +22,7 @@ use hail_core::restrict::restrict;
 use hail_core::schedule::{Limits, Metadata, ScheduleError, schedule};
 
 use crate::df_ext::{
-    BufferLastMerge, Codec, ColumnsFirst, MergeSorted, NumberParametersLast, register,
+    BufferLastMerge, Codec, ColumnsFirst, MergeSorted, NumberParametersLast, Planner, register,
 };
 use crate::distributed::processes::answer;
 use crate::distributed::{Cluster, Executor, Task, TaskOutput, Worker, execute};
@@ -106,6 +106,7 @@ impl Engine {
             .with_config(config)
             .with_default_features()
             .with_physical_optimizer_rules(rules)
+            .with_query_planner(Arc::new(Planner))
             .build();
         let context = SessionContext::new_with_state(state);
         register(&context);

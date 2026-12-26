@@ -113,6 +113,7 @@ pub fn new_table(dataset: &Dataset, stored: &str, table: &Frame, files: usize) -
         keys: [("row".into(), key(table))].into(),
         col_key: vec![],
         files: [("row".into(), split(&rows, files))].into(),
+        strips: None,
     }
 }
 
@@ -146,6 +147,7 @@ pub fn new_dataset(dataset: &Dataset, files: usize) -> NewDataset {
             ("row".into(), split(&rows, files)),
             ("col".into(), vec![cols]),
         ]),
+        strips: None,
     }
 }
 

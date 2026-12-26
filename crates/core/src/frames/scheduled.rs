@@ -354,6 +354,7 @@ impl Scheduled {
         let coord = match &old.coord {
             Coord::Position | Coord::Kept => Coord::Kept,
             Coord::Key(key) => Coord::Key(key.clone()),
+            Coord::Block | Coord::Run => unreachable!("no scheduled frame has one yet"),
         };
         self.remade(&kept, index, (coord, Stored::Coordinate), kind)
     }

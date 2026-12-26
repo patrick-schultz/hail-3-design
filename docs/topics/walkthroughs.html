@@ -282,7 +282,7 @@ G[st, cb][v2, c] = F2.g[v2][cb, c]                                              
 <pre><code>S   = γ[strip; up_v, at_locus = array_agg(… ORDER BY locus, alleles)](σ[in_intervals(locus, X1)](R))
 A   = π[strip, b = 1, lo = pos, hi = pos + 1, s, g = n_alt(LGT)](V ⋈[strip] S)            -- pos = position of v in S.up_v; none: dropped
 B   = π[strip, b = 2, lo, hi = searchsorted(S.at_locus, lo | hi), s, g = 0](Covered ⋈[strip] S)     -- lo = hi: dropped
-T   = S ⟕[strip] γ[strip; each(each(first))(lo .. hi, s, g)](OrderedUnion[strip, b](A, B))
+T   = S ⟕[strip] γ[strip; tile(first)(lo .. hi, s, g)](OrderedUnion[strip, b](A, B))
 F0  = Unnest[v1](T)                                               -- no call and no run in the strip: all NA
 F2  = σ[len &gt; 0.1](π[…, q = over(…)(g), mean, len](F0))
 G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code></pre>
@@ -301,6 +301,10 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       <li>After <code>F0</code> every step is one that Canary&nbsp;1 has.
       <code>g</code> is computed once: its aggregates and the filter on them are in <a href="../modules/schedule.html#what-shares-a-relation">one frame</a>.</li>
       <li>A reference run becomes a range of positions and stays one row until the tile is written.</li>
+      <li id="copied-loci"><strong>The join copies the list of loci to every run,</strong> which is most of the time of this plan.
+      With 4,096 loci that is 16&nbsp;kB for a row of a few numbers.
+      For two strips of 10,000 samples, with 1.6 million calls and as many runs, <code>T</code> took 1.57&nbsp;s, and 0.37&nbsp;s with positions computed without the list <em>(run on 56.0.0)</em>.
+      How to avoid it is part of <a href="../../issues/dense-calls-from-a-vds.md">making dense calls in the prototype</a>.</li>
       <li><code>S</code> has three readers and is recomputed for each, from the row fields only.</li>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>

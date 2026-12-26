@@ -60,6 +60,8 @@ pub trait GroupedState {
     fn merge(&amp;mut self, states: &amp;[ArrayRef], groups: Groups, num_groups: usize) -&gt; Result&lt;()&gt;;
     fn partial(&amp;mut self) -&gt; Result&lt;Vec&lt;ArrayRef&gt;&gt;;  // one row of state per group
     fn finish(&amp;mut self) -&gt; Result&lt;ArrayRef&gt;;        // one result per group
+    /// Take out the first groups, if that copies no state. A group with a large state is given out this way once it is done.
+    fn split(&amp;mut self, first: usize) -&gt; Option&lt;Box&lt;dyn GroupedState&gt;&gt; { None }
 }
 
 pub enum Groups {                              // which group each row updates
@@ -72,6 +74,7 @@ impl Groups { pub fn of_each_value(&amp;self) -&gt; Cow&lt;[usize]&gt;; }   // w
 pub fn registry() -&gt; &amp;'static [(&amp;'static str, fn(&amp;[HailType]) -&gt; Option&lt;Arc&lt;dyn Aggregator&gt;&gt;)];
 pub fn over(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Arc&lt;dyn Aggregator&gt;;                 // along a list argument
 pub fn each(inner: Arc&lt;dyn Aggregator&gt;, at: Places, len: Len) -&gt; Arc&lt;dyn Aggregator&gt;;   // one result per position
+pub fn tile_of_first(value: &amp;HailType) -&gt; Option&lt;Arc&lt;dyn Aggregator&gt;&gt;;   // `first` in each cell of a tile; None if values differ in size
 pub fn by(inner: Arc&lt;dyn Aggregator&gt;, key: HailType) -&gt; Arc&lt;dyn Aggregator&gt;;    // one result per key
 pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggregator&gt;, AggError&gt;; // error unless integer scalars
 
@@ -509,15 +512,23 @@ x[r]                 = a dictionary over the keys seen, of arrays of that length
     <h3 id="tiles-as-state">Aggregates whose state is a tile</h3>
     <p>
       Two nested variables that are kept make the state a tile, with one state of the leaf in each cell.
-      It takes no new aggregator, only <code>each</code> twice:
+      For <code>dot</code> that takes no new aggregator, only <code>each</code> twice:
     </p>
-    <pre><code>T[st][v, s]         += first(call)                 each(each(first))        a row is one call, or one run: a range of v
+    <pre><code>T[st][v, s]         += first(call)                 tile(first)              a row is one call, or one run: a range of v
 K[][s, s2]          += dot(z[v][s], z[v][s2])      each(each(dot))          a row is one variant
 K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   each(each(over(dot)))    a row is two tiles</code></pre>
     <ul>
       <li><strong><code>first</code> keeps the first value sent to it,</strong> which may be <code>NA</code>.
       So its state tells “nothing yet” from “<code>NA</code>”, and in a tile that is what keeps a missing call from being replaced by the reference.
-      For allele counts one byte per cell holds all of it.</li>
+      Two bits for each cell hold that, next to the values.</li>
+      <li><strong>A tile of <code>first</code> is one aggregator and not two <code>each</code>.</strong>
+      A row that no call and no run reaches would get an empty list from the inner <code>each</code>, which never learns how many columns there are.
+      So each input row says how large the tile is, and every row of it is a full list.</li>
+      <li><strong>The tile is held column by column while it fills,</strong> and turned when it is given out.
+      A run is then one stretch of memory.
+      Filling and turning 4,096 rows by 20,000 columns of <code>int32</code> took 0.13&nbsp;s, with runs of 50 rows and calls in 2% of the cells <em>(run)</em>.
+      Writing the same cells row by row took 0.23&nbsp;s.
+      Both copies are in memory while it is turned, so its peak is twice its size.</li>
       <li><strong><code>dot(x, y)</code> is the sum of <code>x * y</code>.</strong>
       It is an ordinary leaf with a <code>fused</code> state for both stacks above, which calls BLAS through <a href="tiles.html"><code>tiles</code></a>.
       In the second line a batch of rows is a matrix already: the lists of one column lie end to end in one buffer.

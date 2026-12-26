@@ -3,8 +3,8 @@
 //! A layout is written with two brackets, `GT[r, cb][c]`. The variables in the first are columns of
 //! the relation, and those in the second are places inside the value on a row.
 //!
-//! Not built yet: grids, and every coordinate and level but the dense ones. So a layout does not yet
-//! say which variables are blocks.
+//! Not built yet: nested coordinates that are not dense, and grids. So a layout says that a variable is
+//! a block, and not which coordinates are in it.
 
 use std::collections::BTreeSet;
 
@@ -48,14 +48,25 @@ pub enum Coord {
     Kept,
     /// The values of these fields, which are its unique key, with a column for each.
     Key(Vec<(Name, HailType)>),
+    /// The number of a block that the variables after it are in. They say where a row is without it.
+    Block,
+    /// A stretch of a continuous dimension with one value for each field: its first locus, and the first
+    /// one after it. It is the last coordinate.
+    Run,
 }
+
+/// The names that the two ends of a run have in its columns.
+pub const RUN: [&str; 2] = ["lo", "hi"];
 
 impl Coord {
     /// The columns that hold the coordinate of a role. Sorted by them, the rows are in its order, with
     /// `NA` last.
     pub fn columns(&self, role: &Name) -> Vec<(Name, HailType)> {
         match self {
-            Coord::Position | Coord::Kept => vec![(role.clone(), COORDINATE)],
+            Coord::Position | Coord::Kept | Coord::Block => vec![(role.clone(), COORDINATE)],
+            Coord::Run => RUN
+                .map(|end| (key_column(role, &end.into()), HailType::Int32))
+                .to_vec(),
             Coord::Key(key) => {
                 let columns = key.iter();
                 columns
@@ -66,7 +77,7 @@ impl Coord {
     }
 }
 
-/// The column that holds one field of the key that a role's coordinate is. The field itself can be
+/// The column that holds one field of the key that a role's coordinate is, or one end of a run. The field itself can be
 /// carried under the same name, so this one has a space in it.
 pub fn key_column(role: &Name, field: &Name) -> Name {
     format!("{role} {field}").into()
@@ -104,6 +115,8 @@ pub enum LayoutError {
     RepeatedName(Name),
     #[error("rows can be missing, and {0} does not say what it then reads as")]
     NoFill(Name),
+    #[error("{0} is stored as runs, and is not the last coordinate")]
+    RunNotLast(Name),
     #[error("{0} has a fill, and everything is stored")]
     UnusedFill(Name),
     #[error("{value} is not a value of {field}, which has type {ty}")]
@@ -124,6 +137,13 @@ pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
         if !columns.insert(name) {
             return Err(LayoutError::RepeatedName(name.clone()));
         }
+    }
+    let before_last = layout.top.iter().rev().skip(1);
+    if let Some((role, _)) = before_last
+        .into_iter()
+        .find(|(_, coord)| *coord == Coord::Run)
+    {
+        return Err(LayoutError::RunNotLast(role.clone()));
     }
     for field in &layout.fields {
         let mut variables: BTreeSet<&Name> = layout.top.iter().map(|(name, _)| name).collect();

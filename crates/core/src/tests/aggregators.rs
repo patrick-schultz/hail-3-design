@@ -11,7 +11,7 @@ use arrow::datatypes::{DataType, Field};
 use proptest::prelude::*;
 
 use crate::aggregators::{
-    AggError, Aggregator, Groups, Scalars, WeightType, each, over, registry, resolve,
+    AggError, Aggregator, Groups, Scalars, WeightType, each, over, registry, resolve, tile_of_first,
 };
 use crate::testing::{Choices, generated, values};
 use crate::types::{HailType, Value, from_arrow, to_arrow};
@@ -780,4 +780,175 @@ fn a_count_along_a_list_needs_the_list_or_its_length() {
         from_arrow(&HailType::Int64, total.as_ref()),
         [Value::Int64(5)]
     );
+}
+
+/// Values for the cells of a tile for each of some groups. A tile can be large enough for whole words of
+/// rows and columns, and some left over.
+#[derive(Clone, Debug)]
+struct TileCase {
+    ty: HailType,
+    /// The rows and columns of the tile of each group.
+    sizes: Vec<[usize; 2]>,
+    weighted: bool,
+    rows: Vec<TileRow>,
+}
+
+/// The group, the five places, the value and the weight.
+type TileRow = (usize, [Value; 5], Value, Value);
+
+fn tile_case(choices: &mut Choices) -> TileCase {
+    let types = [
+        HailType::Int32,
+        HailType::Call,
+        HailType::Int64,
+        HailType::Float32,
+        HailType::Float64,
+        HailType::Bool,
+    ];
+    let ty = choices.pick(&types).clone();
+    let mut size = || [(); 2].map(|()| *choices.pick(&[3, 0, 1, 2, 63, 64, 65, 130]));
+    let sizes: Vec<[usize; 2]> = (0..3).map(|_| size()).collect();
+    let weighted = choices.below(2) == 1;
+    let int = |i: usize| Value::Int64(i64::try_from(i).unwrap());
+    let mut row = || {
+        let group = choices.below(3);
+        let [rows, cols] = sizes[group];
+        let mut ends = [(); 2].map(|()| choices.below(rows + 1));
+        // Some ranges are empty, or the wrong way around.
+        if !choices.one_in(8) {
+            ends.sort_unstable();
+        }
+        if cols == 0 {
+            ends[1] = ends[0];
+        }
+        let col = choices.below(cols.max(1));
+        let mut places = [ends[0], ends[1], rows, col, cols].map(int);
+        if choices.one_in(12) {
+            places[choices.below(5)] = Value::NA;
+        }
+        let value = values::exact_value(choices, &ty);
+        (group, places, value, weight(choices, WeightType::Bool))
+    };
+    let rows = (0..40).map(|_| row()).collect();
+    TileCase {
+        ty,
+        sizes,
+        weighted,
+        rows,
+    }
+}
+
+impl TileCase {
+    fn state(&self) -> State {
+        State::new(tile_of_first(&self.ty).unwrap(), 3)
+    }
+
+    fn update(&self, state: &mut State, rows: &[TileRow]) {
+        let column = |ty: &HailType, value: &dyn Fn(&TileRow) -> Value| {
+            to_arrow(ty, &rows.iter().map(value).collect::<Vec<_>>())
+        };
+        let mut args: Vec<ArrayRef> = (0..5)
+            .map(|i| column(&HailType::Int64, &|row| row.1[i].clone()))
+            .collect();
+        args.push(column(&self.ty, &|row| row.2.clone()));
+        let weights = self
+            .weighted
+            .then(|| column(&HailType::Bool, &|row| row.3.clone()));
+        let groups: Vec<usize> = rows.iter().map(|row| row.0).collect();
+        let groups = Groups::Explicit(&groups);
+        let state = &mut state.state;
+        state.update(&args, groups, weights.as_ref(), 3).unwrap();
+    }
+
+    /// The first value that reaches each cell, looked for one cell at a time.
+    fn expected(&self, group: usize) -> Value {
+        let has_places = |places: &[Value; 5]| !places.contains(&Value::NA);
+        let own = self.rows.iter().filter(|row| row.0 == group);
+        let own: Vec<_> = own.filter(|(_, places, ..)| has_places(places)).collect();
+        if own.is_empty() {
+            return Value::Array(vec![]);
+        }
+        let cell = |row: usize, col: usize| {
+            let [row, col] = [row, col].map(|place| i64::try_from(place).unwrap());
+            let mut sent = own.iter().filter(|(_, places, _, weight)| {
+                let [Value::Int64(from), Value::Int64(to), _, Value::Int64(at), _] = places else {
+                    unreachable!("none is missing")
+                };
+                let counts = !self.weighted || *weight == Value::Bool(true);
+                counts && (*from..*to).contains(&row) && *at == col
+            });
+            sent.next().map_or(Value::NA, |row| row.2.clone())
+        };
+        let [rows, cols] = self.sizes[group];
+        let row = |row| Value::Array((0..cols).map(|col| cell(row, col)).collect());
+        Value::Array((0..rows).map(row).collect())
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    #[test]
+    fn a_tile_holds_the_first_value_sent_to_each_cell(
+        case in generated(600, tile_case),
+        at in 0..40_usize,
+        first in 0..4_usize,
+    ) {
+        let expected: Vec<Value> = (0..3).map(|group| case.expected(group)).collect();
+        let mut state = case.state();
+        case.update(&mut state, &case.rows);
+        prop_assert_eq!(&state.finish(), &expected);
+
+        // As two states that are merged into other groups.
+        let mut merged = case.state();
+        for rows in [&case.rows[..at], &case.rows[at..]] {
+            let mut state = case.state();
+            case.update(&mut state, rows);
+            let partial = state.state.partial(3);
+            for (ty, column) in state.aggregator.signature().state.iter().zip(&partial) {
+                prop_assert_eq!(column.data_type(), &ty.arrow());
+            }
+            merged.state.merge(&partial, Groups::Explicit(&[2, 1, 0]), 3).unwrap();
+        }
+        let mut merged = merged.finish();
+        merged.reverse();
+        prop_assert_eq!(&merged, &expected);
+
+        // With the first groups taken out.
+        let mut rest = case.state();
+        case.update(&mut rest, &case.rows);
+        let first = first.min(3);
+        let mut taken = rest.state.split(first).unwrap();
+        let ty = &rest.aggregator.signature().result;
+        let taken = from_arrow(ty, taken.finish(first).as_ref());
+        prop_assert_eq!(&taken[..], &expected[..first]);
+        let rest = from_arrow(ty, rest.state.finish(3 - first).as_ref());
+        prop_assert_eq!(&rest[..], &expected[first..]);
+    }
+}
+
+#[test]
+fn a_tile_rejects_places_it_does_not_have() {
+    let update = |rows: &[[i64; 5]]| {
+        let tile = tile_of_first(&HailType::Int32).unwrap();
+        let column = |i: usize| {
+            let column: Vec<Value> = rows.iter().map(|row| Value::Int64(row[i])).collect();
+            to_arrow(&HailType::Int64, &column)
+        };
+        let mut args: Vec<ArrayRef> = (0..5).map(column).collect();
+        args.push(to_arrow(&HailType::Int32, &vec![Value::NA; rows.len()]));
+        let groups = vec![0; rows.len()];
+        tile.state()
+            .update(&args, Groups::Explicit(&groups), None, 1)
+    };
+    let out_of_range = |place, length| Err(AggError::OutOfRange { place, length });
+    assert_eq!(update(&[[0, 3, 3, 1, 2]]), Ok(()));
+    assert_eq!(update(&[[0, 4, 3, 1, 2]]), out_of_range(3, 3));
+    assert_eq!(update(&[[-1, 2, 3, 1, 2]]), out_of_range(-1, 3));
+    assert_eq!(update(&[[0, 3, 3, 2, 2]]), out_of_range(2, 2));
+    assert_eq!(
+        update(&[[0, 3, 3, 1, 2], [0, 3, 3, 1, 4]]),
+        Err(AggError::TilesDiffer(3, 2, 3, 4))
+    );
+    assert!(tile_of_first(&HailType::Str).is_none());
 }

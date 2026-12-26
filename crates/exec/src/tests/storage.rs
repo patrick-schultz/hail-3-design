@@ -213,6 +213,7 @@ fn a_range_reads_the_row_groups_it_is_in() {
         keys: [("row".into(), vec!["x".into()])].into(),
         col_key: vec![],
         files: [("row".into(), vec![rows])].into(),
+        strips: None,
     };
     let read = block_on(async {
         engine.write(PATH, &new).await.unwrap();

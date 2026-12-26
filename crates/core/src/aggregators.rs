@@ -6,14 +6,15 @@
 //!
 //! The combinators are Rust functions and no form of the IR names one.
 //!
-//! Not built yet: every leaf but `count`, `sum`, `mean` and `first`; `by` and `runs`; `each` by single
-//! position or range; grouping by a key that is shared by every row; states fused with their
-//! combinators.
+//! Not built yet: every leaf but `count`, `sum`, `mean` and `first`; `by` and `runs`; grouping by a key
+//! that is shared by every row; states fused with their combinators; a tile of anything but `first`; a
+//! column of results with more than 2^31 elements in its lists.
 
 mod combinators;
 mod first;
 mod kernels;
 mod leaves;
+mod tile;
 mod weights;
 
 use std::borrow::Cow;
@@ -25,6 +26,7 @@ use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::DataType;
 
 pub use combinators::{each, over};
+pub use tile::tile_of_first;
 
 use crate::types::{HailType, Value};
 
@@ -161,6 +163,11 @@ pub trait GroupedState: Send + Sync {
 
     /// The results of groups 0 to `num_groups - 1`, one row for each. No groups are left.
     fn finish(&mut self, num_groups: usize) -> ArrayRef;
+
+    /// Take out groups 0 to `first - 1` and number the others from 0, if that copies no state.
+    fn split(&mut self, _first: usize) -> Option<Box<dyn GroupedState>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -169,6 +176,10 @@ pub enum AggError {
     WeightNotAccepted(DataType),
     #[error("the lists on one row have lengths {0} and {1}")]
     LengthsDiffer(usize, usize),
+    #[error("there is no place {place} among {length}")]
+    OutOfRange { place: i64, length: i64 },
+    #[error("a tile of {0} by {1} got a value for one of {2} by {3}")]
+    TilesDiffer(usize, usize, usize, usize),
     /// An aggregator with no arguments, such as `count`, over a list nobody gave.
     #[error("there is no list, so the number of elements is unknown")]
     NoList,

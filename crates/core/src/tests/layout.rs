@@ -88,6 +88,62 @@ fn a_constant_field_takes_no_column() {
     assert_eq!(schema(&sparse).fields().len(), 2);
 }
 
+/// `V.{DP, present}[strip, col, row]` and `Ref.{DP, covered}[strip, col, genome]`, with fills.
+#[test]
+fn a_sparse_frame_has_a_row_for_each_call_or_run() {
+    let sparse = |coords: [(&str, Coord); 3], flag: &str| {
+        let mut layout = layout(
+            &[],
+            vec![
+                field("DP", HailType::Int32, &[]),
+                field(flag, HailType::Bool, &[]),
+            ],
+        );
+        layout.top = coords.map(|(name, coord)| (name.into(), coord)).to_vec();
+        layout.rows = Rows::Some;
+        layout.fields[0].fill = Some(Value::NA);
+        layout.fields[1].fill = Some(Value::Bool(false));
+        layout.fields[1].stored = Stored::Constant(Value::Bool(true));
+        layout
+    };
+    let columns = |layout: &Layout| -> Vec<(String, DataType)> {
+        assert_eq!(validate(layout), Ok(()));
+        let schema = schema(layout);
+        let fields = schema.fields().iter();
+        fields
+            .map(|field| (field.name().clone(), field.data_type().clone()))
+            .collect()
+    };
+    let (block, at) = (("strip", Coord::Block), ("col", Coord::Position));
+    let column = |name: &str, ty: DataType| (name.to_string(), ty);
+    let common = [
+        column("strip", DataType::Int64),
+        column("col", DataType::Int64),
+    ];
+
+    let calls = sparse(
+        [block.clone(), at.clone(), ("row", Coord::Position)],
+        "present",
+    );
+    let own = [
+        column("row", DataType::Int64),
+        column("DP", DataType::Int32),
+    ];
+    assert_eq!(columns(&calls), [&common[..], &own].concat());
+    let runs = sparse(
+        [block.clone(), at.clone(), ("genome", Coord::Run)],
+        "covered",
+    );
+    let own = ["genome lo", "genome hi", "DP"].map(|name| column(name, DataType::Int32));
+    assert_eq!(columns(&runs), [&common[..], &own].concat());
+
+    let turned = sparse([block, ("genome", Coord::Run), at], "covered");
+    assert_eq!(
+        validate(&turned),
+        Err(LayoutError::RunNotLast("genome".into()))
+    );
+}
+
 #[test]
 fn a_layout_that_does_not_make_sense_is_rejected() {
     let rejected = |change: &dyn Fn(&mut Layout)| {

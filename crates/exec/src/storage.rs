@@ -12,8 +12,18 @@
 //! So the frames that share rows are read by one scan of one table. This is a format to start with,
 //! and not the one on the storage page.
 //!
-//! Not built yet: writing the result of an action; boxes; entries in column blocks, so a scan reads every column of a row;
-//! everything sparse.
+//! The rows of a VDS are cut into strips, which are stretches of its genome. Strip `i` is file `i` of the
+//! rows, and of two more directories:
+//!
+//! ```text
+//! vds/calls/part-00000.parquet       a row for each call: strip, col, row, and its fields
+//! vds/reference/part-00000.parquet   a row for each block: strip, col, both ends, and its fields
+//! ```
+//!
+//! Not built yet: writing the result of an action; boxes; entries in column blocks, so a scan reads every
+//! column of a row; more than one contig; a scheduled read of sparse frames.
+
+mod strips;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -66,10 +76,15 @@ use crate::df_ext::RangesExec;
 use crate::lower::Source;
 use crate::primitives::column;
 
+pub use strips::{NewSparse, NewStrips};
+use strips::{STRIP, Strips};
+
 const DESCRIPTION: &str = "dataset.json";
 
 /// How many rows are decoded together, and skipped together if a filter drops them all.
 const ROWS_IN_A_GROUP: usize = 4096;
+/// The same for calls and reference blocks, which are short.
+const SPARSE_ROWS_IN_A_GROUP: usize = 1 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
@@ -96,6 +111,8 @@ pub enum StorageError {
     },
     #[error("{0} is not sorted by its key")]
     NotSorted(Name),
+    #[error("{0} cannot be stored in strips: {1}")]
+    NotInStrips(Name, String),
     #[error("{0} is not a key of type {1}")]
     BadKey(String, HailType),
     #[error("the description of the dataset cannot be read: {0}")]
@@ -172,6 +189,9 @@ struct Description {
     frames: BTreeMap<Name, StoredFrame>,
     /// The column key of a matrix table, which says nothing about the order of the columns.
     col_key: Vec<Name>,
+    /// The sparse frames of a VDS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    strips: Option<Strips>,
 }
 
 impl Description {
@@ -189,8 +209,10 @@ impl Description {
                 stored: Stored::Column,
             })
         });
+        let strips = self.strips.iter().filter(|strips| strips.rows == *top);
+        let strip = strips.map(|_| (STRIP.into(), Coord::Block));
         Layout {
-            top: vec![(top.clone(), Coord::Position)],
+            top: strip.chain([(top.clone(), Coord::Position)]).collect(),
             rows: Rows::Every,
             fields: fields.collect(),
         }
@@ -261,6 +283,8 @@ pub struct NewDataset {
     /// For each dimension the rows of its frames, one batch for each file. The coordinates are the
     /// places of the rows, and are not in the batches.
     pub files: BTreeMap<Name, Vec<RecordBatch>>,
+    /// The sparse frames of a VDS. There is then a file of its rows for each strip.
+    pub strips: Option<NewStrips>,
 }
 
 /// A path or a URL, as the URL of a directory.
@@ -298,6 +322,7 @@ pub async fn write(stores: &dyn Stores, path: &str, dataset: &NewDataset) -> Res
         dimensions: BTreeMap::new(),
         frames: dataset.frames.clone(),
         col_key: dataset.col_key.clone(),
+        strips: None,
     };
     for (dimension, files) in &dataset.files {
         let key = dataset.keys.get(dimension).cloned().unwrap_or_default();
@@ -315,24 +340,28 @@ pub async fn write(stores: &dyn Stores, path: &str, dataset: &NewDataset) -> Res
         let files = files.iter().map(|rows| ends(rows, &stored.key, &types));
         stored.files = files.collect::<Result<_>>()?;
     }
+    let sparse = match &dataset.strips {
+        None => vec![],
+        Some(new) => {
+            let (strips, files) = strips::cut(new, dataset)?;
+            description.strips = Some(strips);
+            files
+        }
+    };
     check(&description)?;
 
-    let properties = WriterProperties::builder()
-        .set_max_row_group_row_count(Some(ROWS_IN_A_GROUP))
-        .set_compression(Compression::ZSTD(ZstdLevel::default()))
-        .build();
+    for (frame, files) in &sparse {
+        for (i, rows) in files.iter().enumerate() {
+            put_file(store.as_ref(), &url, frame, i, rows, SPARSE_ROWS_IN_A_GROUP).await?;
+        }
+    }
     for (dimension, files) in &dataset.files {
         let layout = description.layout(dimension);
         let mut first = 0;
         for (i, rows) in files.iter().enumerate() {
-            let batch = numbered(&description, &layout, first, rows)?;
+            let batch = numbered(&description, &layout, i, first, rows)?;
             first += rows.num_rows();
-            let mut writer =
-                ArrowWriter::try_new(Vec::new(), batch.schema(), Some(properties.clone()))?;
-            writer.write(&batch)?;
-            let file = url.prefix().clone().join(dimension.as_ref());
-            let file = file.join(format!("part-{i:05}.parquet"));
-            store.put(&file, writer.into_inner()?.into()).await?;
+            put_file(store.as_ref(), &url, dimension, i, &batch, ROWS_IN_A_GROUP).await?;
         }
     }
     let json = PutPayload::from(serde_json::to_vec_pretty(&description)?);
@@ -340,6 +369,27 @@ pub async fn write(stores: &dyn Stores, path: &str, dataset: &NewDataset) -> Res
         Err(StoreError::AlreadyExists { .. }) => Err(StorageError::AlreadyExists(path.to_string())),
         written => Ok(written.map(|_| ())?),
     }
+}
+
+/// Write file `i` of a directory.
+async fn put_file(
+    store: &dyn ObjectStore,
+    url: &ListingTableUrl,
+    directory: &Name,
+    i: usize,
+    rows: &RecordBatch,
+    rows_in_a_group: usize,
+) -> Result<()> {
+    let properties = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(rows_in_a_group))
+        .set_compression(Compression::ZSTD(ZstdLevel::default()))
+        .build();
+    let mut writer = ArrowWriter::try_new(Vec::new(), rows.schema(), Some(properties))?;
+    writer.write(rows)?;
+    let file = url.prefix().clone().join(directory.as_ref());
+    let file = file.join(format!("part-{i:05}.parquet"));
+    store.put(&file, writer.into_inner()?.into()).await?;
+    Ok(())
 }
 
 fn sizes(files: &[RecordBatch]) -> Result<BTreeMap<Name, u64>> {
@@ -382,6 +432,9 @@ fn check(description: &Description) -> Result<()> {
     }
     for dimension in description.dimensions.keys() {
         layout::validate(&description.layout(dimension))?;
+    }
+    if let Some(strips) = &description.strips {
+        strips.check(description)?;
     }
     Ok(())
 }
@@ -428,16 +481,25 @@ fn named(rows: &RecordBatch, name: &Name) -> Result<ArrayRef> {
         .ok_or_else(|| StorageError::MissingColumn(name.clone()))
 }
 
-/// The columns of a file, with the coordinates of its rows. Every list has to have an element for
+/// The columns of file `i`, with the coordinates of its rows. Every list has to have an element for
 /// each coordinate of the dimension it is along.
 fn numbered(
     description: &Description,
     layout: &Layout,
+    i: usize,
     first: usize,
     rows: &RecordBatch,
 ) -> Result<RecordBatch> {
-    let places = (first..first + rows.num_rows()).map(|i| i64::try_from(i).expect("a row number"));
-    let mut columns: Vec<ArrayRef> = vec![Arc::new(Int64Array::from_iter_values(places))];
+    let coordinates = layout.top.iter().map(|(_, coord)| -> ArrayRef {
+        let of_row = |row: usize| match coord {
+            Coord::Block => i,
+            _ => first + row,
+        };
+        let numbers = (0..rows.num_rows()).map(of_row);
+        let numbers = numbers.map(|i| i64::try_from(i).expect("a row number"));
+        Arc::new(Int64Array::from_iter_values(numbers))
+    });
+    let mut columns: Vec<ArrayRef> = coordinates.collect();
     for field in &layout.fields {
         let values = named(rows, &field.name)?;
         if let Some((over, Level::Dense)) = field.nested.first() {
@@ -501,6 +563,9 @@ impl StoredDataset {
     }
 
     pub fn frame(&self, name: &str) -> Result<Frame> {
+        if let Some(sparse) = self.sparse_frame(name) {
+            return sparse;
+        }
         let stored = self.description.frames.get(name);
         let stored = stored.ok_or_else(|| StorageError::NoSuchFrame(name.into()))?;
         let dimensions = [&stored.top].into_iter().chain(&stored.nested);
@@ -527,6 +592,16 @@ impl StoredDataset {
 
     /// The files of a dimension, as one table that is sorted by it.
     fn table(&self, dimension: &Name) -> Result<Arc<dyn TableProvider>, DataFusionError> {
+        self.files(dimension, &self.description.layout(dimension), &[dimension])
+    }
+
+    /// The files of a directory, as one table with the columns of a layout that is sorted by some.
+    fn files(
+        &self,
+        directory: &Name,
+        layout: &Layout,
+        sorted_by: &[&str],
+    ) -> Result<Arc<dyn TableProvider>, DataFusionError> {
         let mut parquet = TableParquetOptions::default();
         // A filter on a row field is evaluated first, so the entries of a row it drops are not
         // decoded.
@@ -534,14 +609,15 @@ impl StoredDataset {
         parquet.global.schema_force_view_types = false;
         let format = ParquetFormat::default().with_options(parquet);
         // The smallest and largest coordinate of each file show that files in order are sorted.
+        let order = sorted_by.iter().map(|name| column(name).sort(true, false));
         let options = ListingOptions::new(Arc::new(format))
             .with_file_extension(".parquet")
-            .with_file_sort_order(vec![vec![column(dimension).sort(true, false)]]);
-        let files = self.url.get_url().join(&format!("{dimension}/"));
+            .with_file_sort_order(vec![order.collect()]);
+        let files = self.url.get_url().join(&format!("{directory}/"));
         let files = files.map_err(|error| DataFusionError::External(Box::new(error)))?;
         let config = ListingTableConfig::new(ListingTableUrl::try_new(files, None)?)
             .with_listing_options(options)
-            .with_schema(schema(&self.description.layout(dimension)).into());
+            .with_schema(schema(layout).into());
         Ok(Arc::new(ListingTable::try_new(config)?))
     }
 }

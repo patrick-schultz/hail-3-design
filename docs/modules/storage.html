@@ -122,6 +122,20 @@ mt/col/part-00000.parquet        # col, s, pop, …</code></pre>
       So a file that a cut goes through is not read twice: each side skips the row groups outside its range, by the statistics in the file.
       Only a row group with a cut in it is read for both sides, and its rows are filtered before their other columns are decoded.
     </p>
+    <p id="first-strips">
+      <strong>A small VDS is three files for each strip.</strong>
+      They hold the same stretch of the genome:
+    </p>
+    <pre><code>vds/row/part-00000.parquet         # strip, row, locus, alleles, …
+vds/calls/part-00000.parquet       # strip, col, row, LGT, DP, …            one row per call, by col and then row
+vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …   one row per block, by col and then lo</code></pre>
+    <ul>
+      <li><strong>The writer takes the edges of the strips,</strong> as loci, and cuts the blocks there.
+      A call names its row by number, so a dataset cannot take in the calls of another without rewriting them.</li>
+      <li><strong>A partition of a read is a range of whole strips,</strong> and declares it with <a href="df_ext.html#ranges-of-a-key"><code>RangesExec</code></a>.
+      The three tables, cut at the same strips, are joined and merged with no exchange.</li>
+      <li><strong>Calls that do not fit are not written:</strong> a call at a row or column that there is not, two at one cell, two blocks of one sample that overlap, or a row outside the strip of its file.</li>
+    </ul>
 
     <h3 id="small-strips">Small strips after a filter</h3>
     <p>
@@ -152,7 +166,8 @@ mt/col/part-00000.parquet        # col, s, pop, …</code></pre>
       <li><strong>Reading thousands of files in one task has not been tried.</strong>
       What it would take, and the fallback, are on <a href="../topics/combiner.html#combining-gvcfs">combining gVCFs</a>.</li>
       <li><strong>The first format is only for dense data of moderate width.</strong>
-      A scan decodes every column of a row it keeps, however few are used, and a task cannot have a part of the columns.</li>
+      A scan decodes every column of a row it keeps, however few are used, and a task cannot have a part of the columns.
+      Its VDS has one contig, and a strip holds every sample.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>

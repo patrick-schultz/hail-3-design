@@ -7,24 +7,35 @@ use arrow::array::{ArrayRef, AsArray, BooleanArray, Int64Array, RecordBatch};
 use arrow::compute::concat_batches;
 use arrow::datatypes::{DataType, Field, Int64Type, Schema};
 use datafusion::catalog::MemTable;
+use datafusion::catalog::memory::MemorySourceConfig;
 use datafusion::common::ScalarValue;
-use datafusion::logical_expr::{Expr as DfExpr, ExprFunctionExt, lit};
+use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+use datafusion::datasource::provider_as_source;
+use datafusion::logical_expr::{
+    Expr as DfExpr, ExprFunctionExt, LogicalPlan, LogicalPlanBuilder, lit,
+};
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use datafusion::physical_plan::empty::EmptyExec;
-use datafusion::physical_plan::{ExecutionPlan, collect};
+use datafusion::physical_plan::{
+    ExecutionPlan, ExecutionPlanProperties, collect, collect_partitioned,
+};
 use datafusion::prelude::{SessionConfig, SessionContext};
 use datafusion_proto::bytes::{
     physical_plan_from_bytes_with_extension_codec, physical_plan_to_bytes_with_extension_codec,
 };
 use datafusion_proto::physical_plan::PhysicalExtensionCodec;
-use hail_core::aggregators::{Aggregator, Groups, each, over, registry, resolve};
+use hail_core::aggregators::{Aggregator, Groups, each, over, registry, resolve, tile_of_first};
 use hail_core::testing::values::exact_value;
 use hail_core::testing::{Choices, generated};
 use hail_core::types::{HailType, Value, from_arrow, to_arrow};
 use proptest::prelude::*;
 
 use super::stored::block_on;
-use crate::df_ext::{Codec, RangesExec, aggregate_udf, in_row_udf};
+use super::stored::engine;
+use crate::df_ext::{
+    Codec, OrderedUnion, OrderedUnionExec, RangesExec, TILE_OF_FIRST, aggregate_udf, in_row_udf,
+};
+use crate::lower::Step;
 use crate::primitives::column;
 
 /// An aggregator of the registry with arguments it takes, over rows that hold lists of one length.
@@ -399,4 +410,220 @@ fn ranges_can_be_sent() {
         let found = physical_plan_from_bytes_with_extension_codec(&sent, &context, &Codec).unwrap();
         assert_eq!(format!("{found:?}"), format!("{ranges:?}"));
     }
+}
+
+/// Rows of a key, the number of their input and their place in it.
+type Row = (Option<i64>, i64, i64);
+
+/// Two or three inputs in the order of their keys, `NA` last, and the keys where partitions start.
+fn sorted_inputs(choices: &mut Choices) -> (Vec<Vec<Row>>, Vec<i64>) {
+    let mut cuts: Vec<i64> = (0..choices.below(3))
+        .map(|_| i64::try_from(choices.below(6)).unwrap())
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let count = 2 + choices.below(2);
+    let mut input = |input: usize| {
+        let mut keys: Vec<Option<i64>> = (0..choices.below(12))
+            .map(|_| i64::try_from(choices.below(7)).unwrap())
+            .map(|key| (key < 6).then_some(key))
+            .collect();
+        keys.sort_unstable_by_key(|key| (key.is_none(), *key));
+        let rows = keys.into_iter().enumerate();
+        let number = |i: usize| i64::try_from(i).unwrap();
+        rows.map(|(i, key)| (key, number(input), number(i)))
+            .collect()
+    };
+    ((0..count).map(&mut input).collect(), cuts)
+}
+
+/// The rows as batches of two.
+fn batches(rows: &[Row]) -> (Arc<Schema>, Vec<RecordBatch>) {
+    let field = |name| Field::new(name, DataType::Int64, name == "k");
+    let schema = Arc::new(Schema::new(
+        ["k", "input", "i", "unread"].map(field).to_vec(),
+    ));
+    let batch = |rows: &[Row]| {
+        let columns: Vec<ArrayRef> = vec![
+            Arc::new(Int64Array::from_iter(rows.iter().map(|row| row.0))),
+            Arc::new(Int64Array::from_iter_values(rows.iter().map(|row| row.1))),
+            Arc::new(Int64Array::from_iter_values(rows.iter().map(|row| row.2))),
+            Arc::new(Int64Array::from(vec![0; rows.len()])),
+        ];
+        RecordBatch::try_new(Arc::clone(&schema), columns).unwrap()
+    };
+    let batches = rows.chunks(2).map(batch).collect();
+    (schema, batches)
+}
+
+fn rows_of(batches: &[RecordBatch]) -> Vec<Row> {
+    let rows = batches.iter().flat_map(|batch| {
+        let [k, input, i] = [0, 1, 2].map(|i| batch.column(i).as_primitive::<Int64Type>().clone());
+        (0..batch.num_rows())
+            .map(move |row| (k.iter().nth(row).unwrap(), input.value(row), i.value(row)))
+    });
+    rows.collect()
+}
+
+/// In the order of the key, then of the inputs, then of each input.
+fn in_order(mut rows: Vec<Row>) -> Vec<Row> {
+    rows.sort_by_key(|(key, input, i)| (key.is_none(), *key, *input, *i));
+    rows
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    /// Partition `i` has the rows that every input has in range `i`, and that is what it declares.
+    #[test]
+    fn an_ordered_union_merges_the_same_ranges_of_its_inputs(
+        (inputs, cuts) in generated(60, sorted_inputs)
+    ) {
+        let part_of = |key: Option<i64>| {
+            key.map_or(cuts.len(), |key| cuts.iter().filter(|cut| **cut <= key).count())
+        };
+        let ranges = inputs.iter().map(|rows| -> Arc<dyn ExecutionPlan> {
+            // A partition of a scan can have rows of its neighbours, which are cut off.
+            let (schema, all) = batches(rows);
+            let partitions = vec![all; cuts.len() + 1];
+            let scan = MemorySourceConfig::try_new_exec(&partitions, schema, None).unwrap();
+            let at = cuts.iter().map(|cut| vec![ScalarValue::from(*cut)]);
+            Arc::new(RangesExec::try_new(scan, vec![0], at.collect()).unwrap())
+        });
+        let ranges: Vec<_> = ranges.collect();
+        let union = OrderedUnionExec::try_new(ranges.clone(), vec![0]).unwrap();
+        let union: Arc<dyn ExecutionPlan> = Arc::new(union);
+        prop_assert_eq!(union.output_partitioning(), ranges[0].output_partitioning());
+        let found = block_on(collect_partitioned(union, SessionContext::new().task_ctx()));
+        let found: Vec<Vec<Row>> = found.unwrap().iter().map(|rows| rows_of(rows)).collect();
+        let expected = (0..=cuts.len()).map(|part| {
+            in_order(inputs.concat().into_iter().filter(|row| part_of(row.0) == part).collect())
+        });
+        prop_assert_eq!(found, expected.collect::<Vec<_>>());
+    }
+
+    /// Filters and unused columns are left to the inputs, and nothing is sorted.
+    #[test]
+    fn an_ordered_union_lets_filters_and_columns_through(
+        (inputs, _) in generated(60, sorted_inputs)
+    ) {
+        // Of an input that ends in a projection, DataFusion drops a column that only its filter reads.
+        // Of the others it does not.
+        let scan = |(input, rows): (usize, &Vec<Row>)| -> LogicalPlan {
+            let (schema, batches) = batches(rows);
+            let table = MemTable::try_new(schema, vec![batches]).unwrap();
+            let table = table.with_sort_order(vec![vec![column("k").sort(true, false)]]);
+            let scan = LogicalPlanBuilder::scan("t", provider_as_source(Arc::new(table)), None);
+            let scan = scan.unwrap();
+            let next = (column("i") + lit(1_i64)).alias("i");
+            let scan = match input {
+                1 => scan.project([column("k"), column("input"), next, column("unread")]).unwrap(),
+                _ => scan,
+            };
+            scan.build().unwrap()
+        };
+        let scans = inputs.iter().enumerate().map(scan).collect();
+        let union = OrderedUnion::try_new(scans, vec!["k".into()]);
+        let plan = LogicalPlanBuilder::from(union.unwrap().into_plan())
+            .filter(column("input").eq(lit(1_i64))).unwrap()
+            .project([column("i")]).unwrap().build().unwrap();
+        let engine = engine(1, 2);
+        let frame = engine.frame(&Step { plan, width: 1 });
+        let context = Arc::new(frame.task_ctx());
+        let (plan, found) = block_on(async {
+            let plan = frame.create_physical_plan().await.unwrap();
+            let found = collect(Arc::clone(&plan), context).await.unwrap();
+            (plan, found)
+        });
+        let shown = DisplayableExecutionPlan::new(plan.as_ref()).indent(false).to_string();
+        let (above, below) = shown.split_once("OrderedUnionExec").unwrap();
+        prop_assert!(!above.contains("FilterExec") && !shown.contains("SortExec"), "{}", shown);
+        prop_assert_eq!(below.matches("FilterExec").count(), inputs.len(), "{}", shown);
+        let mut columns = vec![];
+        plan.apply(|plan| {
+            if let Some(union) = plan.downcast_ref::<OrderedUnionExec>() {
+                let schema = union.schema();
+                columns.extend(schema.fields().iter().map(|field| field.name().clone()));
+            }
+            Ok(TreeNodeRecursion::Continue)
+        }).unwrap();
+        prop_assert_eq!(columns, ["k", "i"]);
+        let found = found.iter().flat_map(|batch| batch.column(0).as_primitive::<Int64Type>().values().to_vec());
+        let expected = (1_i64..).take(inputs[1].len());
+        prop_assert_eq!(found.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn an_ordered_union_can_be_sent_and_needs_inputs_that_match() {
+    let input = |fields: &[(&str, DataType)]| -> Arc<dyn ExecutionPlan> {
+        let fields = fields.iter();
+        let fields = fields.map(|(name, ty)| Field::new(*name, ty.clone(), true));
+        Arc::new(EmptyExec::new(Arc::new(Schema::new(
+            fields.collect::<Vec<_>>(),
+        ))))
+    };
+    let one = || input(&[("a", DataType::Utf8), ("b", DataType::Int64)]);
+    let union = OrderedUnionExec::try_new(vec![one(), one(), one()], vec![1, 0]).unwrap();
+    let union: Arc<dyn ExecutionPlan> = Arc::new(union);
+    let sent = physical_plan_to_bytes_with_extension_codec(Arc::clone(&union), &Codec).unwrap();
+    let context = SessionContext::new().task_ctx();
+    let found = physical_plan_from_bytes_with_extension_codec(&sent, &context, &Codec).unwrap();
+    let show = |plan: &Arc<dyn ExecutionPlan>| {
+        let plan = DisplayableExecutionPlan::new(plan.as_ref());
+        plan.indent(true).to_string()
+    };
+    assert_eq!(show(&found), show(&union));
+
+    let other = input(&[("a", DataType::Utf8), ("b", DataType::Int32)]);
+    assert!(OrderedUnionExec::try_new(vec![one(), other], vec![0]).is_err());
+    let two = Arc::new(EmptyExec::new(one().schema()).with_partitions(2));
+    assert!(OrderedUnionExec::try_new(vec![one(), two], vec![0]).is_err());
+}
+
+/// A tile for each of three groups that arrive in order, a few rows of one at a time.
+#[test]
+fn a_tile_is_given_out_when_its_group_is_done() {
+    let tile = |name: &str| tile_of_first(&HailType::Int32).map(|tile| (name.to_string(), tile));
+    let (name, tile) = tile(TILE_OF_FIRST).unwrap();
+    let udf = aggregate_udf(name.clone(), tile, false);
+    let mut sent = vec![];
+    Codec.try_encode_udaf(&udf, &mut sent).unwrap();
+    let udf = Codec.try_decode_udaf(&name, &sent).unwrap();
+
+    // Row `r` of group `g` has `10 * g + r` in column `r % 2`, from row `r` on, of 5 by 2.
+    let rows: Vec<[i64; 7]> = (0..3)
+        .flat_map(|g| (0..5).map(move |r| [g, r, 5, 5, r % 2, 2, 10 * g + r]))
+        .collect();
+    let names = ["g", "from", "to", "rows", "col", "cols", "x"];
+    let fields = names.map(|name| Field::new(name, DataType::Int64, false));
+    let schema = Arc::new(Schema::new(fields.to_vec()));
+    let batches = rows.chunks(2).map(|rows| {
+        let column = |i: usize| -> ArrayRef {
+            Arc::new(Int64Array::from_iter_values(rows.iter().map(|row| row[i])))
+        };
+        RecordBatch::try_new(Arc::clone(&schema), (0..7).map(column).collect()).unwrap()
+    });
+    let table = MemTable::try_new(Arc::clone(&schema), vec![batches.collect()]).unwrap();
+    let table = table.with_sort_order(vec![vec![column("g").sort(true, false)]]);
+    let context = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
+    let mut args: Vec<DfExpr> = names[1..6].iter().map(|name| column(name)).collect();
+    args.push(datafusion::logical_expr::cast(column("x"), DataType::Int32));
+    let frame = context.read_table(Arc::new(table)).unwrap();
+    let frame = frame.aggregate(vec![column("g")], vec![udf.call(args).alias("tile")]);
+    let batches = block_on(frame.unwrap().collect()).unwrap();
+    assert_eq!(batches.len(), 3, "each group is given out by itself");
+    let ty = HailType::array(HailType::array(HailType::Int32));
+    let found = batches
+        .iter()
+        .flat_map(|batch| from_arrow(&ty, batch.column(1).as_ref()));
+    let int = |x: i32| Value::Int32(x);
+    let expected = (0..3).map(|g| {
+        let row = |r: i32| {
+            let odd = if r == 0 { Value::NA } else { int(10 * g + 1) };
+            Value::Array(vec![int(10 * g), odd])
+        };
+        Value::Array((0..5).map(row).collect())
+    });
+    assert_eq!(found.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
 }

@@ -1,5 +1,5 @@
 //! Sending our aggregators to another process, by name, with the types of their arguments; and our
-//! operator.
+//! operators.
 
 use std::sync::Arc;
 
@@ -9,15 +9,18 @@ use datafusion::logical_expr::{AggregateUDF, ScalarUDF};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion_proto::physical_plan::{PhysicalExtensionCodec, PhysicalProtoConverterExtension};
 use datafusion_proto::protobuf;
-use hail_core::aggregators::{Aggregator, each, over, resolve};
+use hail_core::aggregators::{Aggregator, each, over, resolve, tile_of_first};
 use hail_core::types::HailType;
-use prost::Message;
+use prost::{Message, Oneof};
 use serde::{Deserialize, Serialize};
 
-use super::{InRow, Named, OverRows, RangesExec, aggregate_udf, failed, in_row_udf};
+use super::{
+    InRow, Named, OrderedUnionExec, OverRows, RangesExec, aggregate_udf, failed, in_row_udf,
+};
 
 /// Sends what [`aggregate_udf`] and [`in_row_udf`] make. A session has every other function by name,
-/// once [`register`](super::register) has given it ours. The one operator it sends is [`RangesExec`].
+/// once [`register`](super::register) has given it ours. The operators it sends are
+/// [`RangesExec`] and [`OrderedUnionExec`].
 #[derive(Debug)]
 pub struct Codec;
 
@@ -27,7 +30,29 @@ struct Sent {
     weighted: bool,
 }
 
-/// A [`RangesExec`] without its input.
+/// An operator without its inputs.
+#[derive(Message)]
+struct SentNode {
+    #[prost(oneof = "Node", tags = "1, 2")]
+    node: Option<Node>,
+}
+
+#[derive(Oneof)]
+enum Node {
+    #[prost(message, tag = "1")]
+    Ranges(SentRanges),
+    #[prost(message, tag = "2")]
+    Union(SentUnion),
+}
+
+/// An [`OrderedUnionExec`].
+#[derive(Message)]
+struct SentUnion {
+    #[prost(uint64, repeated, tag = "1")]
+    key: Vec<u64>,
+}
+
+/// A [`RangesExec`].
 #[derive(Message)]
 struct SentRanges {
     #[prost(uint64, repeated, tag = "1")]
@@ -63,6 +88,9 @@ fn decode(name: &str, from: &[u8]) -> Result<(Arc<dyn Aggregator>, bool)> {
     Ok((aggregator, sent.weighted))
 }
 
+/// What [`tile_of_first`] is printed as.
+pub const TILE_OF_FIRST: &str = "tile(first)";
+
 /// The aggregator that is printed as `each(mean)`.
 fn by_name(name: &str, args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
     let combinators = [("over(", over as fn(_) -> _), ("each(", each)];
@@ -77,7 +105,10 @@ fn by_name(name: &str, args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
             return by_name(inner, &elements).map(combine);
         }
     }
-    resolve(name, args)
+    match (name, args) {
+        (TILE_OF_FIRST, [.., value]) => tile_of_first(value),
+        _ => resolve(name, args),
+    }
 }
 
 impl PhysicalExtensionCodec for Codec {
@@ -88,12 +119,22 @@ impl PhysicalExtensionCodec for Codec {
         _: &TaskContext,
         _: &dyn PhysicalProtoConverterExtension,
     ) -> Result<Arc<dyn ExecutionPlan>> {
+        let columns = |key: &[u64]| {
+            let key = key.iter().map(|&column| usize::try_from(column));
+            key.collect::<Result<Vec<usize>, _>>().map_err(failed)
+        };
+        let sent = match SentNode::decode(from).map_err(failed)?.node {
+            Some(Node::Ranges(sent)) => sent,
+            Some(Node::Union(SentUnion { key })) => {
+                let union = OrderedUnionExec::try_new(inputs.to_vec(), columns(&key)?)?;
+                return Ok(Arc::new(union));
+            }
+            None => return internal_err!("an operator that is not known here was sent"),
+        };
         let [input] = inputs else {
             return internal_err!("ranges of {} inputs", inputs.len());
         };
-        let sent = SentRanges::decode(from).map_err(failed)?;
-        let key = sent.key.iter().map(|&column| usize::try_from(column));
-        let key = key.collect::<Result<_, _>>().map_err(failed)?;
+        let key = columns(&sent.key)?;
         let cuts = sent.cuts.iter().map(|cut| {
             let values = cut.values.iter().map(ScalarValue::try_from);
             values.collect::<Result<_, _>>().map_err(failed)
@@ -108,6 +149,12 @@ impl PhysicalExtensionCodec for Codec {
         to: &mut Vec<u8>,
         _: &dyn PhysicalProtoConverterExtension,
     ) -> Result<()> {
+        let columns = |key: &[usize]| key.iter().map(|&column| column as u64).collect();
+        let mut send = |node| SentNode { node: Some(node) }.encode(to).map_err(failed);
+        if let Some(union) = node.downcast_ref::<OrderedUnionExec>() {
+            let key = columns(union.key());
+            return send(Node::Union(SentUnion { key }));
+        }
         let Some(ranges) = node.downcast_ref::<RangesExec>() else {
             return internal_err!("{} cannot be sent", node.name());
         };
@@ -116,11 +163,10 @@ impl PhysicalExtensionCodec for Codec {
             let values = values.collect::<Result<_, _>>().map_err(failed)?;
             Ok(SentCut { values })
         });
-        let sent = SentRanges {
-            key: ranges.key().iter().map(|&column| column as u64).collect(),
+        send(Node::Ranges(SentRanges {
+            key: columns(ranges.key()),
             cuts: cuts.collect::<Result<_>>()?,
-        };
-        sent.encode(to).map_err(failed)
+        }))
     }
 
     fn try_encode_udf(&self, function: &ScalarUDF, to: &mut Vec<u8>) -> Result<()> {

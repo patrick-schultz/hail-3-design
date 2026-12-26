@@ -283,6 +283,7 @@ pub fn udfs() -> Vec<Arc<ScalarUDF>> {
         lists::take_places_udf(),
         lists::take_place_udf(),
         lists::search_udf(),
+        lists::searchsorted_udf(),
     ]
 }
 

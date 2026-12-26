@@ -11,7 +11,7 @@ use super::{AggError, AggProperties, AggSignature, Aggregator, GroupedState, Gro
 use crate::types::{HailType, Value};
 
 /// A second copy of a value changes nothing, so a weight only says whether there is one.
-const PRESENCE: Scalars = Scalars {
+pub(super) const PRESENCE: Scalars = Scalars {
     natural: false,
     boolean: true,
     integer: false,
@@ -58,6 +58,15 @@ impl Aggregator for First {
     }
 }
 
+/// Whether the weight of a row is neither `NA` nor 0.
+pub(super) fn sent(weights: Option<&ArrayRef>) -> Result<impl Fn(usize) -> bool, AggError> {
+    let weights = Weights::<f64>::new(weights, PRESENCE)?;
+    Ok(move |row: usize| {
+        let (kept, factors) = (weights.kept.as_ref(), weights.factors.as_ref());
+        kept.is_none_or(|kept| kept.value(row)) && factors.is_none_or(|factors| factors[row] != 0.0)
+    })
+}
+
 /// Where the value of each group is, in the columns that had one.
 struct FirstState {
     ty: HailType,
@@ -94,17 +103,12 @@ impl GroupedState for FirstState {
         weights: Option<&ArrayRef>,
         num_groups: usize,
     ) -> Result<(), AggError> {
-        let weights = Weights::<f64>::new(weights, PRESENCE)?;
+        let is_sent = sent(weights)?;
         self.found.resize(num_groups.max(self.found.len()), None);
         let column = self.columns.len();
         let mut is_read = false;
         for (row, &group) in groups.of_each_value().iter().enumerate() {
-            let counts = weights.kept.as_ref().is_none_or(|kept| kept.value(row))
-                && weights
-                    .factors
-                    .as_ref()
-                    .is_none_or(|factors| factors[row] != 0.0);
-            if counts && self.found[group].is_none() {
+            if is_sent(row) && self.found[group].is_none() {
                 self.found[group] = Some((column, row));
                 is_read = true;
             }

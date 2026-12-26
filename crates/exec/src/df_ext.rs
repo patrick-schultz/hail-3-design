@@ -1,14 +1,15 @@
 //! Our DataFusion extensions: an aggregator as a DataFusion function, over rows or within one, a
-//! table that is filled after the plan that reads it is built, partitions that are ranges of a key,
-//! four physical rules, and sending our functions to another process.
+//! table that is filled after the plan that reads it is built, partitions that are ranges of a key, a
+//! union that keeps the order of its inputs, four physical rules, and sending our functions and operators
+//! to another process.
 //!
 //! The weight of an aggregator is its last argument.
 //!
-//! Not built yet: windows, memory accounting, the other plan nodes, and sending ours to another
-//! process.
+//! Not built yet: windows, memory accounting, and the other plan nodes.
 
 mod codec;
 mod ranges;
+mod union;
 
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
@@ -42,8 +43,9 @@ use datafusion::prelude::SessionContext;
 use hail_core::aggregators::{Aggregator, GroupedState, Groups};
 use hail_core::functions;
 
-pub use codec::Codec;
+pub use codec::{Codec, TILE_OF_FIRST};
 pub use ranges::{MergeSorted, RangesExec};
+pub use union::{OrderedUnion, OrderedUnionExec, Planner};
 
 /// Give a session our functions, so that a plan sent to it finds them by name.
 pub fn register(context: &SessionContext) {
@@ -286,6 +288,9 @@ impl ManyGroups {
             EmitTo::First(first) => first,
         };
         self.count -= first;
+        if let Some(mut taken) = self.state.split(first) {
+            return Ok(taken.partial(first));
+        }
         if self.count > 0 {
             let rest = states.iter().map(|state| state.slice(first, self.count));
             let groups: Vec<usize> = (0..self.count).collect();
@@ -328,6 +333,12 @@ impl GroupsAccumulator for ManyGroups {
     fn evaluate(&mut self, emit: EmitTo) -> Result<ArrayRef> {
         if let EmitTo::All = emit {
             return Ok(self.state.finish(std::mem::take(&mut self.count)));
+        }
+        if let EmitTo::First(first) = emit
+            && let Some(mut taken) = self.state.split(first)
+        {
+            self.count -= first;
+            return Ok(taken.finish(first));
         }
         let states = self.take(emit)?;
         let count = states[0].len();

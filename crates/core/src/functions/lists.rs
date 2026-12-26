@@ -352,23 +352,44 @@ pub fn search(keys: Vec<DfExpr>, values: Vec<DfExpr>) -> DfExpr {
     search_udf().call(keys.into_iter().chain(values).collect())
 }
 
+/// How many places of the lists of a key are before some values. It takes what [`search`] does, but a key
+/// can repeat. It is `NA` if a value is.
+pub fn searchsorted(keys: Vec<DfExpr>, values: Vec<DfExpr>) -> DfExpr {
+    searchsorted_udf().call(keys.into_iter().chain(values).collect())
+}
+
 pub(super) fn search_udf() -> Arc<ScalarUDF> {
-    static SEARCH: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
-        Arc::new(ScalarUDF::new_from_impl(Search {
-            signature: Signature::variadic_any(Volatility::Immutable),
-        }))
-    });
+    static SEARCH: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| Search::udf("search"));
     Arc::clone(&SEARCH)
 }
 
+pub(super) fn searchsorted_udf() -> Arc<ScalarUDF> {
+    static SEARCHSORTED: LazyLock<Arc<ScalarUDF>> =
+        LazyLock::new(|| Search::udf(SEARCHSORTED_NAME));
+    Arc::clone(&SEARCHSORTED)
+}
+
+const SEARCHSORTED_NAME: &str = "searchsorted";
+
+/// Both functions, which are told apart by their names.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct Search {
+    name: &'static str,
     signature: Signature,
+}
+
+impl Search {
+    fn udf(name: &'static str) -> Arc<ScalarUDF> {
+        Arc::new(ScalarUDF::new_from_impl(Search {
+            name,
+            signature: Signature::variadic_any(Volatility::Immutable),
+        }))
+    }
 }
 
 impl ScalarUDFImpl for Search {
     fn name(&self) -> &'static str {
-        "search"
+        self.name
     }
 
     fn signature(&self) -> &Signature {
@@ -382,7 +403,8 @@ impl ScalarUDFImpl for Search {
             _ => false,
         };
         if keys.is_empty() || keys.len() != values.len() || !keys.iter().zip(values).all(has) {
-            return plan_err!("search takes a list and a value for each part of a key");
+            let name = self.name;
+            return plan_err!("{name} takes a list and a value for each part of a key");
         }
         Ok(DataType::Int64)
     }
@@ -401,6 +423,7 @@ impl ScalarUDFImpl for Search {
             let compare = make_comparator(key.elements(), &values, order)?;
             parts.push((key, values, compare));
         }
+        let counts = self.name == SEARCHSORTED_NAME;
         let place = |row: usize| -> Result<Option<i64>> {
             let mut starts = Vec::with_capacity(parts.len());
             let mut length = None;
@@ -425,11 +448,11 @@ impl ScalarUDFImpl for Search {
                 let middle = usize::midpoint(low, high);
                 match compare(middle) {
                     Ordering::Less => low = middle + 1,
-                    Ordering::Equal => return Ok(i64::try_from(middle).ok()),
-                    Ordering::Greater => high = middle,
+                    Ordering::Equal if !counts => return Ok(i64::try_from(middle).ok()),
+                    Ordering::Equal | Ordering::Greater => high = middle,
                 }
             }
-            Ok(None)
+            Ok(i64::try_from(low).ok().filter(|_| counts))
         };
         let places = (0..rows).map(place).collect::<Result<Int64Array>>()?;
         returned(Arc::new(places), is_constant)
