@@ -1,7 +1,7 @@
 //! Running as tasks gives what running in one process gives, also when workers are lost.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -229,6 +229,42 @@ fn a_pipeline_gives_the_same_as_tasks() {
         "{ran} ran as tasks, {twice} had several stages, {joined} joined and {moved} moved rows"
     );
     assert!(multiplied.get() > 50, "{} multiplied", multiplied.get());
+}
+
+/// A worker has one task of a product, whatever the number of files. It reads and multiplies the rows of
+/// some of them, and sends one tile.
+#[test]
+fn a_product_is_one_task_for_each_worker() {
+    let memory = Arc::new(InMemory::new());
+    let workers = Workers::new(&memory, vec![]);
+    let engine = engine_on(&memory, 5, 2);
+    let engine = engine.with_workers(Arc::<Workers>::clone(&workers), SCRATCH);
+    let engine = engine.unwrap();
+    let stored = block_on(store(&engine, &five_by_four(), 5)).unwrap();
+    let mt = matrix_table(&stored);
+    let action = mt.genetic_relatedness_matrix(&mt.field("GT").unwrap());
+    let action = action.unwrap().collect();
+    block_on(engine.collect(&action)).unwrap();
+    let plans = block_on(async {
+        let lowered = engine.lower(&action).await.unwrap();
+        engine.physical_plans(&lowered).await.unwrap()
+    });
+    let plan = displayable(plans.last().unwrap().as_ref()).indent(false);
+    let plan = plan.to_string();
+    let modes = ["mode=Final", "mode=Partial"].map(|mode| plan.matches(mode).count());
+    assert_eq!(modes, [1, 1], "{plan}");
+    assert!(
+        plan.contains("InTasksExec: 2") && plan.contains("5 groups"),
+        "{plan}"
+    );
+    let mut stages: BTreeMap<Path, usize> = BTreeMap::new();
+    for task in workers.tasks() {
+        *stages.entry(task.stage).or_default() += 1;
+    }
+    let mut tasks: Vec<usize> = stages.into_values().collect();
+    tasks.sort_unstable();
+    // The rows are counted by a task for each file.
+    assert_eq!(tasks, [2, 5]);
 }
 
 /// The files of the rows are the tasks, and the driver reads the columns itself.

@@ -59,6 +59,7 @@ pub struct TaskLimits {
     pub max_work: u64,              // cells a task may visit: counted, not a time
     pub max_held: u64,              // bytes a task may hold
     pub max_small: u64,             // bytes of a frame that every task may hold a copy of
+    pub workers: usize,             // processes that run tasks
 }
 
 pub fn schedule(action: &amp;Action, metadata: &amp;dyn Metadata, limits: &amp;TaskLimits) -&gt; ScheduledAction;</code></pre>
@@ -454,6 +455,13 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
       The smaller a stored tile is next to a tile of the result, the longer the box.
       If the counts compressed to a fifth of their size, the rule would stop at 1 × 1 × 64.
       With 8 bytes per entry it would stop at 4 × 2 × 8, because reading would then cost more than sending.
+    </p>
+    <p>
+      <strong>A task that multiplies has a whole worker.</strong>
+      The table is for tasks of one core.
+      A product is <a href="../topics/matrix-products.html#small-products">one call that uses every thread</a>, so with 16 cores a task of 3 minutes is a box of 1,024 products.
+      The box 4 × 4 × 64 then moves the fewest bytes, 1.0&nbsp;TB where 2 × 1 × 32 moves 2.6, and holds 2.4&nbsp;GB for all 16 cores <em>(computed)</em>.
+      In the scheduled form such a frame is marked with its number of tasks, as in <code># in 6 tasks</code>.
     </p>
     <p>
       The familiar plans for a single matrix are boxes too:

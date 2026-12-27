@@ -19,7 +19,7 @@ for samples in 2000 4000 8000; do
     echo "$samples samples"
     for threads in 1 6 18; do
         if [ "$samples" = 4000 ] || [ "$threads" = 18 ]; then
-            "$root/target/release/examples/product" "$data/$samples.mt" "$threads"
+            RAYON_NUM_THREADS=$threads "$root/target/release/examples/product" "$data/$samples.mt" "$threads"
             python "$here/bench.py" "$data/$samples.mt" "$threads"
         fi
     done

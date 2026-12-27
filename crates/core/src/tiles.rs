@@ -1,6 +1,7 @@
 //! Arithmetic on dense matrices, for the states that are one. A matrix is a slice of its cells, row by row.
 //!
-//! The library that does it is chosen here, and nothing else names it.
+//! The library that does it is chosen here, and nothing else names it. One product uses every thread that
+//! the process may multiply with.
 //!
 //! Not built yet: a tile as a value of its own; every kernel but the product of a transpose; tile
 //! references and the loader.
@@ -8,6 +9,27 @@
 use faer::linalg::matmul::{matmul, triangular};
 use faer::{Accum, MatMut, MatRef, Par};
 use triangular::BlockStructure::{Rectangular, TriangularLower};
+
+/// The environment variable that says how many threads a process multiplies with. Without it, that is one
+/// for each core.
+pub const THREADS: &str = "RAYON_NUM_THREADS";
+
+/// How many threads this process multiplies with.
+pub fn threads() -> usize {
+    Par::rayon(0).degree()
+}
+
+/// What the library is told, to use all of them.
+///
+/// It gives each thread one piece of the product, and all wait for the last. The pieces of half a
+/// product are not equal, and cores may not be either, so there are more pieces than threads.
+fn every_thread() -> Par {
+    const PIECES: usize = 8;
+    match threads() {
+        1 => Par::Seq,
+        threads => Par::rayon(PIECES * threads),
+    }
+}
 
 /// `to += xᵀ y`, where `x` and `y` have this many rows.
 ///
@@ -20,7 +42,7 @@ pub fn add_gram(to: &mut [f64], x: &[f64], y: &[f64], rows: usize) {
     }
     let [x, y] = [x, y].map(|cells| MatRef::from_row_major_slice(cells, rows, cells.len() / rows));
     let to = MatMut::from_row_major_slice_mut(to, x.ncols(), y.ncols());
-    matmul(to, Accum::Add, x.transpose(), y, 1.0, Par::Seq);
+    matmul(to, Accum::Add, x.transpose(), y, 1.0, every_thread());
 }
 
 /// The same for `xᵀ x`, but only the cells on the diagonal and below it.
@@ -44,7 +66,7 @@ pub fn add_half_gram(to: &mut [f64], x: &[f64], rows: usize) {
         x,
         Rectangular,
         1.0,
-        Par::Seq,
+        every_thread(),
     );
 }
 

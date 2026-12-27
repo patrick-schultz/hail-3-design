@@ -15,12 +15,13 @@ use prost::{Message, Oneof};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    InRow, Named, OrderedUnionExec, OverRows, RangesExec, aggregate_udf, failed, in_row_udf,
+    InRow, InTasksExec, Named, OrderedUnionExec, OverRows, RangesExec, aggregate_udf, failed,
+    in_row_udf,
 };
 
 /// Sends what [`aggregate_udf`] and [`in_row_udf`] make. A session has every other function by name,
 /// once [`register`](super::register) has given it ours. The operators it sends are
-/// [`RangesExec`] and [`OrderedUnionExec`].
+/// [`RangesExec`], [`OrderedUnionExec`] and [`InTasksExec`].
 #[derive(Debug)]
 pub struct Codec;
 
@@ -33,7 +34,7 @@ struct Sent {
 /// An operator without its inputs.
 #[derive(Message)]
 struct SentNode {
-    #[prost(oneof = "Node", tags = "1, 2")]
+    #[prost(oneof = "Node", tags = "1, 2, 3")]
     node: Option<Node>,
 }
 
@@ -43,6 +44,15 @@ enum Node {
     Ranges(SentRanges),
     #[prost(message, tag = "2")]
     Union(SentUnion),
+    #[prost(message, tag = "3")]
+    Tasks(SentTasks),
+}
+
+/// An [`InTasksExec`].
+#[derive(Message)]
+struct SentTasks {
+    #[prost(uint64, tag = "1")]
+    count: u64,
 }
 
 /// An [`OrderedUnionExec`].
@@ -133,6 +143,13 @@ impl PhysicalExtensionCodec for Codec {
                 let union = OrderedUnionExec::try_new(inputs.to_vec(), columns(&key)?)?;
                 return Ok(Arc::new(union));
             }
+            Some(Node::Tasks(SentTasks { count })) => {
+                let [input] = inputs else {
+                    return internal_err!("rows of {} inputs brought together", inputs.len());
+                };
+                let count = usize::try_from(count).map_err(failed)?;
+                return Ok(Arc::new(InTasksExec::new(Arc::clone(input), count)));
+            }
             None => return internal_err!("an operator that is not known here was sent"),
         };
         let [input] = inputs else {
@@ -158,6 +175,10 @@ impl PhysicalExtensionCodec for Codec {
         if let Some(union) = node.downcast_ref::<OrderedUnionExec>() {
             let key = columns(union.key());
             return send(Node::Union(SentUnion { key }));
+        }
+        if let Some(tasks) = node.downcast_ref::<InTasksExec>() {
+            let count = tasks.count() as u64;
+            return send(Node::Tasks(SentTasks { count }));
         }
         let Some(ranges) = node.downcast_ref::<RangesExec>() else {
             return internal_err!("{} cannot be sent", node.name());

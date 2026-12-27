@@ -24,7 +24,7 @@ Clone the repo and open `docs/index.html` in a browser.
 ## Status
 
 The design is being tried out in a prototype, one thin pipeline through every module.
-Built so far, for dense data, dense calls from a VDS, and relatedness matrices of a few thousand samples:
+Built so far, for dense data, dense calls from a VDS, and relatedness matrices of up to 23,000 samples:
 
 - `crates/core`: types, scalar functions, expressions, aggregators, layouts, the frame IR, the model that defines what a frame means, and the passes from Hail 2 methods to scheduled frames;
 - `crates/exec`: stored datasets, scheduled frames as DataFusion plans, and running them, in one process or on workers.

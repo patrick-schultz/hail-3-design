@@ -3,15 +3,26 @@
 ## The problem
 
 Products are where blocks, boxes and stored tiles are needed (`docs/topics/matrix-products.html`), and none of the three is built.
-The prototype computes the relatedness of the samples of a MatrixTable, `K[s, s2] = dot over v of (z[v, s], z[v, s2])`, only if every task can hold the whole of `K` (`docs/topics/matrix-products.html#small-products`).
+The prototype computes the relatedness of the samples of a MatrixTable, `K[s, s2] = dot over v of (z[v, s], z[v, s2])`, only if a worker can hold the whole of `K` (`docs/topics/matrix-products.html#small-products`).
 More samples need all three, and nothing sparse.
 
 ## Steps
 
-1. Store the input as tiles by strip and column block, one byte per entry (`docs/topics/matrix-products.html#what-is-stored`).
-2. List the products, cut the list into boxes, and load the tiles in the scan (`docs/modules/schedule.html#tasks-are-boxes`, `docs/modules/tiles.html#loading`).
-3. Merge the partial tiles through an exchange. Watch how DataFusion's partial aggregates handle several very large values each (`docs/topics/matrix-products.html#risks`).
-4. Run experiment 3 of `issues/run-the-first-experiments.md` on it, and choose the default limits.
+1. Store the input, `z` as it is, as tiles by strip and column block, in the scratch directory.
+2. List the products and cut the list into boxes, whose shape is set by hand at first.
+   A box has a whole worker, and each product is one call with every thread.
+   Load the tiles in the scan (`docs/modules/schedule.html#tasks-are-boxes`, `docs/modules/tiles.html#loading`).
+   `to_numpy` is the only way to get the result.
+3. Write a symmetric product as two statements, which needs no property in the IR.
+   The first computes the blocks with `cb ≤ cb2`, and is zero elsewhere.
+   The second reads those, and the transpose of the mirrored block where `cb > cb2`.
+   `schedule` does so when the arguments of `dot` are one expression with the two variables swapped.
+   This is step 1 of `issues/symmetric-results-and-two-contract-fixes.md`.
+4. Merge the partial tiles through an exchange. Watch how DataFusion's partial aggregates handle several very large values each (`docs/topics/matrix-products.html#risks`).
+5. Run experiment 3 of `issues/run-the-first-experiments.md` on it, with boxes of equal volume, and choose the rule for their shape and the default limits.
+   Rewrite the numbers of the example on `docs/topics/matrix-products.html` for tasks that have a whole worker.
+6. Store the smallest form, one byte per entry, and compute `z` after loading (`docs/topics/matrix-products.html#what-is-stored`).
+   Compare the two: fewer bytes move, but the computation runs again for every product and has to keep up with a whole worker that multiplies.
 
 ## Done when
 

@@ -180,7 +180,7 @@ fn a_product_ends_a_pass_and_reads_its_rows_twice() {
         product.join("\n"),
         "\
 F9 = F8 + z[row][col] = coalesce(((to_float64(F8.gt[row][col]) - F8.mean[row]) / F8.sd[row]), 0.0)
-F10.z[][col, col_2] += dot(F9.z[row][col], F9.z[row][col_2]) over row
+F10.z[][col, col_2] += dot(F9.z[row][col], F9.z[row][col_2]) over row    # in 1 task
 F11[row] = read E.{GT}[row][F2.at[][col]]
 F12 = F11 + gt[row][col] = n_alt_alleles(F11.GT[row][col])
 F13 = F12 + a0[row] += sum(F12.gt[row][col]) over col
@@ -189,6 +189,16 @@ F14 = compact(F13, ((a0 > 0) & (a0 < (2 * a1))))    # with up
 F15.called[] += count() over row    # materialize
 F16.x[][row, col] = (F10.z[][row, col] / (to_float64(F15.called[]) / 2.0))
 collect F16"
+    );
+    // Each of several workers adds up a part of the rows.
+    let limits = Limits {
+        workers: 6,
+        ..Limits::default()
+    };
+    let on_workers = schedule(&action, &dataset, limits).unwrap().to_string();
+    assert!(
+        on_workers.contains("over row    # in 6 tasks"),
+        "{on_workers}"
     );
     // A task may hold no more than this.
     assert_eq!(

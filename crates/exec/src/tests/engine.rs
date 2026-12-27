@@ -151,7 +151,7 @@ fn a_matrix_of_relatedness_is_what_hail_2_defines() {
 }
 
 /// The entries that the two arguments of a dot read are one column, so half of the product is computed.
-/// Each partition multiplies its own rows, and they send only their tiles.
+/// The partitions read and compute the rows, and one aggregate multiplies them.
 #[test]
 fn a_product_is_an_aggregate_with_one_column_twice() {
     let engine = engine(3, 2);
@@ -165,7 +165,16 @@ fn a_product_is_an_aggregate_with_one_column_twice() {
     });
     let plan = plans.last().unwrap();
     let plan = displayable(plan.as_ref()).indent(false).to_string();
-    assert_eq!(plan.matches("tile(dot)(z, z)").count(), 2, "{plan}");
+    assert_eq!(plan.matches("tile(dot)(z, z)").count(), 1, "{plan}");
+    let operators = plan.lines().skip_while(|line| !line.contains("tile(dot)"));
+    let operators = operators.map(|line| line.trim().split(':').next().unwrap());
+    let found: Vec<&str> = operators.take(3).collect();
+    let expected = ["AggregateExec", "InTasksExec", "ProjectionExec"];
+    assert_eq!(found, expected, "{plan}");
+    assert!(
+        plan.contains("mode=Single, gby=[], aggr=[tile(dot)"),
+        "{plan}"
+    );
     assert_eq!(plan.matches("file_type=parquet").count(), 1, "{plan}");
     for operator in ["Join", "Repartition", "SortExec"] {
         assert!(!plan.contains(operator), "{plan}");

@@ -44,6 +44,7 @@ pub struct RangesExec { /* operator: the rows of each partition that are in its 
 pub struct OrderedIntervalJoin { /* logical node, with its operator driving interval_merge */ }
 pub struct AssertOrdered { /* logical node and operator */ }
 pub struct OrderedUnion { /* logical node and operator: merges sorted inputs, one range of keys per partition */ }
+pub struct InTasks { /* logical node and operator: the rows of several partitions in one, with no exchange */ }
 pub struct WriteThrough { /* logical node and operator: a sink that also returns its input */ }
 
 pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;   // ordered join selection, the buffer below the last merge, and two that avoid DataFusion bugs</code></pre>
@@ -56,9 +57,10 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       <code>RangesExec</code> returns each row of its input in the partition that has the row’s key in its range, in order, and declares both.
       <code>AssertOrdered</code> passes sorted input through and fails on unsorted input.
       <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs, and declares that order and the inputs’ partitioning.
+      <code>InTasks</code> returns every row of its input once, in at most as many partitions as it was asked for and in any order, and fails if a partition of its input does.
       <code>WriteThrough</code> writes what a plain sink would and returns its input unchanged, in order.
       A plan with a physical rule applied returns the same rows as the plan without it.
-      A function sent through <code>Codec</code> and back is equal to the one that was sent, and so are a <code>RangesExec</code> and an <code>OrderedUnion</code>.
+      A function sent through <code>Codec</code> and back is equal to the one that was sent, and so are a <code>RangesExec</code>, an <code>OrderedUnion</code> and an <code>InTasks</code>.
     </p>
 
     <h2 id="suite">Suite</h2>
@@ -148,6 +150,22 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       In <a href="../topics/physical-planning.html#plans-built">the plan for dense calls</a> nothing is sorted and no exchange is added <em>(run on 56.0.0)</em>.
       Its inputs must have the same split points, as for <a href="../topics/physical-planning.html#range-alignment-rule">a join of two sorted inputs</a>.
     </p>
+
+    <h3 id="in-tasks"><code>InTasks</code></h3>
+    <p>
+      A task that multiplies matrices should use every core of its worker for one product (<a href="../topics/matrix-products.html#small-products">why</a>).
+      The rows it multiplies are still read and computed by several partitions at once.
+      <code>InTasks</code> joins the two: it has one partition for each task, which runs a range of the partitions below it, each on a thread, and passes on their batches as they come.
+    </p>
+    <ul>
+      <li><strong>It is not an exchange.</strong>
+      The partitions below it run inside the task, so no row leaves the process, and <a href="distributed.html">the cutter</a> treats it like any other operator.</li>
+      <li><strong>DataFusion plans the aggregate above it.</strong>
+      With one task it folds the two phases into one, and with several it adds the exchange of the partial results <em>(run on 56.0.0)</em>.</li>
+      <li><strong>Its own operators do not do this.</strong>
+      <code>CoalescePartitionsExec</code> brings all partitions into one, so workers would exchange the rows.
+      A round-robin <code>RepartitionExec</code> sends the rows of each partition to every other one.</li>
+    </ul>
 
     <h3 id="write-through"><code>WriteThrough</code></h3>
     <p>

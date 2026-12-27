@@ -34,6 +34,8 @@ struct Node {
     fields: Vec<ScheduledField>,
     kind: ScheduledKind,
     materialized: bool,
+    /// How many tasks add up what it reduces, if that is not one for each partition.
+    tasks: Option<usize>,
     /// An unscheduled frame over the top-level dimensions, for when no field is one of its own.
     rows: Option<Frame>,
 }
@@ -673,6 +675,16 @@ impl Scheduled {
         }))
     }
 
+    /// The same frame, whose rows are brought together in this many tasks before they are reduced. Each of
+    /// them is given the rows of several partitions, and has the threads of a whole worker.
+    #[must_use]
+    pub fn in_tasks(&self, count: usize) -> Scheduled {
+        Scheduled(Arc::new(Node {
+            tasks: Some(count),
+            ..Node::clone(&self.0)
+        }))
+    }
+
     fn new(
         top: Vec<TopLevel>,
         fields: Vec<ScheduledField>,
@@ -698,6 +710,7 @@ impl Scheduled {
             fields,
             kind,
             materialized: false,
+            tasks: None,
             rows,
         })))
     }
@@ -728,6 +741,11 @@ impl Scheduled {
 
     pub fn is_materialized(&self) -> bool {
         self.0.materialized
+    }
+
+    /// The number that [`in_tasks`](Self::in_tasks) was given.
+    pub fn tasks(&self) -> Option<usize> {
+        self.0.tasks
     }
 
     /// Whether the frames that read this one have it as a value in their plans.

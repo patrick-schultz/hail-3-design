@@ -402,6 +402,7 @@ from the worker:  {"Ok":{"bytes":[48216]}}   or   {"Err":"Arrow error: Divide by
       With 16 cores, <a href="#risks">a merge that is too large</a> would get a sixteenth of the data.
       DataFusion has an aggregate for that step, <code>AggregateMode::PartialReduce</code> <em>(read on 56.0.0)</em>.
       Slices are worth adding when such a merge is what limits a run.
+      A matrix product has them already: <a href="df_ext.html#in-tasks"><code>InTasks</code></a> gives one task the rows of several partitions.
     </p>
 
     <h3 id="work-at-run-time">Later: handing out work at run time</h3>

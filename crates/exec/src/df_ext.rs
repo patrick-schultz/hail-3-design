@@ -1,7 +1,7 @@
 //! Our DataFusion extensions: an aggregator as a DataFusion function, over rows or within one, a
 //! table that is filled after the plan that reads it is built, partitions that are ranges of a key, a
-//! union that keeps the order of its inputs, four physical rules, and sending our functions and operators
-//! to another process.
+//! union that keeps the order of its inputs, bringing rows together in a few tasks, four physical rules,
+//! and sending our functions and operators to another process.
 //!
 //! The weight of an aggregator is its last argument.
 //!
@@ -9,6 +9,7 @@
 
 mod codec;
 mod ranges;
+mod tasks;
 mod union;
 
 use std::hash::{Hash, Hasher};
@@ -45,6 +46,7 @@ use hail_core::functions;
 
 pub use codec::{Codec, TILE_OF_DOT, TILE_OF_FIRST};
 pub use ranges::{MergeSorted, RangesExec};
+pub use tasks::{InTasks, InTasksExec};
 pub use union::{OrderedUnion, OrderedUnionExec, Planner};
 
 /// Give a session our functions, so that a plan sent to it finds them by name.

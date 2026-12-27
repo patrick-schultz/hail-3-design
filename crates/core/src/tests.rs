@@ -11,4 +11,5 @@ mod model;
 mod restrict;
 mod schedule;
 mod testing;
+mod tiles;
 mod types;

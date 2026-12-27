@@ -18,8 +18,8 @@ def init(
 
     The workers exchange files in `tmp_dir`, which a pipeline deletes when it ends.
 
-    Every task of a matrix product holds a whole result. One of more than `task_memory` bytes is an
-    error. The default is 512 MB, which is 8,192 samples.
+    A process that computes a matrix product holds a whole result, and at times a few. One of more
+    than `task_memory` bytes is an error. The default is 4 GB, which is 23,170 samples.
     """
     # The same Python, so the workers have the same build of Hail.
     command = [sys.executable, "-m", "hail.worker"]

@@ -34,6 +34,7 @@ use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, Phy
 use futures::{TryStreamExt, stream};
 
 use super::ranges::{KEY_ORDER, in_key_order};
+use super::tasks::{InTasks, InTasksExec};
 use crate::primitives::column;
 
 /// Every row of every input, in the order of a key that each of them is in the order of. Rows with the
@@ -468,6 +469,13 @@ impl ExtensionPlanner for OurNodes {
         _: &dyn Session,
         _: &PhysicalPlanningContext,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        if let Some(tasks) = node.as_any().downcast_ref::<InTasks>() {
+            let [input] = inputs else {
+                return internal_err!("the rows of one input are brought together");
+            };
+            let tasks = InTasksExec::new(Arc::clone(input), tasks.count());
+            return Ok(Some(Arc::new(tasks)));
+        }
         let Some(union) = node.as_any().downcast_ref::<OrderedUnion>() else {
             return Ok(None);
         };

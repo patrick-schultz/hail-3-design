@@ -12,6 +12,7 @@ path, threads = sys.argv[1], sys.argv[2]
 # Read when Hail starts, so set before it does.
 os.environ["TOKIO_WORKER_THREADS"] = threads
 os.environ["DATAFUSION_EXECUTION_TARGET_PARTITIONS"] = threads
+os.environ["RAYON_NUM_THREADS"] = threads
 import hail as hl  # noqa: E402
 
 matrix = hl.genetic_relatedness_matrix(hl.read_matrix_table(path).GT)

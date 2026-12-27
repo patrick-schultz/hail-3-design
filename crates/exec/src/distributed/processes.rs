@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use datafusion::common::{DataFusionError, Result, exec_datafusion_err};
+use hail_core::tiles;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Semaphore;
@@ -27,17 +28,22 @@ pub struct Processes {
     /// One permit for each task that may run, also when several actions run at once.
     permits: Semaphore,
     idle: Mutex<Vec<Process>>,
+    /// How many threads each multiplies with.
+    threads: usize,
 }
 
 impl Processes {
-    /// At most `count` processes. Each reads tasks and writes what [`answer`] makes of them.
+    /// At most `count` processes. Each reads tasks and writes what [`answer`] makes of them. They share the
+    /// cores that this process may use, or the threads it is told to multiply with.
     pub fn new(count: usize, program: String, args: Vec<String>) -> Processes {
+        let threads = tiles::threads() / count.max(1);
         Processes {
             program,
             args,
             count,
             permits: Semaphore::new(count),
             idle: Mutex::default(),
+            threads: threads.max(1),
         }
     }
 
@@ -64,6 +70,7 @@ impl Processes {
             .stdout(Stdio::piped())
             // A worker whose run is cancelled is dropped with its task.
             .kill_on_drop(true)
+            .env(tiles::THREADS, self.threads.to_string())
             // An interrupt from the terminal is for the driver alone.
             .process_group(0);
         let failed = |why| exec_datafusion_err!("cannot start a worker, {}: {why}", self.program);

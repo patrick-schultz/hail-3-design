@@ -267,11 +267,14 @@ fn write_scheduled(
     names: &ScheduledNames,
 ) -> fmt::Result {
     let this = &names[frame];
-    let mark = if frame.is_materialized() {
-        "    # materialize"
-    } else {
-        ""
-    };
+    let mut mark = String::new();
+    if let Some(tasks) = frame.tasks() {
+        let s = if tasks == 1 { "" } else { "s" };
+        mark = format!("    # in {tasks} task{s}");
+    }
+    if frame.is_materialized() {
+        mark.push_str("    # materialize");
+    }
     match frame.kind() {
         ScheduledKind::Read { parts, cuts } => {
             let top = join(frame.top().iter().map(|top| &top.role));
@@ -307,7 +310,7 @@ fn write_scheduled(
                 join(by)
             )
         }
-        ScheduledKind::Statement(statement) => write_outputs(f, this, mark, statement, names),
+        ScheduledKind::Statement(statement) => write_outputs(f, this, &mark, statement, names),
     }
 }
 

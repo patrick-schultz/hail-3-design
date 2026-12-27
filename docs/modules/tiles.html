@@ -38,6 +38,8 @@
     <pre><code>pub struct Tile { pub rows: usize, pub cols: usize, pub data: Buffer }   // row-major f64
 pub struct TileRef { pub path: Path, pub range: Range&lt;u64&gt; }
 
+pub const THREADS: &amp;str;                             // the environment variable with the number of threads
+pub fn threads() -&gt; usize;                           // how many threads one product uses
 pub fn matmul(a: &amp;Tile, b: &amp;Tile) -&gt; Tile;
 pub fn add_gram(to: &amp;mut [f64], x: &amp;[f64], y: &amp;[f64], rows: usize);    // to += xᵀ y, for the state of `dot`
 pub fn add_half_gram(to: &amp;mut [f64], x: &amp;[f64], rows: usize);          // to += xᵀ x, on the diagonal and below it
@@ -129,6 +131,43 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
       </table>
     </div>
 
+    <h3 id="threads">One product at a time, with every thread</h3>
+    <p>
+      The number of threads belongs to the process and not to the plan, because not every library can be told it for each call.
+      It is one for each core, unless the process is told otherwise.
+      Workers that share a machine are each started with their part of its cores.
+    </p>
+    <p>
+      <code>faer</code> gives each thread one piece of the product, and all wait for the last one.
+      The pieces of a symmetric half are not equal, and the cores may not be either.
+      So the kernels ask for eight pieces for each thread.
+      These are GFLOP/s on an Apple M5 Max for a symmetric half of 4,000 columns, counted as a full product <em>(run on 0.24.4)</em>:
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>Threads</th>
+          <th>One piece each</th>
+          <th>Eight pieces each</th>
+          <th>A product of its own for each thread</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>6</td>
+          <td>360</td>
+          <td>540</td>
+          <td>516</td>
+        </tr>
+        <tr>
+          <td>18</td>
+          <td>870</td>
+          <td>1,170</td>
+          <td>1,128</td>
+        </tr>
+      </tbody>
+    </table>
+
     <h3 id="loading">Loading tiles</h3>
     <p>
       An aggregator cannot load a tile: in DataFusion 56.0.0 its update is an ordinary function, and a wait for the network inside it would block a worker thread <em>(checked: groups_accumulator.rs:208)</em>.
@@ -204,7 +243,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
       <p>
         The prototype uses <code>faer</code>, a Rust library with a safe interface that needs nothing installed.
         Libraries with the CBLAS interface are faster where the processor has instructions for matrices, and one adapter for it would cover OpenBLAS, MKL and Apple’s Accelerate.
-        To settle it, time them on an x86 server and a Graviton server.
+        To settle it, time them on an x86 server and a Graviton server, with one product on every core, which is <a href="#threads">how we call them</a>.
         If OpenBLAS wins there, releases use it and <code>faer</code> is the fallback.
       </p>
       <p>

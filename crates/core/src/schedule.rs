@@ -69,6 +69,8 @@ pub struct Limits {
     pub partitions: usize,
     /// The most bytes of a result that a task may hold.
     pub max_held: u64,
+    /// The processes that run tasks.
+    pub workers: usize,
 }
 
 impl Default for Limits {
@@ -76,7 +78,8 @@ impl Default for Limits {
         Limits {
             max_small: 64 << 20,
             partitions: 16,
-            max_held: 512 << 20,
+            max_held: 4 << 30,
+            workers: 1,
         }
     }
 }
@@ -1881,6 +1884,9 @@ impl<'a> Scheduler<'a> {
     }
 
     /// `K[][a, b] += dot(F.x[row][a], F.y[row][b])`
+    ///
+    /// Each worker has one task, which multiplies with all of its threads. A task for each thread would hold
+    /// a whole result of its own.
     fn product(&self, frame: &Frame, statement: &Statement, vars: [&Name; 2]) -> Result<Scheduled> {
         let form = self.form(frame)?;
         let (_, over) = form.row.expect("it has rows");
@@ -1946,7 +1952,8 @@ impl<'a> Scheduler<'a> {
                 aggregator,
                 body,
             });
-        one.with(other, outputs.collect())
+        let product = one.with(other, outputs.collect())?;
+        Ok(product.in_tasks(self.limits.workers))
     }
 
     /// Which of two variables over the columns an expression varies along, if it is one of them at most.

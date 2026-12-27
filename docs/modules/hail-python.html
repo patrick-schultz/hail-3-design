@@ -56,7 +56,7 @@ by_gene = mt.group_rows_by(mt.gene).aggregate(dp=hl.agg.mean(mt.DP))
 mt = hl.vds.to_dense_mt(hl.vds.read_vds(vds_path))
 mt = mt.annotate_rows(cr=hl.agg.fraction(hl.is_defined(mt.LGT)))   # over the entries that there are
 
-grm = hl.genetic_relatedness_matrix(mt.LGT)      # a BlockMatrix, of up to 8,192 samples
+grm = hl.genetic_relatedness_matrix(mt.LGT)      # a BlockMatrix, of up to 23,170 samples
 grm.to_numpy()</code></pre>
     <p>
       The package is in <code>python/hail</code>.
@@ -77,7 +77,7 @@ grm.to_numpy()</code></pre>
     <p>
       <code>hl.init(workers=n)</code> runs pipelines as tasks of <a href="distributed.html#worker-processes"><code>n</code> processes</a> on this machine.
       <code>hl.stop()</code> ends them, and <code>hl.init</code> can then be called again.
-      <code>hl.init(task_memory=bytes)</code> raises the limit on <a href="../topics/matrix-products.html#small-products">a matrix that every task holds</a>.
+      <code>hl.init(task_memory=bytes)</code> raises the limit on <a href="../topics/matrix-products.html#small-products">a matrix that one task holds</a>.
     </p>
     <p>
       A method that is given only an expression, such as <code>hl.genetic_relatedness_matrix(mt.GT)</code>, needs the matrix table it is of.

@@ -243,6 +243,13 @@
             <td>An <code>InterleaveExec</code> that keeps order</td>
           </tr>
           <tr>
+            <td>Bringing the rows of a worker’s partitions together below a matrix product</td>
+            <td>Our <a href="../modules/df_ext.html#in-tasks"><code>InTasks</code></a> node</td>
+            <td>It gives every partition an aggregate of its own, and each would hold a whole result.
+            Its only merge is of all partitions, which would send rows between workers</td>
+            <td>A <code>CoalescePartitionsExec</code> with a number of output partitions</td>
+          </tr>
+          <tr>
             <td>The interval match</td>
             <td>Our <code>OrderedIntervalJoin</code> node</td>
             <td>No join by “interval contains point”</td>

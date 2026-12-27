@@ -37,7 +37,7 @@ use hail_core::functions::literal;
 use hail_core::layout::{COORDINATE, Layout, Stored, index_values, key_column, schema};
 use hail_core::types::{Name, Value};
 
-use crate::df_ext::{Materialized, OrderedUnion, TILE_OF_FIRST, aggregate_udf};
+use crate::df_ext::{InTasks, Materialized, OrderedUnion, TILE_OF_FIRST, aggregate_udf};
 use crate::primitives::{
     Call, Nested, Read, Scope, column, in_order, int, length, pack, places, project, unnest,
 };
@@ -183,6 +183,9 @@ impl<'a> Lowering<'a> {
             }
             .plan()?,
         };
+        if frame.tasks().is_some() && !frame.top().is_empty() {
+            return Err(not_built(frame, "a number of tasks for more than one row"));
+        }
         check_columns(frame, &plan)?;
         let plan = if frame.is_materialized() {
             self.materialize(frame, plan)?
@@ -910,6 +913,10 @@ impl<'l> Lines<'l, '_> {
             }
         }
         let none: Vec<DfExpr> = vec![];
+        let plan = match self.frame.tasks() {
+            Some(count) => InTasks::new(plan, count).into_plan(),
+            None => plan,
+        };
         let plan = LogicalPlanBuilder::from(plan)
             .aggregate(none, aggregates)?
             .build()?;

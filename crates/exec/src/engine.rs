@@ -200,6 +200,10 @@ impl Engine {
             max_small: self.max_small,
             max_held: self.max_held,
             partitions: self.context.state().config().target_partitions(),
+            workers: match &self.cluster {
+                Some(cluster) => cluster.executor.workers(),
+                None => 1,
+            },
         };
         Ok(plan(action, &datasets, &datasets, limits)?)
     }

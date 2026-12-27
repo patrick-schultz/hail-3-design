@@ -18,7 +18,7 @@ use datafusion::logical_expr::{
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use datafusion::physical_plan::empty::EmptyExec;
 use datafusion::physical_plan::{
-    ExecutionPlan, ExecutionPlanProperties, collect, collect_partitioned,
+    ExecutionPlan, ExecutionPlanProperties, collect, collect_partitioned, displayable,
 };
 use datafusion::prelude::{SessionConfig, SessionContext};
 use datafusion_proto::bytes::{
@@ -35,7 +35,8 @@ use proptest::prelude::*;
 use super::stored::block_on;
 use super::stored::engine;
 use crate::df_ext::{
-    Codec, OrderedUnion, OrderedUnionExec, RangesExec, TILE_OF_FIRST, aggregate_udf, in_row_udf,
+    Codec, InTasks, InTasksExec, OrderedUnion, OrderedUnionExec, RangesExec, TILE_OF_FIRST,
+    aggregate_udf, in_row_udf,
 };
 use crate::lower::Step;
 use crate::primitives::{column, unnest};
@@ -586,6 +587,72 @@ fn an_ordered_union_can_be_sent_and_needs_inputs_that_match() {
     assert!(OrderedUnionExec::try_new(vec![one(), other], vec![0]).is_err());
     let two = Arc::new(EmptyExec::new(one().schema()).with_partitions(2));
     assert!(OrderedUnionExec::try_new(vec![one(), two], vec![0]).is_err());
+}
+
+/// Every row is in one of the partitions, with those of the partitions next to its own.
+#[test]
+fn rows_are_brought_together_in_a_few_tasks() {
+    let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, false)]));
+    let batch = |x: i64| {
+        let column: ArrayRef = Arc::new(Int64Array::from(vec![x]));
+        RecordBatch::try_new(Arc::clone(&schema), vec![column]).unwrap()
+    };
+    let in_tasks = |partitions: i64, count: usize| -> Arc<dyn ExecutionPlan> {
+        // Partition `i` has the rows `10 i`, `10 i + 1` and `10 i + 2`.
+        let rows = (0..partitions).map(|i| (0..3).map(|j| batch(10 * i + j)).collect());
+        let rows: Vec<Vec<RecordBatch>> = rows.collect();
+        let scan = MemorySourceConfig::try_new_exec(&rows, Arc::clone(&schema), None);
+        Arc::new(InTasksExec::new(scan.unwrap(), count))
+    };
+    let context = SessionContext::new().task_ctx();
+    for (partitions, count) in [(5, 2), (5, 1), (2, 4), (3, 3), (1, 1), (7, 3)] {
+        let plan = in_tasks(partitions, count);
+        let found = block_on(collect_partitioned(plan, Arc::clone(&context))).unwrap();
+        assert_eq!(found.len(), count.min(usize::try_from(partitions).unwrap()));
+        let mut rows = Vec::new();
+        for partition in &found {
+            let columns = partition.iter().map(|batch| batch.column(0));
+            let values = columns.flat_map(|column| column.as_primitive::<Int64Type>().values());
+            let mut values: Vec<i64> = values.copied().collect();
+            values.sort_unstable();
+            assert!(!values.is_empty());
+            rows.extend(values);
+        }
+        let expected = (0..partitions).flat_map(|i| (0..3).map(move |j| 10 * i + j));
+        assert_eq!(rows, expected.collect::<Vec<_>>());
+    }
+
+    let plan = in_tasks(5, 2);
+    let sent = physical_plan_to_bytes_with_extension_codec(
+        Arc::new(InTasksExec::new(Arc::new(EmptyExec::new(plan.schema())), 2)),
+        &Codec,
+    );
+    let found = physical_plan_from_bytes_with_extension_codec(&sent.unwrap(), &context, &Codec);
+    let found = displayable(found.unwrap().as_ref())
+        .indent(false)
+        .to_string();
+    assert!(found.starts_with("InTasksExec: 2"), "{found}");
+}
+
+/// An error in one of several partitions is the error of the task.
+#[test]
+fn a_task_of_several_partitions_fails_if_one_does() {
+    let batch = |x: i64| {
+        let column: ArrayRef = Arc::new(Int64Array::from(vec![x]));
+        RecordBatch::try_from_iter([("x", column)]).unwrap()
+    };
+    let partitions = vec![vec![batch(1)], vec![batch(0)], vec![batch(2)]];
+    let table = MemTable::try_new(batch(0).schema(), partitions).unwrap();
+    let rows = LogicalPlanBuilder::scan("t", provider_as_source(Arc::new(table)), None).unwrap();
+    let inverse = (lit(1_i64) / column("x")).alias("y");
+    let rows = rows.project([inverse]).unwrap().build().unwrap();
+    let step = Step {
+        plan: InTasks::new(rows, 1).into_plan(),
+        width: 1,
+    };
+    let result = block_on(engine(3, 2).frame(&step).collect());
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("Divide by zero"), "{error}");
 }
 
 /// A tile for each of three groups that arrive in order, a few rows of one at a time.

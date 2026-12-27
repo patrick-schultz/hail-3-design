@@ -9,7 +9,7 @@ benchmarks/matrix_product/run.sh
 ```
 
 It takes about four minutes, most of it to build, and leaves about 30 MB in `target/matrix-product-benchmark`.
-Nothing else should be running on the machine, and it needs about 10 GB of memory.
+Nothing else should be running on the machine, and it needs about 2 GB of memory.
 It installs a release build of the prototype in `python/.venv`; run `uv run maturin develop --uv` there for the usual one.
 
 | File | What it is |
