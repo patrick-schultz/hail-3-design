@@ -234,14 +234,33 @@ impl fmt::Display for ScheduledAction {
 /// A relation alone prints as its fields, `s[][col], up[][col]`.
 impl fmt::Display for Scheduled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let top: Vec<&Name> = self.top().iter().map(|top| &top.role).collect();
-        for (i, field) in self.fields().iter().enumerate() {
-            f.write_str(if i == 0 { "" } else { ", " })?;
-            f.write_str(&field.name)?;
-            write_brackets(f, &top, field.nested.iter().map(|(role, _)| role))?;
-        }
-        Ok(())
+        write_fields(f, self, &Name::clone)
     }
+}
+
+/// The same, with what each ragged role depends on: `DP[st, cb][row in st, col in cb]`.
+impl fmt::Debug for Scheduled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_fields(f, self, &|role| match self.depends_on(role) {
+            [] => role.clone(),
+            others => format!("{role} in {}", join(others)).into(),
+        })
+    }
+}
+
+fn write_fields(
+    f: &mut fmt::Formatter<'_>,
+    frame: &Scheduled,
+    write: &dyn Fn(&Name) -> Name,
+) -> fmt::Result {
+    let top: Vec<Name> = frame.top().iter().map(|top| write(&top.role)).collect();
+    for (i, field) in frame.fields().iter().enumerate() {
+        f.write_str(if i == 0 { "" } else { ", " })?;
+        f.write_str(&field.name)?;
+        let nested: Vec<Name> = field.nested.iter().map(|(role, _)| write(role)).collect();
+        write_brackets(f, &top, &nested)?;
+    }
+    Ok(())
 }
 
 type ScheduledNames<'a> = HashMap<&'a Scheduled, String>;
@@ -252,12 +271,8 @@ fn join<'a>(names: impl IntoIterator<Item = &'a Name>) -> String {
 }
 
 /// An empty second bracket is left out.
-fn write_brackets<'a>(
-    f: &mut fmt::Formatter<'_>,
-    top: &[&Name],
-    nested: impl IntoIterator<Item = &'a Name>,
-) -> fmt::Result {
-    write!(f, "[{}]", join(top.iter().copied()))?;
+fn write_brackets(f: &mut fmt::Formatter<'_>, top: &[Name], nested: &[Name]) -> fmt::Result {
+    write!(f, "[{}]", join(top))?;
     let nested = join(nested);
     if nested.is_empty() {
         Ok(())
@@ -300,7 +315,11 @@ fn write_scheduled(
             let top = join(frame.top().iter().map(|top| &top.role));
             let (fields, cuts) = (join(&read.fields), read.cuts.len() + 1);
             write!(f, "{this}[{top}] = read {name}.{{{fields}}}[{top}]")?;
-            writeln!(f, "    # cut into {cuts} by {}{mark}", frame.top()[0].role)
+            write!(f, "    # cut into {cuts} by {}", frame.top()[0].role)?;
+            if let Some(index) = &read.index {
+                write!(f, ", with {index}")?;
+            }
+            writeln!(f, "{mark}")
         }
         ScheduledKind::Compact { of, keep, index } => {
             write!(f, "{this} = compact({}, ", names[of])?;

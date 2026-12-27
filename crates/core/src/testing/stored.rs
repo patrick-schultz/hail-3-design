@@ -274,7 +274,7 @@ pub fn materialize_sparse(frame: &ModelFrame, layout: &Layout) -> RecordBatch {
         // The first locus is 1.
         let locus = |place: usize| Value::Int32(i32::try_from(place + 1).expect("small"));
         match coord {
-            Coord::Position | Coord::Kept => {
+            Coord::Position | Coord::Kept | Coord::Flat => {
                 let numbers = rows.iter().map(|(at, ..)| Value::Int64(number(at[i])));
                 columns.push(to_arrow(&HailType::Int64, &numbers.collect::<Vec<_>>()));
             }
@@ -354,7 +354,7 @@ pub fn denote_sparse(
             let places = match coord {
                 Coord::Block => continue,
                 Coord::Run => first..place(values.next().expect("the end of a run")),
-                Coord::Position | Coord::Kept => first..first + 1,
+                Coord::Position | Coord::Kept | Coord::Flat => first..first + 1,
                 Coord::Key(_) | Coord::InBlock => panic!("{role} is not numbered in the model"),
             };
             let with = |at: &BTreeMap<_, _>| {

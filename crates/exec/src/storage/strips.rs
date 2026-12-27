@@ -77,7 +77,7 @@ impl Strips {
     /// The calls and then the reference data, with the dimension that a coordinate of each is of.
     fn frames(&self) -> [(&SparseFrame, (&Name, Coord)); 2] {
         [
-            (&self.calls, (&self.rows, Coord::Position)),
+            (&self.calls, (&self.rows, Coord::Flat)),
             (&self.reference, (&self.genome, Coord::Run)),
         ]
     }

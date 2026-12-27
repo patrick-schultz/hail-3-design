@@ -1,22 +1,24 @@
 //! What a scheduled frame may be made of.
 
+use std::cell::Cell;
+
 use proptest::prelude::*;
 
 use crate::expr::{Expr, FieldRef, TypeError};
 use crate::frames::{
-    Body, Cuts, FieldType, Frame, FrameError, Lookup, Places, ReadPart, ReadStrips, Scheduled,
-    ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledStatement,
-    ScheduledSubscript, Subscript, THIS, Target, Term, Tiles,
+    Body, Cuts, Dimension, FieldType, Frame, FrameError, Lookup, Places, ReadPart, ReadStrips,
+    Scheduled, ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledStatement,
+    ScheduledSubscript, SourceId, Subscript, THIS, Target, Term, Tiles,
 };
 use crate::layout::{Coord, Level, Stored};
-use crate::model::{OnError, eval};
+use crate::model::{ModelField, ModelFrame, OnError, eval, eval_in_blocks};
 use crate::schedule::Metadata;
 use crate::testing::frames::{Dataset, dataset, term, with_sites};
 use crate::testing::scheduled::{
     dimension, found_by, output, read_at, scheduled_action, sites, statement,
 };
 use crate::testing::{Choices, generated};
-use crate::types::{Name, Value};
+use crate::types::{HailType, Name, Value};
 
 /// `C.{s, w, is_case}[col]`, the cases among them, and those as lists.
 struct Columns {
@@ -275,8 +277,12 @@ fn a_lookup_is_in_the_lists_of_a_whole_key() {
         };
         let found = output("at", [], None, ScheduledBody::Lookup(lookup));
         let row = [("row", "r")];
+        let read = into.at.keys().next();
+        let place = read.map(|role| ("t".into(), dimension(&into.frame, role)));
         let inputs = vec![read_at("R", &rows, row), into];
-        Scheduled::statement(statement(Some("R"), ["r"], inputs, row, vec![found]))
+        let mut found = statement(Some("R"), ["r"], inputs, row, vec![found]);
+        found.vars.extend(place);
+        Scheduled::statement(found)
     };
     let whole = || read_at("T", &lists, []);
     let found = looked_up("gene", &["key"], whole()).unwrap();
@@ -290,11 +296,9 @@ fn a_lookup_is_in_the_lists_of_a_whole_key() {
     assert!(matches!(wrong_type, FrameError::WrongKey { .. }));
     assert!(looked_up("gene", &[], whole()).is_err());
     let not_lists = |key: &str| FrameError::NotAKey(FieldRef::new("T", key));
-    let relation = read_at("T", &table, [("row", "r")]);
+    let relation = read_at("T", &table, [("row", "t")]);
     assert_eq!(rejected("gene", &["name"], relation), not_lists("name"));
-    let mut one_place = whole();
-    let place = Subscript::Var("r".into());
-    one_place.at.insert("t".into(), place.into());
+    let one_place = read_at("T", &lists, [("t", "t")]);
     assert_eq!(rejected("gene", &["key"], one_place), not_lists("key"));
 }
 
@@ -427,34 +431,57 @@ fn a_read_is_cut_by_rising_values_of_its_key() {
     assert_eq!(kept.cut(cuts).unwrap_err(), FrameError::NotStored);
 }
 
-/// A list of the rows of a strip has places of its own, which are not the numbers that the calls have.
-#[test]
-fn a_place_in_a_strip_is_not_the_number_of_a_row() {
-    let (dataset, calls, _) =
-        dataset(&mut Choices::new(vec![4, 3])).with_variants(&mut Choices::new(vec![1, 2, 0, 3]));
-    let read = |frame: &Frame, fields: &[&str]| {
-        let (layout, _) = dataset.strips(frame).unwrap();
-        Scheduled::strips(ReadStrips {
-            frame: frame.clone(),
-            fields: fields.iter().map(|name| (*name).into()).collect(),
-            layout,
-            counts: [("row".into(), 4), ("col".into(), 3)].into(),
-            cuts: vec![],
-        })
-    };
-    let rows = read(&dataset.rows, &["rid"]).unwrap();
-    let at = Body::Index(Subscript::Var("r".into()));
+/// A dataset with calls and reference data.
+fn variants() -> (Dataset, Frame, Frame) {
+    dataset(&mut Choices::new(vec![4, 3])).with_variants(&mut Choices::new(vec![1, 2, 0, 3]))
+}
+
+fn read_strips(
+    dataset: &Dataset,
+    frame: &Frame,
+    fields: &[&str],
+    index: Option<&str>,
+) -> Result<Scheduled, FrameError> {
+    let (layout, _) = dataset.strips(frame).unwrap();
+    Scheduled::strips(ReadStrips {
+        frame: frame.clone(),
+        fields: fields.iter().map(|name| (*name).into()).collect(),
+        index: index.map(Name::from),
+        layout,
+        counts: [("row".into(), 4), ("col".into(), 3)].into(),
+        cuts: vec![],
+    })
+}
+
+const IN_STRIP: [(&str, &str); 2] = [("strip", "st"), ("row", "r")];
+
+/// `S.{rid, at}[st][r] = R.{rid, at}[st, r]`, where `at` is the index field out of the strips, and `S.own`
+/// holds the places.
+fn rows_in_lists(dataset: &Dataset) -> Scheduled {
+    let rows = read_strips(dataset, &dataset.rows, &["rid"], Some("at")).unwrap();
+    let at = Body::Index(Subscript::Through(FieldRef::new("R", "at")));
+    let own = Body::Index(Subscript::Var("r".into()));
+    let row = [("row", "r")];
     let lists = statement(
         None,
         ["st", "r"],
-        vec![read_at("R", &rows, [("strip", "st"), ("row", "r")])],
+        vec![read_at("R", &rows, IN_STRIP)],
         [("strip", "st")],
         vec![
-            output("rid", [("row", "r")], None, term([Expr::field("R", "rid")])),
-            output("at", [("row", "r")], None, at),
+            output("rid", row, None, term([Expr::field("R", "rid")])),
+            output("at", row, None, at),
+            output("own", row, None, own),
         ],
     );
-    let lists = Scheduled::statement(lists).unwrap();
+    Scheduled::statement(lists).unwrap()
+}
+
+/// A list of the rows of a strip has places of its own, which are not the numbers that the calls have.
+#[test]
+fn a_place_in_a_strip_is_not_the_number_of_a_row() {
+    let (dataset, calls, _) = variants();
+    let read = |frame: &Frame, fields: &[&str]| read_strips(&dataset, frame, fields, None);
+    let lists = rows_in_lists(&dataset);
     let levels = lists.layout().fields.into_iter().map(|field| field.nested);
     for nested in levels {
         assert_eq!(nested, vec![("row".into(), Level::InBlock)]);
@@ -490,16 +517,18 @@ fn a_place_in_a_strip_is_not_the_number_of_a_row() {
             ],
         })
     };
-    let through = || ScheduledSubscript::Through(FieldRef::new("S", "at"));
-    let made = tile(through(), [2, 2]).unwrap();
-    let nested = &made.layout().fields[2].nested;
+    // By the rows' numbers, or by the places if they are stored as those.
+    let through = |at: &str| ScheduledSubscript::Through(FieldRef::new("S", at));
+    assert!(tile(through("own"), [2, 2]).is_ok());
+    let made = tile(through("at"), [2, 2]).unwrap();
+    let nested = &made.layout().fields[3].nested;
     let expected = [("row", Level::InBlock), ("col", Level::Dense)];
     assert_eq!(*nested, expected.map(|(role, level)| (role.into(), level)));
     assert_eq!(
         tile(ScheduledSubscript::Var("r".into()), [2, 2]).unwrap_err(),
         FrameError::TwoNumberings("r".into())
     );
-    let one_less = tile(through(), [2, 1]).unwrap_err();
+    let one_less = tile(through("at"), [2, 1]).unwrap_err();
     assert_eq!(one_less, FrameError::WrongNumberOfValues);
 
     let missing = read(&dataset.rows, &["DP"]).unwrap_err();
@@ -530,6 +559,16 @@ fn tiles_mean_the_entries_they_hold() {
     let nested = ["row", "col"].map(|role| (role.into(), Level::InBlock));
     assert_eq!(layout.fields[0].nested, nested);
     assert!(tiles.is_materialized() && !tiles.is_value());
+    let [row, col] = ["row", "col"].map(|role| dimension(&tiles, role));
+    let [of_row, of_col] = ["row", "col"].map(|role| dimension(&entries, role));
+    assert_eq!([row.flat(), col.flat()], [&of_row, &of_col]);
+    let [st, cb] = ["st", "cb"].map(|role| dimension(&tiles, role));
+    assert!(st.is_counted() && !cb.is_counted());
+    let printed = format!("{tiles} is {tiles:?}");
+    assert_eq!(
+        printed,
+        "DP[st, cb][row, col] is DP[st, cb][row in st, col in cb]"
+    );
 
     let read = |source: &_, frame: &_| dataset.read(source, frame);
     let [entries, tiles] = [entries, tiles].map(|frame| {
@@ -537,6 +576,365 @@ fn tiles_mean_the_entries_they_hold() {
         eval(&meaning, &read, OnError::Raise).unwrap()
     });
     assert_eq!(entries, tiles);
+}
+
+/// Every frame, statement and output has the places of a block with the block that they are in.
+#[test]
+fn places_in_a_block_stay_with_the_block() {
+    let (dataset, calls, blocks) = variants();
+    let sites = read_strips(&dataset, &dataset.rows, &["rid"], Some("at")).unwrap();
+    let calls = read_strips(&dataset, &calls, &["DP", "present"], None).unwrap();
+    let blocks = read_strips(&dataset, &blocks, &["DP", "covered"], None).unwrap();
+    let lists = rows_in_lists(&dataset);
+    let strip = [Name::from("strip")];
+    for frame in [&sites, &calls, &lists] {
+        assert_eq!(frame.depends_on("row"), strip);
+        assert_eq!(frame.depends_on("strip"), []);
+        // One grid of the dataset, however it is read.
+        assert_eq!(dimension(frame, "row"), dimension(&sites, "row"));
+        assert_eq!(dimension(frame, "strip"), dimension(&blocks, "strip"));
+    }
+    assert_eq!(blocks.depends_on("genome"), strip);
+    assert_eq!(calls.depends_on("col"), []);
+    assert_ne!(dimension(&blocks, "genome"), dimension(&sites, "row"));
+
+    let sum = |frame: &Scheduled, field: &str, top: &[(&str, &str)], nested: Option<&str>| {
+        let mut new = output("x", [], Some("sum"), term([Expr::field("F", field)]));
+        new.nested
+            .extend(nested.map(|var| ("row".into(), var.into())));
+        let inputs = vec![read_at("F", frame, IN_STRIP)];
+        let mut sum = statement(None, ["st", "r"], inputs, [], vec![new]);
+        for (role, var) in top {
+            sum.top.push(((*role).into(), Target::Var((*var).into())));
+        }
+        Scheduled::statement(sum)
+    };
+    let apart = FrameError::NotInItsBlock("row".into());
+    assert_eq!(sum(&lists, "rid", &[], Some("r")).unwrap_err(), apart);
+    assert_eq!(
+        sum(&sites, "rid", &[("row", "r")], None).unwrap_err(),
+        apart
+    );
+    let inside_out = [("row", "r"), ("strip", "st")];
+    assert_eq!(sum(&sites, "rid", &inside_out, None).unwrap_err(), apart);
+    let both = sum(&sites, "rid", &IN_STRIP, None).unwrap();
+    assert_eq!(both.depends_on("row"), strip);
+    // A strip by itself has no places.
+    let of_strip = sum(&sites, "rid", &IN_STRIP[..1], None).unwrap();
+    assert!(of_strip.depends_on("strip").is_empty() && of_strip.top().len() == 1);
+
+    // A place that is read without its block, or in another one, or as a row of the dataset.
+    let two = |first: &[(&str, &str)], second: (&Scheduled, &[(&str, &str)])| {
+        let mut inputs = vec![read_at("F", &lists, []), read_at("G", second.0, [])];
+        for (input, at) in inputs.iter_mut().zip([first, second.1]) {
+            for (role, var) in at {
+                let var = ScheduledSubscript::Var((*var).into());
+                input.at.insert((*role).into(), var);
+            }
+        }
+        let count = output("n", [], Some("count"), term([]));
+        let over = |role| dimension(&lists, role);
+        let vars = [
+            ("st", over("strip")),
+            ("st2", over("strip")),
+            ("r", over("row")),
+        ];
+        Scheduled::statement(ScheduledStatement {
+            extends: None,
+            vars: vars.map(|(var, over)| (var.into(), over)).into(),
+            inputs,
+            top: vec![],
+            outputs: vec![count],
+        })
+    };
+    let other = [("strip", "st2"), ("row", "r")];
+    assert_eq!(
+        two(&IN_STRIP, (&lists, &other)).unwrap_err(),
+        FrameError::TwoBlocks("r".into())
+    );
+    assert_eq!(two(&IN_STRIP, (&lists, &other[1..])).unwrap_err(), apart);
+    let part = ReadPart {
+        frame: dataset.rows.clone(),
+        fields: vec!["rid".into()],
+        nested: vec![],
+    };
+    let flat = Scheduled::read(&["row"], vec![part]).unwrap();
+    assert!(matches!(
+        two(&IN_STRIP, (&flat, &other[1..])),
+        Err(FrameError::WrongDimension { .. })
+    ));
+
+    let moved = FrameError::BlocksMoved("row".into());
+    let first = Expr::Literal(HailType::Bool, Value::Bool(true));
+    assert_eq!(lists.compact(&first, "up").unwrap_err(), moved);
+    assert_eq!(lists.sort(&[], "up").unwrap_err(), moved);
+}
+
+/// The rows leave the strips by the index field of the grid, and in no other way.
+#[test]
+fn a_block_is_left_by_writing_through_its_index_field() {
+    let (dataset, calls, _) = variants();
+    let lists = rows_in_lists(&dataset);
+    let opened = |to: &str| {
+        let rid = term([Expr::field("S", "rid")]);
+        let inputs = vec![read_at("S", &lists, IN_STRIP)];
+        let mut opened = statement(
+            None,
+            ["st", "r"],
+            inputs,
+            [],
+            vec![output("rid", [], None, rid)],
+        );
+        let to = Target::Through(FieldRef::new("S", to));
+        opened.top.push(("row".into(), to));
+        Scheduled::statement(opened)
+    };
+    let rows = opened("at").unwrap();
+    assert_eq!(
+        dimension(&rows, "row"),
+        dimension(&lists, "row").flat().clone()
+    );
+    assert!(rows.depends_on("row").is_empty());
+    assert_eq!(rows.top()[0].coord, Coord::Position);
+    // Places say which row only with the strip.
+    assert_eq!(
+        opened("own").unwrap_err(),
+        FrameError::NotInItsBlock("row".into())
+    );
+    let none = TypeError::UnknownField(FieldRef::new("S", "none"));
+    assert_eq!(opened("none").unwrap_err(), none.into());
+
+    // It has a value for each row, and the rows that no call is at are not stored with the calls.
+    let error = |frame, fields: &[&str]| read_strips(&dataset, frame, fields, Some("at"));
+    assert_eq!(
+        error(&calls, &["DP"]).unwrap_err(),
+        FrameError::NotOneDimension(2)
+    );
+
+    let read = |source: &_, frame: &_| dataset.read(source, frame);
+    let meaning = ScheduledAction::Collect(rows).meaning().unwrap();
+    let found = eval(&meaning, &read, OnError::Raise).unwrap();
+    let stored = dataset.read(
+        &SourceId {
+            path: "mt".into(),
+            version: "1".into(),
+        },
+        &"R".into(),
+    );
+    assert_eq!(found.fields["rid"], stored.fields["rid"]);
+}
+
+const TILE: [(&str, &str); 4] = [("st", "st"), ("cb", "cb"), ("row", "r"), ("col", "c")];
+
+/// Entries of a dataset stored as tiles of this size, with `y` as the only field.
+fn entry_tiles(dataset: &Dataset, [rows, cols]: [usize; 2]) -> Scheduled {
+    let part = ReadPart {
+        frame: dataset.entries.clone(),
+        fields: vec!["y".into()],
+        nested: vec![("col".into(), Places::Every(dataset.extent("col")))],
+    };
+    let tiles = Tiles {
+        of: Scheduled::read(&["row"], vec![part]).unwrap(),
+        fields: vec!["y".into()],
+        rows,
+        cols,
+    };
+    Scheduled::tiles(tiles, ["st", "cb"]).unwrap()
+}
+
+/// `P.x[(st,) cb, cb2][c, c2] += sum(G.y[st, cb][r, c] * G.y[st, cb2][r, c2]) over (st,) r`, the product of
+/// the entries with themselves, for all the strips or for each.
+fn product(tiles: &Scheduled, of_each_strip: bool) -> Scheduled {
+    let other = [("st", "st"), ("cb", "cb2"), ("row", "r"), ("col", "c2")];
+    let y = |input| Expr::apply("coalesce", [Expr::field(input, "y"), float(0.0)]);
+    let xy = term([Expr::apply("*", [y("G"), y("H")])]);
+    let nested = [("col", "c"), ("col2", "c2")];
+    let blocks = [("cb", "cb"), ("cb2", "cb2")];
+    let inputs = vec![read_at("G", tiles, TILE), read_at("H", tiles, other)];
+    let vars = ["st", "cb", "cb2", "r", "c", "c2"];
+    let mut product = statement(
+        None,
+        vars,
+        inputs,
+        blocks,
+        vec![output("x", nested, Some("sum"), xy)],
+    );
+    if of_each_strip {
+        product
+            .top
+            .insert(0, ("st".into(), Target::Var("st".into())));
+    }
+    Scheduled::statement(product).unwrap()
+}
+
+fn float(x: f64) -> Expr {
+    Expr::Literal(HailType::Float64, Value::Float64(x))
+}
+
+/// Both nested roles are over the places of one grid, and each is in a block of its own.
+#[test]
+fn two_places_of_one_grid_are_each_in_a_block() {
+    let tiles = entry_tiles(&stored(), [2, 2]);
+    let product = product(&tiles, false);
+    let [c, c2] = ["col", "col2"].map(|role| dimension(&product, role));
+    assert_eq!(c, c2);
+    assert_eq!(product.depends_on("col"), [Name::from("cb")]);
+    assert_eq!(product.depends_on("col2"), [Name::from("cb2")]);
+    assert_eq!(format!("{product:?}"), "x[cb, cb2][col in cb, col2 in cb2]");
+
+    // One name is not for places in both.
+    let one = output("z", [("col", "c2")], None, term([Expr::field("P", "x")]));
+    let at = [("cb", "cb"), ("cb2", "cb2"), ("col", "c"), ("col2", "c2")];
+    let blocks = [("cb", "cb"), ("cb2", "cb2")];
+    let vars = ["cb", "cb2", "c", "c2"];
+    let mut renamed = statement(
+        Some("P"),
+        vars,
+        vec![read_at("P", &product, at)],
+        blocks,
+        vec![one],
+    );
+    renamed.outputs[0].aggregator = Some("sum".into());
+    let error = Scheduled::statement(renamed).unwrap_err();
+    assert_eq!(error, FrameError::TwoBlocks("col".into()));
+
+    // Two variables cannot both be places of the strip.
+    let twice = [("st", "st"), ("cb", "cb"), ("row", "r2"), ("col", "c")];
+    let count = output("n", [], Some("count"), term([]));
+    let inputs = vec![read_at("G", &tiles, TILE), read_at("H", &tiles, twice)];
+    let pairs = statement(None, ["st", "cb", "r", "r2", "c"], inputs, [], vec![count]);
+    let error = Scheduled::statement(pairs).unwrap_err();
+    assert_eq!(error, FrameError::PlacesOfOneBlock("st".into()));
+}
+
+/// Places where the strips could start: in order, and perhaps with none in one.
+fn starts(choices: &mut Choices, count: usize) -> Vec<usize> {
+    let strips = 1 + choices.below(4);
+    let mut starts: Vec<usize> = (0..strips).map(|_| choices.below(count + 1)).collect();
+    starts.sort_unstable();
+    starts
+}
+
+/// What an action gives if the dimensions that are cut are cut here. Only the rows are by how they arrive.
+fn in_strips(dataset: &Dataset, action: &ScheduledAction, starts: &[usize]) -> ModelFrame {
+    let read = |source: &_, frame: &_| dataset.read(source, frame);
+    let split = |_: &Dimension, blocks: &Dimension, _| match blocks.is_counted() {
+        true => starts.to_vec(),
+        false => vec![],
+    };
+    eval_in_blocks(&action.meaning().unwrap(), &read, &split, OnError::Raise).unwrap()
+}
+
+/// One of the ways that a result comes from the strips of stored tiles, with the strips added up at the end.
+fn from_strips(choices: &mut Choices, dataset: &Dataset) -> ScheduledAction {
+    let size = [1 + choices.below(4), 1 + choices.below(4)];
+    let tiles = entry_tiles(dataset, size);
+    let sum = |field: &str| term([Expr::field("P", field)]);
+    let result = match choices.below(3) {
+        // A product of all the strips, or one for each.
+        0 => product(&tiles, false),
+        1 => {
+            let of_strips = product(&tiles, true);
+            let vars = ["st", "cb", "cb2", "c", "c2"];
+            let roles = ["st", "cb", "cb2", "col", "col2"];
+            let mut read = read_at("P", &of_strips, []);
+            for (role, var) in roles.into_iter().zip(vars) {
+                read.at
+                    .insert(role.into(), ScheduledSubscript::Var(var.into()));
+            }
+            let blocks = [("cb", "cb"), ("cb2", "cb2")];
+            let nested = [("col", "c"), ("col2", "c2")];
+            let new = output("x", nested, Some("sum"), sum("x"));
+            Scheduled::statement(statement(None, vars, vec![read], blocks, vec![new])).unwrap()
+        }
+        // The number of entries and their sum, for each strip and then for each column.
+        _ => {
+            let vars = ["st", "cb", "r", "c"];
+            let known = Expr::apply("is_defined", [Expr::field("G", "y")]);
+            let count = Body::Term(Term {
+                args: vec![],
+                weight: Some(known.clone()),
+            });
+            let y = Body::Term(Term {
+                args: vec![Expr::field("G", "y")],
+                weight: Some(known),
+            });
+            let col = [("col", "c")];
+            let new = vec![
+                output("n", col, Some("count"), count),
+                output("y", col, Some("sum"), y),
+            ];
+            let top = [("st", "st"), ("cb", "cb")];
+            let inputs = vec![read_at("G", &tiles, TILE)];
+            let of_strips = Scheduled::statement(statement(None, vars, inputs, top, new)).unwrap();
+            let at = [("st", "st"), ("cb", "cb"), ("col", "c")];
+            let new = ["n", "y"].map(|name| output(name, col, Some("sum"), sum(name)));
+            let inputs = vec![read_at("P", &of_strips, at)];
+            let vars = ["st", "cb", "c"];
+            Scheduled::statement(statement(None, vars, inputs, [("cb", "cb")], new.into())).unwrap()
+        }
+    };
+    ScheduledAction::Collect(result)
+}
+
+/// Where the rows are cut depends on how many each partition has.
+#[test]
+fn a_result_is_the_same_however_the_strips_are_cut() {
+    let several = Cell::new(0);
+    let programs = generated(700, |c| {
+        let dataset = dataset(c);
+        let action = from_strips(c, &dataset);
+        let starts = starts(c, dataset.extent("row"));
+        (dataset, action, starts)
+    });
+    proptest!(ProptestConfig::with_cases(300), |((dataset, action, starts) in programs)| {
+        let expected = in_strips(&dataset, &action, &[]);
+        prop_assert_eq!(in_strips(&dataset, &action, &starts), expected, "{} at {:?}", action, starts);
+        let mut cut = starts.clone();
+        cut.dedup();
+        cut.retain(|start| (1..dataset.extent("row")).contains(start));
+        several.set(several.get() + usize::from(!cut.is_empty() && dataset.extent("col") > 0));
+    });
+    assert!(several.get() > 100, "{} in several strips", several.get());
+}
+
+/// The law can fail: the most rows of a strip are a number that no row has a part in by itself. A result for
+/// each strip is an error before it runs.
+#[test]
+fn what_depends_on_the_strip_of_a_row_is_not_the_same_however_they_are_cut() {
+    let dataset = stored();
+    let tiles = entry_tiles(&dataset, [2, 5]);
+    let count = output("n", [], Some("count"), term([]));
+    let inputs = vec![read_at("G", &tiles, TILE)];
+    let vars = ["st", "cb", "r", "c"];
+    let of_strips =
+        Scheduled::statement(statement(None, vars, inputs, [("st", "st")], vec![count]));
+    let of_strips = of_strips.unwrap();
+    let error = ScheduledAction::Collect(of_strips.clone()).meaning();
+    assert_eq!(error.unwrap_err(), FrameError::DependsOnRun("st".into()));
+
+    let squared = |of: &Scheduled| {
+        let n = || Expr::field("P", "n");
+        let squared = output("x", [], Some("sum"), term([Expr::apply("*", [n(), n()])]));
+        let inputs = vec![read_at("P", of, [("st", "st")])];
+        Scheduled::statement(statement(None, ["st"], inputs, [], vec![squared])).unwrap()
+    };
+    // The number of the strip again at each of its entries, which adds up to the same.
+    let again = {
+        let of_strip = output("x", [], Some("sum"), term([Expr::field("P", "n")]));
+        let inputs = vec![
+            read_at("G", &tiles, TILE),
+            read_at("P", &of_strips, [("st", "st")]),
+        ];
+        Scheduled::statement(statement(None, vars, inputs, [], vec![of_strip])).unwrap()
+    };
+    for result in [squared(&of_strips), again] {
+        let action = ScheduledAction::Collect(result);
+        let x = |starts: &[usize]| in_strips(&dataset, &action, starts).fields["x"].clone();
+        // Three columns of four rows, and of two and two.
+        assert_eq!(x(&[]), ModelField::Values(vec![Value::Int64(144)]));
+        assert_eq!(x(&[2]), ModelField::Values(vec![Value::Int64(72)]));
+    }
 }
 
 proptest! {

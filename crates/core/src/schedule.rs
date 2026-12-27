@@ -1426,7 +1426,10 @@ impl<'a> Scheduler<'a> {
         }
         let mut names: Vec<Name> = fields.into_iter().map(|(_, name)| name).collect();
         in_order(rows, &mut names);
-        let sites = self.in_strips(frame, rows, names.clone())?;
+        let (layout, _) = self.strips(frame, rows)?;
+        let taken = names.iter().chain(layout.top.iter().map(|(role, _)| role));
+        let at = unused_name(&taken.collect::<Vec<_>>(), "at");
+        let sites = self.in_strips(frame, rows, names.clone(), Some(at.clone()))?;
         let [strip, row] = [0, 1].map(|i| sites.top()[i].clone());
         let var = |name: &Name| ScheduledSubscript::Var(name.clone());
 
@@ -1444,8 +1447,7 @@ impl<'a> Scheduler<'a> {
             let taken = taken.chain([&strip.role, &row.role]);
             unused_name(&taken.collect::<Vec<_>>(), name)
         };
-        let at = unused_in(&lists, "at");
-        let own = ScheduledBody::Index(Subscript::Var(row.role.clone()));
+        let own = ScheduledBody::Index(Subscript::Through(FieldRef::new(ROWS, &at)));
         lists.push(list(&at, own));
         let mut places: Vec<(Option<(Field, Dimension)>, Name)> = vec![(None, at.clone())];
         for (locus, genome) in loci {
@@ -1496,7 +1498,7 @@ impl<'a> Scheduler<'a> {
             }
             in_order(&branch.frame, &mut fields);
             fields.dedup();
-            let stored = self.in_strips(frame, &branch.frame, fields)?;
+            let stored = self.in_strips(frame, &branch.frame, fields, None)?;
             let mut places = places.iter();
             let place = places.find(|(locus, _)| *locus == branch.locus);
             let (_, place) = place.expect("every branch has one");
@@ -1584,18 +1586,31 @@ impl<'a> Scheduler<'a> {
         })
     }
 
-    /// Some fields of a frame that is stored in strips. A partition has whole strips, and about as many as
-    /// another. `of` is the frame that needs them.
-    fn in_strips(&self, of: &Frame, stored: &Frame, fields: Vec<Name>) -> Result<Scheduled> {
-        let Some((layout, strips)) = self.metadata.strips(stored) else {
-            return not_built(of, "several branches over what is not stored in strips");
-        };
+    /// How a frame is stored in strips, and how many there are. `of` is the frame that needs it.
+    fn strips(&self, of: &Frame, stored: &Frame) -> Result<(Layout, usize)> {
+        match self.metadata.strips(stored) {
+            Some(strips) => Ok(strips),
+            None => not_built(of, "several branches over what is not stored in strips"),
+        }
+    }
+
+    /// Some fields of a frame that is stored in strips, and `index`, its index field out of them. A partition
+    /// has whole strips, and about as many as another.
+    fn in_strips(
+        &self,
+        of: &Frame,
+        stored: &Frame,
+        fields: Vec<Name>,
+        index: Option<Name>,
+    ) -> Result<Scheduled> {
+        let (layout, strips) = self.strips(of, stored)?;
         let listed = stored.roles().iter();
         let listed = listed.filter(|(_, dimension)| dimension.domain().is_none());
         let partitions = self.limits.partitions.clamp(1, strips.max(1));
         Ok(Scheduled::strips(ReadStrips {
             frame: stored.clone(),
             fields,
+            index,
             layout,
             counts: listed
                 .map(|(role, dimension)| (role.clone(), self.metadata.coordinates(dimension)))

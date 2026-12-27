@@ -159,8 +159,8 @@ impl Metadata for Dataset {
         };
         let col = ("col".into(), Coord::Position);
         let along = match &**name {
-            "R" => vec![("row".into(), Coord::Position)],
-            "V" => vec![col, ("row".into(), Coord::Position)],
+            "R" => vec![("row".into(), Coord::Flat)],
+            "V" => vec![col, ("row".into(), Coord::Flat)],
             "B" => vec![col, ("genome".into(), Coord::Run)],
             _ => return None,
         };
@@ -322,8 +322,9 @@ impl Dataset {
     /// Calls at some of the entries, called `V`, and blocks of reference data for each column, called
     /// `B`. The first field of the row key is the locus.
     pub fn with_variants(mut self, choices: &mut Choices) -> (Dataset, Frame, Frame) {
+        // The rows are stored with them, in the same strips.
         let source = SourceId {
-            path: "vds".into(),
+            path: "mt".into(),
             version: "1".into(),
         };
         let genome = Dimension::continuous("genome", contig());

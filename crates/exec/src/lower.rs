@@ -97,6 +97,7 @@ pub struct Step {
 }
 
 pub fn lower(action: &ScheduledAction, source: &dyn Source) -> Result<Lowered, LowerError> {
+    action.check()?;
     let mut lowering = Lowering {
         source,
         relations: HashMap::new(),
@@ -167,7 +168,8 @@ impl<'a> Lowering<'a> {
             ScheduledKind::Strips(read) => {
                 for top in frame.top() {
                     if let Some(count) = read.counts.get(&top.role) {
-                        self.lengths.push((top.dimension.clone(), int(*count)));
+                        let flat = top.dimension.flat().clone();
+                        self.lengths.push((flat, int(*count)));
                     }
                 }
                 self.source.scan(frame)?
@@ -372,7 +374,10 @@ fn found(input: &ScheduledInput, field: &ScheduledField) -> Name {
 /// A field of a relation, as an expression over its columns.
 fn stored(frame: &Scheduled, field: &ScheduledField) -> DfExpr {
     match &field.stored {
-        Stored::Coordinate => column(&frame.top()[0].role),
+        Stored::Coordinate => {
+            let top = frame.top().last();
+            column(&top.expect("a field that is a coordinate").role)
+        }
         Stored::Column => column(&field.name),
         Stored::InKey => column(&key_column(&frame.top()[0].role, &field.name)),
         Stored::Constant(value) => {

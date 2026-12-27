@@ -151,7 +151,7 @@ fn dense_calls_are_a_statement_with_two_branches() {
     let expected = "\
 F2 = points (genome).{locus}
 F3 = lookup(R, rid, F2)    # with at_locus
-B = read B of vds (col, genome).{DP, covered}
+B = read B of mt (col, genome).{DP, covered}
 F5.DP[row, col] += first(V.DP[row, col])  weight V.present[row, col]
 F5.the entry exists[row, col] += first(True)  weight V.present[row, col]
 F5.DP[row, col] += first(B.DP[F3.at_locus[row], col])  weight B.covered[F3.at_locus[row], col]

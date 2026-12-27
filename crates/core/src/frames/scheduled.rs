@@ -6,10 +6,16 @@
 //! means. Building a scheduled frame builds those too: that is what checks its types, and what
 //! [`ScheduledAction::meaning`] gives the model to evaluate.
 //!
+//! A role over the places in the blocks of a grid is ragged: how many it has depends on the block. A frame
+//! says which role that is, and has it outside the ragged one. The two together are one coordinate of the
+//! dimension that the grid cuts, which is what they mean. A block without its places means itself, so
+//! reducing the places is a reduction through the grid.
+//!
 //! Not built yet: missing rows, with `else` and `for every`, except those that a Lookup does not find;
-//! loop orders; blocks, but for strips and stored tiles, and boxes; joins through an index field, but for those to a tile;
-//! several branches that are not over the same variables; writing through an index field, but to a group
-//! or out of a block.
+//! loop orders; boxes; filters, sorts and lookups of blocks; two variables over places in one block; joins
+//! through an index field, but for those to a tile; several branches that are not over the same variables;
+//! writing through an index field, but to a group or out of a block; the elements of an array and the ties
+//! of a key as ragged roles.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -17,8 +23,8 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use super::{
-    Action, Body, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError,
-    FrameKind, Input, Key, Statement, Subscript, THIS, Term,
+    Action, BLOCK, Body, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError,
+    FrameKind, Grid, IndexType, Input, Key, SourceId, Statement, Subscript, THIS, Term,
 };
 use crate::expr::{Env, Expr, FieldRef, TypeError, TypedExpr, check};
 use crate::layout::{Coord, Layout, Level, Rows, Stored, StoredField, index_values};
@@ -32,6 +38,8 @@ pub struct Scheduled(Arc<Node>);
 struct Node {
     top: Vec<TopLevel>,
     fields: Vec<ScheduledField>,
+    /// For each ragged role, those that its extent depends on.
+    ragged: Ragged,
     kind: ScheduledKind,
     materialized: bool,
     /// How many tasks add up what it reduces, if that is not one for each partition.
@@ -39,6 +47,9 @@ struct Node {
     /// An unscheduled frame over the top-level dimensions, for when no field is one of its own.
     rows: Option<Frame>,
 }
+
+/// The roles that the extents of others depend on, or the same for variables.
+type Ragged = BTreeMap<Name, Vec<Name>>;
 
 /// A top-level variable of a relation, which is a column.
 #[derive(Clone, Debug)]
@@ -56,8 +67,6 @@ pub struct ScheduledField {
     /// The second bracket, outer to inner.
     pub nested: Vec<(Name, Dimension)>,
     pub stored: Stored,
-    /// The nested roles whose lists have the places of one block, which a top-level variable is.
-    in_block: Vec<Name>,
     /// For an index field, how the coordinates it holds are numbered.
     into: Option<Coord>,
     /// The unscheduled frame whose field of this name it is.
@@ -118,12 +127,16 @@ pub struct ReadPart {
 }
 
 /// Some fields of a frame that is stored in strips, with a column for each coordinate. The first is the
-/// number of the strip, which is a [`Coord::Block`]. Where a row is missing, a field reads as its fill.
+/// strip, and the one that is cut is its place there. Where a row is missing, a field reads as its fill.
 #[derive(Clone, Debug)]
 pub struct ReadStrips {
     pub frame: Frame,
     pub fields: Vec<Name>,
-    /// How the whole frame is stored.
+    /// What to call the index field into the dimension that is cut, which only a frame that has every row and
+    /// no other dimension can have. A place is stored as the number that this field holds.
+    pub index: Option<Name>,
+    /// How the whole frame is stored. A coordinate that is a [`Coord::Flat`] or a [`Coord::Run`] is in the
+    /// strip.
     pub layout: Layout,
     /// How many coordinates each role has. A continuous dimension has none that are listed.
     pub counts: BTreeMap<Name, usize>,
@@ -131,17 +144,31 @@ pub struct ReadStrips {
     pub cuts: Vec<usize>,
 }
 
+/// What a dataset calls the dimension that has its strips.
+const STRIPS: &str = "strips of the genome";
+
 impl ReadStrips {
-    /// The dimension that has the strips of a dataset. No unscheduled frame is over it.
-    fn dimension(&self) -> Result<Dimension, FrameError> {
-        let FrameKind::Read { source, .. } = self.frame.kind() else {
-            return Err(FrameError::NotStored);
-        };
+    /// The dimension that has the strips of a dataset. All that it stores in strips is over it.
+    fn strips(&self) -> Result<Dimension, FrameError> {
         let kind = DimensionKind::Discrete {
             key: Key::None,
             ties: false,
         };
-        Ok(Dimension::read(source, "strips of the genome", kind))
+        Ok(Dimension::read(self.source()?, STRIPS, kind))
+    }
+
+    /// The dimension that has the places in a strip of what a role is over.
+    fn places(&self, role: &Name) -> Result<Dimension, FrameError> {
+        let grid = Grid::new(&self.frame, role, &self.strips()?)?;
+        let name = format!("{} in {STRIPS}", grid.flat().label());
+        Ok(Dimension::places(grid, Some((self.source()?, &name))))
+    }
+
+    fn source(&self) -> Result<&SourceId, FrameError> {
+        match self.frame.kind() {
+            FrameKind::Read { source, .. } => Ok(source),
+            _ => Err(FrameError::NotStored),
+        }
     }
 
     fn stored(&self, name: &Name) -> Result<&StoredField, FrameError> {
@@ -212,7 +239,9 @@ pub struct ScheduledInput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScheduledSubscript {
     Var(Name),
-    /// At the coordinates in an index field of another input.
+    /// At the coordinates in an index field of another input. For places in a block it can hold coordinates
+    /// of the dimension that is cut. They then have to be in the block that the index field was read in,
+    /// which whoever writes the statement knows.
     Through(FieldRef),
     /// At the row whose key has some values of other inputs. The key is of this input, whose fields
     /// are `NA` where there is no such row. This is a join.
@@ -227,7 +256,8 @@ pub enum Target {
     /// combination of values that comes up, with `NA` as a value like any other. The names are those that
     /// the fields of the key have in the result.
     Group(Vec<(Name, FieldRef)>),
-    /// To the coordinate that an index field holds. No two are the same, so nothing is combined.
+    /// To the coordinate that an index field holds. No two are the same, so nothing is combined. This is the
+    /// only way out of a block: the index field is that of its grid.
     Through(FieldRef),
 }
 
@@ -329,30 +359,11 @@ impl<E> From<Body<E>> for ScheduledBody<E> {
 }
 
 impl ScheduledField {
-    /// The roles the field varies along. A block is not one, as the coordinates in it say which it is.
-    fn roles<'a>(&'a self, top: &'a [TopLevel]) -> impl Iterator<Item = (&'a Name, &'a Dimension)> {
-        let top = top.iter().filter(|top| top.coord != Coord::Block);
-        let top = top.map(|top| (&top.role, &top.dimension));
-        top.chain(
-            self.nested
-                .iter()
-                .map(|(role, dimension)| (role, dimension)),
-        )
-    }
-
     /// The type of one value, if the field is not an index field.
     pub fn value_type(&self) -> Option<&HailType> {
         match &self.ty {
             FieldType::Value(ty) => Some(ty),
             FieldType::Index(_) => None,
-        }
-    }
-
-    fn level(&self, role: &Name) -> Level {
-        if self.in_block.contains(role) {
-            Level::InBlock
-        } else {
-            Level::Dense
         }
     }
 
@@ -385,30 +396,37 @@ impl Scheduled {
         }
         let over_rows = |part: &&ReadPart| part.nested.is_empty();
         let rows = parts.iter().find(over_rows).map(|part| part.frame.clone());
-        Scheduled::new(top, fields, rows, ScheduledKind::Read { parts, cuts: None })
+        let kind = ScheduledKind::Read { parts, cuts: None };
+        Scheduled::new(top, fields, Ragged::new(), rows, kind)
     }
 
     /// Read a frame that is stored in strips.
     pub fn strips(read: ReadStrips) -> Result<Scheduled, FrameError> {
-        let mut top = Vec::new();
-        for (role, coord) in &read.layout.top {
-            let dimension = match coord {
-                Coord::Block => read.dimension()?,
-                _ => role_of(&read.frame, role)?.clone(),
+        let Some(((strip, coord), others)) = read.layout.top.split_first() else {
+            return Err(FrameError::NotStored);
+        };
+        let listed: BTreeSet<_> = others.iter().map(|(role, _)| role).collect();
+        if !listed.into_iter().eq(read.frame.roles().keys()) {
+            return Err(FrameError::NotStored);
+        }
+        let mut top = vec![TopLevel {
+            role: strip.clone(),
+            dimension: read.strips()?,
+            coord: coord.clone(),
+        }];
+        let mut ragged = Ragged::new();
+        for (role, coord) in others {
+            let dimension = if let Coord::Flat | Coord::Run = coord {
+                ragged.insert(role.clone(), vec![strip.clone()]);
+                read.places(role)?
+            } else {
+                role_of(&read.frame, role)?.clone()
             };
             top.push(TopLevel {
                 role: role.clone(),
                 dimension,
                 coord: coord.clone(),
             });
-        }
-        let is_block = |top: &TopLevel| top.coord == Coord::Block;
-        let listed: BTreeSet<_> = top[1..].iter().map(|top| &top.role).collect();
-        if !top.first().is_some_and(is_block)
-            || top[1..].iter().any(is_block)
-            || !listed.into_iter().eq(read.frame.roles().keys())
-        {
-            return Err(FrameError::NotStored);
         }
         let field = |name: &Name| {
             let stored = read.stored(name)?;
@@ -417,15 +435,17 @@ impl Scheduled {
                 ty: FieldType::Value(stored.value.clone()),
                 nested: vec![],
                 stored: stored.stored.clone(),
-                in_block: vec![],
                 into: None,
                 meaning: read.frame.clone(),
             })
         };
         let fields = read.fields.iter().map(field);
-        let fields = fields.collect::<Result<_, FrameError>>()?;
+        let mut fields = fields.collect::<Result<Vec<_>, FrameError>>()?;
+        if let Some(index) = &read.index {
+            fields.push(own_numbers(&read, index)?);
+        }
         let rows = Some(read.frame.clone());
-        Scheduled::new(top, fields, rows, ScheduledKind::Strips(read))
+        Scheduled::new(top, fields, ragged, rows, ScheduledKind::Strips(read))
     }
 
     /// The same read, with these partitions.
@@ -467,6 +487,7 @@ impl Scheduled {
         let [old] = self.top() else {
             return Err(FrameError::NotOneDimension(self.top().len()));
         };
+        self.has_no_blocks()?;
         let on_rows: Vec<_> = self
             .fields()
             .iter()
@@ -491,7 +512,7 @@ impl Scheduled {
         let coord = match &old.coord {
             Coord::Position | Coord::Kept => Coord::Kept,
             Coord::Key(key) => Coord::Key(key.clone()),
-            Coord::Block | Coord::InBlock | Coord::Run => {
+            Coord::Block | Coord::InBlock | Coord::Flat | Coord::Run => {
                 unreachable!("rows with one have another variable too")
             }
         };
@@ -504,6 +525,7 @@ impl Scheduled {
         let [old] = self.top() else {
             return Err(FrameError::NotOneDimension(self.top().len()));
         };
+        self.has_no_blocks()?;
         let mut fields = self.fields().iter();
         if let Some(entries) = fields.find(|field| !field.nested.is_empty()) {
             return Err(FrameError::EntriesDoNotFollow(entries.name.clone()));
@@ -521,6 +543,13 @@ impl Scheduled {
             index: index.into(),
         };
         self.remade(&sorted, index, (Coord::Position, Stored::Column), kind)
+    }
+
+    fn has_no_blocks(&self) -> Result<(), FrameError> {
+        match self.0.ragged.keys().next() {
+            Some(role) => Err(FrameError::BlocksMoved(role.clone())),
+            None => Ok(()),
+        }
     }
 
     /// The relation with the rows of `kept`, which a dimension constructor made from this one's, and
@@ -576,7 +605,6 @@ impl Scheduled {
             ty: up.clone(),
             nested: vec![],
             stored,
-            in_block: vec![],
             into: Some(old.coord.clone()),
             meaning: kept.clone(),
         });
@@ -585,7 +613,7 @@ impl Scheduled {
             dimension,
             coord,
         };
-        Scheduled::new(vec![top], fields, Some(kept.clone()), kind)
+        Scheduled::new(vec![top], fields, Ragged::new(), Some(kept.clone()), kind)
     }
 
     /// Store some entry fields as tiles. The roles are those of the strips and of the blocks of columns.
@@ -608,47 +636,53 @@ impl Scheduled {
             let ([nested], FieldType::Value(_)) = (&field.nested[..], &field.ty) else {
                 return Err(FrameError::NotEntries(name.clone()));
             };
-            if *cols.get_or_insert(nested) != nested {
+            if *cols.get_or_insert(nested) != nested || tiles.of.0.ragged.contains_key(&nested.0) {
                 return Err(FrameError::NotEntries(name.clone()));
             }
-            let nested = vec![(rows.role.clone(), rows.dimension.clone()), nested.clone()];
-            fields.push(ScheduledField {
-                in_block: nested.iter().map(|(role, _)| role.clone()).collect(),
-                nested,
-                stored: Stored::Column,
-                ..field.clone()
-            });
+            fields.push(field);
         }
-        let Some((col, _)) = cols else {
+        let (Some((col, _)), Some(first)) = (cols, fields.first()) else {
             return Err(FrameError::NoFields);
         };
-        let blocks = [(strip, &rows.role), (block, col)];
-        let blocks = blocks.map(|(role, of)| TopLevel {
+        // Where a strip ends depends on how many rows each partition has, and a block of columns does not.
+        let strips = Dimension::counted(&format!("blocks of {}", rows.role));
+        let blocks = Dimension::blocks(&format!("blocks of {col}"));
+        let places = |role: &Name, blocks: &Dimension| {
+            let grid = Grid::new(&first.meaning, role, blocks)?;
+            Ok((role.clone(), Dimension::places(grid, None)))
+        };
+        let nested: Vec<(Name, Dimension)> = [(&rows.role, &strips), (col, &blocks)]
+            .map(|(role, blocks)| places(role, blocks))
+            .into_iter()
+            .collect::<Result<_, FrameError>>()?;
+        let fields = fields.into_iter().map(|field| ScheduledField {
+            nested: nested.clone(),
+            stored: Stored::Column,
+            ..field.clone()
+        });
+        let ragged = [(&rows.role, strip), (col, block)];
+        let ragged = ragged.map(|(role, block)| (role.clone(), vec![block.into()]));
+        let top = [(strip, strips), (block, blocks)].map(|(role, dimension)| TopLevel {
             role: role.into(),
-            dimension: Dimension::new(
-                format!("blocks of {of}").into(),
-                DimensionKind::Discrete {
-                    key: Key::None,
-                    ties: false,
-                },
-            ),
+            dimension,
             coord: Coord::Block,
         });
-        let stored = Scheduled::new(blocks.into(), fields, None, ScheduledKind::Tiles(tiles))?;
+        let fields = fields.collect();
+        let kind = ScheduledKind::Tiles(tiles.clone());
+        let stored = Scheduled::new(top.into(), fields, ragged.into(), None, kind)?;
         Ok(stored.materialize())
     }
 
     /// The relation a statement computes.
     pub fn statement(statement: ScheduledStatement<Expr>) -> Result<Scheduled, FrameError> {
-        let coords = numbering(&statement)?;
+        let Variables { coords, within } = Variables::new(&statement)?;
         let mut fields = extended(&statement)?;
-        let erased = Erased::new(&statement, &coords)?;
+        let mut ragged = ragged(&statement, &within)?;
+        let erased = Erased::new(&statement, &within)?;
         fields.extend(erased.groups.iter().flat_map(Grouped::key));
         // Outputs with the same nested variables are fields of one unscheduled frame. A Lookup is one
         // by itself, and so is a point.
         let mut made: Vec<(&[(Name, Name)], Frame)> = Vec::new();
-        let mut targets = statement.top.iter().filter_map(|(_, at)| at.var());
-        let keeps_block = targets.any(|var| coords.get(var) == Some(&Coord::Block));
         for output in &statement.outputs {
             let known = made.iter().find(|(nested, _)| *nested == output.nested);
             let meaning = if let ScheduledBody::Lookup(lookup) = &output.body {
@@ -670,26 +704,23 @@ impl Scheduled {
                 made.push((&output.nested, frame.clone()));
                 frame
             };
-            let nested = output.nested.iter();
             let into = held(&statement, &output.body, &coords);
             if let Some(Coord::Key(_)) = into {
                 return Err(FrameError::HoldsAKey(output.name.clone()));
             }
-            let in_block = output.nested.iter().find(|(_, var)| {
-                let is_packed = output.aggregator.is_none() && statement.is_top(var);
-                coords.get(var) == Some(&Coord::InBlock) || (is_packed && keeps_block)
-            });
+            let ty = meaning.field(&output.name);
+            let ty = ty.expect("every output is a field").clone();
+            let nested = output.nested.iter();
+            let nested =
+                nested.map(|(role, var)| Ok((role.clone(), statement.dimension(var)?.clone())));
             fields.push(ScheduledField {
                 name: output.name.clone(),
-                ty: meaning
-                    .field(&output.name)
-                    .expect("every output is a field")
-                    .clone(),
-                nested: nested
-                    .map(|(role, _)| (role.clone(), meaning.roles()[role].clone()))
-                    .collect(),
+                ty: match places_held(&statement, &output.body)? {
+                    Some(places) => FieldType::Index(places),
+                    None => ty,
+                },
+                nested: nested.collect::<Result<_, FrameError>>()?,
                 stored: Stored::Column,
-                in_block: in_block.map(|(role, _)| role.clone()).into_iter().collect(),
                 into,
                 meaning,
             });
@@ -728,8 +759,12 @@ impl Scheduled {
         let base = statement.extends.as_ref();
         let base = base.map(|base| statement.input(base)).transpose()?;
         let rows = base.and_then(|base| base.frame.rows().cloned());
+        for (role, others) in base.iter().flat_map(|base| &base.frame.0.ragged) {
+            depend(&mut ragged, role, others.clone())?;
+        }
         let statement = erased.typed(statement)?;
-        Scheduled::new(top, fields, rows, ScheduledKind::Statement(statement))
+        let kind = ScheduledKind::Statement(statement);
+        Scheduled::new(top, fields, ragged, rows, kind)
     }
 
     /// The same frame, computed before the frames that read it. With an empty first bracket it is
@@ -755,6 +790,7 @@ impl Scheduled {
     fn new(
         top: Vec<TopLevel>,
         fields: Vec<ScheduledField>,
+        ragged: Ragged,
         rows: Option<Frame>,
         kind: ScheduledKind,
     ) -> Result<Scheduled, FrameError> {
@@ -772,9 +808,28 @@ impl Scheduled {
                 return Err(FrameError::TwoDimensions(role.clone()));
             }
         }
+        // Only places in a block are ragged so far, and work is cut along blocks, so those are top-level.
+        let block_at = |role: &Name, grid: &Grid| {
+            let [block] = &ragged.get(role)?[..] else {
+                return None;
+            };
+            let is_block = |top: &TopLevel| top.role == *block && top.dimension == *grid.blocks();
+            top.iter().position(is_block)
+        };
+        let tops = top.iter().map(|top| (&top.role, &top.dimension));
+        for (i, (role, dimension)) in tops.chain(dimensions).enumerate() {
+            let is_in_order = match dimension.grid() {
+                Some(grid) => block_at(role, grid).is_some_and(|at| at < i),
+                None => !ragged.contains_key(role),
+            };
+            if !is_in_order {
+                return Err(FrameError::NotInItsBlock(role.clone()));
+            }
+        }
         Ok(Scheduled(Arc::new(Node {
             top,
             fields,
+            ragged,
             kind,
             materialized: false,
             tasks: None,
@@ -787,6 +842,25 @@ impl Scheduled {
         let mut fields = self.fields().iter();
         let on_rows = fields.find(|field| field.nested.is_empty());
         on_rows.map(|field| &field.meaning).or(self.0.rows.as_ref())
+    }
+
+    /// The roles that the extent of a role depends on, outer to inner. There are none unless it is ragged.
+    pub fn depends_on(&self, role: &str) -> &[Name] {
+        self.0.ragged.get(role).map_or(&[], Vec::as_slice)
+    }
+
+    /// The roles of what a field means. A block and a place in it are one coordinate, under the role of the
+    /// place, of the dimension that is cut.
+    fn erased_roles(&self, field: &ScheduledField) -> Vec<(Name, Dimension)> {
+        let top = self.top().iter().map(|top| (&top.role, &top.dimension));
+        let nested = field.nested.iter();
+        let roles = top.chain(nested.map(|(role, dimension)| (role, dimension)));
+        let told = roles.clone().flat_map(|(role, _)| self.depends_on(role));
+        let told: BTreeSet<&Name> = told.collect();
+        let roles = roles.filter(|(role, _)| !told.contains(role));
+        roles
+            .map(|(role, dimension)| (role.clone(), dimension.flat().clone()))
+            .collect()
     }
 
     /// The first bracket, outer to inner.
@@ -822,13 +896,11 @@ impl Scheduled {
 
     /// The columns of the relation.
     pub fn layout(&self) -> Layout {
-        if let ScheduledKind::Strips(ReadStrips { fields, layout, .. }) = self.kind() {
-            let field = |name: &Name| layout.fields.iter().find(|field| field.name == *name);
-            return Layout {
-                fields: fields.iter().filter_map(field).cloned().collect(),
-                ..layout.clone()
-            };
-        }
+        // A frame that is stored in strips says what its fields read as where nothing is stored.
+        let read = match self.kind() {
+            ScheduledKind::Strips(read) => Some(read),
+            _ => None,
+        };
         let top = self
             .top()
             .iter()
@@ -842,14 +914,22 @@ impl Scheduled {
             nested: field
                 .nested
                 .iter()
-                .map(|(role, _)| (role.clone(), field.level(role)))
+                .map(|(role, dimension)| {
+                    let is_in_block = dimension.grid().is_some();
+                    let level = if is_in_block {
+                        Level::InBlock
+                    } else {
+                        Level::Dense
+                    };
+                    (role.clone(), level)
+                })
                 .collect(),
-            fill: None,
+            fill: read.and_then(|read| read.fill(&field.name)).cloned(),
             stored: field.stored.clone(),
         });
         Layout {
             top: top.collect(),
-            rows: Rows::Every,
+            rows: read.map_or(Rows::Every, |read| read.layout.rows),
             fields: fields.collect(),
         }
     }
@@ -884,6 +964,37 @@ fn role_of<'a>(frame: &'a Frame, role: &str) -> Result<&'a Dimension, FrameError
             input: THIS.into(),
             role: role.into(),
         })
+}
+
+/// The index field of a read of strips: each row, in the dimension that is cut.
+fn own_numbers(read: &ReadStrips, index: &Name) -> Result<ScheduledField, FrameError> {
+    let (role, dimension) = read.frame.only_role()?;
+    if read.layout.rows != Rows::Every {
+        return Err(FrameError::NoRows);
+    }
+    let here = || Subscript::Var(role.clone());
+    let meaning = Frame::index(Statement {
+        branches: vec![Branch {
+            vars: vec![(role.clone(), dimension.clone())],
+            inputs: vec![Input {
+                name: THIS.into(),
+                frame: read.frame.clone(),
+                at: [(role.clone(), here())].into(),
+            }],
+            clauses: vec![],
+            values: vec![Body::Index(here())],
+            to: [(role.clone(), here())].into(),
+        }],
+        outputs: vec![(index.clone(), None)],
+    })?;
+    Ok(ScheduledField {
+        name: index.clone(),
+        ty: meaning.field(index).expect("it is the output").clone(),
+        nested: vec![],
+        stored: Stored::Coordinate,
+        into: Some(Coord::Position),
+        meaning,
+    })
 }
 
 fn read_part(top: &[TopLevel], part: &ReadPart) -> Result<Vec<ScheduledField>, FrameError> {
@@ -956,7 +1067,6 @@ fn read_part(top: &[TopLevel], part: &ReadPart) -> Result<Vec<ScheduledField>, F
                 ty: ty.clone(),
                 nested: nested.clone(),
                 stored: Stored::Column,
-                in_block: vec![],
                 into: None,
                 meaning: part.frame.clone(),
             })
@@ -1071,14 +1181,6 @@ impl<E> ScheduledStatement<E> {
         found.ok_or_else(|| TypeError::UnknownField(field.clone()).into())
     }
 
-    /// Whether a variable is a column of an input.
-    fn is_top(&self, var: &Name) -> bool {
-        self.inputs.iter().any(|input| {
-            let mut top = input.frame.top().iter();
-            top.any(|top| input.var(&top.role) == Some(var))
-        })
-    }
-
     pub fn dimension(&self, var: &Name) -> Result<&Dimension, FrameError> {
         let found = self.vars.iter().find(|(name, _)| name == var);
         let (_, dimension) = found.ok_or_else(|| FrameError::UnknownVariable(var.clone()))?;
@@ -1086,45 +1188,158 @@ impl<E> ScheduledStatement<E> {
     }
 }
 
-/// How the coordinates of each variable are numbered, which has to be the same in every input.
-fn numbering(statement: &ScheduledStatement<Expr>) -> Result<BTreeMap<Name, Coord>, FrameError> {
-    let mut coords = BTreeMap::new();
-    for input in &statement.inputs {
-        for (role, at) in &input.at {
-            let top = input.frame.top().iter().find(|top| top.role == *role);
-            let mut fields = input.frame.fields().iter();
-            let nested = fields.find(|field| field.nested.iter().any(|(nested, _)| nested == role));
-            let coord = match (top, nested) {
-                (Some(top), _) => top.coord.clone(),
-                (None, Some(field)) if field.level(role) == Level::InBlock => Coord::InBlock,
-                (None, Some(_)) => Coord::Position,
-                (None, None) => {
-                    return Err(FrameError::UnknownRole {
-                        input: input.name.clone(),
-                        role: role.clone(),
-                    });
+/// What the reads of a statement say about its variables, which has to be the same in every input.
+struct Variables {
+    /// How the coordinates of each are stored.
+    coords: BTreeMap<Name, Coord>,
+    /// For each ragged one, those that its extent depends on.
+    within: Ragged,
+}
+
+impl Variables {
+    fn new(statement: &ScheduledStatement<Expr>) -> Result<Variables, FrameError> {
+        let mut coords = BTreeMap::new();
+        let mut within = Ragged::new();
+        for input in &statement.inputs {
+            for (role, at) in &input.at {
+                let (dimension, coord) = input.role(role)?;
+                let wrong = |subscript: String, found: &Dimension| FrameError::WrongDimension {
+                    subscript,
+                    role: role.clone(),
+                    expected: dimension.label().clone(),
+                    found: found.label().clone(),
+                };
+                // The variables that a ragged role is read in.
+                let blocks = input.frame.depends_on(role).iter();
+                let blocks = blocks.map(|block| input.var(block).cloned());
+                let blocks: Option<Vec<Name>> = blocks.collect();
+                let blocks = blocks.ok_or_else(|| FrameError::NotInItsBlock(role.clone()))?;
+                match at {
+                    ScheduledSubscript::Var(var) => {
+                        // What the statement means does not tell places from what they are places of, and
+                        // can have no variable for the block.
+                        let over = statement.dimension(var)?;
+                        if over != dimension {
+                            return Err(wrong(var.to_string(), over));
+                        }
+                        if !blocks.is_empty() {
+                            depend(&mut within, var, blocks)?;
+                        }
+                        if *coords.entry(var.clone()).or_insert_with(|| coord.clone()) != coord {
+                            return Err(FrameError::TwoNumberings(var.clone()));
+                        }
+                    }
+                    ScheduledSubscript::Through(index) => {
+                        let field = statement.field(index)?;
+                        let (FieldType::Index(ty), Some(into)) = (&field.ty, &field.into) else {
+                            return Err(FrameError::NotAnIndexField(index.clone()));
+                        };
+                        // The places in a block that are stored as numbers of the dimension that is cut are
+                        // found by those too.
+                        let is_flat = dimension.grid().is_some() && ty.into == *dimension.flat();
+                        let is_place = ty.into.grid().or(dimension.grid()).is_some();
+                        if is_place && !is_flat && ty.into != *dimension {
+                            return Err(wrong(index.to_string(), &ty.into));
+                        }
+                        let from = statement.input(&index.input)?;
+                        let roles = from.frame.top().iter().map(|top| &top.role);
+                        let vars: Vec<&Name> = roles.filter_map(|role| from.var(role)).collect();
+                        if !blocks.iter().all(|block| vars.contains(&block)) {
+                            return Err(FrameError::NotInItsBlock(role.clone()));
+                        }
+                        let coord = match coord {
+                            Coord::Flat if is_flat => Coord::Position,
+                            coord => coord,
+                        };
+                        if *into != coord {
+                            return Err(FrameError::TwoNumberings(index.field.clone()));
+                        }
+                    }
+                    // It finds a row by its key, however that is numbered.
+                    ScheduledSubscript::Lookup(_) => {}
                 }
-            };
-            let (name, known) = match at {
-                ScheduledSubscript::Var(var) => {
-                    statement.dimension(var)?;
-                    let known = coords.entry(var.clone()).or_insert_with(|| coord.clone());
-                    (var, known.clone())
-                }
-                ScheduledSubscript::Through(index) => {
-                    let into = statement.field(index)?.into.clone();
-                    let into = into.ok_or_else(|| FrameError::NotAnIndexField(index.clone()))?;
-                    (&index.field, into)
-                }
-                // It finds a row by its key, however that is numbered.
-                ScheduledSubscript::Lookup(_) => continue,
-            };
-            if known != coord {
-                return Err(FrameError::TwoNumberings(name.clone()));
             }
         }
+        Ok(Variables { coords, within })
     }
-    Ok(coords)
+}
+
+impl ScheduledInput {
+    /// What a role of either bracket is over, and how its coordinates are stored.
+    fn role(&self, role: &Name) -> Result<(&Dimension, Coord), FrameError> {
+        let mut top = self.frame.top().iter();
+        if let Some(top) = top.find(|top| top.role == *role) {
+            return Ok((&top.dimension, top.coord.clone()));
+        }
+        let mut nested = self.frame.fields().iter().flat_map(|field| &field.nested);
+        let nested = nested.find(|(nested, _)| nested == role);
+        let (_, dimension) = nested.ok_or_else(|| FrameError::UnknownRole {
+            input: self.name.clone(),
+            role: role.clone(),
+        })?;
+        let is_in_block = dimension.grid().is_some();
+        let coord = if is_in_block {
+            Coord::InBlock
+        } else {
+            Coord::Position
+        };
+        Ok((dimension, coord))
+    }
+}
+
+/// Say what a role or a variable depends on, which has to be the same wherever it is said.
+fn depend(ragged: &mut Ragged, name: &Name, others: Vec<Name>) -> Result<(), FrameError> {
+    let known = ragged.entry(name.clone()).or_insert_with(|| others.clone());
+    if *known == others {
+        Ok(())
+    } else {
+        Err(FrameError::TwoBlocks(name.clone()))
+    }
+}
+
+/// The ragged roles that the outputs of a statement have. Each output that keeps a ragged variable also
+/// keeps those that it depends on.
+fn ragged(statement: &ScheduledStatement<Expr>, within: &Ragged) -> Result<Ragged, FrameError> {
+    let mut ragged = Ragged::new();
+    let top = statement.top.iter();
+    let top = top.filter_map(|(role, target)| Some((role, target.var()?)));
+    let nested = statement.outputs.iter().flat_map(|output| &output.nested);
+    for (role, var) in top.clone().chain(nested.map(|(role, var)| (role, var))) {
+        let Some(blocks) = within.get(var) else {
+            continue;
+        };
+        let kept = blocks.iter().map(|block| {
+            let mut top = top.clone();
+            Some(top.find(|(_, var)| *var == block)?.0.clone())
+        });
+        let kept: Option<Vec<Name>> = kept.collect();
+        let kept = kept.ok_or_else(|| FrameError::NotInItsBlock(role.clone()))?;
+        depend(&mut ragged, role, kept)?;
+    }
+    Ok(ragged)
+}
+
+/// The type of an output that holds places in a block. What it means holds coordinates of the dimension that
+/// is cut.
+fn places_held(
+    statement: &ScheduledStatement<Expr>,
+    body: &ScheduledBody<Expr>,
+) -> Result<Option<IndexType>, FrameError> {
+    let into = match body {
+        ScheduledBody::Index(Subscript::Var(var)) => statement.dimension(var)?,
+        ScheduledBody::Index(Subscript::Through(index)) => match &statement.field(index)?.ty {
+            FieldType::Index(ty) => &ty.into,
+            FieldType::Value(_) => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    // Every block has a first place.
+    Ok(into.grid().map(|_| IndexType {
+        into: into.clone(),
+        one_to_one: false,
+        onto: false,
+        keeps_order: false,
+    }))
 }
 
 /// How the coordinates that an output holds are numbered, if it is an index field.
@@ -1173,8 +1388,10 @@ struct Erased {
     fields: ErasedFields,
     /// The targets that are groups.
     groups: Vec<Grouped>,
-    /// The variables that are blocks.
-    blocks: BTreeSet<Name>,
+    /// The variables, over what those that are places in a block mean.
+    vars: Vec<(Name, Dimension)>,
+    /// For each variable that is a block, the one over its places, which tells which block it is.
+    places: BTreeMap<Name, (Name, Grid)>,
 }
 
 /// The groups that a statement writes to.
@@ -1212,7 +1429,6 @@ impl Grouped {
             ty: ty.clone(),
             nested: vec![],
             stored: Stored::InKey,
-            in_block: vec![],
             into: None,
             meaning: self.groups.clone(),
         })
@@ -1220,10 +1436,18 @@ impl Grouped {
 }
 
 impl Erased {
-    fn new(
-        statement: &ScheduledStatement<Expr>,
-        coords: &BTreeMap<Name, Coord>,
-    ) -> Result<Erased, FrameError> {
+    fn new(statement: &ScheduledStatement<Expr>, within: &Ragged) -> Result<Erased, FrameError> {
+        let mut places = BTreeMap::new();
+        for (var, blocks) in within {
+            let grid = statement.dimension(var)?.grid();
+            let grid = grid.expect("only places are ragged so far");
+            for block in blocks {
+                let of = (var.clone(), grid.clone());
+                if places.insert(block.clone(), of).is_some() {
+                    return Err(FrameError::PlacesOfOneBlock(block.clone()));
+                }
+            }
+        }
         let mut inputs: Vec<Input> = Vec::new();
         let mut fields = ErasedFields::new();
         // First those that others are read through, or ask with.
@@ -1277,11 +1501,13 @@ impl Erased {
                 })
                 .collect();
             for field in input.frame.fields() {
-                let roles = || field.roles(input.frame.top()).map(|(role, _)| role);
-                let found: Option<BTreeMap<Name, Subscript>> = roles()
+                let roles = input.frame.erased_roles(field);
+                let roles = roles.iter().map(|(role, _)| role);
+                let found: Option<BTreeMap<Name, Subscript>> = roles
+                    .clone()
                     .map(|role| Some((role.clone(), at.get(role)?.0.clone())))
                     .collect();
-                let varies = roles().filter_map(|role| Some(at.get(role)?.1.clone()));
+                let varies = roles.filter_map(|role| Some(at.get(role)?.1.clone()));
                 let varies = varies.flatten().collect();
                 let Some(at) = found else { continue };
                 let known = inputs[from..]
@@ -1337,12 +1563,15 @@ impl Erased {
                 },
             });
         }
-        let blocks = coords.iter().filter(|(_, coord)| **coord == Coord::Block);
+        let vars = statement.vars.iter();
         Ok(Erased {
             inputs,
             fields,
             groups,
-            blocks: blocks.map(|(var, _)| var.clone()).collect(),
+            vars: vars
+                .map(|(var, over)| (var.clone(), over.flat().clone()))
+                .collect(),
+            places,
         })
     }
 
@@ -1431,10 +1660,15 @@ impl Erased {
         let vars = statement.top.iter();
         let vars = vars.filter_map(|(role, target)| Some((role, target.var()?)));
         let nested = outputs[0].nested.iter().map(|(role, var)| (role, var));
-        let vars = vars
-            .chain(nested)
-            .filter(|(_, var)| !self.blocks.contains(*var))
-            .map(|(role, var)| (role, Subscript::Var(var.clone())));
+        let vars = vars.chain(nested);
+        let written: BTreeSet<&Name> = vars.clone().map(|(_, var)| var).collect();
+        // A block and a place in it are one coordinate.
+        let is_told = |var: &Name| {
+            let places = self.places.get(var);
+            places.is_some_and(|(place, _)| written.contains(place))
+        };
+        let vars = vars.filter(|(_, var)| !is_told(var));
+        let vars = vars.map(|(role, var)| (role, Subscript::Var(var.clone())));
         let groups = self.groups.iter().map(|groups| {
             let group = FieldRef::new(&groups.members.name, FOUND);
             (&groups.role, Subscript::Through(group))
@@ -1452,21 +1686,58 @@ impl Erased {
         }
         let mut inputs = self.inputs.clone();
         inputs.extend(self.groups.iter().map(|groups| groups.members.clone()));
+        let combines = outputs.iter().any(|output| output.aggregator.is_some());
+        // Where there are places of a block, they say which it is.
+        let there: BTreeSet<Name> = if combines {
+            self.vars.iter().map(|(var, _)| var.clone()).collect()
+        } else {
+            to.values().flat_map(|at| varies(&inputs, at)).collect()
+        };
+        let mut told = BTreeMap::new();
+        for (block, (place, grid)) in &self.places {
+            if there.contains(place) {
+                let name = Name::from(format!("block of {place}"));
+                let (role, _) = grid.block_of().only_role()?;
+                let through = Subscript::Through(FieldRef::new(&name, BLOCK));
+                told.insert(block, through.clone());
+                let through_grid = |at: &mut Subscript| {
+                    let is_block = *at == Subscript::Var(block.clone());
+                    if is_block {
+                        *at = through.clone();
+                    }
+                    is_block
+                };
+                let read = inputs.iter_mut().flat_map(|input| input.at.values_mut());
+                let all = read.chain(to.values_mut()).map(through_grid);
+                let is_read = all.fold(false, |any, is_block| any | is_block);
+                let is_held = outputs.iter().any(|output| match &output.body {
+                    ScheduledBody::Index(Subscript::Var(var)) => var == block,
+                    _ => false,
+                });
+                if is_read || is_held {
+                    inputs.push(Input {
+                        name,
+                        frame: grid.block_of().clone(),
+                        at: [(role.clone(), Subscript::Var(place.clone()))].into(),
+                    });
+                }
+            }
+        }
         // A variable that says which group a value goes to is not reduced, but used.
         let mut kept = BTreeSet::new();
         for at in to.values() {
             kept.extend(varies(&inputs, at));
         }
         let is_kept = |var: &Name| kept.contains(var);
-        let mut vars = statement.vars.clone();
-        vars.retain(|(var, _)| !self.blocks.contains(var));
-        if outputs.iter().all(|output| output.aggregator.is_none()) {
+        let mut vars = self.vars.clone();
+        vars.retain(|(var, _)| !told.contains_key(var));
+        if !combines {
             // Nothing is reduced, so what another output is over is not a variable here.
             vars.retain(|(var, _)| is_kept(var));
+            let every = inputs.clone();
             let of_input = |input: &Input| {
                 let at = input.at.values();
-                at.flat_map(|at| varies(&self.inputs, at))
-                    .collect::<Vec<_>>()
+                at.flat_map(|at| varies(&every, at)).collect::<Vec<_>>()
             };
             inputs.retain(|input| of_input(input).iter().all(is_kept));
         }
@@ -1495,8 +1766,8 @@ impl Erased {
                         let term = terms.get(i).ok_or(FrameError::WrongNumberOfValues)?;
                         sent(term)?
                     }
-                    ScheduledBody::Index(Subscript::Var(var)) => {
-                        Body::Index(Subscript::Var(var.clone()))
+                    ScheduledBody::Index(at @ Subscript::Var(var)) => {
+                        Body::Index(told.get(var).unwrap_or(at).clone())
                     }
                     ScheduledBody::Index(Subscript::Through(field)) => {
                         Body::Index(Subscript::Through(self.rename_index(field)?))
@@ -1699,7 +1970,7 @@ fn asking(
         values.push(copy_of(erased.clone()));
     }
     let vars = varies.iter();
-    let vars = vars.map(|var| Ok((var.clone(), statement.dimension(var)?.clone())));
+    let vars = vars.map(|var| Ok((var.clone(), statement.dimension(var)?.flat().clone())));
     let asking = Frame::index(Statement {
         branches: vec![Branch {
             vars: vars.collect::<Result<_, FrameError>>()?,
@@ -1754,8 +2025,26 @@ impl ScheduledAction {
         frames
     }
 
+    /// Whether every run gives the same results. Blocks that are cut as the rows arrive are not a dimension of
+    /// a result, unless with the places in them, where the two mean a coordinate that does not depend on it.
+    pub fn check(&self) -> Result<(), FrameError> {
+        let ScheduledAction::Collect(frame) = self;
+        for field in frame.fields() {
+            let roles = frame.erased_roles(field);
+            let counted = roles.into_iter().find(|(_, over)| over.is_counted());
+            if let Some((role, _)) = counted {
+                return Err(FrameError::DependsOnRun(role));
+            }
+            if matches!(&field.ty, FieldType::Index(ty) if ty.into.is_counted()) {
+                return Err(FrameError::DependsOnRun(field.name.clone()));
+            }
+        }
+        Ok(())
+    }
+
     /// The action with its schedule erased, which [`model::eval`](crate::model::eval) evaluates.
     pub fn meaning(&self) -> Result<Action, FrameError> {
+        self.check()?;
         let ScheduledAction::Collect(frame) = self;
         let fields: Vec<&ScheduledField> = frame.fields().iter().collect();
         let Some(first) = fields.first() else {
@@ -1764,17 +2053,10 @@ impl ScheduledAction {
         if fields.iter().any(|field| field.nested != first.nested) {
             return Err(FrameError::FieldsDiffer);
         }
-        let via: Vec<(Name, Via)> = first
-            .roles(frame.top())
-            .map(|(role, dimension)| (role.clone(), Via::Itself(dimension.clone())))
-            .collect();
+        let roles = frame.erased_roles(first).into_iter();
+        let via = roles.map(|(role, dimension)| (role, Via::Itself(dimension)));
+        let via: Vec<(Name, Via)> = via.collect();
         Ok(Action::Collect(gather(&first.meaning, &fields, &via)?))
-    }
-}
-
-impl fmt::Debug for Scheduled {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self}")
     }
 }
 

@@ -210,10 +210,14 @@ impl Description {
                 stored: Stored::Column,
             })
         });
-        let strips = self.strips.iter().filter(|strips| strips.rows == *top);
-        let strip = strips.map(|_| (STRIP.into(), Coord::Block));
+        let mut strips = self.strips.iter();
+        let coordinates = if strips.any(|strips| strips.rows == *top) {
+            vec![(STRIP.into(), Coord::Block), (top.clone(), Coord::Flat)]
+        } else {
+            vec![(top.clone(), Coord::Position)]
+        };
         Layout {
-            top: strip.chain([(top.clone(), Coord::Position)]).collect(),
+            top: coordinates,
             rows: Rows::Every,
             fields: fields.collect(),
         }

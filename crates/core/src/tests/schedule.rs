@@ -978,11 +978,11 @@ fn dense_calls_are_made_strip_by_strip() {
     let action = restrict(&mt.rows().collect()).unwrap();
     let scheduled = schedule(&action, &dataset, Limits::default()).unwrap();
     let expected = "\
-F0[strip, row] = read R.{rid, AF, gene}[strip, row]    # cut into 3 by strip
+F0[strip, row] = read R.{rid, AF, gene}[strip, row]    # cut into 3 by strip, with at
 F1.rid[strip][row] = F0.rid[strip, row]
 F1.AF[strip][row] = F0.AF[strip, row]
 F1.gene[strip][row] = F0.gene[strip, row]
-F1.at[strip][row] = row
+F1.at[strip][row] = F0.at[strip, row]
 F1.at_rid[strip][row] = point(F0.rid[strip, row], genome)
 F2[strip, col, row] = read V.{DP, present}[strip, col, row]    # cut into 3 by strip
 F3[strip, col, genome] = read B.{DP, covered}[strip, col, genome]    # cut into 3 by strip

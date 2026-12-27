@@ -54,6 +54,8 @@ pub enum Coord {
     /// The place it has among those of its block that are there. A coordinate in lists is numbered so, if
     /// the block is a column.
     InBlock,
+    /// The number that a place in a block has in the dimension that is cut into blocks.
+    Flat,
     /// A stretch of a continuous dimension with one value for each field: its first locus, and the first
     /// one after it. It is the last coordinate.
     Run,
@@ -67,7 +69,7 @@ impl Coord {
     /// `NA` last.
     pub fn columns(&self, role: &Name) -> Vec<(Name, HailType)> {
         match self {
-            Coord::Position | Coord::Kept | Coord::Block | Coord::InBlock => {
+            Coord::Position | Coord::Kept | Coord::Block | Coord::InBlock | Coord::Flat => {
                 vec![(role.clone(), COORDINATE)]
             }
             Coord::Run => RUN
@@ -103,7 +105,7 @@ pub enum Stored {
     Column,
     /// The same value on every row there is, so it takes no column.
     Constant(Value),
-    /// The same as the top-level coordinate, as the index field of a filter is, so it takes no column.
+    /// The same as the last top-level coordinate, as the index field of a filter is, so it takes no column.
     Coordinate,
     /// The field with this name of the key that is the top-level coordinate, so it takes no column.
     InKey,

@@ -370,6 +370,20 @@ pub enum FrameError {
     AtEachPoint(Name),
     #[error("{0} is two nested dimensions of one relation")]
     TwoDimensions(Name),
+    #[error("{0} is over the places in a block, and the frame does not have the block outside it")]
+    NotInItsBlock(Name),
+    #[error("{0} is over the places in a block, and is in two of them at once")]
+    TwoBlocks(Name),
+    #[error("two variables are over places in the block {0}, which is not built yet")]
+    PlacesOfOneBlock(Name),
+    #[error(
+        "{0} is over the places in each row, and a filter or a sort of blocks is not built yet"
+    )]
+    BlocksMoved(Name),
+    #[error(
+        "a result is over {0}, which are blocks that are cut as the rows arrive, so it depends on the run"
+    )]
+    DependsOnRun(Name),
     #[error("a frame whose rows are filtered needs something over its rows alone")]
     NoRows,
     #[error("a frame with no fields cannot be collected")]
