@@ -38,7 +38,6 @@
     </p>
     <pre><code>pub struct Layout {
     pub top:    Vec&lt;(Name, Coord)&gt;,   // the first bracket: columns of the relation, outer to inner
-    pub grids:  Vec&lt;(Name, Grid)&gt;,    // for each role, the blocks its dimension is cut into
     pub rows:   Rows,                 // whether every combination of the top-level coordinates has a row
     pub fields: Vec&lt;StoredField&gt;,
 }
@@ -50,13 +49,11 @@ pub struct StoredField {
     pub stored: Stored,
 }
 pub enum Rows   { Every, Some }
-pub enum Coord  { Position, Kept, Key, Block, InBlock, Run }  // a number; the same with gaps; the key itself, a column for each field; the block that the rest is in, and the place in it; or `lo` and `hi`
-pub enum Level  { Dense, InBlock, Sparse(Coord) }  // `[c]`: a value at every place, of the dimension or of one block; `{c}`: only at some
+pub enum Coord  { Position, Kept, Key, Flat, Run }  // a number; the same with gaps; the key itself, a column for each field; for a place in a block, its number in the dimension that is cut; or `lo` and `hi`
+pub enum Level  { Dense, Sparse(Coord) }  // `[c]`: a value at every place; `{c}`: only at some
 pub enum Stored { Column, Constant(Value), Coordinate, InKey }   // no column of its own if it is the same on every row, or is the row’s coordinate or a field of it
-pub struct Grid(/* … */);                     // has an identity, like a dimension
-
 pub struct DatasetType { pub dimensions: Vec&lt;StoredDimension&gt;, pub frames: Vec&lt;(Name, Layout)&gt; }
-pub struct StoredDimension { pub name: Name, pub key: Vec&lt;Name&gt;, pub continuous: bool, pub grid: Grid }
+pub struct StoredDimension { pub name: Name, pub key: Vec&lt;Name&gt;, pub continuous: bool, pub strips: Option&lt;Name&gt; }   // the blocks it is cut into, which dimensions can share
 
 pub enum DimensionRestriction { Intervals(Vec&lt;(Value, Value)&gt;), Kept(Vec&lt;u32&gt;) }
 pub struct Cut { pub block: BlockId, pub within: u32 }   // `within` is 0 unless a block is split
@@ -68,9 +65,10 @@ pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the fram
 
     <h2 id="contract">Contract</h2>
     <ul>
-      <li><code>validate</code> accepts exactly the layouts the design allows: a block index is always top-level, a nested variable stays within one block unless the frame is full-width, and every field has a fill if anything can be missing.</li>
+      <li><code>validate</code> accepts exactly the layouts the design allows, such as those where every field has a fill if anything can be missing.
+      That a block is top-level and outside its places is checked by <a href="frames.html#ragged"><code>frames</code></a>, which knows the dimensions.</li>
       <li><code>schema</code> is deterministic.
-      It does not hold the fills, the grids or whether rows are missing; those stay in the layout.</li>
+      It does not hold the fills or whether rows are missing; those stay in the layout.</li>
       <li>A field reads the same in every layout.
       A layout changes cost, never a value.</li>
     </ul>
@@ -101,8 +99,11 @@ pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the fram
       <li><strong>A Group uses the key.</strong>
       The gene is the coordinate of a relation with a row for each gene, and the field <code>gene</code> takes no further column.
       So a row says which group it belongs to with what it holds already, and numbering the groups is not a step.</li>
-      <li><strong>Packing into lists numbers the places again, from 0,</strong> because a place in a list is all the coordinate that a list has.
-      Where there is a list for each block, as for the rows of a strip, the numbers start again in each.</li>
+      <li><strong>Packing into lists numbers the places again, from 0,</strong> because a place in a list is all the coordinate that a list has.</li>
+      <li><strong>A place in a block is a coordinate of its own dimension,</strong> and is stored in one of two ways.
+      In a list it counts from 0 in each block.
+      In a column it can also be the number it has in the dimension that is cut, <code>Flat</code>, as the row of a stored call is.
+      Then the index field out of the block is the coordinate itself, and takes no column.</li>
     </ul>
     <p>
       An index field stores whatever the dimension it points into uses.
@@ -112,7 +113,8 @@ pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the fram
 C1[c1]      1  3  4                 # after a filter: kept, with gaps
 K[][c1]     0  1  2                 # packed: up_c is the list [1, 3, 4]</code></pre>
     <p>
-      One dimension can therefore have several numberings, and <a href="schedule.html#packed-dimensions"><code>schedule</code> never mixes them</a>.
+      These are ways to store a coordinate, and say nothing about what it is.
+      One dimension can be stored in several, and <a href="schedule.html#packed-dimensions"><code>schedule</code> never mixes them</a>.
     </p>
 
     <h3 id="what-a-layout-says">What a layout says</h3>
@@ -126,7 +128,7 @@ V.present[st, cb, j, v]       = True       else False # takes no column
 Ref.{DP, GQ}[st, cb, j, p]                 else NA    # one row per run of loci
 A.x[rb, cb][r, c]                          else 0.0   # a block-sparse matrix: one row per stored tile</code></pre>
     <p>
-      It says four things:
+      It says three things:
     </p>
     <ul>
       <li><strong>What is a column and what is inside a value.</strong>
@@ -139,8 +141,11 @@ A.x[rb, cb][r, c]                          else 0.0   # a block-sparse matrix: o
       <li><strong>What a missing row reads as.</strong>
       The value after <code>else</code> is the <a href="../glossary.html#fill">fill</a>: <code>NA</code> or a constant.
       A nested variable in braces, <code>{c}</code>, holds only some places, and the others read as the fill too.</li>
-      <li><strong>How each dimension is cut into blocks,</strong> its <a href="#grids">grid</a>.</li>
     </ul>
+    <p>
+      How a dimension is cut into blocks is not part of the layout.
+      <code>cb</code> is over the column blocks and <code>c</code> over the places in them, and the second dimension knows its <a href="#grids">grid</a>.
+    </p>
 
     <h4 id="fill-per-field">Rows belong to the frame, fills to the field</h4>
     <p>
@@ -239,15 +244,31 @@ runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 
       A stored dimension is cut into blocks: 4,096 coordinates each, or for the variants of a VDS a stretch of the genome.
       Blocks of rows are strips and blocks of columns are column blocks.
     </p>
+    <p>
+      A <strong>grid</strong> is an index field from the dimension to its blocks, “block of”, which keeps order.
+      The blocks are a dimension, and so are the places in them, which are <a href="frames.html#ragged">ragged</a> in the blocks (<a href="#blocks-are-dimensions">decision</a>):
+    </p>
+    <pre><code>row    = (st, r)      r: a place in strip st
+genome = (st, p)      the same strips, cut from another dimension
+col    = (cb, c)</code></pre>
     <ul>
+      <li><strong>A pair means one coordinate of the dimension that is cut.</strong>
+      So <code>E[r, cb][c]</code> is over the rows and the columns, and <code>c</code> alone is over neither.
+      At full width, in <code>E[r][c]</code>, there is no grid, and <code>c</code> is over the columns.</li>
+      <li><strong>The places of a genome are its loci.</strong>
+      Nothing is numbered again, and the extent of a strip is a stretch of the genome.</li>
       <li><strong>Work is cut only along top-level variables.</strong>
       A list cannot span batches or tasks, so a nested variable stays within one block, or within the box of a full-width row.</li>
       <li><strong>A block with no row stores nothing.</strong>
       That is how block-sparse matrices and empty strips work, with no extra metadata.</li>
-      <li><strong>Two frames meet block by block only if their grids are the same,</strong> because block 3 of one has to hold the coordinates of block 3 of the other.
-      A grid has an identity <a href="frames.html#same-dimension">like a dimension</a>: it is a stored dataset’s, or it comes from another grid through an index field.
-      So the columns that a filter keeps are in uneven blocks, and every frame gathered through that filter has the same ones.
-      Where grids differ, <code>schedule</code> puts a conversion in front of one of them.</li>
+      <li><strong>Two frames meet block by block if they have the same block dimension,</strong> and place by place if they have the same grid.
+      The calls and the reference data of a VDS are in the same strips, so they meet block by block, one by its variants and the other by its loci.
+      Where the block dimensions differ, <code>schedule</code> puts a conversion in front of one of them.</li>
+      <li><strong>A filter of a blocked frame keeps the blocks</strong> and makes new places.
+      The columns it keeps are then in uneven blocks, and every frame gathered through that filter has the same ones.
+      This holds for any index field that keeps order, and for no other: after a sort there is a new grid, or none.</li>
+      <li><strong>Blocks can also be counted as the rows arrive,</strong> as the strips of <a href="../topics/matrix-products.html#strips-are-counted">a product’s stored input</a> are.
+      Where they end then depends on the run, so a result that is over them is an error.</li>
     </ul>
 
     <h3 id="dataset-bundles">A stored dataset is a list of frames</h3>
@@ -411,7 +432,7 @@ Table:         G
       BLAS needs a dense tile, and a row-wise export needs entries in row order.</li>
       <li><strong>Two inputs disagree on the order of their brackets.</strong>
       A frame stored by column cannot be combined with one stored by row unless one of them is converted.</li>
-      <li><strong>Two inputs are cut by different <a href="#grids">grids</a>.</strong></li>
+      <li><strong>Two inputs are in different <a href="#grids">blocks</a>.</strong></li>
       <li><strong>A sink asks for a layout.</strong>
       The layout of a written dataset is a write option.</li>
     </ol>
@@ -443,7 +464,7 @@ Table:         G
       </ul>
     </div>
     <ul>
-      <li><strong>The allele dimension is a dependent dimension</strong>, which is a new concept: its extent is a function of the row (two alleles at most rows, more at multi-allelic ones).
+      <li><strong>The allele dimension is <a href="frames.html#ragged">ragged</a> in the rows</strong>, as only the places in a block are so far: its extent is a function of the row (two alleles at most rows, more at multi-allelic ones).
       Its dimension table is keyed by the parent dimension, <code>(rid, a)</code>, and an Arrow list’s offsets carry the ragged extent.</li>
       <li><strong><code>PL</code> and <code>LPL</code> are indexed by genotype</strong> (unordered allele pairs), a dimension derived from the allele dimension.
       Restricting alleles must remap it, as <code>number='G'</code> does in <code>local_to_global</code>.
@@ -477,7 +498,7 @@ Table:         G
       Intersections walk one list and look up in the other, and unions use the fallback.
       Neither is measured, and a two-way merge kernel is the likely next addition.</li>
       <li><strong>More than two dimensions is planned, not built.</strong>
-      Dependent dimensions and genotype-indexed fields (<a href="#more-than-two-dimensions">above</a>) are undesigned, and the Python surface for a third dimension is an open API question.</li>
+      Ragged dimensions that are not places in a block, and genotype-indexed fields (<a href="#more-than-two-dimensions">above</a>) are undesigned, and the Python surface for a third dimension is an open API question.</li>
     </ul>
 
 
@@ -508,6 +529,23 @@ Table:         G
       <p>
         <strong>Would reverse it.</strong>
         Nothing we expect.
+      </p>
+    </div>
+    <div class="decision" id="blocks-are-dimensions">
+      <div class="decision-title">A block and its places are two dimensions</div>
+      <p>
+        The variables of a scheduled statement over blocks and over the places in them are ordinary ones, and the only other fact is the grid, an index field that keeps order.
+        Types, reading, writing and <a href="model.html#one-model-or-two">erasing the schedule</a> then need no rule for blocks beyond the ones for ragged roles.
+        A layout is left with one job, which is to say how a coordinate is stored.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A block as a column that is not a dimension, with the places in it as a second numbering of the dimension that is cut.
+        Every field then has to say which of its nested variables are in a block, a frame with two blocks of one dimension cannot say which place is in which, and strips that are counted have no meaning.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        <a href="lower.html"><code>lower</code></a> needing a rule that names a block.
       </p>
     </div>
     <div class="decision" id="layouts-as-statements">

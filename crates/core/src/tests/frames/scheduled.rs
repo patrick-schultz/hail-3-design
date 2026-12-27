@@ -484,7 +484,7 @@ fn a_place_in_a_strip_is_not_the_number_of_a_row() {
     let lists = rows_in_lists(&dataset);
     let levels = lists.layout().fields.into_iter().map(|field| field.nested);
     for nested in levels {
-        assert_eq!(nested, vec![("row".into(), Level::InBlock)]);
+        assert_eq!(nested, vec![("row".into(), Level::Dense)]);
     }
 
     let calls = read(&calls, &["DP", "present"]).unwrap();
@@ -522,7 +522,7 @@ fn a_place_in_a_strip_is_not_the_number_of_a_row() {
     assert!(tile(through("own"), [2, 2]).is_ok());
     let made = tile(through("at"), [2, 2]).unwrap();
     let nested = &made.layout().fields[3].nested;
-    let expected = [("row", Level::InBlock), ("col", Level::Dense)];
+    let expected = [("row", Level::Dense), ("col", Level::Dense)];
     assert_eq!(*nested, expected.map(|(role, level)| (role.into(), level)));
     assert_eq!(
         tile(ScheduledSubscript::Var("r".into()), [2, 2]).unwrap_err(),
@@ -554,9 +554,9 @@ fn tiles_mean_the_entries_they_hold() {
     };
     let tiles = Scheduled::tiles(tiles, ["st", "cb"]).unwrap();
     let layout = tiles.layout();
-    let blocks = ["st", "cb"].map(|role| (role.into(), Coord::Block));
+    let blocks = ["st", "cb"].map(|role| (role.into(), Coord::Position));
     assert_eq!(layout.top, blocks);
-    let nested = ["row", "col"].map(|role| (role.into(), Level::InBlock));
+    let nested = ["row", "col"].map(|role| (role.into(), Level::Dense));
     assert_eq!(layout.fields[0].nested, nested);
     assert!(tiles.is_materialized() && !tiles.is_value());
     let [row, col] = ["row", "col"].map(|role| dimension(&tiles, role));

@@ -513,7 +513,7 @@ x[r]                 = a dictionary over the keys seen, of arrays of that length
     <p>
       Two nested variables that are kept make the state a tile, with one state of the leaf in each cell:
     </p>
-    <pre><code>T[st][v, s]         += first(call)                 tile(first)              a row is one call, or one run: a range of v
+    <pre><code>T[st][r, s]         += first(call)                 tile(first)              a row is one call, or one run: a range of r
 K[][s, s2]          += dot(z[v][s], z[v][s2])      tile(dot)                a row is one variant
 K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   tile(over(dot))          a row is two tiles</code></pre>
     <ul>

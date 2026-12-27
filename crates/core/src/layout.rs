@@ -3,8 +3,9 @@
 //! A layout is written with two brackets, `GT[r, cb][c]`. The variables in the first are columns of
 //! the relation, and those in the second are places inside the value on a row.
 //!
-//! Not built yet: nested coordinates that are not dense, and grids. So a layout says that a variable is
-//! a block, and not which coordinates are in it.
+//! A layout does not say that a variable is over blocks or over the places in one. Its [`Dimension`] does.
+//!
+//! Not built yet: nested coordinates that are not dense.
 
 use std::collections::BTreeSet;
 
@@ -40,7 +41,7 @@ pub enum Rows {
     Some,
 }
 
-/// How a top-level coordinate is stored.
+/// How a top-level coordinate is stored, and nothing about what its dimension is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Coord {
     /// The coordinate's place in its dimension's order.
@@ -49,12 +50,8 @@ pub enum Coord {
     Kept,
     /// The values of these fields, which are its unique key, with a column for each.
     Key(Vec<(Name, HailType)>),
-    /// The number of a block that the variables after it are in. They say where a row is without it.
-    Block,
-    /// The place it has among those of its block that are there. A coordinate in lists is numbered so, if
-    /// the block is a column.
-    InBlock,
-    /// The number that a place in a block has in the dimension that is cut into blocks.
+    /// The number that a place in a block has in the dimension that is cut into blocks. The place itself
+    /// would be a [`Coord::Position`].
     Flat,
     /// A stretch of a continuous dimension with one value for each field: its first locus, and the first
     /// one after it. It is the last coordinate.
@@ -69,7 +66,7 @@ impl Coord {
     /// `NA` last.
     pub fn columns(&self, role: &Name) -> Vec<(Name, HailType)> {
         match self {
-            Coord::Position | Coord::Kept | Coord::Block | Coord::InBlock | Coord::Flat => {
+            Coord::Position | Coord::Kept | Coord::Flat => {
                 vec![(role.clone(), COORDINATE)]
             }
             Coord::Run => RUN
@@ -94,10 +91,8 @@ pub fn key_column(role: &Name, field: &Name) -> Name {
 /// How the places of a nested variable are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
-    /// A value at every place.
+    /// A value at every place there is, which for places in a block are those of the block on the row.
     Dense,
-    /// A value at every place that is in the block on the row.
-    InBlock,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,7 +204,7 @@ pub fn schema(layout: &Layout) -> Schema {
                 .nested
                 .iter()
                 .fold(field.value.clone(), |ty, (_, level)| match level {
-                    Level::Dense | Level::InBlock => HailType::array(ty),
+                    Level::Dense => HailType::array(ty),
                 });
             Field::new(field.name.as_ref(), ty.arrow(), true)
         });

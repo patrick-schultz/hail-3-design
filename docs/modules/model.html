@@ -51,7 +51,9 @@ pub enum OnError {
     Substitute(Seed),                              // a failed expression gets a generated value of its type
 }
 
-pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;ModelFrame&gt;, on_error: OnError) -&gt; Result&lt;ModelResult, EvalError&gt;;</code></pre>
+pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;ModelFrame&gt;, on_error: OnError) -&gt; Result&lt;ModelResult, EvalError&gt;;
+/// The same, where `split` says which block each coordinate of a dimension is in.
+pub fn eval_in_blocks(action: &amp;Action, sources: …, split: Split, on_error: OnError) -&gt; Result&lt;ModelResult, EvalError&gt;;</code></pre>
     <p>
       It evaluates expressions with <code>expr::eval</code>, one combination of coordinates at a time, and updates each aggregator from <code>aggregators</code> one value at a time.
       So it shares scalar functions and aggregators with production, and nothing else: layouts, fills, joins, kernels and loop orders are all independent.
@@ -158,6 +160,9 @@ pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;Mod
       <div class="decision-title">A scheduled action is evaluated by erasing its schedule</div>
       <p>
         <a href="schedule.html#two-brackets">Merging the two brackets</a> of every subscript, and each block with the place inside it, turns a scheduled statement into an unscheduled one, which this module already evaluates.
+        A block variable without its places becomes a reduction through the <a href="layout.html#grids">grid</a>, “block of”, just as a Group is reduced through its index field.
+        So a frame of partial sums, one for each strip, has a meaning too.
+        It depends on where the strips are cut, which is an input of the evaluation, and an action’s result must not.
         A frame that holds fields with different nested variables is split into one frame for each.
         The model then stays the one thing every suite trusts.
         It does not check the functions that run on fibers and tiles: each aggregator’s <a href="aggregators.html#contract">contract</a> does, by comparing them with the leaf on expanded input.

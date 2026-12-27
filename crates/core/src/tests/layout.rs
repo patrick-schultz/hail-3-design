@@ -114,7 +114,7 @@ fn a_sparse_frame_has_a_row_for_each_call_or_run() {
             .map(|field| (field.name().clone(), field.data_type().clone()))
             .collect()
     };
-    let (block, at) = (("strip", Coord::Block), ("col", Coord::Position));
+    let (block, at) = (("strip", Coord::Position), ("col", Coord::Position));
     let column = |name: &str, ty: DataType| (name.to_string(), ty);
     let common = [
         column("strip", DataType::Int64),

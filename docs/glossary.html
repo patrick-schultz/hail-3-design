@@ -207,9 +207,26 @@
       </dd>
       <dt id="grid">Grid</dt>
       <dd>
-        How a dimension is cut into blocks.
-        Frames can be combined block by block only if they use the same one.
+        How a dimension is cut into blocks: an index field from the dimension to its blocks that keeps order.
+        A coordinate is then also a pair, a block and a place in it, and frames can be combined place by place only if they use the same grid.
         See <a href="modules/layout.html#grids"><code>layout</code></a>.
+      </dd>
+      <dt id="block">Block</dt>
+      <dd>
+        Neighbouring coordinates of a dimension that are stored and scheduled together.
+        The blocks of a grid are a dimension of their own; blocks of rows are <a href="#strip">strips</a>, and blocks of columns are column blocks.
+        <div class="avoid"><em>Avoid:</em> chunk, partition; tile, which is a stored value.</div>
+      </dd>
+      <dt id="place">Place</dt>
+      <dd>
+        Where a coordinate is among those of one block, counting from 0.
+        The places in a block are a dimension, which is <a href="#ragged">ragged</a> in the blocks.
+        <div class="avoid"><em>Avoid:</em> offset; position, which is the place in the whole dimension.</div>
+      </dd>
+      <dt id="ragged">Ragged</dt>
+      <dd>
+        Said of a role whose extent depends on the coordinates at other roles of the same frame: the places in a block, the elements of an array, the <a href="#ties">ties</a> under a key.
+        <div class="avoid"><em>Avoid:</em> dependent dimension, jagged.</div>
       </dd>
       <dt id="fiber">Fiber</dt>
       <dd>

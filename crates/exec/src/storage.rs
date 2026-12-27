@@ -212,7 +212,7 @@ impl Description {
         });
         let mut strips = self.strips.iter();
         let coordinates = if strips.any(|strips| strips.rows == *top) {
-            vec![(STRIP.into(), Coord::Block), (top.clone(), Coord::Flat)]
+            vec![(STRIP.into(), Coord::Position), (top.clone(), Coord::Flat)]
         } else {
             vec![(top.clone(), Coord::Position)]
         };
@@ -502,11 +502,9 @@ fn numbered(
     first: usize,
     rows: &RecordBatch,
 ) -> Result<RecordBatch> {
-    let coordinates = layout.top.iter().map(|(_, coord)| -> ArrayRef {
-        let of_row = |row: usize| match coord {
-            Coord::Block => i,
-            _ => first + row,
-        };
+    let coordinates = layout.top.iter().map(|(role, _)| -> ArrayRef {
+        // A file has the rows of one strip.
+        let of_row = |row: usize| if **role == *STRIP { i } else { first + row };
         let numbers = (0..rows.num_rows()).map(of_row);
         let numbers = numbers.map(|i| i64::try_from(i).expect("a row number"));
         Arc::new(Int64Array::from_iter_values(numbers))
@@ -514,7 +512,7 @@ fn numbered(
     let mut columns: Vec<ArrayRef> = coordinates.collect();
     for field in &layout.fields {
         let values = named(rows, &field.name)?;
-        if let Some((over, Level::Dense)) = field.nested.first() {
+        if let Some((over, _)) = field.nested.first() {
             let expected = description.dimensions[over].count;
             let wrong = |found: String| StorageError::WrongLength {
                 field: field.name.clone(),

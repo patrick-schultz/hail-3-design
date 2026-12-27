@@ -185,7 +185,7 @@ y    = π[c, f(w, if matched is null then 0 else x)](C ⟕[c] π[c, x, matched =
       <li><strong>Where the read goes through an index field,</strong> an <code>NA</code> index gives <code>NA</code> and not the fill, so the test asks for that first.</li>
       <li><strong>A missing row has no list either.</strong>
       A nested field then reads as a list of its fill, as long as the block.
-      The length comes from the grid, never from the row.</li>
+      The length comes from the <a href="layout.html#grids">grid</a>, never from the row.</li>
     </ul>
 
     <h4 id="group-join">A reduction with <code>for every</code></h4>
@@ -287,7 +287,7 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
           <tr>
             <td>An output that holds coordinates</td>
             <td>The column of the index field, or the coordinate’s own column.
-            For a nested variable, the list <code>0, 1, …</code>, or the coordinates themselves where <code>γ</code> packs the rows of a strip</td>
+            For a nested variable, the list <code>0, 1, …</code>, or for the index field out of a strip, the numbers of its rows, which <code>γ</code> packs</td>
           </tr>
           <tr>
             <td>Read with a gather folded in</td>
@@ -397,7 +397,7 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
             Its rows send nothing to the aggregate, but give every coordinate a row and carry the columns of <code>F</code> (<a href="../topics/walkthroughs.html#frame-in-the-union">why not a join</a>)</td>
           </tr>
           <tr>
-            <td>A stored coordinate read through a list, as in <code>V.DP[st, s, S.up_v[st][v]]</code></td>
+            <td>A stored coordinate read through a list, as in <code>V.DP[st, s, S.up_v[st][r]]</code></td>
             <td>Join with the frame that has the list, then <code>searchsorted</code> for both ends of the stretch that the stored row covers.
             The list is <a href="../topics/walkthroughs.html#shared-loci">shared between the rows</a>.</td>
           </tr>

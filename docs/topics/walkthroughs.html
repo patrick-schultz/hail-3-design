@@ -268,12 +268,12 @@ out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
       <code>q</code> is a row aggregate that is used with the entries again, so the order is full-width and a box is a few strips across every sample, as in Canary&nbsp;1.
       The only new step is at the front, where two sparse inputs become one dense field.
     </p>
-<pre><code>loops:  strips (box), strip, v1 in the strip;  nested: column blocks, columns in each
+<pre><code>loops:  strips (box), strip, r in the strip;  nested: column blocks, columns in each
 
-S[st][v1]        = R1.{up_v, at_locus}[v1]
-T = S + g[st][v1, s] += first(n_alt(V.LGT[st, s, S.up_v[st][v1]]))   where V.present[…]                              # a row is one call
-      + g[st][v1, s] += first(0)                                     where Ref.covered[st, s, p][S.at_locus[st][v1]]   # a row is one run p
-F0.g[v1][s]      = T.g[st][v1, s]
+S[st][r]         = read R1.{up_v, at_locus} in strips, with v1                  # r: a place in the strip; v1: the variant it is
+T = S + g[st][r, s] += first(n_alt(V.LGT[st, s, S.up_v[st][r]]))   where V.present[…]                              # a row is one call
+      + g[st][r, s] += first(0)                                    where Ref.covered[st, s, p][S.at_locus[st][r]]   # a row is one run p
+F0.g[T.v1[st][r]][s] = T.g[st][r, s]                                             # out of the strips
 F1 = F0 + q[v1] += (count, sum, sumsq)(g[v1][s])                weight defined(g[v1][s])
         + mean[v1], len[v1]
 F2               = compact(F1, len &gt; 0.1)                                       # over v2
@@ -298,7 +298,7 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       A left join of <code>S</code> with the tiles would give the same rows, but DataFusion’s merge join collects its output into full batches, and here a row is a whole strip.
       A partition of eight strips then took 3.5&nbsp;GB, and takes 0.5&nbsp;GB with the union <em>(run on 56.0.0)</em>.</li>
       <li><strong>One aggregate writes the tile.</strong>
-      Its output has <code>v1</code> and <code>s</code> in the second bracket, so <a href="../modules/aggregators.html#tiles-as-state">its state is a tile</a>, one byte per cell.
+      Its output has <code>r</code> and <code>s</code> in the second bracket, so <a href="../modules/aggregators.html#tiles-as-state">its state is a tile</a>, one byte per cell.
       The rows arrive a strip at a time, calls first, and a run writes only the cells no call has written, so a call that is <code>NA</code> stays <code>NA</code>.</li>
       <li><strong>The order is there already.</strong>
       Both scans are sorted by strip, and <a href="../modules/df_ext.html#ordered-union"><code>OrderedUnion</code></a> keeps the inputs of a box in one partition.

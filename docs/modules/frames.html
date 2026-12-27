@@ -47,6 +47,13 @@ pub enum Key {
     Range,                // a dense integer range, as in a plain matrix
 }
 
+impl Dimension {
+    pub fn blocks(label: &amp;str) -&gt; Dimension;    // blocks of any dimensions, made by `schedule`
+    pub fn counted(label: &amp;str) -&gt; Dimension;   // the same, but where each one ends depends on the run
+    pub fn places(grid: Grid) -&gt; Dimension;     // the places in the blocks of a grid
+}
+pub struct Grid { block_of: Frame }    // an index field that keeps order, from a dimension to its blocks
+
 pub struct Frame(Arc&lt;FrameNode&gt;);     // one logical relation
 impl Frame {
     pub fn roles(&amp;self) -&gt; &amp;BTreeMap&lt;Name, Dimension&gt;;  // a set: nothing depends on an order of roles
@@ -99,6 +106,12 @@ pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: Writ
     <h2 id="suite">Suite</h2>
     <p>
       For each typing rule, one accepted and one rejected construction, with the error naming the rule.
+    </p>
+    <p id="any-split">
+      <strong>The result of a scheduled action is the same however <a href="layout.html#grids">counted strips</a> are cut.</strong>
+      The generator picks an action over stored tiles and any split of the rows that keeps their order, with empty strips too, and <a href="model.html#one-model-or-two"><code>model</code></a> evaluates the action with it.
+      The law can fail: a statement that squares the count of each strip before adding them up gives another result for another split.
+      A result that is over the strips themselves is a type error.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
@@ -169,7 +182,7 @@ fields:  rsid, qual         span {row}
       <li>A <strong>key</strong> is fields whose values name coordinates.
       The distinct keys are unique and sorted, and they are what Lookup and Join match on.</li>
       <li><strong>Ties</strong> are the coordinates that share one key.
-      They are told apart only by their order, and they form an anonymous ragged dimension under the key.</li>
+      They are told apart only by their order, and they form an anonymous <a href="#ragged">ragged</a> dimension under the key.</li>
     </ul>
     <div class="table-wrap">
       <table>
@@ -221,6 +234,36 @@ fields:  rsid, qual         span {row}
       See <a href="../topics/continuous-dimensions.html">continuous dimensions</a>.
     </p>
 
+    <h3 id="ragged">Ragged roles</h3>
+    <p>
+      A role is <strong>ragged</strong> if how many coordinates it has depends on the coordinates at other roles of the frame.
+      A strip of the variants may hold 4,096 of them, and the last strip fewer:
+    </p>
+    <pre><code>row          0  1  2  3  4
+block of     0  0  0  1  1        # an index field from the rows to their strips, which keeps order
+(st, r)      (0, 0)  (0, 1)  (0, 2)  (1, 0)  (1, 1)</code></pre>
+    <ul>
+      <li><strong>The structure is one index field that keeps order,</strong> from a flat dimension to an outer one.
+      A coordinate of the flat dimension is then also a pair: an outer coordinate, and its place among those that the field sends there.
+      The pairs are in the order of the flat dimension.</li>
+      <li><strong>The places are a dimension of their own,</strong> and a role over it is ragged.</li>
+      <li><strong>A <a href="layout.html#grids">grid</a> is such an index field that storage or the schedule chose.</strong>
+      The outer dimension has the blocks, and the field is “block of”.
+      Elements under their parent and ties under a key have the same structure, which the IR <a href="#one-ragged-structure">does not use for them yet</a>.</li>
+    </ul>
+    <p>
+      Only a scheduled frame is over the places in blocks.
+      It records, for each ragged role, the roles that its extent depends on.
+      In <code>K[cb, cb2][c, c2]</code> both nested roles are over the places of one grid, and the record says that <code>c</code> is in <code>cb</code> and <code>c2</code> in <code>cb2</code>.
+      Three rules check it:
+    </p>
+    <ul>
+      <li><strong>In a frame,</strong> the roles that a ragged role depends on are there too, outside it in the order of storage.</li>
+      <li><strong>In a statement,</strong> a variable over places is in the same block in every input that reads it.</li>
+      <li><strong>In an output,</strong> a role over places comes with its block.
+      The way out of a block is to write through an index field into the flat dimension, as in <code>D[S.at[st][r]] = …</code>.</li>
+    </ul>
+
     <h3 id="same-dimension">When two dimensions are the same</h3>
     <p>
       <strong>Every call of a dimension constructor makes a new dimension.</strong>
@@ -231,7 +274,7 @@ fields:  rsid, qual         span {row}
 x[r1] = f(R1.AF[r1]);   y[r1] = g(R1.AC[r1])      # both over r1, so x and y combine directly
 R2 = compact(R, AC &gt; 10)                          # another dimension: reaching x from r2 takes a Lookup</code></pre>
     <p>
-      Four kinds of dimension are named by something other than a call, and are the same wherever they appear:
+      Five kinds of dimension are named by something other than a call, and are the same wherever they appear:
     </p>
     <div class="table-wrap">
       <table>
@@ -257,6 +300,11 @@ R2 = compact(R, AC &gt; 10)                          # another dimension: reachi
           <tr>
             <td>A Range</td>
             <td><code>n</code></td>
+          </tr>
+          <tr>
+            <td>The strips that a dataset is stored in, and the places in them</td>
+            <td>The stored dataset and its version.
+            Its rows and its genome are cut into the same strips by two grids, so the places are two dimensions and the strips are one.</td>
           </tr>
         </tbody>
       </table>
@@ -962,6 +1010,17 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       <p>
         <strong>Would reverse it.</strong>
         A method whose state is as large as the entries, or one with thousands of very short steps.
+      </p>
+    </div>
+
+    <div class="decision open" id="one-ragged-structure">
+      <div class="decision-title">Open: whether ties and the elements of an array are ragged roles too</div>
+      <p>
+        The places in a block, the ties under a key and the elements of an array are each <a href="#ragged">one index field that keeps order</a>.
+        Only the first are recorded that way.
+        Ties are a flag on the dimension, and the elements of an array are a dimension only once an Unnest has made them one.
+        One treatment would let a scheduled frame hold any of them in its second bracket under the same three rules.
+        It has to show that a list inside a value, as in <code>AD[r][c, i]</code>, needs no rule of its own: its extent depends on two roles, which the record allows and nothing builds yet.
       </p>
     </div>
 

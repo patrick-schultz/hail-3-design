@@ -99,7 +99,7 @@ impl Strips {
         };
         Layout {
             top: vec![
-                (STRIP.into(), Coord::Block),
+                (STRIP.into(), Coord::Position),
                 (self.cols.clone(), Coord::Position),
                 (along.0.clone(), along.1),
             ],

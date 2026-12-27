@@ -187,7 +187,7 @@ impl Metadata for Dataset {
             }
         });
         let layout = Layout {
-            top: [("strip".into(), Coord::Block)]
+            top: [("strip".into(), Coord::Position)]
                 .into_iter()
                 .chain(along)
                 .collect(),

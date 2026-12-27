@@ -321,16 +321,17 @@ workers:       γ final(exchange(γ partial[; tile(dot)(z, z)](InTasks[workers](
     <div class="decision" id="strips-are-counted">
       <div class="decision-title">A stored input is cut into strips by counting the rows that a partition computes</div>
       <p>
-        <code>dot</code> reduces the rows, so which strip a row is in changes no result.
+        <code>dot</code> reduces the rows, so which strip a row is in changes no result, which <a href="../modules/frames.html#any-split">the suite of <code>frames</code></a> checks with generated splits.
+        A result over the strips themselves would depend on the run, and is an error.
         Counting gives full tiles after any filter, and a partition needs nothing from its neighbours.
         This is for the temporary input of a product that reduces the rows.
-        A stored dataset has its strips on the grid, where the number of a strip says which rows it has.
+        The strips of a stored dataset are the same in every run, and the number of one says which rows it has.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        Strips on the grid of the rows’ numbers.
+        Strips that are ranges of the rows’ numbers.
         After a filter that keeps 1% of the variants, a strip of 4,096 would have 41 rows.
-        A file that ends inside a strip would need an exchange of the entries, or scans that are cut on the grid.
+        A file that ends inside a strip would need an exchange of the entries, or scans that are cut at the same numbers.
       </p>
       <p>
         <strong>Would reverse it.</strong>

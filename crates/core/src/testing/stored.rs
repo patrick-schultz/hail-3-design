@@ -39,7 +39,7 @@ fn places<'a>(roles: &[(&'a Name, usize)]) -> Vec<BTreeMap<&'a Name, usize>> {
 /// # Panics
 ///
 /// If the frame does not have the fields of the layout, or one is an index field, or a coordinate is a
-/// key, a block or a run, or rows can be missing.
+/// key, a run or a number that a block was cut from, or rows can be missing.
 pub fn materialize(frame: &ModelFrame, layout: &Layout) -> RecordBatch {
     let is_number = |(_, coord): &(Name, Coord)| matches!(coord, Coord::Position | Coord::Kept);
     assert!(layout.top.iter().all(is_number), "each has a number");
@@ -227,7 +227,7 @@ fn unnest<'a>(
 /// # Panics
 ///
 /// If the frame does not have the fields of the layout, or one is an index field or is nested or has no
-/// fill, or a coordinate is a key or a block.
+/// fill, or a coordinate is a key.
 pub fn materialize_sparse(frame: &ModelFrame, layout: &Layout) -> RecordBatch {
     let top = layout.top.iter();
     let top: Vec<(&Name, usize)> = top.map(|(role, _)| (role, frame.extents[role])).collect();
@@ -284,7 +284,7 @@ pub fn materialize_sparse(frame: &ModelFrame, layout: &Layout) -> RecordBatch {
                 let to = rows.iter().map(|(_, end, _)| locus(*end));
                 columns.push(to_arrow(&HailType::Int32, &to.collect::<Vec<_>>()));
             }
-            Coord::Key(_) | Coord::Block | Coord::InBlock => panic!("the model has no {coord:?}"),
+            Coord::Key(_) => panic!("the model has no {coord:?}"),
         }
     }
     for (i, field) in layout.fields.iter().enumerate() {
@@ -300,7 +300,8 @@ pub fn materialize_sparse(frame: &ModelFrame, layout: &Layout) -> RecordBatch {
 }
 
 /// The fields that some batches hold in a layout where rows can be missing. The rows do not say how many
-/// coordinates there are. A block is not a coordinate of the fields.
+/// coordinates there are. A coordinate that has no extent is a block that the others are in, which the fields
+/// do not vary along.
 ///
 /// # Errors
 ///
@@ -351,11 +352,13 @@ pub fn denote_sparse(
         let mut at = vec![BTreeMap::new()];
         for (role, coord) in &layout.top {
             let first = place(values.next().expect("a coordinate"));
+            if !extents.contains_key(role) {
+                continue;
+            }
             let places = match coord {
-                Coord::Block => continue,
                 Coord::Run => first..place(values.next().expect("the end of a run")),
                 Coord::Position | Coord::Kept | Coord::Flat => first..first + 1,
-                Coord::Key(_) | Coord::InBlock => panic!("{role} is not numbered in the model"),
+                Coord::Key(_) => panic!("{role} is not numbered in the model"),
             };
             let with = |at: &BTreeMap<_, _>| {
                 let at = at.clone();

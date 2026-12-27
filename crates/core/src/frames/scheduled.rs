@@ -512,7 +512,7 @@ impl Scheduled {
         let coord = match &old.coord {
             Coord::Position | Coord::Kept => Coord::Kept,
             Coord::Key(key) => Coord::Key(key.clone()),
-            Coord::Block | Coord::InBlock | Coord::Flat | Coord::Run => {
+            Coord::Flat | Coord::Run => {
                 unreachable!("rows with one have another variable too")
             }
         };
@@ -665,7 +665,7 @@ impl Scheduled {
         let top = [(strip, strips), (block, blocks)].map(|(role, dimension)| TopLevel {
             role: role.into(),
             dimension,
-            coord: Coord::Block,
+            coord: Coord::Position,
         });
         let fields = fields.collect();
         let kind = ScheduledKind::Tiles(tiles.clone());
@@ -914,15 +914,7 @@ impl Scheduled {
             nested: field
                 .nested
                 .iter()
-                .map(|(role, dimension)| {
-                    let is_in_block = dimension.grid().is_some();
-                    let level = if is_in_block {
-                        Level::InBlock
-                    } else {
-                        Level::Dense
-                    };
-                    (role.clone(), level)
-                })
+                .map(|(role, _)| (role.clone(), Level::Dense))
                 .collect(),
             fill: read.and_then(|read| read.fill(&field.name)).cloned(),
             stored: field.stored.clone(),
@@ -1277,13 +1269,8 @@ impl ScheduledInput {
             input: self.name.clone(),
             role: role.clone(),
         })?;
-        let is_in_block = dimension.grid().is_some();
-        let coord = if is_in_block {
-            Coord::InBlock
-        } else {
-            Coord::Position
-        };
-        Ok((dimension, coord))
+        // A list counts from 0, in its block if it has the places of one.
+        Ok((dimension, Coord::Position))
     }
 }
 
