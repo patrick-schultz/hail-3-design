@@ -11,13 +11,14 @@ use datafusion::datasource::provider_as_source;
 use datafusion::logical_expr::LogicalPlanBuilder;
 use datafusion::object_store::memory::InMemory;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
+use hail_core::expr::Expr;
 use hail_core::frames::{Action, Frame, FrameKind, SourceId};
 use hail_core::hail2::{Axis, COVERED, MatrixTable, PRESENT, VariantDataset};
 use hail_core::layout::{Coord, Layout, Rows, Stored, StoredField};
 use hail_core::model::{ModelField, ModelFrame};
 use hail_core::schedule::ScheduleError;
 use hail_core::testing::frames::{Dataset, dataset, same};
-use hail_core::testing::hail2::{Method, Named, Reference, annotate, pipeline_on};
+use hail_core::testing::hail2::{Method, Named, Reference, annotate, field, keep, pipeline_on};
 use hail_core::testing::stored::{denote, denote_sparse, materialize_sparse};
 use hail_core::testing::{Choices, generated};
 use hail_core::types::{HailType, Name, Value, from_arrow};
@@ -308,6 +309,39 @@ proptest! {
             prop_assert_eq!(found, &expected);
         }
     }
+}
+
+/// The plans of the dense calls of `docs/topics/walkthroughs.html#canary-2-standardize`, with an aggregate of
+/// each row and a filter by it: the logical plan, and the physical one of two partitions.
+#[test]
+fn dense_calls_lower_to_these_plans() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
+    let case = Case {
+        dataset,
+        calls,
+        blocks,
+        edges: vec![2, 4],
+        cuts: vec![],
+        seeds: vec![0; 8],
+    };
+    let engine = engine(2, 2);
+    let mt = block_on(case.dense_mt(&engine));
+    let depth = Named::aggregate("mean", [field("DP")], None);
+    let high = Expr::apply(">", [field("x"), field("AF")]);
+    let methods = [annotate(Axis::Rows, "x", depth), keep(Axis::Rows, high)];
+    let mt = methods
+        .iter()
+        .fold(mt, |mt, method| method.call(&mt).unwrap());
+    let (lowered, plans) = block_on(async {
+        let lowered = engine.lower(&mt.rows().collect()).await.unwrap();
+        let plans = engine.physical_plans(&lowered).await.unwrap();
+        (lowered, plans)
+    });
+    let physical = DisplayableExecutionPlan::new(plans.last().unwrap().as_ref());
+    let logical = lowered.action.plan.display_indent();
+    let found = format!("{logical}\n\n{}", physical.indent(false));
+    assert_eq!(found, include_str!("plans/dense_calls.txt"), "{found}");
 }
 
 /// `to_dense_mt` and what follows it, from Hail 2 to a result, in one process or on workers that can be

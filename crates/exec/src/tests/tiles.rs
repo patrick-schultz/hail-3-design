@@ -220,12 +220,23 @@ fn tiles_are_stored_where_the_rows_are_computed() {
         .iter()
         .map(|plan| displayable(plan.as_ref()).indent(false).to_string());
     let plans: Vec<String> = plans.collect();
-    assert!(plans[0].starts_with("StoreTilesExec: 2 by 3"), "{plans:?}");
+    let store = "\
+StoreTilesExec: 2 by 3
+  DataSourceExec: partitions=3, partition_sizes=[1, 1, 1]
+";
     // Partitions of 2, 2 and 1 rows, and two blocks of columns.
-    assert!(plans[1].contains("ReadTilesExec: 6 tiles"), "{plans:?}");
-    for operator in ["Repartition", "SortExec", "Coalesce"] {
-        assert!(!plans.concat().contains(operator), "{plans:?}");
-    }
+    let read = "\
+SortPreservingMergeExec: [st@0 ASC NULLS LAST, cb@1 ASC NULLS LAST]
+  BufferExec: capacity=1073741824
+    ReadTilesExec: 6 tiles
+";
+    assert_eq!(plans, [store, read]);
+    let stores = lowered.materialized[0].0.plan.display_indent().to_string();
+    let store = "\
+StoreTiles: 2 by 3
+  Projection: stored.DP
+    TableScan: stored";
+    assert_eq!(stores, store);
 }
 
 /// A task that was given up on can still be writing when the next attempt is.

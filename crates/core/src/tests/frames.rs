@@ -9,8 +9,8 @@ use proptest::prelude::*;
 
 use crate::expr::{Expr, FieldRef, TypeError};
 use crate::frames::{
-    Action, Body, Clause, Dimension, DimensionKind, Domain, FieldType, Frame, FrameError, Key,
-    SourceId, Statement, Subscript,
+    Action, BLOCK, Body, Clause, Dimension, DimensionKind, Domain, FieldType, Frame, FrameError,
+    FrameKind, Grid, Key, SourceId, Statement, Subscript,
 };
 use crate::testing::frames::{
     Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
@@ -612,4 +612,62 @@ fn a_lookup_needs_a_unique_key_that_the_frame_holds() {
         "up",
     );
     assert!(rows.lookup(&gene, &some.unwrap(), "at").is_ok());
+}
+
+/// Two grids can have the same blocks, and the places of each are a dimension of their own.
+#[test]
+fn a_grid_is_an_index_field_that_keeps_order() {
+    let (dataset, calls, reference) = stored().with_variants(&mut Choices::new(vec![]));
+    let strips = Dimension::blocks("strips");
+    let of_rows = Grid::new(&calls, &"row".into(), &strips).unwrap();
+    let of_genome = Grid::new(&reference, &"genome".into(), &strips).unwrap();
+    for (grid, flat) in [
+        (&of_rows, dimension(&dataset.rows, "row")),
+        (&of_genome, dimension(&reference, "genome")),
+    ] {
+        assert_eq!([grid.flat(), grid.blocks()], [&flat, &strips]);
+        assert_eq!(last_index(grid.block_of()), [false, false, true]);
+        assert!(matches!(
+            grid.block_of().kind(),
+            FrameKind::BlockOf { index, .. } if **index == *BLOCK
+        ));
+    }
+    let (rows, genome) = (&dataset.rows, dimension(&reference, "genome"));
+    let two = FrameError::NotOneDimension(2);
+    assert_eq!(calls.blocks(&strips, "b").unwrap_err(), two);
+    let twice = rows.blocks(&strips, "AF").unwrap_err();
+    assert_eq!(twice, FrameError::RepeatedName("AF".into()));
+    assert!(matches!(
+        Grid::new(rows, &"col".into(), &strips),
+        Err(FrameError::UnknownRole { .. })
+    ));
+    assert!(matches!(
+        Grid::new(&reference, &"col".into(), &strips),
+        Err(FrameError::AtEachPoint(_))
+    ));
+
+    let places = |grid: &Grid| Dimension::places(grid.clone(), None);
+    let of_row = places(&of_rows);
+    assert_eq!(of_row, of_row.clone());
+    assert_ne!(of_row, places(&of_rows));
+    assert_eq!(of_row.flat(), of_rows.flat());
+    assert!(of_row.domain().is_none() && strips.grid().is_none());
+    // The places of the genome are its points, and still not the genome.
+    let of_locus = places(&of_genome);
+    assert_eq!(of_locus.domain(), genome.domain());
+    assert_ne!(of_locus, genome);
+    assert_ne!(of_locus, places(&of_genome));
+    let source = |version: &str| SourceId {
+        path: "vds".into(),
+        version: version.into(),
+    };
+    let read = |version, grid: &Grid| {
+        Dimension::places(grid.clone(), Some((&source(version), "loci in strips")))
+    };
+    assert_eq!(read("1", &of_genome), read("1", &of_genome));
+    assert_ne!(read("1", &of_genome), read("2", &of_genome));
+    let hashes: HashSet<Dimension> = [read("1", &of_genome), read("1", &of_genome), genome].into();
+    assert_eq!(hashes.len(), 2);
+
+    assert!(Dimension::counted("strips").is_counted() && !strips.is_counted());
 }

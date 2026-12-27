@@ -6,8 +6,10 @@ use std::collections::{BTreeMap, HashMap};
 use proptest::prelude::*;
 
 use crate::expr::Expr;
-use crate::frames::{Action, Body, FieldType, Frame, FrameError, Statement};
-use crate::model::{ModelError, ModelField, ModelFrame, OnError, eval};
+use crate::frames::{
+    Action, BLOCK, Body, Dimension, FieldType, Frame, FrameError, Grid, Statement,
+};
+use crate::model::{ModelError, ModelField, ModelFrame, OnError, eval, eval_in_blocks};
 use crate::testing::frames::{
     Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
 };
@@ -845,4 +847,42 @@ fn data_that_is_not_what_the_action_reads_is_an_error() {
     );
     let short = read(&|frame| frame.extents = [("col".into(), 2)].into());
     assert!(matches!(short, Err(ModelError::BadSource { .. })));
+}
+
+/// A block has the coordinates from where it starts up to where the next one does, which can be none.
+#[test]
+fn a_reduction_through_block_of_has_a_value_for_every_block() {
+    let (dataset, data) = small();
+    let blocks = Dimension::blocks("blocks of col");
+    let grid = Grid::new(&dataset.entries, &"col".into(), &blocks).unwrap();
+    let sums = index(statement(
+        [("c", grid.flat().clone())],
+        vec![
+            input("C", &dataset.cols, [("col", var("c"))]),
+            input("B", grid.block_of(), [("col", var("c"))]),
+        ],
+        at([("cb", through("B", BLOCK))]),
+        [
+            ("n", Some("count"), term([])),
+            ("w", Some("sum"), term([Expr::field("C", "w")])),
+        ],
+    ));
+    let sums_of = |starts: &[usize]| {
+        let split = |flat: &Dimension, into: &Dimension, count: usize| {
+            assert_eq!((flat, into, count), (grid.flat(), &blocks, 3));
+            starts.to_vec()
+        };
+        let action = Action::Collect(sums.clone());
+        let sums = eval_in_blocks(&action, &|_, name| data(name), &split, OnError::Raise).unwrap();
+        (values(&sums, "n"), values(&sums, "w"))
+    };
+    let expected = |counts: &[i64], sums: &[f64]| {
+        let counts = counts.iter().copied().map(Value::Int64);
+        let sums = sums.iter().copied().map(Value::Float64);
+        (counts.collect::<Vec<_>>(), sums.collect::<Vec<_>>())
+    };
+    assert_eq!(sums_of(&[]), expected(&[3], &[3.5]));
+    assert_eq!(sums_of(&[1]), expected(&[1, 2], &[0.5, 3.0]));
+    let with_empty = expected(&[0, 2, 0, 1, 0], &[0.0, 1.5, 0.0, 2.0, 0.0]);
+    assert_eq!(sums_of(&[0, 2, 2, 3]), with_empty);
 }

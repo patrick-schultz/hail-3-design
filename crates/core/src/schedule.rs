@@ -38,9 +38,9 @@ use crate::aggregators;
 use crate::expr::{Expr, FieldRef, TypedExpr, TypedKind};
 use crate::frames::{
     Action, Body, Branch, Cell, Cuts, Dimension, DimensionKind, FieldType, Frame, FrameError,
-    FrameKind, Key, Lookup, Match, Place, Places, ReadPart, ReadStrips, Scheduled, ScheduledAction,
-    ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement, ScheduledSubscript,
-    Statement, Subscript, THIS, Target, Term,
+    FrameKind, Key, Lookup, Match, NO_BLOCKS, Place, Places, ReadPart, ReadStrips, Scheduled,
+    ScheduledAction, ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement,
+    ScheduledSubscript, Statement, Subscript, THIS, Target, Term,
 };
 use crate::layout::{Coord, Layout};
 use crate::types::{Name, Value, key_order};
@@ -389,6 +389,9 @@ impl<'a> Scheduler<'a> {
                     looked_up.push((frame, into));
                 }
                 FrameKind::Index(_) | FrameKind::Points => {}
+                FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => {
+                    unreachable!("{NO_BLOCKS}")
+                }
             }
         }
         for (i, (lookup, _)) in looked_up.iter().enumerate() {
@@ -608,6 +611,9 @@ impl<'a> Scheduler<'a> {
         for &frame in &self.frames {
             match frame.kind() {
                 FrameKind::Read { .. } | FrameKind::Points => {}
+                FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => {
+                    unreachable!("{NO_BLOCKS}")
+                }
                 FrameKind::Group { of, .. } => {
                     if self.is_cols(of.only_role()?.1) {
                         return not_built(frame, "groups of what is held as lists");

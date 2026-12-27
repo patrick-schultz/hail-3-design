@@ -95,6 +95,11 @@ fn write_frame(f: &mut fmt::Formatter<'_>, frame: &Frame, names: &Names) -> fmt:
                 names[into]
             )
         }
+        FrameKind::Blocks { of } => writeln!(f, "{this} = blocks({})", names[of]),
+        FrameKind::BlockOf { of, into, index } => {
+            let (of, into) = (&names[of], &names[into]);
+            writeln!(f, "{this} = block_of({of}, {into})    # with {index}")
+        }
         FrameKind::Index(statement) => {
             for branch in &statement.branches {
                 for ((output, aggregator), body) in statement.outputs.iter().zip(&branch.values) {

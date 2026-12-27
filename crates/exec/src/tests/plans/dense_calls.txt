@@ -1,0 +1,65 @@
+Sort: row ASC NULLS LAST
+  Projection: row, rid, AF, gene, a0 AS x
+    Filter: CASE WHEN a0 IS NULL OR AF IS NULL THEN Boolean(NULL) ELSE a0 > AF AND NOT isnan(a0) AND NOT isnan(AF) END
+      Projection: row, DP, the entry exists, rid, AF, gene, over(mean)(DP, the entry exists) AS a0
+        Projection: row, unshared(DP) AS DP, unshared(the entry exists) AS the entry exists, rid, AF, gene
+          Unnest: lists[row|depth=1, DP|depth=1, the entry exists|depth=1, rid|depth=1, AF|depth=1, gene|depth=1] structs[]
+            Projection: row, CAST(DP AS List(ListView(Int32))) AS DP, CAST(the entry exists AS List(ListView(Boolean))) AS the entry exists, rid, AF, gene
+              Projection: at AS row, DP, the entry exists, rid, AF, gene
+                Projection:  block AS strip, list 0 AS rid, list 1 AS AF, list 2 AS gene, list 3 AS at, list 4 AS at_rid, tile 0 AS DP, tile 1 AS the entry exists
+                  Aggregate: groupBy=[[ block]], aggr=[[first_value( list 0) AS list 0, first_value( list 1) AS list 1, first_value( list 2) AS list 2, first_value( list 3) AS list 3, first_value( list 4) AS list 4, tile(first)( from,  to,  rows,  col, Int64(3),  value 0) AS tile 0, tile(first)( from,  to,  rows,  col, Int64(3),  value 1) AS tile 1]]
+                    OrderedUnion:  block
+                      Projection: strip AS  block, Int64(0) AS  from, Int64(0) AS  to, Int64(0) AS  col, rid AS  list 0, AF AS  list 1, gene AS  list 2, at AS  list 3, at_rid AS  list 4, CAST(array_length(rid) AS Int64) AS  rows, Int32(NULL) AS  value 0, Boolean(NULL) AS  value 1
+                        Projection: strip, CASE WHEN rid IS NULL THEN List([]) ELSE rid END AS rid, CASE WHEN AF IS NULL THEN List([]) ELSE AF END AS AF, CASE WHEN gene IS NULL THEN List([]) ELSE gene END AS gene, CASE WHEN at IS NULL THEN List([]) ELSE at END AS at, CASE WHEN at_rid IS NULL THEN List([]) ELSE at_rid END AS at_rid
+                          Aggregate: groupBy=[[mt.rows.strip AS strip]], aggr=[[array_agg(mt.rows.rid) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS rid, array_agg(mt.rows.AF) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS AF, array_agg(mt.rows.gene) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS gene, array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS at, array_agg(mt.rows.rid) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS at_rid]]
+                            TableScan: mt.rows projection=[strip, row, rid, AF, gene]
+                      Projection:  block,  from,  to,  col, List() AS  list 0, List() AS  list 1, List() AS  list 2, List() AS  list 3, List() AS  list 4,  rows,  value 0,  value 1
+                        Projection: mt.v.strip AS  block, searchsorted( places, mt.v.row) AS  from, searchsorted( places, mt.v.row + Int64(1)) AS  to,  rows, mt.v.col AS  col, mt.v.DP AS  value 0, Boolean(true) AS  value 1
+                          Inner Join: mt.v.strip =  listed
+                            TableScan: mt.v projection=[strip, col, row, DP]
+                            Projection: strip AS  listed, CAST(at AS ListView(Int64)) AS  places, CAST(array_length(at) AS Int64) AS  rows
+                              Projection: strip, CASE WHEN rid IS NULL THEN List([]) ELSE rid END AS rid, CASE WHEN AF IS NULL THEN List([]) ELSE AF END AS AF, CASE WHEN gene IS NULL THEN List([]) ELSE gene END AS gene, CASE WHEN at IS NULL THEN List([]) ELSE at END AS at, CASE WHEN at_rid IS NULL THEN List([]) ELSE at_rid END AS at_rid
+                                Aggregate: groupBy=[[mt.rows.strip AS strip]], aggr=[[array_agg(mt.rows.rid) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS rid, array_agg(mt.rows.AF) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS AF, array_agg(mt.rows.gene) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS gene, array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS at, array_agg(mt.rows.rid) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS at_rid]]
+                                  TableScan: mt.rows projection=[strip, row, rid, AF, gene]
+                      Projection:  block,  from,  to,  col, List() AS  list 0, List() AS  list 1, List() AS  list 2, List() AS  list 3, List() AS  list 4,  rows,  value 0,  value 1
+                        Projection: mt.b.strip AS  block, searchsorted( places, mt.b.genome lo) AS  from, searchsorted( places, mt.b.genome hi) AS  to,  rows, mt.b.col AS  col, mt.b.DP AS  value 0, Boolean(true) AS  value 1
+                          Inner Join: mt.b.strip =  listed
+                            TableScan: mt.b projection=[strip, col, genome lo, genome hi, DP]
+                            Projection: strip AS  listed, CAST(at_rid AS ListView(Int32)) AS  places, CAST(array_length(at_rid) AS Int64) AS  rows
+                              Projection: strip, CASE WHEN rid IS NULL THEN List([]) ELSE rid END AS rid, CASE WHEN AF IS NULL THEN List([]) ELSE AF END AS AF, CASE WHEN gene IS NULL THEN List([]) ELSE gene END AS gene, CASE WHEN at IS NULL THEN List([]) ELSE at END AS at, CASE WHEN at_rid IS NULL THEN List([]) ELSE at_rid END AS at_rid
+                                Aggregate: groupBy=[[mt.rows.strip AS strip]], aggr=[[array_agg(mt.rows.rid) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS rid, array_agg(mt.rows.AF) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS AF, array_agg(mt.rows.gene) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS gene, array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS at, array_agg(mt.rows.rid) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS at_rid]]
+                                  TableScan: mt.rows projection=[strip, row, rid, AF, gene]
+
+SortPreservingMergeExec: [row@0 ASC NULLS LAST]
+  BufferExec: capacity=1073741824
+    ProjectionExec: expr=[row@0 as row, rid@1 as rid, AF@2 as AF, gene@3 as gene, a0@4 as x]
+      SortExec: expr=[row@0 ASC NULLS LAST], preserve_partitioning=[true]
+        FilterExec: CASE WHEN a0@4 IS NULL OR AF@2 IS NULL THEN NULL ELSE a0@4 > AF@2 AND NOT isnan(a0@4) AND NOT isnan(AF@2) END
+          ProjectionExec: expr=[row@0 as row, rid@3 as rid, AF@4 as AF, gene@5 as gene, over(mean)(unshared(DP@1), unshared(the entry exists@2)) as a0]
+            UnnestExec
+              ProjectionExec: expr=[list 3@4 as row, CAST(tile 0@5 AS List(ListView(Int32))) as DP, CAST(tile 1@6 AS List(ListView(Boolean))) as the entry exists, list 0@1 as rid, list 1@2 as AF, list 2@3 as gene]
+                AggregateExec: mode=SinglePartitioned, gby=[ block@0 as  block], aggr=[first_value( list 0) as list 0, first_value( list 1) as list 1, first_value( list 2) as list 2, first_value( list 3) as list 3, tile(first)( from,  to,  rows,  col, 3,  value 0) as tile 0, tile(first)( from,  to,  rows,  col, 3,  value 1) as tile 1], group_clustering_mode=Full
+                  OrderedUnionExec:  block@0 ASC NULLS LAST
+                    ProjectionExec: expr=[strip@0 as  block, 0 as  from, 0 as  to, 0 as  col, rid@1 as  list 0, AF@2 as  list 1, gene@3 as  list 2, at@4 as  list 3, CAST(array_length(rid@1) AS Int64) as  rows, NULL as  value 0, NULL as  value 1]
+                      ProjectionExec: expr=[strip@0 as strip, CASE WHEN __common_expr_1@1 IS NULL THEN [] ELSE __common_expr_1@1 END as rid, CASE WHEN AF@2 IS NULL THEN [] ELSE AF@2 END as AF, CASE WHEN gene@3 IS NULL THEN [] ELSE gene@3 END as gene, CASE WHEN at@4 IS NULL THEN [] ELSE at@4 END as at]
+                        AggregateExec: mode=SinglePartitioned, gby=[strip@0 as strip], aggr=[array_agg(mt.rows.rid) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as __common_expr_1, array_agg(mt.rows.AF) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as AF, array_agg(mt.rows.gene) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as gene, array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as at], group_clustering_mode=Full
+                          RangesExec: 2 of strip
+                            DataSourceExec: file_groups={2 groups: [[some where/mt/row/part-00000.parquet], [some where/mt/row/part-00001.parquet, some where/mt/row/part-00002.parquet]]}, projection=[strip, row, rid, AF, gene], output_ordering=[strip@0 ASC NULLS LAST, row@1 ASC NULLS LAST], output_partitioning=UnknownPartitioning(2), file_type=parquet
+                    ProjectionExec: expr=[strip@0 as  block, searchsorted( places@1, row@2) as  from, searchsorted( places@1, row@2 + 1) as  to, col@3 as  col,  as  list 0,  as  list 1,  as  list 2,  as  list 3,  rows@4 as  rows, DP@5 as  value 0, true as  value 1]
+                      SortMergeJoinExec: join_type=Inner, on=[(strip@0,  listed@0)], projection=[strip@0,  places@5, row@2, col@1,  rows@6, DP@3]
+                        RangesExec: 2 of strip
+                          DataSourceExec: file_groups={2 groups: [[some where/mt/V/part-00000.parquet], [some where/mt/V/part-00001.parquet, some where/mt/V/part-00002.parquet]]}, projection=[strip, col, row, DP], output_ordering=[strip@0 ASC NULLS LAST, col@1 ASC NULLS LAST, row@2 ASC NULLS LAST], output_partitioning=UnknownPartitioning(2), file_type=parquet
+                        ProjectionExec: expr=[strip@0 as  listed, CAST(at@1 AS ListView(Int64)) as  places, CAST(array_length(at@1) AS Int64) as  rows]
+                          ProjectionExec: expr=[strip@0 as strip, CASE WHEN at@1 IS NULL THEN [] ELSE at@1 END as at]
+                            AggregateExec: mode=SinglePartitioned, gby=[strip@0 as strip], aggr=[array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as at], group_clustering_mode=Full
+                              RangesExec: 2 of strip
+                                DataSourceExec: file_groups={2 groups: [[some where/mt/row/part-00000.parquet], [some where/mt/row/part-00001.parquet, some where/mt/row/part-00002.parquet]]}, projection=[strip, row], output_ordering=[strip@0 ASC NULLS LAST, row@1 ASC NULLS LAST], output_partitioning=UnknownPartitioning(2), file_type=parquet
+                    ProjectionExec: expr=[strip@0 as  block, searchsorted( places@1, genome lo@2) as  from, searchsorted( places@1, genome hi@3) as  to, col@4 as  col,  as  list 0,  as  list 1,  as  list 2,  as  list 3,  rows@5 as  rows, DP@6 as  value 0, true as  value 1]
+                      SortMergeJoinExec: join_type=Inner, on=[(strip@0,  listed@0)], projection=[strip@0,  places@6, genome lo@2, genome hi@3, col@1,  rows@7, DP@4]
+                        RangesExec: 2 of strip
+                          DataSourceExec: file_groups={2 groups: [[some where/mt/B/part-00000.parquet], [some where/mt/B/part-00001.parquet, some where/mt/B/part-00002.parquet]]}, projection=[strip, col, genome lo, genome hi, DP], output_ordering=[strip@0 ASC NULLS LAST, col@1 ASC NULLS LAST, genome lo@2 ASC NULLS LAST], output_partitioning=UnknownPartitioning(2), file_type=parquet
+                        ProjectionExec: expr=[strip@0 as  listed, CAST(at_rid@1 AS ListView(Int32)) as  places, CAST(array_length(at_rid@1) AS Int64) as  rows]
+                          ProjectionExec: expr=[strip@0 as strip, CASE WHEN __common_expr_3@1 IS NULL THEN [] ELSE __common_expr_3@1 END as at_rid]
+                            AggregateExec: mode=SinglePartitioned, gby=[strip@0 as strip], aggr=[array_agg(mt.rows.rid) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as __common_expr_3], group_clustering_mode=Full
+                              RangesExec: 2 of strip
+                                DataSourceExec: file_groups={2 groups: [[some where/mt/row/part-00000.parquet], [some where/mt/row/part-00001.parquet, some where/mt/row/part-00002.parquet]]}, projection=[strip, row, rid], output_ordering=[strip@0 ASC NULLS LAST, row@1 ASC NULLS LAST], output_partitioning=UnknownPartitioning(2), file_type=parquet

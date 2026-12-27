@@ -14,6 +14,7 @@
 //! whether an index field is `NA`; sorting in descending order, or by fields that do not become the key.
 
 mod cells;
+mod grids;
 mod print;
 mod scheduled;
 mod statement;
@@ -23,7 +24,8 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
-pub(crate) use cells::{Cell, Place, Rewrite, rebuild, rebuild_made};
+pub(crate) use cells::{Cell, NO_BLOCKS, Place, Rewrite, rebuild, rebuild_made};
+pub use grids::{BLOCK, Grid};
 pub use scheduled::{
     Cuts, Lookup, Places, ReadPart, ReadStrips, Scheduled, ScheduledAction, ScheduledBody,
     ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement,
@@ -40,7 +42,7 @@ use crate::types::{HailType, Name};
 ///
 /// Every call of a dimension constructor makes a new dimension, so two are equal if they come from
 /// the same call. A dimension of a stored dataset is the same whenever that dataset is read, and a
-/// continuous one is the same wherever its domain is.
+/// continuous one is the same wherever its domain is, unless it is the places in the blocks of a grid.
 #[derive(Clone, Debug)]
 pub struct Dimension(Arc<DimensionNode>);
 
@@ -50,6 +52,22 @@ struct DimensionNode {
     kind: DimensionKind,
     /// For a stored dimension, its dataset and its name there.
     stored: Option<(SourceId, Name)>,
+    /// For the places in blocks, how the dimension is cut.
+    grid: Option<Grid>,
+    /// For blocks, whether they are cut as the rows arrive.
+    counted: bool,
+}
+
+impl DimensionNode {
+    fn new(label: Name, kind: DimensionKind) -> DimensionNode {
+        DimensionNode {
+            label,
+            kind,
+            stored: None,
+            grid: None,
+            counted: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,9 +113,8 @@ impl Dimension {
     /// A dimension of a stored dataset, by the name the dataset gives it.
     pub fn read(source: &SourceId, name: &str, kind: DimensionKind) -> Dimension {
         Dimension(Arc::new(DimensionNode {
-            label: name.into(),
-            kind,
             stored: Some((source.clone(), name.into())),
+            ..DimensionNode::new(name.into(), kind)
         }))
     }
 
@@ -108,11 +125,7 @@ impl Dimension {
 
     /// A new dimension, equal to no other unless it is continuous.
     fn new(label: Name, kind: DimensionKind) -> Dimension {
-        Dimension(Arc::new(DimensionNode {
-            label,
-            kind,
-            stored: None,
-        }))
+        Dimension(Arc::new(DimensionNode::new(label, kind)))
     }
 
     pub fn label(&self) -> &Name {
@@ -134,12 +147,17 @@ impl Dimension {
             DimensionKind::Discrete { .. } => None,
         }
     }
+
+    /// The domain, if it is all there is to the dimension.
+    fn whole_domain(&self) -> Option<&Domain> {
+        self.domain().filter(|_| self.0.grid.is_none())
+    }
 }
 
 impl PartialEq for Dimension {
     fn eq(&self, other: &Dimension) -> bool {
         let stored = self.0.stored.is_some() && self.0.stored == other.0.stored;
-        let domain = self.domain().is_some() && self.domain() == other.domain();
+        let domain = self.whole_domain().is_some() && self.whole_domain() == other.whole_domain();
         stored || domain || Arc::ptr_eq(&self.0, &other.0)
     }
 }
@@ -148,7 +166,7 @@ impl Eq for Dimension {}
 
 impl Hash for Dimension {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match (&self.0.stored, self.domain()) {
+        match (&self.0.stored, self.whole_domain()) {
             (_, Some(domain)) => domain.hash(state),
             (Some(stored), _) => stored.hash(state),
             (None, None) => Arc::as_ptr(&self.0).hash(state),
@@ -223,6 +241,17 @@ pub enum FrameKind {
         into: Frame,
         index: Name,
         matches: Match,
+    },
+    /// The blocks that the dimension of `of` is cut into, with no fields. Only the meaning of a scheduled
+    /// frame has one.
+    Blocks {
+        of: Frame,
+    },
+    /// The fields of `of` over the dimension it has, and `index`, an index field to its block in `into`.
+    BlockOf {
+        of: Frame,
+        into: Frame,
+        index: Name,
     },
 }
 
@@ -662,9 +691,12 @@ impl Frame {
         let mut key = match self.kind() {
             FrameKind::Read { .. } | FrameKind::Points => self.key_names().iter(),
             FrameKind::Sort { by, .. } | FrameKind::Group { by, .. } => by.iter(),
-            FrameKind::Compact { of, .. } | FrameKind::Lookup { of, .. } => {
+            FrameKind::Compact { of, .. }
+            | FrameKind::Lookup { of, .. }
+            | FrameKind::BlockOf { of, .. } => {
                 return of.key_in(field);
             }
+            FrameKind::Blocks { .. } => return None,
             FrameKind::Index(statement) => {
                 let (input, copied) = statement.copies(field)?;
                 return input.key_in(copied);
@@ -684,17 +716,21 @@ impl Frame {
             | FrameKind::Points
             | FrameKind::Index(_)
             | FrameKind::Group { .. }
-            | FrameKind::Lookup { .. } => None,
+            | FrameKind::Lookup { .. }
+            | FrameKind::Blocks { .. }
+            | FrameKind::BlockOf { .. } => None,
         }
     }
 
-    /// The frame that a constructor was given. All of them but a Group carry its fields.
+    /// The frame that a constructor was given. All of them but a Group and the blocks carry its fields.
     pub(crate) fn given(&self) -> Option<&Frame> {
         match self.kind() {
             FrameKind::Compact { of, .. }
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }
-            | FrameKind::Lookup { of, .. } => Some(of),
+            | FrameKind::Lookup { of, .. }
+            | FrameKind::Blocks { of }
+            | FrameKind::BlockOf { of, .. } => Some(of),
             FrameKind::Read { .. } | FrameKind::Points | FrameKind::Index(_) => None,
         }
     }
@@ -704,11 +740,13 @@ impl Frame {
         match self.kind() {
             FrameKind::Compact { index, .. }
             | FrameKind::Sort { index, .. }
-            | FrameKind::Lookup { index, .. } => Some(index),
+            | FrameKind::Lookup { index, .. }
+            | FrameKind::BlockOf { index, .. } => Some(index),
             FrameKind::Read { .. }
             | FrameKind::Points
             | FrameKind::Index(_)
-            | FrameKind::Group { .. } => None,
+            | FrameKind::Group { .. }
+            | FrameKind::Blocks { .. } => None,
         }
     }
 
@@ -722,7 +760,11 @@ impl Frame {
             }
             FrameKind::Sort { by, .. } | FrameKind::Group { by, .. } => by.clone(),
             FrameKind::Lookup { at, .. } => at.clone(),
-            FrameKind::Read { .. } | FrameKind::Points | FrameKind::Index(_) => vec![],
+            FrameKind::Read { .. }
+            | FrameKind::Points
+            | FrameKind::Index(_)
+            | FrameKind::Blocks { .. }
+            | FrameKind::BlockOf { .. } => vec![],
         }
     }
 
@@ -791,8 +833,11 @@ impl Frame {
                 .collect(),
             FrameKind::Compact { of, .. }
             | FrameKind::Sort { of, .. }
-            | FrameKind::Group { of, .. } => vec![of],
-            FrameKind::Lookup { of, into, .. } => vec![of, into],
+            | FrameKind::Group { of, .. }
+            | FrameKind::Blocks { of } => vec![of],
+            FrameKind::Lookup { of, into, .. } | FrameKind::BlockOf { of, into, .. } => {
+                vec![of, into]
+            }
         }
     }
 }

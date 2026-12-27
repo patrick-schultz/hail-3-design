@@ -10,6 +10,9 @@ use super::{
 use crate::expr::{Expr, FieldRef, TypedKind};
 use crate::types::Name;
 
+/// Why the passes have nothing to do for blocks.
+pub(crate) const NO_BLOCKS: &str = "only the meaning of a scheduled frame has blocks";
+
 /// One place in a frame, or all of its fields there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Cell {
@@ -401,6 +404,7 @@ pub(crate) fn rebuild_made(frame: &Frame, moves: bool, by: &Rewrite) -> Result<F
         FrameKind::Read { .. } | FrameKind::Points | FrameKind::Index(_) => {
             unreachable!("no constructor made it")
         }
+        FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => unreachable!("{NO_BLOCKS}"),
     };
     let same = (by.frame)(of);
     // A filter below may have moved, and carry a field with this name now. Then nothing reads what

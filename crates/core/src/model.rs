@@ -8,6 +8,8 @@
 //! A coordinate is a place in its dimension's order, counting from 0. That is this module's choice:
 //! the IR promises nothing about what a coordinate is. A continuous dimension has a coordinate for each
 //! of its points, so its domain has to be small.
+//!
+//! Where a dimension is cut into blocks is an input, so that what a frame means can be compared for several.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -58,14 +60,34 @@ pub enum ModelError {
     BadSource { frame: Name, problem: String },
 }
 
-/// Evaluate an action. `source` gives the stored frames it reads.
+/// Where each block but the first starts, for a dimension, the blocks it is cut into, and the number of
+/// coordinates it has. The places rise, and a block can be empty. Dimensions with the same blocks have to
+/// be cut into as many.
+pub type Split<'a> = &'a dyn Fn(&Dimension, &Dimension, usize) -> Vec<usize>;
+
+/// Evaluate an action. `source` gives the stored frames it reads. What is cut into blocks is one block.
 pub fn eval(
     action: &Action,
     source: &dyn Fn(&SourceId, &Name) -> ModelFrame,
     on_error: OnError,
 ) -> Result<ModelFrame, ModelError> {
+    eval_in_blocks(action, source, &|_, _, _| vec![], on_error)
+}
+
+/// Evaluate an action, with the blocks that `split` gives.
+///
+/// # Panics
+///
+/// If `split` gives what are not places in order, or other numbers of blocks for the same ones.
+pub fn eval_in_blocks(
+    action: &Action,
+    source: &dyn Fn(&SourceId, &Name) -> ModelFrame,
+    split: Split<'_>,
+    on_error: OnError,
+) -> Result<ModelFrame, ModelError> {
     let mut evaluator = Evaluator {
         source,
+        split,
         on_error,
         failures: Cell::new(0),
         extents: HashMap::new(),
@@ -104,6 +126,7 @@ fn points(frame: &Frame) -> ModelFrame {
 
 struct Evaluator<'a> {
     source: &'a dyn Fn(&SourceId, &Name) -> ModelFrame,
+    split: Split<'a>,
     on_error: OnError,
     /// How many expressions have raised, so that each gets a value of its own.
     failures: Cell<u64>,
@@ -138,8 +161,38 @@ impl Evaluator<'_> {
                 index,
                 matches,
             } => Ok(self.lookup(of, at, into, index, *matches)),
+            FrameKind::Blocks { of } => {
+                let (role, blocks) = frame.only_role().expect("it is over the blocks");
+                let count = self.starts(of, blocks).len() + 1;
+                let known = self.extents.get(blocks).copied().unwrap_or(count);
+                assert_eq!(count, known, "two grids have the same blocks");
+                Ok(ModelFrame {
+                    extents: [(role.clone(), count)].into(),
+                    fields: BTreeMap::new(),
+                })
+            }
+            FrameKind::BlockOf { of, into, index } => {
+                let (_, blocks) = into.only_role().expect("it is over the blocks");
+                let starts = self.starts(of, blocks);
+                let mut members = self.frames[of].clone();
+                let block = |place: usize| Some(starts.partition_point(|start| *start <= place));
+                let block_of = (0..members.cells()).map(block).collect();
+                let block_of = ModelField::Index(block_of);
+                members.fields.insert(index.clone(), block_of);
+                Ok(members)
+            }
             FrameKind::Index(statement) => self.statement(frame, statement),
         }
+    }
+
+    /// Where the blocks start that the dimension of a frame is cut into, but the first.
+    fn starts(&self, of: &Frame, blocks: &Dimension) -> Vec<usize> {
+        let (_, flat) = of.only_role().expect("one dimension is cut");
+        let count = self.frames[of].cells();
+        let starts = (self.split)(flat, blocks, count);
+        let is_split = starts.is_sorted() && starts.iter().all(|start| *start <= count);
+        assert!(is_split, "{starts:?} do not cut {count} coordinates");
+        starts
     }
 
     fn check_source(&self, frame: &Frame, read: &ModelFrame) -> Result<(), String> {

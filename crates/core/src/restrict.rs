@@ -13,8 +13,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::frames::{
-    Action, Cell, FieldType, Frame, FrameError, FrameKind, Place, Rewrite, Statement, Subscript,
-    rebuild, rebuild_made,
+    Action, Cell, FieldType, Frame, FrameError, FrameKind, NO_BLOCKS, Place, Rewrite, Statement,
+    Subscript, rebuild, rebuild_made,
 };
 use crate::types::{HailType, Name};
 
@@ -116,6 +116,7 @@ impl Edit<'_> {
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }
             | FrameKind::Lookup { of, .. } => rebuild_made(frame, (self.moves)(frame, of), &by),
+            FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => unreachable!("{NO_BLOCKS}"),
         };
         if let Some(error) = failed.into_inner() {
             return Err(error);
@@ -150,6 +151,7 @@ fn prune(action: &Action) -> Result<Action, FrameError> {
                     used.extend(key.map(|name| (into.clone(), name)));
                 }
             }
+            FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => unreachable!("{NO_BLOCKS}"),
             FrameKind::Index(statement) => {
                 for read in reads(statement, &|name| is_used(&used, name)) {
                     used.insert(read);
@@ -248,6 +250,9 @@ impl Gather {
                     whole.insert(of);
                 }
                 FrameKind::Lookup { of, into, .. } => whole.extend([of, into]),
+                FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => {
+                    unreachable!("{NO_BLOCKS}")
+                }
                 FrameKind::Index(statement) => {
                     for branch in &statement.branches {
                         for input in &branch.inputs {
