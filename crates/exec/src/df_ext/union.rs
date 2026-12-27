@@ -35,6 +35,7 @@ use futures::{TryStreamExt, stream};
 
 use super::ranges::{KEY_ORDER, in_key_order};
 use super::tasks::{InTasks, InTasksExec};
+use super::tiles::{Scratch, StoreTiles};
 use crate::primitives::column;
 
 /// Every row of every input, in the order of a key that each of them is in the order of. Rows with the
@@ -466,7 +467,7 @@ impl ExtensionPlanner for OurNodes {
         node: &dyn UserDefinedLogicalNode,
         _: &[&LogicalPlan],
         inputs: &[Arc<dyn ExecutionPlan>],
-        _: &dyn Session,
+        session: &dyn Session,
         _: &PhysicalPlanningContext,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         if let Some(tasks) = node.as_any().downcast_ref::<InTasks>() {
@@ -475,6 +476,14 @@ impl ExtensionPlanner for OurNodes {
             };
             let tasks = InTasksExec::new(Arc::clone(input), tasks.count());
             return Ok(Some(Arc::new(tasks)));
+        }
+        if let Some(tiles) = node.as_any().downcast_ref::<StoreTiles>() {
+            let ([input], Some(scratch)) = (inputs, session.config().get_extension::<Scratch>())
+            else {
+                return internal_err!("tiles are stored from one input, in a scratch directory");
+            };
+            let tiles = tiles.exec(Arc::clone(input), Scratch::clone(&scratch))?;
+            return Ok(Some(Arc::new(tiles)));
         }
         let Some(union) = node.as_any().downcast_ref::<OrderedUnion>() else {
             return Ok(None);

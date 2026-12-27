@@ -9,6 +9,8 @@
 //! that makes a tile for each of its rows. A subscript through a list of that frame is a join with the row that has
 //! the list, and then a search for the range of places that have the coordinates of an input row.
 //!
+//! A frame that is stored as tiles is a plan that writes them, and its readers scan where they are.
+//!
 //! A form that is not built is an error that names the frame. Not built yet: other joins; a reduction
 //! that keeps a top-level variable; two nested variables, but for a `dot` and a map of its results; giving
 //! the scan the places of a gather. That is a projection after it, which DataFusion moves into a
@@ -17,6 +19,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use datafusion::catalog::TableProvider;
 use datafusion::common::{DataFusionError, JoinType, ScalarValue};
 use datafusion::datasource::provider_as_source;
 use datafusion::functions_aggregate::expr_fn::first_value;
@@ -30,14 +33,16 @@ use hail_core::expr::{FieldRef, TypedExpr, TypedKind};
 use hail_core::frames::{
     Dimension, FieldType, FrameError, Lookup, Places, ReadPart, Scheduled, ScheduledAction,
     ScheduledBody, ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput,
-    ScheduledStatement, ScheduledSubscript, Subscript, THIS, Target,
+    ScheduledStatement, ScheduledSubscript, Subscript, THIS, Target, Tiles,
 };
 use hail_core::functions::lists::{search, searchsorted, shared, take_place, take_places};
 use hail_core::functions::literal;
 use hail_core::layout::{COORDINATE, Layout, Stored, index_values, key_column, schema};
 use hail_core::types::{Name, Value};
 
-use crate::df_ext::{InTasks, Materialized, OrderedUnion, TILE_OF_FIRST, aggregate_udf};
+use crate::df_ext::{
+    InTasks, Materialized, OrderedUnion, StoreTiles, StoredTiles, TILE_OF_FIRST, aggregate_udf,
+};
 use crate::primitives::{
     Call, Nested, Read, Scope, column, in_order, int, length, pack, places, project, unnest,
 };
@@ -67,11 +72,20 @@ pub enum LowerError {
 /// The plans of an action.
 #[derive(Debug)]
 pub struct Lowered {
-    /// The materialized frames, each after those it reads, and what to fill with its rows.
-    pub materialized: Vec<(Step, Arc<Materialized>)>,
+    /// The materialized frames, each after those it reads, and what to fill with what its plan gives.
+    pub materialized: Vec<(Step, Filled)>,
     pub action: Step,
     /// The layout of the action's result.
     pub layout: Layout,
+}
+
+/// Where the readers of a materialized frame find it.
+#[derive(Clone, Debug)]
+pub enum Filled {
+    /// Its rows are what the plan gives.
+    Rows(Arc<Materialized>),
+    /// The plan stores them, and says where.
+    Tiles(Arc<StoredTiles>),
 }
 
 /// A plan that is run by itself.
@@ -143,7 +157,7 @@ struct Lowering<'a> {
     relations: HashMap<&'a Scheduled, LogicalPlan>,
     /// The number of places of each dimension that is held in lists.
     lengths: Vec<(Dimension, DfExpr)>,
-    materialized: Vec<(Step, Arc<Materialized>)>,
+    materialized: Vec<(Step, Filled)>,
 }
 
 impl<'a> Lowering<'a> {
@@ -175,6 +189,11 @@ impl<'a> Lowering<'a> {
             }
             ScheduledKind::Sort { of, by, index } => {
                 sorted(frame, of, self.relations[of].clone(), by, index)?
+            }
+            ScheduledKind::Tiles(tiles) => {
+                let plan = self.tiles(frame, tiles)?;
+                self.relations.insert(frame, plan);
+                return Ok(());
             }
             ScheduledKind::Statement(statement) => Lines {
                 lowering: self,
@@ -219,10 +238,31 @@ impl<'a> Lowering<'a> {
                 .build()?
         };
         let table = Arc::new(Materialized::new(Arc::clone(plan.schema().inner()), order));
+        self.run_first(frame, plan, Arc::clone(&table) as _, Filled::Rows(table))
+    }
+
+    /// The plan stores the tiles, and the frame's readers load them.
+    fn tiles(&mut self, frame: &Scheduled, tiles: &Tiles) -> Result<LogicalPlan, LowerError> {
+        let of = self.relations[&tiles.of].clone();
+        let columns = tiles.fields.iter();
+        let columns = columns.map(|name| (name.clone(), column(name))).collect();
+        let plan = StoreTiles::try_new(project(of, columns)?, tiles.rows, tiles.cols)?;
+        let table = Arc::new(StoredTiles::new(schema(&frame.layout()).into()));
+        let filled = Filled::Tiles(Arc::clone(&table));
+        self.run_first(frame, plan.into_plan(), table, filled)
+    }
+
+    /// A scan of what is filled once the plan has run.
+    fn run_first(
+        &mut self,
+        frame: &Scheduled,
+        plan: LogicalPlan,
+        table: Arc<dyn TableProvider>,
+        filled: Filled,
+    ) -> Result<LogicalPlan, LowerError> {
         let name = format!("materialized_{}", self.materialized.len());
         let width = width(frame);
-        let step = Step { plan, width };
-        self.materialized.push((step, Arc::clone(&table) as _));
+        self.materialized.push((Step { plan, width }, filled));
         let scan = LogicalPlanBuilder::scan(name, provider_as_source(table), None)?;
         Ok(scan.build()?)
     }

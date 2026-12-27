@@ -77,6 +77,11 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       What happens after lowering is on <a href="../topics/physical-planning.html">physical planning</a>, with <a href="../topics/physical-planning.html#session-settings">the DataFusion settings</a> that this module makes.
     </p>
     <p>
+      Some frames are <a href="../topics/matrix-products.html#how-tiles-are-stored">stored as tiles</a> and not held in memory.
+      A run writes them to a new directory in the scratch directory, and deletes it at the end, also after an error.
+      A run that is cancelled leaves it there.
+    </p>
+    <p>
       An action names each dataset it reads and its version.
       The engine opens those datasets for each run, and it is an error if one was replaced since the script read it.
       So a session holds no list of datasets, and a plan is never made for data that is gone.

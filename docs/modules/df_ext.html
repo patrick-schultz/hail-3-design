@@ -45,6 +45,8 @@ pub struct OrderedIntervalJoin { /* logical node, with its operator driving inte
 pub struct AssertOrdered { /* logical node and operator */ }
 pub struct OrderedUnion { /* logical node and operator: merges sorted inputs, one range of keys per partition */ }
 pub struct InTasks { /* logical node and operator: the rows of several partitions in one, with no exchange */ }
+pub struct StoreTiles { /* logical node and operator: writes entries as tiles, and returns where each one is */ }
+pub struct StoredTiles { /* a table that is told where the tiles are once they are written, and loads them */ }
 pub struct WriteThrough { /* logical node and operator: a sink that also returns its input */ }
 
 pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;   // ordered join selection, the buffer below the last merge, and two that avoid DataFusion bugs</code></pre>
@@ -58,9 +60,10 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       <code>AssertOrdered</code> passes sorted input through and fails on unsorted input.
       <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs, and declares that order and the inputs’ partitioning.
       <code>InTasks</code> returns every row of its input once, in at most as many partitions as it was asked for and in any order, and fails if a partition of its input does.
+      What <code>StoredTiles</code> reads is what <code>StoreTiles</code> was given: every entry once, in tiles that are full but for the last strip of each partition and the last block of columns.
       <code>WriteThrough</code> writes what a plain sink would and returns its input unchanged, in order.
       A plan with a physical rule applied returns the same rows as the plan without it.
-      A function sent through <code>Codec</code> and back is equal to the one that was sent, and so are a <code>RangesExec</code>, an <code>OrderedUnion</code> and an <code>InTasks</code>.
+      A function sent through <code>Codec</code> and back is equal to the one that was sent, and so are the operators: those of <code>OrderedUnion</code>, <code>InTasks</code>, <code>StoreTiles</code> and <code>StoredTiles</code>, and <code>RangesExec</code>.
     </p>
 
     <h2 id="suite">Suite</h2>
@@ -165,6 +168,22 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       <li><strong>Its own operators do not do this.</strong>
       <code>CoalescePartitionsExec</code> brings all partitions into one, so workers would exchange the rows.
       A round-robin <code>RepartitionExec</code> sends the rows of each partition to every other one.</li>
+    </ul>
+
+    <h3 id="store-tiles"><code>StoreTiles</code> and <code>StoredTiles</code></h3>
+    <p>
+      The input of <a href="../topics/matrix-products.html#how-tiles-are-stored">a large matrix product</a> is stored as tiles before the product runs.
+      <code>StoreTiles</code> takes rows whose values are lists, collects a strip of them, and writes one tile for each block of columns.
+      Its result is a small table that says where each tile is, and <code>StoredTiles</code> is filled with it.
+    </p>
+    <ul>
+      <li><strong>A tile is one batch of one row, as an Arrow IPC stream.</strong>
+      Its numbers are used where the read put them, without a copy.
+      A tile can have several fields, of any type, and missing values.</li>
+      <li><strong>A partition writes one file,</strong> tile after tile, so a tile is a range of bytes.
+      Another attempt at a task writes another file, and only the attempt that finished is listed.</li>
+      <li><strong>The scratch directory is not in the logical plan.</strong>
+      The session has it as an extension, and the operator is given it when it is made.</li>
     </ul>
 
     <h3 id="write-through"><code>WriteThrough</code></h3>

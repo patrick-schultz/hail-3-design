@@ -71,7 +71,7 @@ K[cb, cb2][s, s2] += dot((B.g[b, i][v, s]   - B.mean[b, i][v]) / B.len[b, i][v],
     <ol>
       <li>Start at the product’s input and go back through the statements that are maps, where each result needs its own entry and fields of its row and column.</li>
       <li>Stop at anything else, such as a filter, a reduction or a densify.</li>
-      <li>Of the forms passed on the way, mark the one with the fewest bytes per entry Materialize, and write it as tiles on the grid.
+      <li>Of the forms passed on the way, mark the one with the fewest bytes per entry Materialize, and <a href="#how-tiles-are-stored">write it as tiles</a>.
       The maps after it move into the product.</li>
     </ol>
     <p>
@@ -87,10 +87,74 @@ K[cb, cb2][s, s2] += dot((B.g[b, i][v, s]   - B.mean[b, i][v]) / B.len[b, i][v],
       <li><strong>It is decided from field types,</strong> so nothing is estimated.
       The mark shows in the printout.</li>
       <li><strong>A dense stored dataset may already be the smallest form.</strong>
-      If its blocks are on the same grid, nothing is written.</li>
+      If it has the same column blocks, nothing is written.</li>
     </ul>
     <p>
       A first version can store the product’s input as it is: the result is the same, and more bytes move.
+    </p>
+
+    <h3 id="how-tiles-are-stored">How the tiles are stored</h3>
+    <p>
+      Storing is a frame of its own in the scheduled form, which says how large a tile is:
+    </p>
+    <pre><code>F9.z[row][col]            = coalesce((F8.n_alt[row][col] - F8.mean[row]) / F8.sd[row], 0.0)
+G.z[st, cb][row, col]     = F9.z[row][col]                        # materialize as tiles of 256 by 4096</code></pre>
+    <ul>
+      <li><strong>Each partition stores the rows that it computes.</strong>
+      Nothing is exchanged and nothing goes through the driver, which is told only where each tile is.</li>
+      <li><strong>A strip is the next rows that a partition computes, up to a number.</strong>
+      It is not a range of the rows’ numbers.
+      So strips are full whatever a filter dropped, and only the last one of a partition is shorter.
+      A product needs no more than this, because all tiles of a strip have the same rows (<a href="#strips-are-counted">decision</a>).</li>
+      <li><strong>The tiles are in the scratch directory,</strong> which can be in object storage, in one file for each partition.
+      A run deletes them when it ends.</li>
+      <li><strong>Strips can be short.</strong>
+      A writer holds one strip of every column, and a reader makes one request for each tile.
+      With 256 rows a tile of doubles is 8&nbsp;MB, and for 100,000 samples a writer holds 0.2&nbsp;GB.
+      With 4,096 rows it would hold 3.3&nbsp;GB on every core (computed).</li>
+    </ul>
+    <p>
+      Short tiles cost no speed.
+      This is one product of two tiles with 4,096 columns, in GFLOP/s, on an Apple M5 Max with <code>faer</code> 0.24.4 <em>(run)</em>:
+    </p>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Rows of a tile</th>
+            <th>6 threads</th>
+            <th>18 threads</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>128</td>
+            <td>286</td>
+            <td>686</td>
+          </tr>
+          <tr>
+            <td>256</td>
+            <td>283</td>
+            <td>727</td>
+          </tr>
+          <tr>
+            <td>1,024</td>
+            <td>286</td>
+            <td>747</td>
+          </tr>
+          <tr>
+            <td>4,096</td>
+            <td>282</td>
+            <td>749</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Storing <code>z</code> for 8,000 samples and 9,216 variants, 0.6&nbsp;GB of doubles, took 0.19&nbsp;s on 18 cores and a local disk, with reading and standardizing the calls.
+      Reading the tiles back added about 0.01&nbsp;s, from the operating system’s cache <em>(run on 56.0.0)</em>.
+      The small product of the same matrix takes 1.35&nbsp;s.
+      Object storage was not measured.
     </p>
 
     <h2 id="list-of-boxes">The list of boxes</h2>
@@ -253,6 +317,28 @@ workers:       γ final(exchange(γ partial[; tile(dot)(z, z)](InTasks[workers](
     <p>
       How work is cut into tasks is decided on <a href="../modules/schedule.html#tasks-are-boxes-decision"><code>schedule</code></a>, and that a scan loads the tiles on <a href="../modules/tiles.html#decisions"><code>tiles</code></a>.
     </p>
+
+    <div class="decision" id="strips-are-counted">
+      <div class="decision-title">A stored input is cut into strips by counting the rows that a partition computes</div>
+      <p>
+        <code>dot</code> reduces the rows, so which strip a row is in changes no result.
+        Counting gives full tiles after any filter, and a partition needs nothing from its neighbours.
+        This is for the temporary input of a product that reduces the rows.
+        A stored dataset has its strips on the grid, where the number of a strip says which rows it has.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Strips on the grid of the rows’ numbers.
+        After a filter that keeps 1% of the variants, a strip of 4,096 would have 41 rows.
+        A file that ends inside a strip would need an exchange of the entries, or scans that are cut on the grid.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A product of two inputs that cannot be stored in one pass.
+        Fields that are stored together have the same strips, and those of two passes do not.
+        A product that keeps the rows, such as <a href="statistical-methods.html#pca"><code>Y[v][l]</code> in PCA</a>, does not reverse it, but needs the numbers of the rows stored with each strip.
+      </p>
+    </div>
 
     <div class="decision" id="smallest-form">
       <div class="decision-title">A product’s input is stored in its smallest form, and the rest is computed after loading</div>

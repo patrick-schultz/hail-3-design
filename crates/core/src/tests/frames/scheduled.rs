@@ -5,8 +5,8 @@ use proptest::prelude::*;
 use crate::expr::{Expr, FieldRef, TypeError};
 use crate::frames::{
     Body, Cuts, FieldType, Frame, FrameError, Lookup, Places, ReadPart, ReadStrips, Scheduled,
-    ScheduledBody, ScheduledInput, ScheduledKind, ScheduledStatement, ScheduledSubscript,
-    Subscript, THIS, Target, Term,
+    ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledStatement,
+    ScheduledSubscript, Subscript, THIS, Target, Term, Tiles,
 };
 use crate::layout::{Coord, Level, Stored};
 use crate::model::{OnError, eval};
@@ -505,6 +505,38 @@ fn a_place_in_a_strip_is_not_the_number_of_a_row() {
     let missing = read(&dataset.rows, &["DP"]).unwrap_err();
     let unknown = TypeError::UnknownField(FieldRef::new(THIS, "DP"));
     assert_eq!(missing, FrameError::Type(unknown));
+}
+
+/// Both nested variables are places in a block, and the blocks are not coordinates of the entries.
+#[test]
+fn tiles_mean_the_entries_they_hold() {
+    let dataset = stored();
+    let part = ReadPart {
+        frame: dataset.entries.clone(),
+        fields: vec!["DP".into()],
+        nested: vec![("col".into(), Places::Every(3))],
+    };
+    let entries = Scheduled::read(&["row"], vec![part]).unwrap();
+    let tiles = Tiles {
+        of: entries.clone(),
+        fields: vec!["DP".into()],
+        rows: 2,
+        cols: 2,
+    };
+    let tiles = Scheduled::tiles(tiles, ["st", "cb"]).unwrap();
+    let layout = tiles.layout();
+    let blocks = ["st", "cb"].map(|role| (role.into(), Coord::Block));
+    assert_eq!(layout.top, blocks);
+    let nested = ["row", "col"].map(|role| (role.into(), Level::InBlock));
+    assert_eq!(layout.fields[0].nested, nested);
+    assert!(tiles.is_materialized() && !tiles.is_value());
+
+    let read = |source: &_, frame: &_| dataset.read(source, frame);
+    let [entries, tiles] = [entries, tiles].map(|frame| {
+        let meaning = ScheduledAction::Collect(frame).meaning().unwrap();
+        eval(&meaning, &read, OnError::Raise).unwrap()
+    });
+    assert_eq!(entries, tiles);
 }
 
 proptest! {

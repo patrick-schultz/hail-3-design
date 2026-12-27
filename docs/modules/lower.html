@@ -411,6 +411,11 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
             <td><code>π</code> with one <code>zip_map</code> inside another</td>
           </tr>
           <tr>
+            <td>Entries stored <a href="../topics/matrix-products.html#how-tiles-are-stored">as tiles</a>, <code>G.x[st, cb][r, c] = F.x[r][c]</code></td>
+            <td>A plan of its own, <code>StoreTiles[rows, cols](π[x](F))</code>.
+            The frame’s readers scan <a href="df_ext.html#store-tiles">the table of tiles</a></td>
+          </tr>
+          <tr>
             <td>A product over <a href="../topics/matrix-products.html#list-of-boxes">a list of boxes</a></td>
             <td>A scan of the list, which <a href="tiles.html#loading">loads the tiles</a>, and one <code>γ</code> by the output’s block variables</td>
           </tr>

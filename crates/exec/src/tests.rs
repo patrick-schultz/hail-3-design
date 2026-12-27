@@ -9,3 +9,4 @@ mod source;
 mod storage;
 mod stored;
 mod strips;
+mod tiles;

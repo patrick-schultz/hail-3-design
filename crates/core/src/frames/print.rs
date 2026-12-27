@@ -310,6 +310,20 @@ fn write_scheduled(
                 join(by)
             )
         }
+        ScheduledKind::Tiles(tiles) => {
+            let (of, stored) = (&tiles.of, join(frame.top().iter().map(|top| &top.role)));
+            let row = &of.top()[0].role;
+            for (i, field) in frame.fields().iter().enumerate() {
+                let (name, col) = (&field.name, &field.nested[1].0);
+                write!(f, "{this}.{name}[{stored}][{row}, {col}] = ")?;
+                write!(f, "{}.{name}[{row}][{col}]", names[of])?;
+                if i == 0 {
+                    write!(f, "{mark} as tiles of {} by {}", tiles.rows, tiles.cols)?;
+                }
+                writeln!(f)?;
+            }
+            Ok(())
+        }
         ScheduledKind::Statement(statement) => write_outputs(f, this, &mark, statement, names),
     }
 }

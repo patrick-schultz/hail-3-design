@@ -3,9 +3,12 @@
 
 use std::sync::Arc;
 
+use arrow::datatypes::Schema;
 use datafusion::common::{DataFusionError, Result, ScalarValue, exec_datafusion_err, internal_err};
+use datafusion::datasource::object_store::ObjectStoreUrl;
 use datafusion::execution::TaskContext;
 use datafusion::logical_expr::{AggregateUDF, ScalarUDF};
+use datafusion::object_store::path::Path;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion_proto::physical_plan::{PhysicalExtensionCodec, PhysicalProtoConverterExtension};
 use datafusion_proto::protobuf;
@@ -14,14 +17,15 @@ use hail_core::types::HailType;
 use prost::{Message, Oneof};
 use serde::{Deserialize, Serialize};
 
+use super::tiles::TileRef;
 use super::{
-    InRow, InTasksExec, Named, OrderedUnionExec, OverRows, RangesExec, aggregate_udf, failed,
-    in_row_udf,
+    InRow, InTasksExec, Named, OrderedUnionExec, OverRows, RangesExec, ReadTilesExec, Scratch,
+    StoreTilesExec, aggregate_udf, failed, in_row_udf,
 };
 
 /// Sends what [`aggregate_udf`] and [`in_row_udf`] make. A session has every other function by name,
 /// once [`register`](super::register) has given it ours. The operators it sends are
-/// [`RangesExec`], [`OrderedUnionExec`] and [`InTasksExec`].
+/// [`RangesExec`], [`OrderedUnionExec`], [`InTasksExec`], [`StoreTilesExec`] and [`ReadTilesExec`].
 #[derive(Debug)]
 pub struct Codec;
 
@@ -34,7 +38,7 @@ struct Sent {
 /// An operator without its inputs.
 #[derive(Message)]
 struct SentNode {
-    #[prost(oneof = "Node", tags = "1, 2, 3")]
+    #[prost(oneof = "Node", tags = "1, 2, 3, 4, 5")]
     node: Option<Node>,
 }
 
@@ -46,6 +50,55 @@ enum Node {
     Union(SentUnion),
     #[prost(message, tag = "3")]
     Tasks(SentTasks),
+    #[prost(message, tag = "4")]
+    Store(SentStore),
+    #[prost(message, tag = "5")]
+    Tiles(SentTiles),
+}
+
+/// A [`StoreTilesExec`].
+#[derive(Message)]
+struct SentStore {
+    #[prost(uint64, tag = "1")]
+    rows: u64,
+    #[prost(uint64, tag = "2")]
+    cols: u64,
+    #[prost(string, tag = "3")]
+    store: String,
+    #[prost(string, tag = "4")]
+    directory: String,
+}
+
+/// A [`ReadTilesExec`].
+#[derive(Message)]
+struct SentTiles {
+    #[prost(message, optional, tag = "1")]
+    schema: Option<protobuf::Schema>,
+    #[prost(string, tag = "2")]
+    store: String,
+    #[prost(message, repeated, tag = "3")]
+    partitions: Vec<SentRefs>,
+}
+
+/// The tiles of a partition.
+#[derive(Message)]
+struct SentRefs {
+    #[prost(message, repeated, tag = "1")]
+    tiles: Vec<SentRef>,
+}
+
+#[derive(Message)]
+struct SentRef {
+    #[prost(int64, tag = "1")]
+    strip: i64,
+    #[prost(int64, tag = "2")]
+    block: i64,
+    #[prost(string, tag = "3")]
+    path: String,
+    #[prost(uint64, tag = "4")]
+    start: u64,
+    #[prost(uint64, tag = "5")]
+    end: u64,
 }
 
 /// An [`InTasksExec`].
@@ -150,6 +203,35 @@ impl PhysicalExtensionCodec for Codec {
                 let count = usize::try_from(count).map_err(failed)?;
                 return Ok(Arc::new(InTasksExec::new(Arc::clone(input), count)));
             }
+            Some(Node::Store(sent)) => {
+                let [input] = inputs else {
+                    return internal_err!("tiles stored from {} inputs", inputs.len());
+                };
+                let [rows, cols] = [sent.rows, sent.cols].map(usize::try_from);
+                let scratch = Scratch {
+                    store: ObjectStoreUrl::parse(sent.store)?,
+                    directory: Path::parse(sent.directory).map_err(failed)?,
+                };
+                let (rows, cols) = (rows.map_err(failed)?, cols.map_err(failed)?);
+                let tiles = StoreTilesExec::try_new(Arc::clone(input), rows, cols, scratch)?;
+                return Ok(Arc::new(tiles));
+            }
+            Some(Node::Tiles(sent)) => {
+                let schema = sent.schema.unwrap_or_default();
+                let schema = Schema::try_from(&schema).map_err(failed)?;
+                let partitions = sent.partitions.into_iter().map(|partition| {
+                    let tiles = partition.tiles.into_iter().map(|tile| TileRef {
+                        strip: tile.strip,
+                        block: tile.block,
+                        path: tile.path,
+                        bytes: tile.start..tile.end,
+                    });
+                    tiles.collect()
+                });
+                let store = ObjectStoreUrl::parse(sent.store)?;
+                let tiles = ReadTilesExec::try_new(schema.into(), store, partitions.collect())?;
+                return Ok(Arc::new(tiles));
+            }
             None => return internal_err!("an operator that is not known here was sent"),
         };
         let [input] = inputs else {
@@ -179,6 +261,35 @@ impl PhysicalExtensionCodec for Codec {
         if let Some(tasks) = node.downcast_ref::<InTasksExec>() {
             let count = tasks.count() as u64;
             return send(Node::Tasks(SentTasks { count }));
+        }
+        if let Some(tiles) = node.downcast_ref::<StoreTilesExec>() {
+            let ([rows, cols], scratch) = (tiles.size(), tiles.scratch());
+            return send(Node::Store(SentStore {
+                rows: rows as u64,
+                cols: cols as u64,
+                store: scratch.store.as_str().into(),
+                directory: scratch.directory.as_ref().into(),
+            }));
+        }
+        if let Some(tiles) = node.downcast_ref::<ReadTilesExec>() {
+            let of_partition = |tiles: &Vec<TileRef>| {
+                let tiles = tiles.iter().map(|tile| SentRef {
+                    strip: tile.strip,
+                    block: tile.block,
+                    path: tile.path.clone(),
+                    start: tile.bytes.start,
+                    end: tile.bytes.end,
+                });
+                SentRefs {
+                    tiles: tiles.collect(),
+                }
+            };
+            let schema = protobuf::Schema::try_from(tiles.schema().as_ref()).map_err(failed)?;
+            return send(Node::Tiles(SentTiles {
+                schema: Some(schema),
+                store: tiles.store().as_str().into(),
+                partitions: tiles.partitions().iter().map(of_partition).collect(),
+            }));
         }
         let Some(ranges) = node.downcast_ref::<RangesExec>() else {
             return internal_err!("{} cannot be sent", node.name());

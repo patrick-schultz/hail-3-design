@@ -536,7 +536,7 @@ proptest! {
             .filter(column("input").eq(lit(1_i64))).unwrap()
             .project([column("i")]).unwrap().build().unwrap();
         let engine = engine(1, 2);
-        let frame = engine.frame(&Step { plan, width: 1 });
+        let frame = engine.frame(&Step { plan, width: 1 }, None);
         let context = Arc::new(frame.task_ctx());
         let (plan, found) = block_on(async {
             let plan = frame.create_physical_plan().await.unwrap();
@@ -650,7 +650,7 @@ fn a_task_of_several_partitions_fails_if_one_does() {
         plan: InTasks::new(rows, 1).into_plan(),
         width: 1,
     };
-    let result = block_on(engine(3, 2).frame(&step).collect());
+    let result = block_on(engine(3, 2).frame(&step, None).collect());
     let error = result.unwrap_err().to_string();
     assert!(error.contains("Divide by zero"), "{error}");
 }
@@ -695,7 +695,7 @@ fn a_merge_join_does_not_copy_shared_lists() {
         width: 1,
     };
     let (shown, found) = block_on(async {
-        let frame = engine(2, 1024).frame(&step);
+        let frame = engine(2, 1024).frame(&step, None);
         let context = Arc::new(frame.task_ctx());
         let plan = frame.create_physical_plan().await.unwrap();
         let shown = DisplayableExecutionPlan::new(plan.as_ref()).indent(false);
@@ -772,7 +772,7 @@ fn an_unnest_does_not_copy_the_rows_of_a_tile() {
     let plan = LogicalPlanBuilder::scan("t", provider_as_source(Arc::new(table)), None);
     let plan = plan.unwrap().build().unwrap();
     let plan = unnest(plan, &["tile".into(), "at".into()]).unwrap();
-    let frame = engine(1, 2).frame(&Step { plan, width: 1 });
+    let frame = engine(1, 2).frame(&Step { plan, width: 1 }, None);
     let found = block_on(frame.collect()).unwrap();
     let elements = |lists: &ArrayRef| {
         let values = lists.as_list::<i32>().values();

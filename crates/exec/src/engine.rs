@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use arrow::array::RecordBatch;
-use datafusion::common::{DataFusionError, Result as DfResult};
+use datafusion::common::{DataFusionError, Result as DfResult, internal_err};
 use datafusion::dataframe::DataFrame;
 use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::execution::SessionStateBuilder;
@@ -22,11 +22,12 @@ use hail_core::restrict::restrict;
 use hail_core::schedule::{Limits, Metadata, ScheduleError, schedule};
 
 use crate::df_ext::{
-    BufferLastMerge, Codec, ColumnsFirst, MergeSorted, NumberParametersLast, Planner, register,
+    BufferLastMerge, Codec, ColumnsFirst, MergeSorted, NumberParametersLast, Planner, Scratch,
+    register,
 };
 use crate::distributed::processes::answer;
-use crate::distributed::{Cluster, Executor, Task, TaskOutput, Worker, execute};
-use crate::lower::{LowerError, Lowered, Source, Step, lower};
+use crate::distributed::{Cluster, Executor, Task, TaskOutput, Worker, delete, execute};
+use crate::lower::{Filled, LowerError, Lowered, Source, Step, lower};
 use crate::storage::{Datasets, NewDataset, StorageError, StoredDataset, Stores, directory, write};
 
 #[derive(Debug, thiserror::Error)]
@@ -78,6 +79,8 @@ pub struct Engine {
     max_small: u64,
     max_held: u64,
     cluster: Option<Cluster>,
+    /// Where a run stores tiles, if that is not the directory of the system for temporary files.
+    scratch: Option<ListingTableUrl>,
     /// Runs the tasks of other engines.
     worker: Arc<Worker>,
 }
@@ -117,6 +120,7 @@ impl Engine {
             max_small: Limits::default().max_small,
             max_held: Limits::default().max_held,
             cluster: None,
+            scratch: None,
             worker,
         }
     }
@@ -134,8 +138,14 @@ impl Engine {
         self
     }
 
-    /// Run plans as tasks of this executor, which exchange files in a scratch directory. Every
-    /// worker has to reach it, and the datasets, by the same paths.
+    /// Store tiles in this directory. A run deletes what it wrote there.
+    pub fn with_scratch(mut self, scratch: &str) -> Result<Engine, StorageError> {
+        self.scratch = Some(directory(scratch)?);
+        Ok(self)
+    }
+
+    /// Run plans as tasks of this executor, which exchange files in a scratch directory and store tiles
+    /// there. Every worker has to reach it, and the datasets, by the same paths.
     pub fn with_workers(
         mut self,
         executor: Arc<dyn Executor>,
@@ -148,6 +158,7 @@ impl Engine {
             store: scratch.object_store(),
             scratch: scratch.prefix().clone(),
         });
+        self.scratch = Some(scratch);
         Ok(self)
     }
 
@@ -211,26 +222,69 @@ impl Engine {
     /// Run the materialized frames, each after those it reads, and then the action. The result has
     /// the columns of the action's layout, in the order of its coordinates.
     pub async fn run(&self, lowered: &Lowered) -> DfResult<Vec<RecordBatch>> {
-        for (step, table) in &lowered.materialized {
-            table.fill(self.partitions(step).await?);
-        }
-        Ok(self.partitions(&lowered.action).await?.concat())
+        let run = async |scratch: Option<Scratch>| {
+            for (step, filled) in &lowered.materialized {
+                let rows = self.partitions(step, scratch.as_ref()).await?;
+                fill(filled, rows, scratch.as_ref())?;
+            }
+            let rows = self.partitions(&lowered.action, scratch.as_ref()).await?;
+            Ok(rows.concat())
+        };
+        self.with_tiles(lowered, run).await
     }
 
     /// The physical plan of each materialized frame, and then the action's. The frames are run,
     /// since a plan reads those before it.
     pub async fn physical_plans(&self, lowered: &Lowered) -> DfResult<Vec<Arc<dyn ExecutionPlan>>> {
-        let mut plans = Vec::new();
-        for (step, table) in &lowered.materialized {
-            plans.push(self.frame(step).create_physical_plan().await?);
-            table.fill(self.frame(step).collect_partitioned().await?);
-        }
-        plans.push(self.frame(&lowered.action).create_physical_plan().await?);
-        Ok(plans)
+        let run = async |scratch: Option<Scratch>| {
+            let mut plans = Vec::new();
+            for (step, filled) in &lowered.materialized {
+                let frame = || self.frame(step, scratch.as_ref());
+                plans.push(frame().create_physical_plan().await?);
+                let rows = frame().collect_partitioned().await?;
+                fill(filled, rows, scratch.as_ref())?;
+            }
+            let action = self.frame(&lowered.action, scratch.as_ref());
+            plans.push(action.create_physical_plan().await?);
+            Ok(plans)
+        };
+        self.with_tiles(lowered, run).await
     }
 
-    async fn partitions(&self, step: &Step) -> DfResult<Vec<Vec<RecordBatch>>> {
-        let frame = self.frame(step);
+    /// Do something with a new directory for the tiles of these plans, if they have any, and delete it.
+    async fn with_tiles<T>(
+        &self,
+        lowered: &Lowered,
+        run: impl AsyncFnOnce(Option<Scratch>) -> DfResult<T>,
+    ) -> DfResult<T> {
+        let mut filled = lowered.materialized.iter().map(|(_, filled)| filled);
+        if !filled.any(|filled| matches!(filled, Filled::Tiles(_))) {
+            return run(None).await;
+        }
+        let scratch = match &self.scratch {
+            Some(scratch) => scratch.clone(),
+            None => directory(&std::env::temp_dir().to_string_lossy())
+                .map_err(|error| DataFusionError::External(Box::new(error)))?,
+        };
+        let name = uuid::Uuid::new_v4().to_string();
+        let scratch = Scratch {
+            store: scratch.object_store(),
+            directory: scratch.prefix().clone().join(name),
+        };
+        let store = self.context.runtime_env().object_store(&scratch.store)?;
+        let result = run(Some(scratch.clone())).await;
+        let cleaned = delete(&scratch.store, store.as_ref(), &scratch.directory).await;
+        let result = result?;
+        cleaned?;
+        Ok(result)
+    }
+
+    async fn partitions(
+        &self,
+        step: &Step,
+        scratch: Option<&Scratch>,
+    ) -> DfResult<Vec<Vec<RecordBatch>>> {
+        let frame = self.frame(step, scratch);
         let Some(cluster) = &self.cluster else {
             return frame.collect_partitioned().await;
         };
@@ -238,14 +292,27 @@ impl Engine {
         execute(frame.create_physical_plan().await?, context, cluster).await
     }
 
-    pub(crate) fn frame(&self, step: &Step) -> DataFrame {
+    pub(crate) fn frame(&self, step: &Step, scratch: Option<&Scratch>) -> DataFrame {
         let mut state = self.context.state();
         let config = state.config_mut();
         let rows = ENTRIES_IN_A_BATCH / step.width.max(1);
         let rows = rows.clamp(1, config.batch_size());
         *config = config.clone().with_batch_size(rows);
+        if let Some(scratch) = scratch {
+            *config = config.clone().with_extension(Arc::new(scratch.clone()));
+        }
         DataFrame::new(state, step.plan.clone())
     }
+}
+
+/// Give the readers of a frame what its plan gave.
+fn fill(filled: &Filled, rows: Vec<Vec<RecordBatch>>, scratch: Option<&Scratch>) -> DfResult<()> {
+    match (filled, scratch) {
+        (Filled::Rows(table), _) => table.fill(rows),
+        (Filled::Tiles(table), Some(scratch)) => table.fill(scratch.store.clone(), rows),
+        (Filled::Tiles(_), None) => return internal_err!("tiles were stored nowhere"),
+    }
+    Ok(())
 }
 
 impl Stores for Engine {

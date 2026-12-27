@@ -27,7 +27,7 @@ pub(crate) use cells::{Cell, Place, Rewrite, rebuild, rebuild_made};
 pub use scheduled::{
     Cuts, Lookup, Places, ReadPart, ReadStrips, Scheduled, ScheduledAction, ScheduledBody,
     ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement,
-    ScheduledSubscript, Target, TopLevel,
+    ScheduledSubscript, Target, Tiles, TopLevel,
 };
 pub use statement::{Body, Branch, Clause, Input, Statement, Subscript, Term};
 
@@ -312,6 +312,10 @@ pub enum FrameError {
     },
     #[error("{0} is over the entries of each row, which do not come along through a sort")]
     EntriesDoNotFollow(Name),
+    #[error("{0} is not values of the entries, over the columns that the other fields are over")]
+    NotEntries(Name),
+    #[error("a tile cannot have {0} rows and {1} columns")]
+    BadTiles(usize, usize),
     #[error("a scheduled read is of stored frames, and one was computed")]
     NotStored,
     #[error("a read takes the places of {0} from a small materialized frame, held as lists")]

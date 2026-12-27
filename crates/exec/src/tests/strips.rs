@@ -233,7 +233,7 @@ proptest! {
             let plan = LogicalPlanBuilder::scan("t", provider_as_source(table), None);
             let plan = plan.unwrap().build().unwrap();
             let step = Step { plan, width: 1 };
-            let found = block_on(engine.frame(&step).collect_partitioned()).unwrap();
+            let found = block_on(engine.frame(&step, None).collect_partitioned()).unwrap();
             prop_assert_eq!(found.len(), case.cuts.len() + 1);
             for (i, partition) in found.iter().enumerate() {
                 for strip in partition.iter().flat_map(|batch| {
@@ -250,7 +250,7 @@ proptest! {
         let rows = stored.in_strips(&"row".into(), &case.cuts).unwrap().1;
         let plan = LogicalPlanBuilder::scan("t", provider_as_source(rows), None);
         let step = Step { plan: plan.unwrap().build().unwrap(), width: 1 };
-        let rows = block_on(engine.frame(&step).collect_partitioned()).unwrap();
+        let rows = block_on(engine.frame(&step, None).collect_partitioned()).unwrap();
         let numbers = rows.concat().iter().flat_map(|batch| {
             batch.column(1).as_primitive::<Int64Type>().values().to_vec()
         }).collect::<Vec<_>>();

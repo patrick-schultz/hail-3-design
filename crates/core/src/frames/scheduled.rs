@@ -7,7 +7,7 @@
 //! [`ScheduledAction::meaning`] gives the model to evaluate.
 //!
 //! Not built yet: missing rows, with `else` and `for every`, except those that a Lookup does not find;
-//! loop orders; blocks, but for strips, and boxes; joins through an index field, but for those to a tile;
+//! loop orders; blocks, but for strips and stored tiles, and boxes; joins through an index field, but for those to a tile;
 //! several branches that are not over the same variables; writing through an index field, but to a group
 //! or out of a block.
 
@@ -56,8 +56,8 @@ pub struct ScheduledField {
     /// The second bracket, outer to inner.
     pub nested: Vec<(Name, Dimension)>,
     pub stored: Stored,
-    /// The nested role whose lists have the places of one block, if a top-level variable is that block.
-    in_block: Option<Name>,
+    /// The nested roles whose lists have the places of one block, which a top-level variable is.
+    in_block: Vec<Name>,
     /// For an index field, how the coordinates it holds are numbered.
     into: Option<Coord>,
     /// The unscheduled frame whose field of this name it is.
@@ -88,7 +88,24 @@ pub enum ScheduledKind {
         by: Vec<Name>,
         index: Name,
     },
+    Tiles(Tiles),
     Statement(ScheduledStatement),
+}
+
+/// Some entry fields of a relation, stored as tiles before anything reads them. There is a row for each
+/// strip and each block of columns, and its values are matrices.
+///
+/// A strip is the next rows that a partition of `of` has, up to a number. So strips are full whatever a
+/// filter dropped, and only the last one of a partition has fewer rows. The tiles of one strip have the
+/// same rows, in the same order.
+#[derive(Clone, Debug)]
+pub struct Tiles {
+    pub of: Scheduled,
+    pub fields: Vec<Name>,
+    /// The most rows of a tile.
+    pub rows: usize,
+    /// The columns of a tile. The last one of a strip can have fewer.
+    pub cols: usize,
 }
 
 /// The fields read from one stored frame.
@@ -332,7 +349,7 @@ impl ScheduledField {
     }
 
     fn level(&self, role: &Name) -> Level {
-        if self.in_block.as_ref() == Some(role) {
+        if self.in_block.contains(role) {
             Level::InBlock
         } else {
             Level::Dense
@@ -400,7 +417,7 @@ impl Scheduled {
                 ty: FieldType::Value(stored.value.clone()),
                 nested: vec![],
                 stored: stored.stored.clone(),
-                in_block: None,
+                in_block: vec![],
                 into: None,
                 meaning: read.frame.clone(),
             })
@@ -559,7 +576,7 @@ impl Scheduled {
             ty: up.clone(),
             nested: vec![],
             stored,
-            in_block: None,
+            in_block: vec![],
             into: Some(old.coord.clone()),
             meaning: kept.clone(),
         });
@@ -569,6 +586,56 @@ impl Scheduled {
             coord,
         };
         Scheduled::new(vec![top], fields, Some(kept.clone()), kind)
+    }
+
+    /// Store some entry fields as tiles. The roles are those of the strips and of the blocks of columns.
+    pub fn tiles(tiles: Tiles, [strip, block]: [&str; 2]) -> Result<Scheduled, FrameError> {
+        let [rows] = tiles.of.top() else {
+            return Err(FrameError::NotOneDimension(tiles.of.top().len()));
+        };
+        // A value of a list has a 32-bit number.
+        let cells = tiles.rows.checked_mul(tiles.cols);
+        if !cells.is_some_and(|cells| (1..i32::MAX as usize).contains(&cells)) {
+            return Err(FrameError::BadTiles(tiles.rows, tiles.cols));
+        }
+        let mut cols: Option<&(Name, Dimension)> = None;
+        let mut fields = Vec::new();
+        for name in &tiles.fields {
+            let field = tiles.of.field(name);
+            let field = field
+                .ok_or_else(|| TypeError::UnknownField(FieldRef::new(THIS, name)))
+                .map_err(FrameError::from)?;
+            let ([nested], FieldType::Value(_)) = (&field.nested[..], &field.ty) else {
+                return Err(FrameError::NotEntries(name.clone()));
+            };
+            if *cols.get_or_insert(nested) != nested {
+                return Err(FrameError::NotEntries(name.clone()));
+            }
+            let nested = vec![(rows.role.clone(), rows.dimension.clone()), nested.clone()];
+            fields.push(ScheduledField {
+                in_block: nested.iter().map(|(role, _)| role.clone()).collect(),
+                nested,
+                stored: Stored::Column,
+                ..field.clone()
+            });
+        }
+        let Some((col, _)) = cols else {
+            return Err(FrameError::NoFields);
+        };
+        let blocks = [(strip, &rows.role), (block, col)];
+        let blocks = blocks.map(|(role, of)| TopLevel {
+            role: role.into(),
+            dimension: Dimension::new(
+                format!("blocks of {of}").into(),
+                DimensionKind::Discrete {
+                    key: Key::None,
+                    ties: false,
+                },
+            ),
+            coord: Coord::Block,
+        });
+        let stored = Scheduled::new(blocks.into(), fields, None, ScheduledKind::Tiles(tiles))?;
+        Ok(stored.materialize())
     }
 
     /// The relation a statement computes.
@@ -622,7 +689,7 @@ impl Scheduled {
                     .map(|(role, _)| (role.clone(), meaning.roles()[role].clone()))
                     .collect(),
                 stored: Stored::Column,
-                in_block: in_block.map(|(role, _)| role.clone()),
+                in_block: in_block.map(|(role, _)| role.clone()).into_iter().collect(),
                 into,
                 meaning,
             });
@@ -799,7 +866,9 @@ impl Scheduled {
                 })
                 .collect(),
             ScheduledKind::Strips(_) => vec![],
-            ScheduledKind::Compact { of, .. } | ScheduledKind::Sort { of, .. } => vec![of],
+            ScheduledKind::Compact { of, .. }
+            | ScheduledKind::Sort { of, .. }
+            | ScheduledKind::Tiles(Tiles { of, .. }) => vec![of],
             ScheduledKind::Statement(statement) => {
                 statement.inputs.iter().map(|input| &input.frame).collect()
             }
@@ -887,7 +956,7 @@ fn read_part(top: &[TopLevel], part: &ReadPart) -> Result<Vec<ScheduledField>, F
                 ty: ty.clone(),
                 nested: nested.clone(),
                 stored: Stored::Column,
-                in_block: None,
+                in_block: vec![],
                 into: None,
                 meaning: part.frame.clone(),
             })
@@ -1143,7 +1212,7 @@ impl Grouped {
             ty: ty.clone(),
             nested: vec![],
             stored: Stored::InKey,
-            in_block: None,
+            in_block: vec![],
             into: None,
             meaning: self.groups.clone(),
         })

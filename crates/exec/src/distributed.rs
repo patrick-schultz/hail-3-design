@@ -531,20 +531,29 @@ impl Run<'_> {
     }
 
     async fn clean(&self) -> Result<()> {
-        // The local store does not list the file that a lost worker was writing, nor directories.
-        if self.cluster.store == ObjectStoreUrl::local_filesystem() {
-            let directory = LocalFileSystem::new().path_to_filesystem(&self.directory)?;
-            return match tokio::fs::remove_dir_all(directory).await {
-                Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
-                _ => Ok(()),
-            };
-        }
-        let files = self.store.list(Some(&self.directory));
-        let files = files.map_ok(|file| file.location).boxed();
-        let deleted = self.store.delete_stream(files);
-        deleted.try_for_each(|_| async { Ok(()) }).await?;
-        Ok(())
+        delete(&self.cluster.store, self.store.as_ref(), &self.directory).await
     }
+}
+
+/// Delete a directory and all that is in it, if it is there.
+pub(crate) async fn delete(
+    url: &ObjectStoreUrl,
+    store: &dyn ObjectStore,
+    directory: &Path,
+) -> Result<()> {
+    // The local store does not list the file that a lost worker was writing, nor directories.
+    if *url == ObjectStoreUrl::local_filesystem() {
+        let directory = LocalFileSystem::new().path_to_filesystem(directory)?;
+        return match tokio::fs::remove_dir_all(directory).await {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        };
+    }
+    let files = store.list(Some(directory));
+    let files = files.map_ok(|file| file.location).boxed();
+    let deleted = store.delete_stream(files);
+    deleted.try_for_each(|_| async { Ok(()) }).await?;
+    Ok(())
 }
 
 /// The rows of a plan, with those of each partition in the order that another plan promised.

@@ -67,7 +67,7 @@ proptest! {
             ];
             let read = Scheduled::read(&["row"], parts).unwrap();
             let plan = datasets.scan(&read).unwrap();
-            engine.frame(&Step { plan, width: 1 }).collect_partitioned().await.unwrap()
+            engine.frame(&Step { plan, width: 1 }, None).collect_partitioned().await.unwrap()
         });
 
         let written = &new_dataset(&dataset, 1).files["row"][0];
@@ -171,7 +171,7 @@ proptest! {
             let columns = if reads_key { vec!["row", "gene", "rid"] } else { vec!["row", "gene"] };
             let plan = LogicalPlanBuilder::from(plan)
                 .project(columns.into_iter().map(ident)).unwrap().build().unwrap();
-            engine.frame(&Step { plan, width: 1 }).collect_partitioned().await.unwrap()
+            engine.frame(&Step { plan, width: 1 }, None).collect_partitioned().await.unwrap()
         });
         prop_assert_eq!(found.len(), at.len() + 1);
         let ids = from_arrow(&HailType::Int32, written.column_by_name("rid").unwrap());
@@ -232,7 +232,7 @@ fn a_range_reads_the_row_groups_it_is_in() {
         };
         let read = Scheduled::read(&["row"], vec![part]).unwrap();
         let plan = datasets.scan(&read.cut(cuts).unwrap()).unwrap();
-        let frame = engine.frame(&Step { plan, width: 1 });
+        let frame = engine.frame(&Step { plan, width: 1 }, None);
         let context = Arc::new(frame.task_ctx());
         let plan = frame.create_physical_plan().await.unwrap();
         let found = collect_partitioned(Arc::clone(&plan), context)
