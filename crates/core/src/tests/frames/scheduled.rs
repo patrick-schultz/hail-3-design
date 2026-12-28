@@ -10,10 +10,10 @@ use crate::frames::{
     Scheduled, ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledStatement,
     ScheduledSubscript, SourceId, Subscript, THIS, Target, Term, Tiles,
 };
-use crate::layout::{Coord, Level, Stored};
+use crate::layout::{Coord, Level, Rows, Stored, validate};
 use crate::model::{ModelField, ModelFrame, OnError, eval, eval_in_blocks};
 use crate::schedule::Metadata;
-use crate::testing::frames::{Dataset, dataset, term, with_sites};
+use crate::testing::frames::{Dataset, dataset, term, weighted, with_sites};
 use crate::testing::scheduled::{
     dimension, found_by, output, read_at, scheduled_action, sites, statement,
 };
@@ -854,6 +854,102 @@ fn boxes_have_a_size_for_each_variable_over_blocks() {
             Err(FrameError::BadBoxes(_))
         ));
     }
+}
+
+/// The rows that are left out are those that a weight lets nothing through to, so what is meant stays.
+#[test]
+fn rows_are_left_out_by_a_weight_along_the_rows() {
+    let dataset = stored();
+    let tiles = entry_tiles(&dataset, [2, 2]);
+    let grid = dimension(&tiles, "col").grid().unwrap().clone();
+    let numbers = Scheduled::blocks(&grid).unwrap();
+    let number = |input, var| read_at(input, &numbers, [("col", var)]);
+    let in_order = Expr::apply("<=", [Expr::field("A", "i"), Expr::field("B", "i")]);
+    let changed = |change: &dyn Fn(&mut ScheduledStatement<Expr>)| {
+        let other = [("st", "st"), ("cb", "cb2"), ("row", "r"), ("col", "c2")];
+        let inputs = vec![
+            read_at("G", &tiles, TILE),
+            read_at("H", &tiles, other),
+            number("A", "cb"),
+            number("B", "cb2"),
+        ];
+        let y = |input| Expr::apply("coalesce", [Expr::field(input, "y"), float(0.0)]);
+        let nested = [("col", "c"), ("col2", "c2")];
+        let xy = weighted([y("G"), y("H")], in_order.clone());
+        let blocks = [("cb", "cb"), ("cb2", "cb2")];
+        let vars = ["st", "cb", "cb2", "r", "c", "c2"];
+        let outputs = vec![output("x", nested, Some("dot"), xy)];
+        let mut half = statement(None, vars, inputs, blocks, outputs);
+        change(&mut half);
+        Scheduled::statement(half).unwrap()
+    };
+    let every = changed(&|_| {});
+    let half = every.leave_out().unwrap();
+    assert!(every.left_by().is_none() && half.left_by().is_some());
+    let fills = [&every, &half].map(|frame| frame.fill(&"x".into()));
+    assert_eq!(fills, [None, Some(Value::Float64(0.0))]);
+    let layout = half.layout();
+    assert_eq!(
+        (layout.rows, layout.fields[0].fill.as_ref()),
+        (Rows::Some, fills[1].as_ref())
+    );
+    assert_eq!(validate(&layout), Ok(()));
+
+    let action = ScheduledAction::Collect(half.clone());
+    let printed = action.to_string();
+    assert!(
+        printed.contains("over st, r  weight (F2.i[cb] <= F2.i[cb2])  else 0.0\n"),
+        "{printed}"
+    );
+    // The first two columns are a block, and the others are one: one corner is left out.
+    let read = |source: &_, frame: &_| dataset.read(source, frame);
+    let split = |_: &Dimension, blocks: &Dimension, _| match blocks.is_counted() {
+        true => vec![],
+        false => vec![2],
+    };
+    let cells = |frame: &Scheduled| {
+        let meaning = ScheduledAction::Collect(frame.clone()).meaning().unwrap();
+        let found = eval_in_blocks(&meaning, &read, &split, OnError::Raise).unwrap();
+        let ModelField::Values(cells) = found.fields["x"].clone() else {
+            panic!("they are values")
+        };
+        (found.extents["col"], cells)
+    };
+    let ((count, whole), (_, half_of)) = (cells(&product(&tiles, false)), cells(&half));
+    assert!(count > 2);
+    for (i, (whole, half)) in whole.iter().zip(half_of).enumerate() {
+        let is_there = i / count / 2 <= i % count / 2;
+        let expected = if is_there {
+            whole.clone()
+        } else {
+            Value::Float64(0.0)
+        };
+        assert_eq!(half, expected, "{i}");
+    }
+
+    let along_rows = changed(&|half| {
+        let there = Expr::apply("is_defined", [Expr::field("G", "y")]);
+        let ScheduledBody::Term(term) = &mut half.outputs[0].body else {
+            unreachable!("it has one term")
+        };
+        term.weight = Some(there);
+    });
+    let with_none = changed(&|half| {
+        let mut other = half.outputs[0].clone();
+        other.name = "z".into();
+        if let ScheduledBody::Term(term) = &mut other.body {
+            term.weight = None;
+        }
+        half.outputs.push(other);
+    });
+    for frame in [&along_rows, &with_none, &product(&tiles, false), &tiles] {
+        assert_eq!(frame.leave_out().unwrap_err(), FrameError::NoRowsToLeaveOut);
+    }
+    let strips = dimension(&tiles, "row").grid().unwrap().clone();
+    assert!(matches!(
+        Scheduled::blocks(&strips),
+        Err(FrameError::DependsOnRun(_))
+    ));
 }
 
 /// Places where the strips could start: in order, and perhaps with none in one.

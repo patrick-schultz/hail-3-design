@@ -5,23 +5,28 @@
 //! a range for the second, and a range of strips. Whoever multiplies its tiles has every thread of the
 //! process for it, so a process runs one box at a time.
 //!
-//! Not built yet: leaving out pairs that are not needed; a product of no rows, whose size nothing says.
+//! A filter by the strip and the two blocks says which pairs are needed. The others are not listed.
+//!
+//! Not built yet: a product of no rows, whose size nothing says.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int64Array, RecordBatch};
+use arrow::buffer::BooleanBuffer;
 use arrow::datatypes::SchemaRef;
 use async_trait::async_trait;
 use datafusion::catalog::{Session, TableProvider};
+use datafusion::common::cast::as_boolean_array;
 use datafusion::common::runtime::SpawnedTask;
 use datafusion::common::tree_node::TreeNodeRecursion;
-use datafusion::common::{Result, exec_err, internal_err};
+use datafusion::common::{DFSchema, Result, exec_err, internal_err};
 use datafusion::datasource::object_store::ObjectStoreUrl;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
-use datafusion::logical_expr::{Expr, TableType};
+use datafusion::logical_expr::utils::conjunction;
+use datafusion::logical_expr::{Expr, TableProviderFilterPushDown, TableType};
 use datafusion::object_store::ObjectStore;
 use datafusion::physical_expr::{EquivalenceProperties, Partitioning, PhysicalExpr};
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
@@ -70,11 +75,31 @@ impl TableProvider for TilePairs {
         TableType::Temporary
     }
 
+    /// Those that say which pairs are needed.
+    fn supports_filters_pushdown(
+        &self,
+        filters: &[&Expr],
+    ) -> Result<Vec<TableProviderFilterPushDown>> {
+        let is_place = |name: &str| {
+            let mut places = self.schema.fields().iter().take(PLACES);
+            places.any(|place| place.name() == name)
+        };
+        let filters = filters.iter().map(|filter| {
+            let mut read = filter.column_refs().into_iter();
+            if !filter.is_volatile() && read.all(|column| is_place(&column.name)) {
+                TableProviderFilterPushDown::Exact
+            } else {
+                TableProviderFilterPushDown::Unsupported
+            }
+        });
+        Ok(filters.collect())
+    }
+
     async fn scan(
         &self,
-        _: &dyn Session,
+        session: &dyn Session,
         projection: Option<&[usize]>,
-        _: &[Expr],
+        filters: &[Expr],
         _: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let (store, strips) = self.stored.strips()?;
@@ -85,10 +110,22 @@ impl TableProvider for TilePairs {
             );
         }
         let schema = Arc::clone(&self.schema);
-        let pairs = ReadPairsExec::try_new(schema, store.clone(), strips.concat(), self.size)?;
+        let mut pairs = ReadPairsExec::try_new(schema, store.clone(), strips.concat(), self.size)?;
+        if let Some(filter) = conjunction(filters.iter().cloned()) {
+            let places = pairs.places()?;
+            let schema = DFSchema::try_from(places.schema())?;
+            let filter = session.create_physical_expr(filter, &schema)?;
+            let kept = filter.evaluate(&places)?.into_array(places.num_rows())?;
+            // `NULL` is not true.
+            let kept = as_boolean_array(&kept)?.iter();
+            pairs = pairs.only(kept.map(|kept| kept == Some(true)).collect())?;
+        }
         projected(Arc::new(pairs), projection)
     }
 }
+
+/// The first columns, which say which pair a row is: the strip and the two blocks.
+const PLACES: usize = 3;
 
 /// The blocks and strips of one partition.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +150,10 @@ pub struct ReadPairsExec {
     /// The number of blocks of a strip.
     blocks: usize,
     size: [usize; 3],
+    /// Whether each pair is needed, in the order of the strips, then of the first tile. All of them are if
+    /// there is nothing here.
+    kept: Option<BooleanBuffer>,
+    /// Those with a pair that is needed.
     boxes: Vec<TileBox>,
     /// Whoever holds it is the box that is running.
     running: Arc<Semaphore>,
@@ -163,10 +204,63 @@ impl ReadPairsExec {
             tiles,
             blocks,
             size,
+            kept: None,
             boxes,
             running: Arc::new(Semaphore::new(1)),
             properties: Arc::new(properties),
         })
+    }
+
+    /// The number of pairs, needed or not.
+    pub(super) fn count(&self) -> usize {
+        self.tiles.len() * self.blocks
+    }
+
+    pub(super) fn kept(&self) -> Option<&BooleanBuffer> {
+        self.kept.as_ref()
+    }
+
+    /// The strip and the two blocks of each pair, needed or not.
+    fn places(&self) -> Result<RecordBatch> {
+        let every = 0..self.count();
+        let blocks = self.blocks;
+        let place = |of: &dyn Fn(usize) -> usize| -> ArrayRef {
+            let places = every.clone().map(|pair| of(pair) as i64);
+            Arc::new(Int64Array::from_iter_values(places))
+        };
+        let places = vec![
+            place(&|pair| pair / (blocks * blocks)),
+            place(&|pair| pair / blocks % blocks),
+            place(&|pair| pair % blocks),
+        ];
+        let schema = self.schema().project(&[0, 1, 2])?;
+        Ok(RecordBatch::try_new(schema.into(), places)?)
+    }
+
+    /// The same without the pairs that are not needed, and without the boxes that have none.
+    pub(super) fn only(mut self, kept: BooleanBuffer) -> Result<ReadPairsExec> {
+        if kept.len() != self.count() {
+            return internal_err!("{} of {} pairs", kept.len(), self.count());
+        }
+        self.kept = Some(kept);
+        let boxes = self.boxes.iter();
+        let boxes = boxes.filter(|of| of.strips.clone().any(|i| !self.pairs(of, i).is_empty()));
+        self.boxes = boxes.cloned().collect();
+        let partitioning = Partitioning::UnknownPartitioning(self.boxes.len());
+        let properties = PlanProperties::clone(&self.properties);
+        self.properties = Arc::new(properties.with_partitioning(partitioning));
+        Ok(self)
+    }
+
+    /// The pairs of blocks that a box needs of a strip.
+    fn pairs(&self, of: &TileBox, strip: usize) -> Vec<[usize; 2]> {
+        let [one, other] = &of.blocks;
+        let pairs = one.clone().flat_map(|i| other.clone().map(move |j| [i, j]));
+        let is_kept = |[i, j]: &[usize; 2]| {
+            let pair = (strip * self.blocks + i) * self.blocks + j;
+            self.kept.as_ref().is_none_or(|kept| kept.value(pair))
+        };
+        pairs.filter(is_kept).collect()
     }
 
     pub(super) fn store(&self) -> &ObjectStoreUrl {
@@ -181,38 +275,36 @@ impl ReadPairsExec {
         self.size
     }
 
-    /// The tiles that a box needs of a strip, each once.
-    fn of_strip(&self, of: &TileBox, strip: usize) -> Vec<(usize, TileRef)> {
-        let [one, other] = &of.blocks;
-        let blocks = one
-            .clone()
-            .chain(other.clone().filter(|i| !one.contains(i)));
+    /// The tiles that some pairs of a strip need, each once.
+    fn of_strip(&self, pairs: &[[usize; 2]], strip: usize) -> Vec<(usize, TileRef)> {
+        let blocks: BTreeSet<usize> = pairs.iter().flatten().copied().collect();
+        let blocks = blocks.into_iter();
         let tiles = blocks.map(|block| (block, self.tiles[strip * self.blocks + block].clone()));
         tiles.collect()
     }
 }
 
-/// The row of each two tiles of a strip.
-fn pairs(
-    schema: &SchemaRef,
-    [one, other]: &[Range<usize>; 2],
-    strip: usize,
-    tiles: &BTreeMap<usize, RecordBatch>,
-) -> Vec<Result<RecordBatch>> {
-    let pairs = one.clone().flat_map(|i| other.clone().map(move |j| (i, j)));
-    let row = |(i, j)| {
-        let places = [strip, i, j]
+/// The rows of some pairs of tiles of a strip.
+fn rows_of(schema: &SchemaRef, strip: &Strip) -> Vec<Result<RecordBatch>> {
+    let Strip {
+        strip,
+        pairs,
+        tiles,
+    } = strip;
+    let row = |&[i, j]: &[usize; 2]| {
+        let places = [*strip, i, j]
             .map(|place| -> ArrayRef { Arc::new(Int64Array::from_iter_values([place as i64])) });
         let tiles = [i, j].into_iter().flat_map(|block| tiles[&block].columns());
         let columns = places.into_iter().chain(tiles.cloned());
         Ok(RecordBatch::try_new(Arc::clone(schema), columns.collect())?)
     };
-    pairs.map(row).collect()
+    pairs.iter().map(row).collect()
 }
 
 impl DisplayAs for ReadPairsExec {
     fn fmt_as(&self, _: DisplayFormatType, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let pairs = self.tiles.len() * self.blocks;
+        let count = self.count();
+        let pairs = self.kept().map_or(count, BooleanBuffer::count_set_bits);
         let ([one, other, strips], boxes) = (self.size, self.boxes.len());
         write!(
             f,
@@ -274,17 +366,21 @@ impl ExecutionPlan for ReadPairsExec {
         let store = context.runtime_env().object_store(&self.store)?;
         let strips = of.strips.clone();
         let strips: Vec<_> = strips
-            .map(|strip| (strip, self.of_strip(of, strip)))
+            .filter_map(|strip| {
+                let pairs = self.pairs(of, strip);
+                let tiles = self.of_strip(&pairs, strip);
+                (!pairs.is_empty()).then_some((strip, pairs, tiles))
+            })
             .collect();
-        let (schema, blocks) = (self.schema(), of.blocks.clone());
+        let schema = self.schema();
         let rows = stream::iter(strips)
-            .map(move |(strip, tiles)| {
+            .map(move |(strip, pairs, tiles)| {
                 let store = Arc::clone(&store);
                 // A task of its own, since a thread that multiplies does not ask for the next strip.
-                done(SpawnedTask::spawn(load_strip(store, strip, tiles)))
+                done(SpawnedTask::spawn(load_strip(store, strip, pairs, tiles)))
             })
             .buffered(2)
-            .map_ok(move |(strip, tiles)| stream::iter(pairs(&schema, &blocks, strip, &tiles)))
+            .map_ok(move |strip| stream::iter(rows_of(&schema, &strip)))
             .try_flatten();
 
         // It is let go when there are no more rows.
@@ -304,18 +400,27 @@ impl ExecutionPlan for ReadPairsExec {
     }
 }
 
-/// The tiles of a strip that a box needs, by their blocks.
-type Strip = (usize, BTreeMap<usize, RecordBatch>);
+/// The pairs of a strip that a box needs, and their tiles, by their blocks.
+struct Strip {
+    strip: usize,
+    pairs: Vec<[usize; 2]>,
+    tiles: BTreeMap<usize, RecordBatch>,
+}
 
 async fn load_strip(
     store: Arc<dyn ObjectStore>,
     strip: usize,
+    pairs: Vec<[usize; 2]>,
     tiles: Vec<(usize, TileRef)>,
 ) -> Result<Strip> {
     let loaded = tiles.iter().map(|(_, tile)| load(store.as_ref(), tile));
     let loaded = try_join_all(loaded).await?;
     let blocks = tiles.iter().map(|(block, _)| *block);
-    Ok((strip, blocks.zip(loaded).collect()))
+    Ok(Strip {
+        strip,
+        pairs,
+        tiles: blocks.zip(loaded).collect(),
+    })
 }
 
 async fn done(task: SpawnedTask<Result<Strip>>) -> Result<Strip> {

@@ -405,6 +405,7 @@ ld  = π[band(…)](γ[strip, strip2; over(tile(dot))(z, z2)](
       Every dimension can be cut, so a task does not grow with the samples or with the variants.
       The tiles of <code>G</code> are stored by then, so the scan can list them.</li>
       <li><strong>The list holds only what is computed.</strong>
+      Both products are symmetric, so <a href="matrix-products.html#symmetric-products">half of the pairs of blocks</a> are enough; the statements are written here without that step.
       The LD weight <code>near</code> does not vary over <code>s</code>, so it decides which cells are computed at all: the scan lists the pairs of strips with any variants in range, and <code>band</code> sets the remaining cells out of range to 0.0.</li>
       <li><strong>The only exchange is DataFusion’s,</strong> between the two phases of the aggregate.
       It carries partial output blocks, at most one per box and output block.</li>

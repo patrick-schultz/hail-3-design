@@ -11,7 +11,8 @@
 //! dimension that the grid cuts, which is what they mean. A block without its places means itself, so
 //! reducing the places is a reduction through the grid.
 //!
-//! Not built yet: missing rows, with `else` and `for every`, except those that a Lookup does not find;
+//! Not built yet: missing rows, with `else` and `for every`, except those that a Lookup does not find and
+//! those of a reduction that a weight lets nothing through to;
 //! loop orders; filters, sorts and lookups of blocks; two variables over places in one block; joins
 //! through an index field, but for those to a tile; several branches that are not over the same variables;
 //! writing through an index field, but to a group or out of a block; the elements of an array and the ties
@@ -26,6 +27,7 @@ use super::{
     Action, BLOCK, Body, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError,
     FrameKind, Grid, IndexType, Input, Key, SourceId, Statement, Subscript, THIS, Term,
 };
+use crate::aggregators;
 use crate::expr::{Env, Expr, FieldRef, TypeError, TypedExpr, check};
 use crate::layout::{Coord, Layout, Level, Rows, Stored, StoredField, index_values};
 use crate::types::{HailType, Name, Value, key_order, unused_name};
@@ -46,6 +48,8 @@ struct Node {
     tasks: Option<usize>,
     /// How many blocks of each variable a task has, if it is not the partitions of the input that say.
     boxes: Option<Vec<(Name, usize)>>,
+    /// Whether the rows that a weight lets nothing through to are left out.
+    leaves_out: bool,
     /// An unscheduled frame over the top-level dimensions, for when no field is one of its own.
     rows: Option<Frame>,
 }
@@ -100,6 +104,9 @@ pub enum ScheduledKind {
         index: Name,
     },
     Tiles(Tiles),
+    /// The number of each block of a grid, which is its coordinate. So a statement that has the block reads
+    /// it from there, and nothing is joined.
+    Blocks(Grid),
     Statement(ScheduledStatement),
 }
 
@@ -675,6 +682,30 @@ impl Scheduled {
         Ok(stored.materialize())
     }
 
+    /// The numbers of the blocks of a grid, over the role that the grid cuts.
+    pub fn blocks(grid: &Grid) -> Result<Scheduled, FrameError> {
+        let numbers = grid.numbers();
+        let (role, dimension) = numbers.only_role()?;
+        if dimension.is_counted() {
+            return Err(FrameError::DependsOnRun(dimension.label().clone()));
+        }
+        let fields = numbers.fields().map(|(name, ty)| ScheduledField {
+            name: name.clone(),
+            ty: ty.clone(),
+            nested: vec![],
+            stored: Stored::Coordinate,
+            into: None,
+            meaning: numbers.clone(),
+        });
+        let top = TopLevel {
+            role: role.clone(),
+            dimension: dimension.clone(),
+            coord: Coord::Position,
+        };
+        let kind = ScheduledKind::Blocks(grid.clone());
+        Scheduled::new(vec![top], fields.collect(), Ragged::new(), None, kind)
+    }
+
     /// The relation a statement computes.
     pub fn statement(statement: ScheduledStatement<Expr>) -> Result<Scheduled, FrameError> {
         let Variables { coords, within } = Variables::new(&statement)?;
@@ -813,6 +844,32 @@ impl Scheduled {
         })))
     }
 
+    /// The same frame, without the rows that its weight lets nothing through to. They read as what the
+    /// aggregator gives for nothing. It is one weight for every output, along top-level variables only, so it
+    /// says for each row whether it is there.
+    pub fn leave_out(&self) -> Result<Scheduled, FrameError> {
+        let none = || FrameError::NoRowsToLeaveOut;
+        let ScheduledKind::Statement(statement) = self.kind() else {
+            return Err(none());
+        };
+        let top = statement.top.iter();
+        let top: BTreeSet<&Name> = top.filter_map(|(_, target)| target.var()).collect();
+        let weight = statement.weight().ok_or_else(none)?;
+        let is_told = weight.varies().iter().all(|var| top.contains(var));
+        let is_reduced = |output: &ScheduledOutput| output.aggregator.is_some();
+        if *weight.ty() != HailType::Bool
+            || !is_told
+            || !statement.outputs.iter().all(is_reduced)
+            || statement.extends.is_some()
+        {
+            return Err(none());
+        }
+        Ok(Scheduled(Arc::new(Node {
+            leaves_out: true,
+            ..Node::clone(&self.0)
+        })))
+    }
+
     fn new(
         top: Vec<TopLevel>,
         fields: Vec<ScheduledField>,
@@ -860,6 +917,7 @@ impl Scheduled {
             materialized: false,
             tasks: None,
             boxes: None,
+            leaves_out: false,
             rows,
         })))
     }
@@ -921,6 +979,30 @@ impl Scheduled {
         self.0.boxes.as_deref()
     }
 
+    /// The weight that says which rows are there, if [`leave_out`](Self::leave_out) was called.
+    pub fn left_by(&self) -> Option<&TypedExpr> {
+        match self.kind() {
+            ScheduledKind::Statement(statement) if self.0.leaves_out => statement.weight(),
+            _ => None,
+        }
+    }
+
+    /// What a field reads as where a row is missing, or `None` if every row is there.
+    pub fn fill(&self, field: &Name) -> Option<Value> {
+        match self.kind() {
+            ScheduledKind::Strips(read) => read.fill(field).cloned(),
+            ScheduledKind::Statement(statement) if self.0.leaves_out => {
+                let mut outputs = statement.outputs.iter();
+                let output = outputs.find(|output| output.name == *field)?;
+                let args = output.body.terms().first()?.args.iter();
+                let types: Vec<HailType> = args.map(|arg| arg.ty().clone()).collect();
+                let aggregator = aggregators::resolve(output.aggregator.as_ref()?, &types);
+                Some(aggregator?.empty())
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the frames that read this one have it as a value in their plans.
     pub fn is_value(&self) -> bool {
         self.is_materialized() && self.top().is_empty()
@@ -928,10 +1010,10 @@ impl Scheduled {
 
     /// The columns of the relation.
     pub fn layout(&self) -> Layout {
-        // A frame that is stored in strips says what its fields read as where nothing is stored.
-        let read = match self.kind() {
-            ScheduledKind::Strips(read) => Some(read),
-            _ => None,
+        let rows = match self.kind() {
+            ScheduledKind::Strips(read) => read.layout.rows,
+            _ if self.0.leaves_out => Rows::Some,
+            _ => Rows::Every,
         };
         let top = self
             .top()
@@ -948,12 +1030,12 @@ impl Scheduled {
                 .iter()
                 .map(|(role, _)| (role.clone(), Level::Dense))
                 .collect(),
-            fill: read.and_then(|read| read.fill(&field.name)).cloned(),
+            fill: self.fill(&field.name),
             stored: field.stored.clone(),
         });
         Layout {
             top: top.collect(),
-            rows: read.map_or(Rows::Every, |read| read.layout.rows),
+            rows,
             fields: fields.collect(),
         }
     }
@@ -969,7 +1051,7 @@ impl Scheduled {
                     Places::At { frame, .. } => Some(frame),
                 })
                 .collect(),
-            ScheduledKind::Strips(_) => vec![],
+            ScheduledKind::Strips(_) | ScheduledKind::Blocks(_) => vec![],
             ScheduledKind::Compact { of, .. }
             | ScheduledKind::Sort { of, .. }
             | ScheduledKind::Tiles(Tiles { of, .. }) => vec![of],
@@ -1215,6 +1297,22 @@ impl<E> ScheduledStatement<E> {
         let found = self.vars.iter().find(|(name, _)| name == var);
         let (_, dimension) = found.ok_or_else(|| FrameError::UnknownVariable(var.clone()))?;
         Ok(dimension)
+    }
+}
+
+impl ScheduledStatement {
+    /// The weight of every output, if they have one and it is the same.
+    pub fn weight(&self) -> Option<&TypedExpr> {
+        let mut weights = self.outputs.iter().map(|output| match &output.body {
+            ScheduledBody::Term(term) => term.weight.as_ref(),
+            _ => None,
+        });
+        let first = weights.next()??;
+        let written = |weight: &TypedExpr| weight.rename(&FieldRef::clone);
+        let is_first = |weight: &TypedExpr| written(weight) == written(first);
+        weights
+            .all(|weight| weight.is_some_and(is_first))
+            .then_some(first)
     }
 }
 

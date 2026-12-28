@@ -417,7 +417,14 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
           </tr>
           <tr>
             <td>A product <a href="../topics/matrix-products.html#list-of-boxes">in boxes</a>, <code>K[i, j][a, b] += dot(G.x[k, i][r, a], G.x[k, j][r, b])</code></td>
-            <td><code>γ[i, j; over(tile(dot))(x, y)](TilePairs[boxes](G))</code>, whose scan <a href="tiles.html#loading">loads the tiles</a></td>
+            <td><code>γ[i, j; over(tile(dot))(x, y)](TilePairs[boxes](G))</code>, whose scan <a href="tiles.html#loading">loads the tiles</a>.
+            A weight by the numbers of the blocks, with <code>else</code>, is a <code>σ</code> above the scan, which takes it</td>
+          </tr>
+          <tr>
+            <td>An <code>if</code> between two reads of one frame, by the order of two blocks: <code>K[i, j] = if i ≤ j then H[i, j] else H[j, i]</code></td>
+            <td><a href="df_ext.html#expand"><code>Expand</code></a> over <code>H</code>, which sends each row to where it is read.
+            Where the nested variables are exchanged as well, the tile is <code>transposed</code>.
+            If rows of <code>H</code> can be missing, the conditions must not ask for one</td>
           </tr>
         </tbody>
       </table>

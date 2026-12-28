@@ -298,6 +298,7 @@ pub fn udfs() -> Vec<Arc<ScalarUDF>> {
         lists::searchsorted_udf(),
         lists::unshared_udf(),
         lists::tile_or_udf(),
+        lists::transposed_udf(),
     ]
 }
 

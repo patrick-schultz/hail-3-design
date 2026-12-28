@@ -14,10 +14,13 @@ use super::{
     Branch, Clause, Dimension, DimensionKind, DimensionNode, FieldType, Frame, FrameError,
     FrameKind, IndexType, Input, Key, SourceId, Statement, Subscript, THIS,
 };
-use crate::types::Name;
+use crate::types::{HailType, Name};
 
 /// What the index field of [`Grid::block_of`] is called.
 pub const BLOCK: &str = "block";
+
+/// What the field of a frame over blocks is called, which has the number of each, from 0.
+pub const NUMBER: &str = "i";
 
 /// The index field from a dimension to its blocks.
 #[derive(Clone, Debug)]
@@ -42,6 +45,14 @@ impl Grid {
     pub fn flat(&self) -> &Dimension {
         let (_, flat) = self.block_of.only_role().expect("a grid cuts one");
         flat
+    }
+
+    /// The frame over the blocks, whose field [`NUMBER`] says how many come before each.
+    pub fn numbers(&self) -> &Frame {
+        match self.block_of.kind() {
+            FrameKind::BlockOf { into, .. } => into,
+            _ => unreachable!("a grid is an index field"),
+        }
     }
 
     pub fn blocks(&self) -> &Dimension {
@@ -149,15 +160,22 @@ fn unkeyed() -> DimensionKind {
 }
 
 impl Frame {
-    /// The blocks that this frame's dimension is cut into, which is a frame with no fields, and this one
+    /// The blocks that this frame's dimension is cut into, which is a frame with their numbers, and this one
     /// with an index field called `index` to the block of each coordinate. A later coordinate is never in
-    /// an earlier block, and a block can have none. Which are in each is not known here.
+    /// an earlier block, and a block can have none. Which are in each is not known here. Blocks that depend
+    /// on the run have no numbers.
     ///
     /// Only a schedule and its erasure call it.
     pub fn blocks(&self, into: &Dimension, index: &str) -> Result<(Frame, Frame), FrameError> {
         let (role, _) = self.only_role()?;
         let kind = FrameKind::Blocks { of: self.clone() };
-        let blocks = Frame::new([(role.clone(), into.clone())].into(), vec![], kind)?;
+        let number = (NUMBER.into(), FieldType::Value(HailType::Int64));
+        let fields = if into.is_counted() {
+            vec![]
+        } else {
+            vec![number]
+        };
+        let blocks = Frame::new([(role.clone(), into.clone())].into(), fields, kind)?;
         let to = IndexType {
             into: into.clone(),
             one_to_one: false,

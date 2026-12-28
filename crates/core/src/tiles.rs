@@ -19,6 +19,9 @@ pub fn threads() -> usize {
     Par::rayon(0).degree()
 }
 
+/// Two square blocks of this side are in the processor's cache together.
+const BLOCK: usize = 64;
+
 /// What the library is told, to use all of them.
 ///
 /// It gives each thread one piece of the product, and all wait for the last. The pieces of half a
@@ -70,10 +73,25 @@ pub fn add_half_gram(to: &mut [f64], x: &[f64], rows: usize) {
     );
 }
 
+/// The transpose of a matrix with this many columns.
+pub fn transpose(cells: &[f64], cols: usize) -> Vec<f64> {
+    let rows = cells.len().checked_div(cols).unwrap_or(0);
+    let mut turned = vec![0.0; cells.len()];
+    // Blocks as in `mirror`.
+    for first in (0..rows).step_by(BLOCK) {
+        for left in (0..cols).step_by(BLOCK) {
+            for row in first..rows.min(first + BLOCK) {
+                for col in left..cols.min(left + BLOCK) {
+                    turned[col * rows + row] = cells[row * cols + col];
+                }
+            }
+        }
+    }
+    turned
+}
+
 /// Copy the cells below the diagonal of a square matrix to those above it.
 pub fn mirror(cells: &mut [f64], side: usize) {
-    // Two blocks of this side are in the processor's cache together.
-    const BLOCK: usize = 64;
     for first in (0..side).step_by(BLOCK) {
         for left in (0..=first).step_by(BLOCK) {
             for row in first..side.min(first + BLOCK) {

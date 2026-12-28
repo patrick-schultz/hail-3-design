@@ -259,6 +259,8 @@ col    = (cb, c)</code></pre>
       Nothing is numbered again, and the extent of a strip is a stretch of the genome.</li>
       <li><strong>Work is cut only along top-level variables.</strong>
       A list cannot span batches or tasks, so a nested variable stays within one block, or within the box of a full-width row.</li>
+      <li><strong>Each block has a number,</strong> a field of the frame over the blocks.
+      So an expression can compare two blocks, as the one that computes <a href="../topics/matrix-products.html#symmetric-products">half of a symmetric product</a> does.</li>
       <li><strong>A block with no row stores nothing.</strong>
       That is how block-sparse matrices and empty strips work, with no extra metadata.</li>
       <li><strong>Two frames meet block by block if they have the same block dimension,</strong> and place by place if they have the same grid.
@@ -268,7 +270,7 @@ col    = (cb, c)</code></pre>
       The columns it keeps are then in uneven blocks, and every frame gathered through that filter has the same ones.
       This holds for any index field that keeps order, and for no other: after a sort there is a new grid, or none.</li>
       <li><strong>Blocks can also be counted as the rows arrive,</strong> as the strips of <a href="../topics/matrix-products.html#strips-are-counted">a product’s stored input</a> are.
-      Where they end then depends on the run, so a result that is over them is an error.</li>
+      Where they end then depends on the run, so they have no numbers, and a result that is over them is an error.</li>
     </ul>
 
     <h3 id="dataset-bundles">A stored dataset is a list of frames</h3>

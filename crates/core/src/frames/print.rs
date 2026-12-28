@@ -352,7 +352,17 @@ fn write_scheduled(
             }
             Ok(())
         }
-        ScheduledKind::Statement(statement) => write_outputs(f, this, &mark, statement, names),
+        ScheduledKind::Blocks(grid) => {
+            let (role, field) = (&frame.top()[0].role, &frame.fields()[0].name);
+            let flat = grid.flat().label();
+            writeln!(
+                f,
+                "{this}[{role}] = blocks of {flat}{mark}    # with {field}"
+            )
+        }
+        ScheduledKind::Statement(statement) => {
+            write_outputs(f, this, &mark, frame, statement, names)
+        }
     }
 }
 
@@ -448,6 +458,7 @@ fn write_outputs(
     f: &mut fmt::Formatter<'_>,
     this: &str,
     mark: &str,
+    frame: &Scheduled,
     statement: &ScheduledStatement,
     names: &ScheduledNames,
 ) -> fmt::Result {
@@ -532,6 +543,9 @@ fn write_outputs(
         if let Some(weight) = &term.weight {
             f.write_str("  weight ")?;
             write_value(f, weight)?;
+        }
+        if let Some(fill) = frame.fill(&output.name) {
+            write!(f, "  else {fill}")?;
         }
         Ok(())
     };

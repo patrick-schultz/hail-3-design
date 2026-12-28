@@ -1,15 +1,23 @@
 //! A product that is computed in boxes, from tiles that were stored, is the one that the model gives.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use arrow::array::RecordBatch;
+use arrow::array::{AsArray, RecordBatch};
+use arrow::compute::filter_record_batch;
+use arrow::datatypes::Int64Type;
+use datafusion::common::{DFSchema, ScalarValue};
+use datafusion::logical_expr::{
+    Expr as DfExpr, LogicalPlan, LogicalPlanBuilder, Operator, binary_expr, col, lit,
+};
 use datafusion::object_store::memory::InMemory;
 use datafusion::physical_plan::{ExecutionPlanProperties, displayable};
 use futures::{FutureExt, StreamExt};
 use hail_core::expr::Expr;
-use hail_core::frames::{Scheduled, ScheduledAction, ScheduledStatement, Tiles};
+use hail_core::frames::{
+    Scheduled, ScheduledAction, ScheduledBody, ScheduledInput, ScheduledStatement, Tiles,
+};
 use hail_core::hail2::MatrixTable;
 use hail_core::layout::Layout;
 use hail_core::model::{ModelField, ModelFrame};
@@ -238,6 +246,301 @@ fn dots(dataset: &Dataset, tiles: &Scheduled) -> ScheduledStatement<Expr> {
 
 fn boxes([one, other, strips]: [usize; 3]) -> [(Name, usize); 3] {
     [("cb", one), ("cb2", other), ("st", strips)].map(|(var, size)| (var.into(), size))
+}
+
+const ORDERS: [&str; 4] = ["<=", "<", ">=", ">"];
+
+/// `i[cb] <= i[cb2]`, or another order, as inputs that have the numbers and an expression.
+fn in_order(tiles: &Scheduled, order: &str) -> ([ScheduledInput; 2], Expr) {
+    let grid = tiles.fields()[0].nested[1].1.grid();
+    let numbers = Scheduled::blocks(grid.unwrap()).unwrap();
+    let inputs = [("A", "cb"), ("B", "cb2")].map(|(name, var)| {
+        let role = numbers.top()[0].role.clone();
+        read_at(name, &numbers, [(&*role, var)])
+    });
+    let args = ["A", "B"].map(|input| Expr::field(input, "i"));
+    (inputs, Expr::apply(order, args))
+}
+
+/// The same dots, only where the blocks are in some order.
+fn half_of(
+    dots: &ScheduledStatement<Expr>,
+    tiles: &Scheduled,
+    order: &str,
+) -> ScheduledStatement<Expr> {
+    let (numbers, weight) = in_order(tiles, order);
+    let mut half = dots.clone();
+    half.inputs.extend(numbers);
+    for output in &mut half.outputs {
+        let ScheduledBody::Term(term) = &mut output.body else {
+            unreachable!("a dot has one term")
+        };
+        term.weight = Some(weight.clone());
+    }
+    half
+}
+
+/// `if i[cb] <= i[cb2] then P.x[cb, cb2][c, c2] else P.x[cb2, cb][c2, c]`, or for another order.
+fn whole_of(half: &Scheduled, tiles: &Scheduled, order: &str) -> ScheduledStatement<Expr> {
+    let (numbers, condition) = in_order(tiles, order);
+    let there = [("cb", "cb"), ("cb2", "cb2"), ("a", "c"), ("b", "c2")];
+    let mirrored = [("cb", "cb2"), ("cb2", "cb"), ("a", "c2"), ("b", "c")];
+    let mut inputs = vec![read_at("P", half, there), read_at("Q", half, mirrored)];
+    inputs.extend(numbers);
+    let outputs = half.fields().iter().map(|field| {
+        let [there, mirrored] = ["P", "Q"].map(|input| Expr::field(input, &field.name));
+        let value = Expr::if_else(condition.clone(), there, mirrored);
+        output(&field.name, [("a", "c"), ("b", "c2")], None, term([value]))
+    });
+    let blocks = [("cb", "cb"), ("cb2", "cb2")];
+    let vars = ["cb", "cb2", "c", "c2"];
+    statement(None, vars, inputs, blocks, outputs.collect())
+}
+
+/// Each half of a matrix is read from the other, whether that is there or not. If it needs what is missing, it
+/// is an error.
+#[test]
+fn a_half_is_read_at_both_of_its_places() {
+    let (ran, missing) = (Cell::new(0), Cell::new(0));
+    let cases = generated(500, |c| {
+        let dataset = dataset(c);
+        let of = [*c.pick(&ORDERS), *c.pick(&ORDERS)];
+        (dataset, sizes(c), of, c.below(4) > 0)
+    });
+    proptest!(ProptestConfig::with_cases(300), |(
+        (dataset, (tile, product_box), [there, read], leaves_out) in cases,
+        partitions in 1..4_usize,
+        batch_size in 1..4_usize,
+    )| {
+        if dataset.extent("row") * dataset.extent("col") == 0 {
+            return Ok(());
+        }
+        let memory = Memory { dataset: &dataset, partitions, batch_size };
+        let tiles = entry_tiles(&dataset, tile);
+        let dots = dots(&dataset, &tiles);
+        let dots = if leaves_out { half_of(&dots, &tiles, there) } else { dots };
+        let half = Scheduled::statement(dots).unwrap();
+        let mut half = half.in_boxes(&boxes(product_box)).unwrap();
+        if leaves_out {
+            half = half.leave_out().unwrap();
+        }
+        let whole = Scheduled::statement(whole_of(&half, &tiles, read)).unwrap();
+        let action = ScheduledAction::Collect(whole);
+        // `there` has the blocks on the diagonal, or `read` does not ask for them.
+        let same_side = there[..1] == read[..1];
+        let is_there = !leaves_out || same_side && there.len() == 2;
+        let lowered = match lower(&action, &memory) {
+            Ok(lowered) => lowered,
+            Err(error) => {
+                let error = error.to_string();
+                prop_assert!(error.contains("reading rows that can be missing"), "{error}");
+                prop_assert!(!is_there, "{action}");
+                missing.set(missing.get() + 1);
+                return Ok(());
+            }
+        };
+        prop_assert!(is_there, "{action}");
+        let batches = block_on(memory.engine().run(&lowered)).unwrap();
+        let found = put_together(&batches, &lowered.layout);
+        let expected = memory.expected_in_tiles(&action, tile);
+        let checked = found.and_then(|found| same(&expected, &found));
+        prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
+        ran.set(ran.get() + 1);
+    });
+    let (ran, missing) = (ran.get(), missing.get());
+    assert!(ran > 60 && missing > 60, "{ran} ran, {missing} did not");
+}
+
+/// The weight is a filter of the pairs, so tiles that nothing is multiplied with are not loaded. What is read
+/// from half of the result is one operator above the aggregate, which runs once.
+#[test]
+fn half_of_a_product_is_computed_once() {
+    let dataset = five_by_four();
+    let memory = in_threes(&dataset);
+    let tiles = entry_tiles(&dataset, [2, 1]);
+    let mut product = dots(&dataset, &tiles);
+    product.outputs.truncate(1);
+    product.outputs[0].body = term([Expr::field("G", "y"), Expr::field("H", "y")]).into();
+    let half = Scheduled::statement(half_of(&product, &tiles, "<=")).unwrap();
+    let half = half
+        .in_boxes(&boxes([2, 2, 9]))
+        .unwrap()
+        .leave_out()
+        .unwrap();
+    let whole = Scheduled::statement(whole_of(&half, &tiles, "<=")).unwrap();
+    let lowered = lower(&ScheduledAction::Collect(whole), &memory).unwrap();
+    let plans = block_on(memory.engine().physical_plans(&lowered)).unwrap();
+    let plan = displayable(plans.last().unwrap().as_ref())
+        .indent(false)
+        .to_string();
+    // Of 16 pairs of blocks 10 are in order, in three strips. One of the four boxes has none.
+    let expected = "\
+SortPreservingMergeExec: [cb@0 ASC NULLS LAST, cb2@1 ASC NULLS LAST]
+  SortExec: expr=[cb@0 ASC NULLS LAST, cb2@1 ASC NULLS LAST], preserve_partitioning=[true]
+    ExpandExec: [cb@0, cb2@1, x@2] where cb2@1 >= cb@0; [cb2@1, cb@0, transposed(x@2)] where cb2@1 > cb@0
+      AggregateExec: mode=FinalPartitioned, gby=[cb@0 as cb, cb2@1 as cb2], aggr=[over(tile(dot))(pairs.G y, pairs.H y) as x]
+        RepartitionExec: partitioning=Hash([cb@0, cb2@1], 3), input_partitions=3
+          AggregateExec: mode=Partial, gby=[cb@0 as cb, cb2@1 as cb2], aggr=[over(tile(dot))(pairs.G y, pairs.H y) as x]
+            ProjectionExec: expr=[cb@1 as cb, cb2@2 as cb2, G y@3 as G y, H y@5 as H y]
+              ReadPairsExec: 30 pairs of tiles, in 3 boxes of 2 by 2 by 9
+";
+    assert_eq!(plan, expected);
+}
+
+/// What says which pairs are needed: comparisons of the strip, the two blocks and constants.
+fn of_places(c: &mut Choices, places: &[DfExpr]) -> DfExpr {
+    if c.one_in(3) {
+        let [one, other] = [of_places(c, places), of_places(c, places)];
+        return if c.one_in(2) {
+            one.and(other)
+        } else {
+            one.or(other)
+        };
+    }
+    let other = match c.below(4) {
+        0 => c.pick(places).clone(),
+        1 if c.one_in(4) => lit(ScalarValue::Int64(None)),
+        _ => lit(c.below(4) as i64),
+    };
+    let operators = [Operator::LtEq, Operator::Eq, Operator::NotEq, Operator::Gt];
+    binary_expr(c.pick(places).clone(), *c.pick(&operators), other)
+}
+
+/// A filter of the pairs gives the pairs that are true for it, and only the boxes that have one.
+#[test]
+fn a_filter_says_which_pairs_are_needed() {
+    let (some, no_box) = (Cell::new(0), Cell::new(0));
+    let cases = generated(500, |c| {
+        let places = ["st", "cb", "cb2"].map(col);
+        (dataset(c), sizes(c), of_places(c, &places))
+    });
+    proptest!(ProptestConfig::with_cases(200), |((dataset, (tile, size), filter) in cases)| {
+        if dataset.extent("row") * dataset.extent("col") == 0 {
+            return Ok(());
+        }
+        let memory = Memory { dataset: &dataset, partitions: 2, batch_size: 2 };
+        let product = Scheduled::statement(dots(&dataset, &entry_tiles(&dataset, tile))).unwrap();
+        let action = ScheduledAction::Collect(product.in_boxes(&boxes(size)).unwrap());
+        // The scan of the pairs alone, with the filter above it or without.
+        let scan = |filter: Option<&DfExpr>| {
+            let mut lowered = lower(&action, &memory).unwrap();
+            let mut plan = &lowered.action.plan;
+            while !matches!(plan, LogicalPlan::TableScan(_)) {
+                plan = plan.inputs()[0];
+            }
+            let names = plan.schema().columns().into_iter().take(3);
+            let renamed = names.zip(["st", "cb", "cb2"]).map(|(from, to)| DfExpr::from(from).alias(to));
+            let rest = plan.schema().columns().into_iter().skip(3).map(DfExpr::from);
+            let mut plan = LogicalPlanBuilder::from(plan.clone())
+                .project(renamed.chain(rest).collect::<Vec<_>>())
+                .unwrap();
+            if let Some(filter) = filter {
+                plan = plan.filter(filter.clone()).unwrap();
+            }
+            lowered.action.plan = plan.build().unwrap();
+            lowered
+        };
+        let run = |filter| block_on(memory.engine().run(&scan(filter))).unwrap();
+        let place = |row: &RecordBatch| {
+            let number = |i: usize| row.column(i).as_primitive::<Int64Type>().value(0);
+            [number(0), number(1), number(2)]
+        };
+        let by_place = |batches: Vec<RecordBatch>| {
+            let rows = batches.iter().flat_map(|batch| (0..batch.num_rows()).map(|i| batch.slice(i, 1)));
+            let rows: Vec<_> = rows.map(|row| (place(&row), row)).collect();
+            let count = rows.len();
+            let rows: BTreeMap<_, _> = rows.into_iter().collect();
+            assert_eq!(rows.len(), count, "a pair is there twice");
+            rows
+        };
+        let every = run(None);
+        let schema = DFSchema::try_from(every[0].schema()).unwrap();
+        let is_kept = memory.engine().frame(&scan(None).action, None);
+        let is_kept = is_kept.into_parts().0.create_physical_expr(filter.clone(), &schema).unwrap();
+        let expected = every.into_iter().map(|batch| {
+            let kept = is_kept.evaluate(&batch).unwrap().into_array(batch.num_rows()).unwrap();
+            filter_record_batch(&batch, kept.as_boolean()).unwrap()
+        });
+        let expected = by_place(expected.collect());
+        let found = by_place(run(Some(&filter)));
+        prop_assert_eq!(&found, &expected, "{}", filter);
+
+        let plans = block_on(memory.engine().physical_plans(&scan(Some(&filter)))).unwrap();
+        let mut pairs = Arc::clone(plans.last().unwrap());
+        while let Some(below) = pairs.children().first().map(|below| Arc::clone(below)) {
+            pairs = below;
+        }
+        let [one, other, strips] = size;
+        let of_box = expected.keys().map(|[st, cb, cb2]| {
+            [*st as usize / strips, *cb as usize / one, *cb2 as usize / other]
+        });
+        let of_box = of_box.collect::<BTreeSet<_>>().len();
+        if of_box == 0 {
+            no_box.set(no_box.get() + 1);
+        } else {
+            prop_assert_eq!(pairs.name(), "ReadPairsExec");
+            prop_assert_eq!(pairs.output_partitioning().partition_count(), of_box);
+            some.set(some.get() + 1);
+        }
+    });
+    let (some, no_box) = (some.get(), no_box.get());
+    assert!(
+        some > 60 && no_box > 10,
+        "{some} with a box, {no_box} without"
+    );
+}
+
+/// Nothing else can read what a weight left out, or the number of a block.
+#[test]
+fn rows_that_can_be_missing_are_read_by_a_choice_alone() {
+    let dataset = five_by_four();
+    let memory = in_threes(&dataset);
+    let tiles = entry_tiles(&dataset, [2, 3]);
+    let dots = dots(&dataset, &tiles);
+    let half = Scheduled::statement(half_of(&dots, &tiles, "<=")).unwrap();
+    let boxed = half.in_boxes(&boxes([1, 1, 1])).unwrap();
+    let left_out = boxed.leave_out().unwrap();
+    let error = |frame: &Scheduled| {
+        let action = ScheduledAction::Collect(frame.clone());
+        lower(&action, &memory).unwrap_err().to_string()
+    };
+    let missing = "reading rows that can be missing is not built yet";
+    assert!(error(&left_out).contains(missing));
+    let at = [("cb", "cb"), ("cb2", "cb2"), ("a", "c"), ("b", "c2")];
+    let copy = |of: &Scheduled| {
+        let x = output(
+            "x",
+            [("a", "c"), ("b", "c2")],
+            None,
+            term([Expr::field("P", "x")]),
+        );
+        let blocks = [("cb", "cb"), ("cb2", "cb2")];
+        let inputs = vec![read_at("P", of, at)];
+        Scheduled::statement(statement(
+            None,
+            ["cb", "cb2", "c", "c2"],
+            inputs,
+            blocks,
+            vec![x],
+        ))
+        .unwrap()
+    };
+    assert!(error(&copy(&left_out)).contains(missing));
+    // The rows would have to be there, with nothing in them.
+    assert!(error(&copy(&boxed)).contains("is not built yet"));
+    let numbers = in_order(&tiles, "<=").0[0].frame.clone();
+    assert!(error(&numbers).contains("the numbers of blocks as rows is not built yet"));
+    let mut equal = whole_of(&left_out, &tiles, "<=");
+    for output in &mut equal.outputs {
+        let value = Expr::if_else(
+            in_order(&tiles, "==").1,
+            Expr::field("P", "x"),
+            Expr::field("Q", "x"),
+        );
+        output.body = term([value]).into();
+    }
+    let equal = Scheduled::statement(equal).unwrap();
+    assert!(error(&equal).contains("is not a choice between two reads of one frame"));
 }
 
 /// A statement with expressions over the tiles, and several outputs.

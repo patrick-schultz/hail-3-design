@@ -25,7 +25,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
 pub(crate) use cells::{Cell, NO_BLOCKS, Place, Rewrite, rebuild, rebuild_made};
-pub use grids::{BLOCK, Grid};
+pub use grids::{BLOCK, Grid, NUMBER};
 pub use scheduled::{
     Cuts, Lookup, Places, ReadPart, ReadStrips, Scheduled, ScheduledAction, ScheduledBody,
     ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement,
@@ -349,6 +349,11 @@ pub enum FrameError {
         "the boxes of a statement have a size for each variable over blocks, and no other: {0}"
     )]
     BadBoxes(String),
+    #[error(
+        "rows are left out where a weight lets nothing through, and here they are not all told by one \
+         weight along the top-level variables"
+    )]
+    NoRowsToLeaveOut,
     #[error("a scheduled read is of stored frames, and one was computed")]
     NotStored,
     #[error("a read takes the places of {0} from a small materialized frame, held as lists")]

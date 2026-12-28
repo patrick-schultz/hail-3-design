@@ -164,7 +164,7 @@ dp[cb][s]       += mean(F.DP[R1.up_v[v1], cb][s])          for every cb     # tw
       The first holds the <strong>top-level</strong> variables, which are columns of the relation.
       The second holds the <strong>nested</strong> ones, which are positions inside the value on each row:
     </p>
-    <pre><code>K[cb, cb2][c, c2]   += dot(X[st, cb][r, c], X[st, cb2][r, c2])  else 0.0   # a product of tiles: one row per tile
+    <pre><code>K[cb, cb2][c, c2]   += dot(X[st, cb][r, c], X[st, cb2][r, c2])             # a product of tiles: one row per tile
 n[r]{GQ[r][c]}      += count()                                      # a dictionary on each row</code></pre>
     <p>
       An empty second bracket is left out.
@@ -204,7 +204,7 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
     <ul>
       <li><strong><code>else 0</code> after a definition:</strong> rows may be missing, and a missing one reads as 0.
       It is like the last equation of a function defined by cases.
-      Here <code>F2</code> has rows only for the exons that some run meets.</li>
+      Here <code>F2</code> has rows only for the exons that some run meets, and <a href="../topics/matrix-products.html#symmetric-products">half of a symmetric product</a> has rows only for the blocks its weight lets through.</li>
       <li><strong><code>else</code> on a read,</strong> as in <code>(A[rb, cb] else 0.0) + 1</code>: this input is optional, so the statement also visits coordinates where it has no row.
       An input without it is required.</li>
       <li><strong><code>for every cb, x</code>:</strong> the output has exactly one row for each column block and exon.</li>

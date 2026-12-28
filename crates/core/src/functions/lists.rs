@@ -4,12 +4,12 @@ use std::cmp::Ordering;
 use std::sync::{Arc, LazyLock};
 
 use arrow::array::{
-    Array, ArrayRef, ArrowPrimitiveType, AsArray, Int64Array, ListArray, ListViewArray,
-    NullBufferBuilder, UInt64Array, make_comparator,
+    Array, ArrayRef, ArrowPrimitiveType, AsArray, Float64Array, Int64Array, ListArray,
+    ListViewArray, NullBufferBuilder, UInt64Array, make_comparator,
 };
 use arrow::buffer::OffsetBuffer;
 use arrow::compute::{SortOptions, cast as cast_array, concat, take, take_arrays};
-use arrow::datatypes::{DataType, Field, FieldRef, Int32Type, Int64Type};
+use arrow::datatypes::{DataType, Field, FieldRef, Float64Type, Int32Type, Int64Type};
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err, exec_err, plan_err};
 use datafusion_expr::expr::{HigherOrderFunction, LambdaVariable};
 use datafusion_expr::expr_fn::lambda;
@@ -20,6 +20,7 @@ use datafusion_expr::{
 };
 
 use crate::flat::Flat;
+use crate::tiles::transpose;
 
 /// The value of `body` at each place of some lists, which have one length on each row. `body` reads
 /// element `i` of the lists as `element(i, ..)`, and columns as they are. A row where a list is `NA`
@@ -489,6 +490,82 @@ impl ScalarUDFImpl for TileOr {
         }
         let tiles: Vec<&dyn Array> = tile_of.iter().map(AsRef::as_ref).collect();
         returned(concat(&tiles)?, is_constant)
+    }
+}
+
+/// A tile with its rows and columns exchanged. One with no rows does not say how many columns it has, and
+/// stays empty.
+pub fn transposed(tile: DfExpr) -> DfExpr {
+    transposed_udf().call(vec![tile])
+}
+
+pub(super) fn transposed_udf() -> Arc<ScalarUDF> {
+    static TRANSPOSED: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+        Arc::new(ScalarUDF::new_from_impl(Transposed {
+            signature: Signature::any(1, Volatility::Immutable),
+        }))
+    });
+    Arc::clone(&TRANSPOSED)
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Transposed {
+    signature: Signature,
+}
+
+impl ScalarUDFImpl for Transposed {
+    fn name(&self) -> &'static str {
+        "transposed"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, args: &[DataType]) -> Result<DataType> {
+        Ok(args[0].clone())
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let (count, is_constant) = rows_of(&args);
+        let tiles = args.args[0].to_array(count)?;
+        let turned = (0..count).map(|i| {
+            let tile = tiles.slice(i, 1);
+            let Some(lists) = tile.is_valid(0).then(|| tile.as_list::<i32>().value(0)) else {
+                return Ok(tile);
+            };
+            let lists = lists.as_list::<i32>();
+            let (rows, first) = (lists.len(), lists.value_offsets()[0]);
+            let cols = if rows == 0 { 0 } else { lists.value_length(0) };
+            if lists.null_count() > 0 || !(0..rows).all(|row| lists.value_length(row) == cols) {
+                return exec_err!("the rows of a tile are not of one length");
+            }
+            let (first, cols) = (
+                first.cast_unsigned() as usize,
+                cols.cast_unsigned() as usize,
+            );
+            let cells = lists.values().slice(first, rows * cols);
+            let values = match cells.as_primitive_opt::<Float64Type>() {
+                Some(numbers) if numbers.null_count() == 0 => {
+                    Arc::new(Float64Array::from(transpose(numbers.values(), cols)))
+                }
+                _ => {
+                    let places = (0..cols).flat_map(|col| (0..rows).map(move |row| (row, col)));
+                    let places = places.map(|(row, col)| (row * cols + col) as u64);
+                    take(&cells, &UInt64Array::from_iter_values(places), None)?
+                }
+            };
+            tile_with(args.return_type(), values, cols, rows)
+        });
+        let turned = turned.collect::<Result<Vec<ArrayRef>>>()?;
+        match &turned[..] {
+            [] => returned(tiles, is_constant),
+            [only] => returned(Arc::clone(only), is_constant),
+            _ => {
+                let turned: Vec<&dyn Array> = turned.iter().map(AsRef::as_ref).collect();
+                returned(concat(&turned)?, is_constant)
+            }
+        }
     }
 }
 

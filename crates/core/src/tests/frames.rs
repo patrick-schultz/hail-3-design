@@ -10,7 +10,7 @@ use proptest::prelude::*;
 use crate::expr::{Expr, FieldRef, TypeError};
 use crate::frames::{
     Action, BLOCK, Body, Clause, Dimension, DimensionKind, Domain, FieldType, Frame, FrameError,
-    FrameKind, Grid, Key, SourceId, Statement, Subscript,
+    FrameKind, Grid, Key, NUMBER, SourceId, Statement, Subscript,
 };
 use crate::testing::frames::{
     Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
@@ -626,6 +626,8 @@ fn a_grid_is_an_index_field_that_keeps_order() {
         (&of_genome, dimension(&reference, "genome")),
     ] {
         assert_eq!([grid.flat(), grid.blocks()], [&flat, &strips]);
+        assert_eq!(grid.numbers().only_role().unwrap().1, &strips);
+        assert!(grid.numbers().field(NUMBER).is_some());
         assert_eq!(last_index(grid.block_of()), [false, false, true]);
         assert!(matches!(
             grid.block_of().kind(),

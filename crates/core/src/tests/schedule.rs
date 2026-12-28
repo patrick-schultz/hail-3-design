@@ -8,7 +8,7 @@ use crate::expr;
 use crate::frames::{Action, Cuts, Dimension, Frame, FrameKind, ScheduledKind, Subscript, THIS};
 use crate::hail2::{Axis, MatrixTable, Table};
 use crate::layout::Layout;
-use crate::model::{ModelField, ModelFrame, OnError, eval};
+use crate::model::{ModelField, ModelFrame, OnError, eval, eval_in_blocks};
 use crate::restrict::restrict;
 use crate::schedule::{Limits, Metadata, ScheduleError, schedule};
 use crate::testing::Choices;
@@ -44,7 +44,15 @@ fn check_within(action: &Action, dataset: &Dataset, limits: Limits) -> Result<bo
     };
     let meaning = scheduled.meaning().unwrap();
     let expected = evaluate(action, dataset);
-    let checked = same(&expected, &evaluate(&meaning, dataset));
+    // The stored strips are cut where they are, and a schedule only cuts blocks of its own.
+    let split = |_: &Dimension, blocks: &Dimension, count| {
+        let size = limits.tile[usize::from(!blocks.is_counted())];
+        let is_new = blocks.stored().is_none();
+        (size..count).step_by(size).filter(|_| is_new).collect()
+    };
+    let read = |source: &_, frame: &_| dataset.read(source, frame);
+    let found = eval_in_blocks(&meaning, &read, &split, OnError::Raise).unwrap();
+    let checked = same(&expected, &found);
     prop_assert!(checked.is_ok(), "{:?}\n{}\n{}", checked, action, scheduled);
     Ok(true)
 }
@@ -218,7 +226,7 @@ collect F16"
     // A task may hold no more than this. What is after the product is done to each tile of it.
     let in_blocks = scheduled(3 * 3 * 8 - 1).unwrap().to_string();
     let product = in_blocks.lines().filter(|line| {
-        ["F10", "F11", "F17", "collect"]
+        ["F10", "F11", "F12", "F13", "F19", "collect"]
             .iter()
             .any(|name| line.starts_with(name))
     });
@@ -227,10 +235,13 @@ collect F16"
         product.join("\n"),
         "\
 F10.z[st, cb][row, col] = F9.z[row][col]    # materialize as tiles of 256 by 4096
-F11.z[cb, cb_2][col, col_2] += dot(F10.z[st, cb][row, col], F10.z[st, cb_2][row, col_2]) over st, row    \
-         boxes (cb: 4, cb_2: 4, st: 64)
-F17.x[cb, cb_2][row, col] = (F11.z[cb, cb_2][row, col] / (to_float64(F16.called[]) / 2.0))
-collect F17"
+F11[col] = blocks of col    # with i
+F12.z[cb, cb_2][col, col_2] += dot(F10.z[st, cb][row, col], F10.z[st, cb_2][row, col_2]) over st, row  \
+         weight (F11.i[cb] <= F11.i[cb_2])  else 0.0    boxes (cb: 4, cb_2: 4, st: 64)
+F13.z[cb, cb_2][row, col] = (if (F11.i[cb] <= F11.i[cb_2]) then F12.z[cb, cb_2][row, col] \
+         else F12.z[cb_2, cb][col, row])
+F19.x[cb, cb_2][row, col] = (F13.z[cb, cb_2][row, col] / (to_float64(F18.called[]) / 2.0))
+collect F19"
     );
 }
 
@@ -242,7 +253,7 @@ fn a_product_is_of_the_columns_with_themselves() {
     let cases = dataset.cols.compact(&case, "up").unwrap();
     let col = |of: &Frame| dimension(of, "col");
     let limits = Cell::new(Limits::default());
-    let product = |over: [Dimension; 2], at_b: Subscript, to: &[(&str, &str)], body| {
+    let products = |over: [Dimension; 2], at_b: Subscript, to: &[(&str, &str)], bodies: Vec<_>| {
         let mut inputs = vec![
             input(
                 "X",
@@ -257,8 +268,13 @@ fn a_product_is_of_the_columns_with_themselves() {
         let [a, b] = over;
         let to = to.iter().map(|(role, at)| ((*role).into(), var(at)));
         let vars = [("r", dimension(&dataset.rows, "row")), ("a", a), ("b", b)];
-        let dot = statement(vars, inputs, to.collect(), [("k", Some("dot"), body)]);
-        let action = Action::Collect(Frame::index(dot).unwrap());
+        let mut dots = statement(vars, inputs, to.collect(), []);
+        let names = ["k", "l"].into_iter().take(bodies.len());
+        dots.outputs = names
+            .map(|name| (name.into(), Some("dot".into())))
+            .collect();
+        dots.branches[0].values = bodies;
+        let action = Action::Collect(Frame::index(dots).unwrap());
         let found = schedule(&action, &dataset, limits.get());
         found.map(|found| found.to_string()).map_err(|error| {
             let ScheduleError::NotBuilt { form, .. } = error else {
@@ -267,6 +283,7 @@ fn a_product_is_of_the_columns_with_themselves() {
             form
         })
     };
+    let product = |over, at_b, to: &[(&str, &str)], body| products(over, at_b, to, vec![body]);
     let float = |input| expr::Expr::apply("to_float64", [expr::Expr::field(input, "DP")]);
     let (x, y) = (float("X"), float("Y"));
     let all = || [col(&dataset.cols), col(&dataset.cols)];
@@ -288,7 +305,7 @@ fn a_product_is_of_the_columns_with_themselves() {
         let lines = found
             .lines()
             .skip(1)
-            .take_while(|line| !line.contains("dot"));
+            .take_while(|line| !line.contains("dot") && !line.contains("blocks of"));
         lines.map(String::from).collect::<Vec<_>>()
     };
     let computed = [
@@ -304,6 +321,20 @@ fn a_product_is_of_the_columns_with_themselves() {
         "F2.x1[st, cb][row, col] = F1.x1[row][col]",
     ];
     assert_eq!(stored([&x, &twice]), computed);
+    // Half of a product is computed only if it is of one thing with itself.
+    let is_half = |args| of(plain(args)).unwrap().contains("else 0.0");
+    assert!(is_half([&x, &y]) && !is_half([&x, &twice]));
+    // One set of boxes computes all of the products of a pass, so that has to be true for each.
+    let twice_y = expr::Expr::apply("+", [y.clone(), y.clone()]);
+    let twice_x = expr::Expr::apply("+", [x.clone(), x.clone()]);
+    let is_half = |bodies: Vec<_>| {
+        let found = products(all(), var("b"), &both, bodies).unwrap();
+        assert_eq!(found.matches("dot(").count(), 2, "{found}");
+        found.contains("else 0.0")
+    };
+    assert!(is_half(vec![plain([&x, &y]), plain([&twice_x, &twice_y])]));
+    assert!(!is_half(vec![plain([&x, &y]), plain([&x, &twice_y])]));
+    assert!(!is_half(vec![plain([&x, &twice_y]), plain([&x, &y])]));
     limits.set(Limits::default());
 
     let sum = expr::Expr::apply("+", [x.clone(), y.clone()]);

@@ -1956,6 +1956,9 @@ impl<'a> Scheduler<'a> {
     /// G.x[st, cb][v, c] = F.x[v][c]    # as tiles
     /// K[ca, cb][a, b] += dot(G.x[st, ca][v, a], G.y[st, cb][v, b])    boxes (ca: …, cb: …, st: …)
     /// ```
+    ///
+    /// If both arguments are the same, `K` is symmetric. Half of its blocks are then computed, and the others
+    /// are [read from those](Self::other_half).
     fn product_of_tiles(
         &self,
         frame: &Frame,
@@ -2026,10 +2029,29 @@ impl<'a> Scheduler<'a> {
         };
         let nested = Scheduler::nested(statement, vars, [col, &other_col]);
         let sides = ["F", "G"];
+        let mut inputs = vec![
+            input(sides[0], &block, col),
+            input(sides[1], &other_block, &other_col),
+        ];
+        let is_symmetric = products.iter().all(|(_, args)| args[0] == args[1]);
+        let numbers = if is_symmetric {
+            let grid = c.grid().expect("the columns are cut into blocks");
+            Some(Scheduled::blocks(grid)?)
+        } else {
+            None
+        };
+        let blocks = [&block, &other_block];
+        let is_kept = numbers
+            .as_ref()
+            .map(|numbers| in_order_of(numbers, blocks, &mut inputs));
         let outputs = products.into_iter().map(|(name, args)| {
             let args = args.into_iter().zip(sides);
             let args = args.map(|(i, side)| Expr::Field(FieldRef::new(side, &fields[i])));
-            dot(name, &nested, args.collect())
+            let mut dot = dot(name, &nested, args.collect());
+            if let ScheduledBody::Term(term) = &mut dot.body {
+                term.weight = is_kept.clone();
+            }
+            dot
         });
         let top = [&block, &other_block];
         let product = Scheduled::statement(ScheduledStatement {
@@ -2042,10 +2064,7 @@ impl<'a> Scheduler<'a> {
                 (other_block.clone(), cb),
                 (other_col.clone(), c),
             ],
-            inputs: vec![
-                input(sides[0], &block, col),
-                input(sides[1], &other_block, &other_col),
-            ],
+            inputs,
             top: top
                 .map(|var| (var.clone(), Target::Var(var.clone())))
                 .into(),
@@ -2053,7 +2072,72 @@ impl<'a> Scheduler<'a> {
         })?;
         let sizes = [block, other_block, strip].into_iter();
         let sizes: Vec<_> = sizes.zip(self.limits.product_box).collect();
-        Ok(product.in_boxes(&sizes)?)
+        let product = product.in_boxes(&sizes)?;
+        match numbers {
+            Some(numbers) => Scheduler::other_half(&product.leave_out()?, &numbers),
+            None => Ok(product),
+        }
+    }
+
+    /// Every block of a symmetric matrix, from those where the first block does not come after the second:
+    ///
+    /// ```text
+    /// K[ca, cb][a, b] = if i[ca] <= i[cb] then H[ca, cb][a, b] else H[cb, ca][b, a]
+    /// ```
+    fn other_half(half: &Scheduled, numbers: &Scheduled) -> Result<Scheduled> {
+        let [one, other] = half.top() else {
+            unreachable!("it has a row for each two blocks")
+        };
+        let blocks = [&one.role, &other.role];
+        // The fields can have the two roles in either order.
+        let place_in = |block: &Name| {
+            let mut nested = half.fields()[0].nested.iter();
+            let role = nested.find(|(role, _)| half.depends_on(role) == [block.clone()]);
+            role.expect("each block has its places")
+        };
+        let places = blocks.map(place_in);
+        let read = |name: &str, order: [usize; 2]| {
+            let at = [blocks, places.map(|(role, _)| role)].into_iter();
+            let at = at.flat_map(|roles| {
+                let vars = order.map(|i| ScheduledSubscript::Var(roles[i].clone()));
+                roles.map(Name::clone).into_iter().zip(vars)
+            });
+            ScheduledInput {
+                name: name.into(),
+                frame: half.clone(),
+                at: at.collect(),
+            }
+        };
+        let mut inputs = vec![read("F", [0, 1]), read("G", [1, 0])];
+        let is_there = in_order_of(numbers, blocks, &mut inputs);
+        let outputs = half.fields().iter().map(|field| {
+            let [there, mirrored] =
+                ["F", "G"].map(|input| Expr::Field(FieldRef::new(input, &field.name)));
+            let nested = field.nested.iter();
+            ScheduledOutput {
+                name: field.name.clone(),
+                nested: nested
+                    .map(|(role, _)| (role.clone(), role.clone()))
+                    .collect(),
+                aggregator: None,
+                body: ScheduledBody::Term(Term {
+                    args: vec![Expr::if_else(is_there.clone(), there, mirrored)],
+                    weight: None,
+                }),
+            }
+        });
+        let vars = half.top().iter();
+        let vars = vars.map(|top| (top.role.clone(), top.dimension.clone()));
+        let nested = places.map(|(role, over)| (role.clone(), over.clone()));
+        Ok(Scheduled::statement(ScheduledStatement {
+            extends: None,
+            vars: vars.chain(nested).collect(),
+            top: blocks
+                .map(|var| (var.clone(), Target::Var(var.clone())))
+                .into(),
+            outputs: outputs.collect(),
+            inputs,
+        })?)
     }
 
     /// A relation that has these entries, and what each is called in it: the rows, if they are all fields that
@@ -2520,6 +2604,21 @@ fn dot(name: &Name, nested: &[(Name, Name)], args: Vec<Expr>) -> ScheduledOutput
         aggregator: Some("dot".into()),
         body: ScheduledBody::Term(Term { args, weight: None }),
     }
+}
+
+/// `B.i[one] <= B.i[other]`: whether a block does not come after another. It adds what it reads to the
+/// inputs.
+fn in_order_of(blocks: &Scheduled, vars: [&Name; 2], inputs: &mut Vec<ScheduledInput>) -> Expr {
+    let numbers = ["A", "B"].into_iter().zip(vars).map(|(name, var)| {
+        let role = blocks.top()[0].role.clone();
+        inputs.push(ScheduledInput {
+            name: name.into(),
+            frame: blocks.clone(),
+            at: [(role, ScheduledSubscript::Var(var.clone()))].into(),
+        });
+        Expr::Field(FieldRef::new(name, &blocks.fields()[0].name))
+    });
+    Expr::Apply("<=".into(), numbers.collect())
 }
 
 fn is_read((frame, _): &Field) -> bool {

@@ -11,7 +11,9 @@ use datafusion_expr::{Expr as DfExpr, cast, col};
 use proptest::prelude::*;
 use serde_json::Value as Json;
 
-use crate::functions::lists::{search, searchsorted, shared, take_place, take_places, unshared};
+use crate::functions::lists::{
+    search, searchsorted, shared, take_place, take_places, transposed, unshared,
+};
 use crate::functions::{ScalarFunction, evaluate, literal, registry, resolve};
 use crate::testing::{Choices, generated, values};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
@@ -470,4 +472,49 @@ fn batch_after(before: usize, columns: &[(&HailType, &[Value])]) -> RecordBatch 
         to_arrow(ty, &values).slice(before, values.len() - before)
     });
     RecordBatch::try_new(Arc::new(schema), columns.collect()).unwrap()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(200))]
+
+    /// Of any type, with cells that are `NA` and tiles that are.
+    #[test]
+    fn a_transposed_tile_has_its_rows_and_columns_exchanged(
+        (is_float, tiles, before) in generated(300, |c| {
+            let is_float = c.below(2) == 0;
+            let ty = if is_float { HailType::Float64 } else { HailType::Int32 };
+            let is_whole = c.below(2) == 0;
+            let tiles: Vec<Option<Vec<Vec<Value>>>> = (0..c.below(4)).map(|_| {
+                let (rows, cols) = (1 + c.below(3), 1 + c.below(3));
+                let mut cell = || loop {
+                    let value = values::value(c, &ty);
+                    if !is_whole || value != Value::NA {
+                        return value;
+                    }
+                };
+                let tile = (0..rows).map(|_| (0..cols).map(|_| cell()).collect()).collect();
+                (c.below(6) > 0).then_some(tile)
+            }).collect();
+            (is_float, tiles, c.below(2))
+        })
+    ) {
+        let cell = if is_float { HailType::Float64 } else { HailType::Int32 };
+        let ty = HailType::array(HailType::array(cell));
+        let value = |tile: &Option<Vec<Vec<Value>>>| match tile {
+            Some(rows) => Value::Array(rows.iter().cloned().map(Value::Array).collect()),
+            None => Value::NA,
+        };
+        let turned = |tile: &Option<Vec<Vec<Value>>>| tile.as_ref().map(|rows| {
+            let col = |col: usize| rows.iter().map(|row| row[col].clone()).collect();
+            (0..rows[0].len()).map(col).collect()
+        });
+        let expected: Vec<Value> = tiles.iter().map(|tile| value(&turned(tile))).collect();
+        let first = vec![Value::Array(vec![Value::Array(vec![Value::NA])]); before];
+        let rows: Vec<Value> = first.into_iter().chain(tiles.iter().map(value)).collect();
+        let column = to_arrow(&ty, &rows).slice(before, tiles.len());
+        let schema = Schema::new(vec![Field::new("tile", ty.arrow(), true)]);
+        let batch = RecordBatch::try_new(Arc::new(schema), vec![column]).unwrap();
+        let found = evaluate(&transposed(col("tile")), &batch).unwrap();
+        prop_assert_eq!(from_arrow(&ty, found.as_ref()), expected);
+    }
 }

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use arrow::buffer::{BooleanBuffer, Buffer};
 use arrow::datatypes::Schema;
 use datafusion::common::{DataFusionError, Result, ScalarValue, exec_datafusion_err, internal_err};
 use datafusion::datasource::object_store::ObjectStoreUrl;
@@ -10,7 +11,9 @@ use datafusion::execution::TaskContext;
 use datafusion::logical_expr::{AggregateUDF, ScalarUDF};
 use datafusion::object_store::path::Path;
 use datafusion::physical_plan::ExecutionPlan;
-use datafusion_proto::physical_plan::{PhysicalExtensionCodec, PhysicalProtoConverterExtension};
+use datafusion_proto::physical_plan::{
+    PhysicalExtensionCodec, PhysicalPlanDecodeContext, PhysicalProtoConverterExtension,
+};
 use datafusion_proto::protobuf;
 use hail_core::aggregators::{Aggregator, each, over, resolve, tile_of_dot, tile_of_first};
 use hail_core::types::HailType;
@@ -19,14 +22,14 @@ use serde::{Deserialize, Serialize};
 
 use super::tiles::TileRef;
 use super::{
-    InRow, InTasksExec, Named, OrderedUnionExec, OverRows, RangesExec, ReadPairsExec,
-    ReadTilesExec, Scratch, StoreTilesExec, aggregate_udf, failed, in_row_udf,
+    ExpandExec, InRow, InTasksExec, Named, OrderedUnionExec, OverRows, RangesExec, ReadPairsExec,
+    ReadTilesExec, Scratch, Sends, StoreTilesExec, aggregate_udf, failed, in_row_udf,
 };
 
 /// Sends what [`aggregate_udf`] and [`in_row_udf`] make. A session has every other function by name,
 /// once [`register`](super::register) has given it ours. The operators it sends are
-/// [`RangesExec`], [`OrderedUnionExec`], [`InTasksExec`], [`StoreTilesExec`], [`ReadTilesExec`] and
-/// [`ReadPairsExec`].
+/// [`RangesExec`], [`OrderedUnionExec`], [`InTasksExec`], [`StoreTilesExec`], [`ReadTilesExec`],
+/// [`ReadPairsExec`] and [`ExpandExec`].
 #[derive(Debug)]
 pub struct Codec;
 
@@ -39,7 +42,7 @@ struct Sent {
 /// An operator without its inputs.
 #[derive(Message)]
 struct SentNode {
-    #[prost(oneof = "Node", tags = "1, 2, 3, 4, 5, 6")]
+    #[prost(oneof = "Node", tags = "1, 2, 3, 4, 5, 6, 7")]
     node: Option<Node>,
 }
 
@@ -57,6 +60,25 @@ enum Node {
     Tiles(SentTiles),
     #[prost(message, tag = "6")]
     Pairs(SentPairs),
+    #[prost(message, tag = "7")]
+    Expand(SentExpand),
+}
+
+/// An [`ExpandExec`].
+#[derive(Message)]
+struct SentExpand {
+    #[prost(message, optional, tag = "1")]
+    schema: Option<protobuf::Schema>,
+    #[prost(message, repeated, tag = "2")]
+    branches: Vec<SentBranch>,
+}
+
+#[derive(Message)]
+struct SentBranch {
+    #[prost(message, optional, tag = "1")]
+    only: Option<protobuf::PhysicalExprNode>,
+    #[prost(message, repeated, tag = "2")]
+    columns: Vec<protobuf::PhysicalExprNode>,
 }
 
 /// A [`ReadPairsExec`]. It has every tile once, since a box shares its tiles with others.
@@ -70,6 +92,9 @@ struct SentPairs {
     tiles: Option<SentRefs>,
     #[prost(uint64, repeated, tag = "4")]
     size: Vec<u64>,
+    /// A bit for each pair, or none if all of them are needed.
+    #[prost(bytes = "vec", optional, tag = "5")]
+    kept: Option<Vec<u8>>,
 }
 
 /// A [`StoreTilesExec`].
@@ -224,8 +249,8 @@ impl PhysicalExtensionCodec for Codec {
         &self,
         from: &[u8],
         inputs: &[Arc<dyn ExecutionPlan>],
-        _: &TaskContext,
-        _: &dyn PhysicalProtoConverterExtension,
+        ctx: &TaskContext,
+        converter: &dyn PhysicalProtoConverterExtension,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let columns = |key: &[u64]| {
             let key = key.iter().map(|&column| usize::try_from(column));
@@ -274,7 +299,32 @@ impl PhysicalExtensionCodec for Codec {
                 let store = ObjectStoreUrl::parse(sent.store)?;
                 let tiles = sent.tiles.unwrap_or_default().refs();
                 let pairs = ReadPairsExec::try_new(schema.into(), store, tiles, size)?;
-                return Ok(Arc::new(pairs));
+                let Some(kept) = sent.kept else {
+                    return Ok(Arc::new(pairs));
+                };
+                if kept.len() != pairs.count().div_ceil(8) {
+                    return internal_err!("{} bytes for {} pairs", kept.len(), pairs.count());
+                }
+                let kept = BooleanBuffer::new(Buffer::from_vec(kept), 0, pairs.count());
+                return Ok(Arc::new(pairs.only(kept)?));
+            }
+            Some(Node::Expand(sent)) => {
+                let [input] = inputs else {
+                    return internal_err!("the rows of {} inputs were sent", inputs.len());
+                };
+                let schema = sent.schema.unwrap_or_default();
+                let schema = Schema::try_from(&schema).map_err(failed)?;
+                let (from, decoding) = (input.schema(), PhysicalPlanDecodeContext::new(ctx, self));
+                let expr = |expr: &_| converter.proto_to_physical_expr(expr, &from, &decoding);
+                let branches = sent.branches.iter().map(|branch| {
+                    Ok(Sends {
+                        only: expr(&branch.only.clone().unwrap_or_default())?,
+                        columns: branch.columns.iter().map(expr).collect::<Result<_>>()?,
+                    })
+                });
+                let branches = branches.collect::<Result<_>>()?;
+                let expand = ExpandExec::new(Arc::clone(input), branches, schema.into());
+                return Ok(Arc::new(expand));
             }
             None => return internal_err!("an operator that is not known here was sent"),
         };
@@ -294,7 +344,7 @@ impl PhysicalExtensionCodec for Codec {
         &self,
         node: Arc<dyn ExecutionPlan>,
         to: &mut Vec<u8>,
-        _: &dyn PhysicalProtoConverterExtension,
+        converter: &dyn PhysicalProtoConverterExtension,
     ) -> Result<()> {
         let columns = |key: &[usize]| key.iter().map(|&column| column as u64).collect();
         let mut send = |node| SentNode { node: Some(node) }.encode(to).map_err(failed);
@@ -331,6 +381,21 @@ impl PhysicalExtensionCodec for Codec {
                 store: pairs.store().as_str().into(),
                 tiles: Some(SentRefs::new(pairs.tiles())),
                 size: columns(&pairs.size()),
+                kept: pairs.kept().map(|kept| kept.sliced().to_vec()),
+            }));
+        }
+        if let Some(expand) = node.downcast_ref::<ExpandExec>() {
+            let schema = protobuf::Schema::try_from(expand.schema().as_ref()).map_err(failed)?;
+            let expr = |expr: &_| converter.physical_expr_to_proto(expr, self);
+            let branches = expand.branches().iter().map(|branch| {
+                Ok(SentBranch {
+                    only: Some(expr(&branch.only)?),
+                    columns: branch.columns.iter().map(expr).collect::<Result<_>>()?,
+                })
+            });
+            return send(Node::Expand(SentExpand {
+                schema: Some(schema),
+                branches: branches.collect::<Result<_>>()?,
             }));
         }
         let Some(ranges) = node.downcast_ref::<RangesExec>() else {

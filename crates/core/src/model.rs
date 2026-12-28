@@ -166,9 +166,14 @@ impl Evaluator<'_> {
                 let count = self.starts(of, blocks).len() + 1;
                 let known = self.extents.get(blocks).copied().unwrap_or(count);
                 assert_eq!(count, known, "two grids have the same blocks");
+                let numbers = (0..count).map(|i| Value::Int64(i as i64));
+                let numbers = ModelField::Values(numbers.collect());
+                let fields = frame.fields();
                 Ok(ModelFrame {
                     extents: [(role.clone(), count)].into(),
-                    fields: BTreeMap::new(),
+                    fields: fields
+                        .map(|(name, _)| (name.clone(), numbers.clone()))
+                        .collect(),
                 })
             }
             FrameKind::BlockOf { of, into, index } => {

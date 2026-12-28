@@ -11,7 +11,11 @@
 //!
 //! A frame that is stored as tiles is a plan that writes them, and its readers scan where they are. A product
 //! of two such frames, which has boxes, is an aggregate over a table of the pairs of tiles that it multiplies.
-//! Its partitions are the boxes.
+//! Its partitions are the boxes. The number of a block is a column of that table, so a weight that reads only
+//! those is a filter of it.
+//!
+//! An `if` between two reads of one frame, by the order of two blocks, sends each row of the frame to where it
+//! is read. That is an [`Expand`], which runs the frame once.
 //!
 //! A form that is not built is an error that names the frame. Not built yet: other joins; a reduction
 //! that keeps a top-level variable; two nested variables, but for a `dot` and a map of its results; giving
@@ -38,14 +42,16 @@ use hail_core::frames::{
     ScheduledBody, ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput,
     ScheduledStatement, ScheduledSubscript, Subscript, THIS, Target, Tiles,
 };
-use hail_core::functions::lists::{search, searchsorted, shared, take_place, take_places};
+use hail_core::functions::lists::{
+    search, searchsorted, shared, take_place, take_places, transposed,
+};
 use hail_core::functions::literal;
 use hail_core::layout::{COORDINATE, Layout, Stored, index_values, key_column, schema};
 use hail_core::types::{Name, Value};
 
 use crate::df_ext::{
-    InTasks, Materialized, OrderedUnion, StoreTiles, StoredTiles, TILE_OF_DOT, TILE_OF_FIRST,
-    TilePairs, aggregate_udf,
+    Expand, InTasks, Materialized, OrderedUnion, Sends, StoreTiles, StoredTiles, TILE_OF_DOT,
+    TILE_OF_FIRST, TilePairs, aggregate_udf,
 };
 use crate::primitives::{
     Call, Nested, Read, Scope, column, in_order, int, length, pack, places, project, unnest,
@@ -113,6 +119,7 @@ pub fn lower(action: &ScheduledAction, source: &dyn Source) -> Result<Lowered, L
         lowering.frame(frame)?;
     }
     let ScheduledAction::Collect(frame) = action;
+    check_every_row(frame)?;
     if frame
         .fields()
         .iter()
@@ -133,6 +140,17 @@ pub fn lower(action: &ScheduledAction, source: &dyn Source) -> Result<Lowered, L
         },
         layout: frame.layout(),
     })
+}
+
+/// A frame that has every row, for a reader that does not ask which are missing.
+fn check_every_row(frame: &Scheduled) -> Result<(), LowerError> {
+    if frame.left_by().is_some() {
+        return Err(not_built(frame, "reading rows that can be missing"));
+    }
+    match frame.kind() {
+        ScheduledKind::Blocks(_) => Err(not_built(frame, "the numbers of blocks as rows")),
+        _ => Ok(()),
+    }
 }
 
 fn not_built(frame: &Scheduled, form: &'static str) -> LowerError {
@@ -176,7 +194,13 @@ struct Lowering<'a> {
 
 impl<'a> Lowering<'a> {
     fn frame(&mut self, frame: &'a Scheduled) -> Result<(), LowerError> {
+        // A statement says itself which of these it can read.
+        if !matches!(frame.kind(), ScheduledKind::Statement(_)) {
+            frame.inputs().into_iter().try_for_each(check_every_row)?;
+        }
         let plan = match frame.kind() {
+            // They are read where the blocks are.
+            ScheduledKind::Blocks(_) => return Ok(()),
             ScheduledKind::Read { parts, .. } => self.read(frame, parts)?,
             ScheduledKind::Strips(read) => {
                 for top in frame.top() {
@@ -447,6 +471,84 @@ fn sent(i: usize) -> Name {
 }
 
 /// One statement, over at most one relation. Every other input is a value, or its rows are looked up.
+/// Whether an input is the number of each block, which is read where the block is.
+fn is_numbers(input: &ScheduledInput) -> bool {
+    matches!(input.frame.kind(), ScheduledKind::Blocks(_))
+}
+
+/// That one block comes before another, or is the same if that is allowed. The blocks are variables of a
+/// statement, or roles of a frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Order {
+    first: Name,
+    then: Name,
+    can_be_same: bool,
+}
+
+impl Order {
+    /// The order of two variables that a condition says, by the numbers of their blocks.
+    fn of(statement: &ScheduledStatement, condition: &TypedExpr) -> Option<Order> {
+        let TypedKind::Apply(function, args) = condition.kind() else {
+            return None;
+        };
+        let var = |number: &TypedExpr| {
+            let TypedKind::Field(field) = number.kind() else {
+                return None;
+            };
+            let input = statement.input(&field.input).ok()?;
+            let role = &input.frame.top().first()?.role;
+            is_numbers(input).then(|| input.var(role).cloned())?
+        };
+        let [first, then] = &args[..] else {
+            return None;
+        };
+        let (first, then) = (var(first)?, var(then)?);
+        let (first, then, can_be_same) = match function.name {
+            "<=" => (first, then, true),
+            "<" => (first, then, false),
+            ">=" => (then, first, true),
+            ">" => (then, first, false),
+            _ => return None,
+        };
+        Some(Order {
+            first,
+            then,
+            can_be_same,
+        })
+    }
+
+    fn not(self) -> Order {
+        Order {
+            first: self.then,
+            then: self.first,
+            can_be_same: !self.can_be_same,
+        }
+    }
+
+    fn renamed(&self, name: &dyn Fn(&Name) -> Option<Name>) -> Option<Order> {
+        Some(Order {
+            first: name(&self.first)?,
+            then: name(&self.then)?,
+            can_be_same: self.can_be_same,
+        })
+    }
+
+    fn implies(&self, other: &Order) -> bool {
+        (&self.first, &self.then) == (&other.first, &other.then)
+            && (other.can_be_same || !self.can_be_same)
+    }
+
+    /// The same for the columns that have the blocks.
+    fn expr(&self) -> DfExpr {
+        let (first, then) = (column(&self.first), column(&self.then));
+        if self.can_be_same {
+            first.lt_eq(then)
+        } else {
+            first.lt(then)
+        }
+    }
+}
+
 struct Lines<'l, 'a> {
     lowering: &'l Lowering<'a>,
     frame: &'l Scheduled,
@@ -462,6 +564,11 @@ impl<'l> Lines<'l, '_> {
         if let Some(sizes) = self.frame.boxes() {
             return self.in_boxes(sizes);
         }
+        let inputs = || self.statement.inputs.iter();
+        if inputs().any(is_numbers) {
+            return self.either();
+        }
+        inputs().try_for_each(|input| check_every_row(&input.frame))?;
         let mut outputs = self.statement.outputs.iter();
         if outputs.any(|output| matches!(output.body, ScheduledBody::Branches(_))) {
             return self.tiled();
@@ -525,14 +632,131 @@ impl<'l> Lines<'l, '_> {
         }
     }
 
+    /// `if i[a] <= i[b] then H[a, b] else H[b, a]`. Each row of `H` is sent to where it is read:
+    ///
+    /// ```text
+    /// Expand[(a, b, x) where a <= b; (b, a, transposed(x)) where a < b](H)
+    /// ```
+    ///
+    /// So a row of `H` that no output reads can be missing.
+    fn either(&self) -> Result<LogicalPlan, LowerError> {
+        const NOT_A_CHOICE: &str =
+            "what reads the number of a block, and is not a choice between two reads of one frame";
+        let none = || self.not_built(NOT_A_CHOICE);
+        // The condition, and what each output reads if it holds and if it does not.
+        let mut order = None;
+        let mut reads: Vec<[&FieldRef; 2]> = Vec::new();
+        for output in &self.statement.outputs {
+            let ([term], None) = (output.body.terms(), &output.aggregator) else {
+                return Err(none());
+            };
+            let TypedKind::If(condition, there, otherwise) = term.args[0].kind() else {
+                return Err(none());
+            };
+            let (TypedKind::Field(there), TypedKind::Field(otherwise)) =
+                (there.kind(), otherwise.kind())
+            else {
+                return Err(none());
+            };
+            let found = Order::of(self.statement, condition).ok_or_else(none)?;
+            if *order.get_or_insert_with(|| found.clone()) != found {
+                return Err(none());
+            }
+            reads.push([there, otherwise]);
+        }
+        let ([[there, otherwise], ..], Some(order)) = (&reads[..], order) else {
+            return Err(none());
+        };
+        let names = [&there.input, &otherwise.input];
+        let is_one = |read: &[&FieldRef; 2]| read.map(|field| &field.input) == names;
+        let sides = [
+            self.statement.input(names[0])?,
+            self.statement.input(names[1])?,
+        ];
+        let of = &sides[0].frame;
+        let others = self.statement.inputs.iter();
+        let mut others = others.filter(|input| !is_numbers(input) && !names.contains(&&input.name));
+        if *of != sides[1].frame
+            || self.statement.extends.is_some()
+            || of.is_value()
+            || others.next().is_some()
+            || !reads.iter().all(is_one)
+        {
+            return Err(none());
+        }
+        let there = match (of.left_by(), of.kind()) {
+            (Some(weight), ScheduledKind::Statement(statement)) => {
+                let order = Order::of(statement, weight).ok_or_else(none)?;
+                let role = |var: &Name| {
+                    let mut top = statement.top.iter();
+                    let found = top.find(|(_, target)| target.var() == Some(var));
+                    found.map(|(role, _)| role.clone())
+                };
+                Some(order.renamed(&role).ok_or_else(none)?)
+            }
+            _ => None,
+        };
+
+        let mut branches = Vec::new();
+        for (i, (input, order)) in sides
+            .into_iter()
+            .zip([order.clone(), order.not()])
+            .enumerate()
+        {
+            // Every row is read at one place, so it is sent there.
+            let role_at = |var: &Name| {
+                let mut top = of.top().iter();
+                let found = top.find(|top| input.var(&top.role) == Some(var));
+                found.map(|top| top.role.clone())
+            };
+            let mut columns = Vec::new();
+            for (role, target) in &self.statement.top {
+                let from = target.var().and_then(role_at).ok_or_else(none)?;
+                columns.push(column(&from).alias(role.as_ref()));
+            }
+            if columns.len() != of.top().len() {
+                return Err(none());
+            }
+            for (output, read) in self.statement.outputs.iter().zip(&reads) {
+                let field = self.statement.field(read[i])?;
+                let at = field.nested.iter().map(|(role, _)| input.var(role));
+                let at: Option<Vec<&Name>> = at.collect();
+                let to: Vec<&Name> = output.nested.iter().map(|(_, var)| var).collect();
+                let value = stored(of, field);
+                let value = match (at.ok_or_else(none)?.as_slice(), &to[..]) {
+                    (at, to) if at == to => value,
+                    ([row, col], [to_row, to_col]) if [row, col] == [to_col, to_row] => {
+                        transposed(value)
+                    }
+                    _ => return Err(none()),
+                };
+                columns.push(value.alias(output.name.as_ref()));
+            }
+            let order = order.renamed(&role_at).ok_or_else(none)?;
+            if there.as_ref().is_some_and(|there| !order.implies(there)) {
+                return Err(self.not_built("reading rows that can be missing"));
+            }
+            branches.push(Sends {
+                only: order.expr(),
+                columns,
+            });
+        }
+        let of = self.lowering.relations[of].clone();
+        Ok(Expand::try_new(of, branches)?.into_plan())
+    }
+
     /// The products of the tiles of one frame with each other, one row for each two of a strip:
     ///
     /// ```text
     /// γ[cb, cb2; over(tile(dot))(x, y)](π[cb, cb2, x, y](TilePairs[st, cb, cb2]))
     /// ```
+    ///
+    /// A weight by the numbers of the blocks filters the pairs.
     fn in_boxes(&self, sizes: &[(Name, usize)]) -> Result<LogicalPlan, LowerError> {
         const NOT_A_PRODUCT: &str = "boxes of what is not a product of the tiles of one frame";
         let inputs = self.statement.inputs.iter();
+        let (numbers, inputs): (Vec<_>, Vec<_>) = inputs.partition(|input| is_numbers(input));
+        let inputs = inputs.into_iter();
         let (values, tiles): (Vec<_>, Vec<_>) = inputs.partition(|input| input.frame.is_value());
         let [one, other] = tiles[..] else {
             return Err(self.not_built(NOT_A_PRODUCT));
@@ -598,7 +822,24 @@ impl<'l> Lines<'l, '_> {
         });
         let pairs = TilePairs::new(Arc::clone(stored), Schema::new(columns).into(), size);
         let pairs = provider_as_source(Arc::new(pairs));
-        let pairs = LogicalPlanBuilder::scan("pairs", pairs, None)?;
+        let mut pairs = LogicalPlanBuilder::scan("pairs", pairs, None)?;
+        if let Some(weight) = self.frame.left_by() {
+            for input in numbers {
+                let var = input.var(&input.frame.top()[0].role);
+                let var = var.filter(|var| blocks.contains(var));
+                let read = Read {
+                    expr: column(var.ok_or_else(|| self.not_built(NOT_A_PRODUCT))?),
+                    over: None,
+                };
+                let field = &input.frame.fields()[0].name;
+                scope.reads.insert(FieldRef::new(&input.name, field), read);
+            }
+            let is_read = |field: &FieldRef| scope.reads.contains_key(field);
+            if !weight.fields_read().iter().all(is_read) {
+                return Err(self.not_built("boxes with a weight that varies along the entries"));
+            }
+            pairs = pairs.filter(scope.value(weight))?;
+        }
 
         let from = [
             (strip, strip),
@@ -622,7 +863,8 @@ impl<'l> Lines<'l, '_> {
             let args = term.args.iter().zip([a, b]);
             let args = args.map(|(arg, col)| scope.tile(arg, [row, col]));
             let args: Option<Vec<DfExpr>> = args.collect();
-            let args = args.filter(|_| term.weight.is_none());
+            let is_filtered = self.frame.left_by().is_some();
+            let args = args.filter(|_| term.weight.is_none() || is_filtered);
             let args = args.ok_or_else(|| {
                 self.not_built("a dot whose arguments are not each computed from a tile")
             })?;

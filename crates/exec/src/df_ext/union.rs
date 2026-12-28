@@ -33,6 +33,7 @@ use datafusion::physical_plan::{
 use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, PhysicalPlanner};
 use futures::{TryStreamExt, stream};
 
+use super::expand::Expand;
 use super::ranges::{KEY_ORDER, in_key_order};
 use super::tasks::{InTasks, InTasksExec};
 use super::tiles::{Scratch, StoreTiles};
@@ -463,13 +464,23 @@ struct OurNodes;
 impl ExtensionPlanner for OurNodes {
     async fn plan_extension(
         &self,
-        _: &dyn PhysicalPlanner,
+        planner: &dyn PhysicalPlanner,
         node: &dyn UserDefinedLogicalNode,
         _: &[&LogicalPlan],
         inputs: &[Arc<dyn ExecutionPlan>],
         session: &dyn Session,
-        _: &PhysicalPlanningContext,
+        context: &PhysicalPlanningContext,
     ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+        if let Some(expand) = node.as_any().downcast_ref::<Expand>() {
+            let [input] = inputs else {
+                return internal_err!("the rows of one input are sent");
+            };
+            let physical = |expr: &Expr, schema: &DFSchema| {
+                planner.create_physical_expr(expr, schema, session, context)
+            };
+            let expand = expand.exec(Arc::clone(input), &physical)?;
+            return Ok(Some(Arc::new(expand)));
+        }
         if let Some(tasks) = node.as_any().downcast_ref::<InTasks>() {
             let [input] = inputs else {
                 return internal_err!("the rows of one input are brought together");

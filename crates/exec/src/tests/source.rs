@@ -9,9 +9,11 @@ use datafusion::datasource::provider_as_source;
 use datafusion::logical_expr::{LogicalPlan, LogicalPlanBuilder};
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::SessionConfig;
-use hail_core::frames::{Action, FieldType, FrameKind, Scheduled, ScheduledAction, ScheduledKind};
+use hail_core::frames::{
+    Action, Dimension, FieldType, FrameKind, Scheduled, ScheduledAction, ScheduledKind,
+};
 use hail_core::layout::{Layout, Level, Rows, Stored, StoredField, schema};
-use hail_core::model::{ModelFrame, OnError, eval};
+use hail_core::model::{ModelFrame, OnError, eval, eval_in_blocks};
 use hail_core::testing::Choices;
 use hail_core::testing::frames::{Dataset, dataset};
 use hail_core::testing::stored::{denote, materialize};
@@ -159,5 +161,17 @@ impl Memory<'_> {
         let meaning: Action = action.meaning().expect("a sink has a meaning");
         let read = |source: &_, frame: &Name| self.dataset.read(source, frame);
         eval(&meaning, &read, OnError::Raise).expect("the action does not raise")
+    }
+
+    /// The same, if its tiles have this many rows and columns.
+    pub fn expected_in_tiles(&self, action: &ScheduledAction, size: [usize; 2]) -> ModelFrame {
+        let meaning: Action = action.meaning().expect("a sink has a meaning");
+        let read = |source: &_, frame: &Name| self.dataset.read(source, frame);
+        let split = |_: &Dimension, blocks: &Dimension, count| {
+            let size = size[usize::from(!blocks.is_counted())];
+            (size..count).step_by(size).collect()
+        };
+        let found = eval_in_blocks(&meaning, &read, &split, OnError::Raise);
+        found.expect("the action does not raise")
     }
 }

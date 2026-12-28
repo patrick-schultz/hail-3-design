@@ -52,6 +52,9 @@ impl Dimension {
     pub fn counted(label: &amp;str) -&gt; Dimension;   // the same, but where each one ends depends on the run
     pub fn places(grid: Grid) -&gt; Dimension;     // the places in the blocks of a grid
 }
+impl Grid {
+    pub fn numbers(&amp;self) -&gt; &amp;Frame;            // over the blocks, with the number of each, unless they are counted
+}
 pub struct Grid { block_of: Frame }    // an index field that keeps order, from a dimension to its blocks
 
 pub struct Frame(Arc&lt;FrameNode&gt;);     // one logical relation
@@ -1038,12 +1041,21 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       </p>
     </div>
 
-    <div class="decision open" id="symmetry">
-      <div class="decision-title">Open: declaring a field symmetric</div>
+    <div class="decision" id="symmetry">
+      <div class="decision-title">No field is marked as symmetric</div>
       <p>
-        A field that uses one dimension in two roles can be symmetric, and storage could keep one triangle.
-        The proposal is a declared property of the field, not a repeated role name, because a repeated index variable already means the diagonal.
-        What a computed half of a symmetric result means is part of the question (<a href="../../issues/symmetric-results-and-two-contract-fixes.md">the issue</a>).
+        A product of a matrix with itself is symmetric, and only half of it has to be computed.
+        <code>schedule</code> says so with <a href="../topics/matrix-products.html#symmetric-products">two ordinary statements</a>: one computes half of the blocks, and the other reads the rest from those.
+        The result has every value, so no reader, sink or rewrite has to know that it is symmetric.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A declared property of a field, under which a missing block reads as the transpose of its mirror.
+        Every reader of such a field would have to know the property, and half of the matrix would mean something else than the statement it came from.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Symmetric matrices that are so large that storing or moving both halves is what they cost, and readers that could use one.
       </p>
     </div>
 

@@ -243,6 +243,12 @@
             <td>An <code>InterleaveExec</code> that keeps order</td>
           </tr>
           <tr>
+            <td>Giving several rows for each row, in one pass</td>
+            <td>Our <a href="../modules/df_ext.html#expand"><code>Expand</code></a> node</td>
+            <td>Its union of two projections of one plan runs that plan twice <em>(run)</em></td>
+            <td>A plan that several others share</td>
+          </tr>
+          <tr>
             <td>Bringing the rows of a worker’s partitions together below a matrix product</td>
             <td>Our <a href="../modules/df_ext.html#in-tasks"><code>InTasks</code></a> node</td>
             <td>It gives every partition an aggregate of its own, and each would hold a whole result.
