@@ -80,7 +80,7 @@ pub enum Subscript { Var(Var), Through(FieldRef), Lookup(Lookup) }   // Through:
 
 // Dimension constructors. Each takes and returns frames over one dimension, except that `group` may be given a frame over several.
 // The index fields it makes are fields of a returned frame.
-pub fn compact(frame: &amp;Frame, keep: &amp;TypedExpr) -&gt; Frame;        // the frame’s fields where `keep` holds, and an index field into the old dimension
+pub fn filter(frame: &amp;Frame, keep: &amp;TypedExpr) -&gt; Frame;         // the frame’s fields where `keep` holds, and an index field into the old dimension
 pub fn group(frame: &amp;Frame, by: &amp;[Name]) -&gt; (Frame, Frame);  // the groups, and the given frame with an index field into them
 pub fn join(left: &amp;Frame, right: &amp;Frame, on: Match, kind: JoinKind) -&gt; Frame;   // an index field into each side
 pub fn sort(frame: &amp;Frame, by: &amp;[SortField], rekey: bool) -&gt; Frame;   // the frame’s fields in the new order, and an index field into the old dimension
@@ -278,9 +278,9 @@ block of     0  0  0  1  1        # an index field from the rows to their strips
       A statement makes none.
       So everything computed from one filtered table lines up, and two filters of one table do not, even if they are written alike:
     </p>
-    <pre><code>R1 = compact(R, AC &gt; 10)
+    <pre><code>R1 = filter(R, AC &gt; 10)
 x[r1] = f(R1.AF[r1]);   y[r1] = g(R1.AC[r1])      # both over r1, so x and y combine directly
-R2 = compact(R, AC &gt; 10)                          # another dimension: reaching x from r2 takes a Lookup</code></pre>
+R2 = filter(R, AC &gt; 10)                           # another dimension: reaching x from r2 takes a Lookup</code></pre>
     <p>
       Five kinds of dimension are named by something other than a call, and are the same wherever they appear:
     </p>
@@ -341,10 +341,10 @@ R2 = compact(R, AC &gt; 10)                          # another dimension: reachi
       Like any field, <strong>an index field lives on a frame</strong>, the one over the dimension it points from.
       A statement that subscripts with it lists that frame among its inputs, so the join it takes to read through it can be seen:
     </p>
-    <pre><code>C1        = compact(C, pop == 'EUR')     # over col1: C’s fields, and up_c
+    <pre><code>C1        = filter(C, pop == 'EUR')      # over col1: C’s fields, and up_c
 E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre>
     <p>
-      The fields of <code>C</code> are carried into <code>C1</code> by the Compact itself, with no gather.
+      The fields of <code>C</code> are carried into <code>C1</code> by the Filter itself, with no gather.
       Physically an index field holds whatever the dimension it points into <a href="layout.html#coordinates">uses as a coordinate</a>: a key, a number, or a place in a list.
       A scheduled index field says which of these it holds, because a filtered dimension and its packed form number the same coordinates differently.
       Subscripting a frame with the wrong one is a type error.
@@ -382,7 +382,7 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
         </thead>
         <tbody>
           <tr>
-            <td>Compact</td>
+            <td>Filter</td>
             <td>new → old</td>
             <td>Yes</td>
             <td>No</td>
@@ -442,7 +442,7 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
     </div>
     <p>
       Going through two index fields in a row keeps each fact that both have.
-      A Compact carries the index fields of its frame along, and they are no longer onto, because it may have dropped the only row that pointed somewhere.
+      A Filter carries the index fields of its frame along, and they are no longer onto, because it may have dropped the only row that pointed somewhere.
     </p>
 
     <h3 id="the-index-statement">The index statement</h3>
@@ -546,9 +546,9 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
         </thead>
         <tbody>
           <tr>
-            <td>Compact</td>
+            <td>Filter</td>
             <td>A frame over the coordinates where a condition holds: the given frame’s fields, and an index field into the old dimension</td>
-            <td>A filter, on either kind of dimension (<a href="../topics/continuous-dimensions.html#filtering">filtering a genome</a>).
+            <td>On either kind of dimension (<a href="../topics/continuous-dimensions.html#filtering">filtering a genome</a>).
             Order is preserved.</td>
           </tr>
           <tr>
@@ -640,7 +640,7 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
           </tr>
           <tr>
             <td><code>semi_join</code>, <code>anti_join</code></td>
-            <td>Lookup, then Compact on whether it is <code>NA</code></td>
+            <td>Lookup, then Filter on whether it is <code>NA</code></td>
           </tr>
         </tbody>
       </table>

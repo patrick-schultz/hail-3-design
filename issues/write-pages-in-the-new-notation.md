@@ -6,7 +6,7 @@ Blocked by: `issues/print-and-parse-scheduled-frames.md`
 
 The notation that the prototype prints and the examples across `docs/` have drifted apart, and both hide details that change a plan.
 This issue holds the new format, and ends with the pages written in it.
-The code comes first, in three issues of its own: `issues/rename-compact-to-filter.md`, `issues/print-and-parse-unscheduled-frames.md` and `issues/print-and-parse-scheduled-frames.md`.
+The code comes first, in two issues of its own: `issues/print-and-parse-unscheduled-frames.md` and `issues/print-and-parse-scheduled-frames.md`.
 They change the format here where the code shows it to be wrong.
 
 What is wrong with the current notation:
@@ -69,7 +69,7 @@ Every index field shows its target dimension and its four algebraic facts (`docs
   - Total (never `NA`): `name: -> target (facts)`
   - Partial (may be `NA`): `name: ->? target (facts)`
   - `facts` lists only properties that hold, in fixed order `(1:1, onto, ord)`. Omit `()` when none hold (`at: ->? other`).
-- **Optional compact ASCII arrow form:**
+- **Optional short arrow form:**
   ```
   [>] (- | ~) (> | >>) [?]
    │     │       │      └─ ?  = may be NA (partial); omitted = never NA (total)

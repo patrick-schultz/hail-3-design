@@ -119,8 +119,14 @@
       </dd>
       <dt id="dimension-constructor">Dimension constructor</dt>
       <dd>
-        An operation on frames that makes a new dimension, and index fields relating it to the old ones: Compact, Group, Join, Sort, Unnest, Concat.
+        An operation on frames that makes a new dimension, and index fields relating it to the old ones: Filter, Group, Join, Sort, Unnest, Concat.
         Lookup makes an index field and no dimension.
+      </dd>
+      <dt id="filter">Filter</dt>
+      <dd>
+        The dimension constructor that keeps the coordinates where a condition holds: a new dimension, and an index field from it into the old one.
+        A filter of a DataFusion plan is written <code>σ</code> and makes no dimension.
+        <div class="avoid"><em>Avoid:</em> restriction, mask.</div>
       </dd>
       <dt id="index-statement">Index statement</dt>
       <dd>
@@ -165,7 +171,7 @@
       <dt id="restriction">Restriction</dt>
       <dd>
         The part of a <a href="#continuous-dimension">continuous dimension</a> a read is limited to, as an interval set, because nothing reads the rest.
-        It leaves the dimension as it is; a filter is a Compact.
+        It leaves the dimension as it is, where a <a href="#filter">Filter</a> makes a new one.
         See <a href="modules/restrict.html"><code>restrict</code></a>.
       </dd>
       <dt id="measure">Measure</dt>

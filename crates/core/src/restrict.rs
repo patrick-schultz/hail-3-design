@@ -1,13 +1,12 @@
 //! The backward pass: reads name only the fields that are used, and a filter is applied as close to
 //! them as it usefully can be. It takes unscheduled frames and returns unscheduled frames.
 //!
-//! A filter is a Compact, and a gather through its index field for each frame over the dimension. The
-//! pass moves those gathers toward the reads, by computing a frame on the filtered dimension if every
-//! reader has it there.
+//! Filtering a dataset is a Filter, and a gather through its index field for each frame over the
+//! dimension. The pass moves those gathers toward the reads, by computing a frame on the filtered
+//! dimension if every reader has it there.
 //!
 //! Not built yet: pruning inside a column; the rules for a reduce-by, a Lookup and a choice, where a
-//! filter stops; weights
-//! as filters; where a continuous dimension is sampled.
+//! filter stops; weights as filters; where a continuous dimension is sampled.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -112,7 +111,7 @@ impl Edit<'_> {
             }
             FrameKind::Points => Ok(frame.clone()),
             FrameKind::Index(statement) => rebuild(statement, &by),
-            FrameKind::Compact { of, .. }
+            FrameKind::Filter { of, .. }
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }
             | FrameKind::Lookup { of, .. } => rebuild_made(frame, (self.moves)(frame, of), &by),
@@ -139,7 +138,7 @@ fn prune(action: &Action) -> Result<Action, FrameError> {
             |used: &HashSet<_>, name: &Name| used.contains(&(frame.clone(), name.clone()));
         match frame.kind() {
             FrameKind::Read { .. } | FrameKind::Points => {}
-            FrameKind::Compact { of, .. }
+            FrameKind::Filter { of, .. }
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }
             | FrameKind::Lookup { of, .. } => {
@@ -227,7 +226,7 @@ struct Gather {
 fn last_filter(place: &Place) -> Option<&Cell> {
     match place {
         Place::Through(cell, field) => match cell.frame.kind() {
-            FrameKind::Compact { index, .. } if index == field => Some(cell),
+            FrameKind::Filter { index, .. } if index == field => Some(cell),
             _ => None,
         },
         Place::Var(_) => None,
@@ -244,7 +243,7 @@ impl Gather {
         for frame in &frames {
             match frame.kind() {
                 FrameKind::Read { .. } | FrameKind::Points => {}
-                FrameKind::Compact { of, .. }
+                FrameKind::Filter { of, .. }
                 | FrameKind::Sort { of, .. }
                 | FrameKind::Group { of, .. } => {
                     whole.insert(of);
@@ -296,7 +295,7 @@ impl Gather {
 
     /// The frame, computed over the filtered dimension.
     fn moved(&self) -> Result<Frame, FrameError> {
-        let (FrameKind::Index(statement), FrameKind::Compact { index, .. }) =
+        let (FrameKind::Index(statement), FrameKind::Filter { index, .. }) =
             (self.frame.kind(), self.filter.kind())
         else {
             unreachable!("a computed frame moves through a filter")

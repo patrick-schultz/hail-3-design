@@ -198,7 +198,7 @@ fn columns_can_be_sorted_by_a_field_that_a_filter_compared() {
     let field = |name| Expr::field("this", name);
     let either = Expr::if_else(field("is_case"), field("s"), field("pop"));
     let same_as = Expr::apply("==", [either, field("s")]);
-    let c1 = c.compact(&same_as, "up").unwrap();
+    let c1 = c.filter(&same_as, "up").unwrap();
     let c2 = c1.sort(&["s".into()], "up_2").unwrap();
     let at = [("col", "c")];
     let fields = ["s", "is_case", "pop"];

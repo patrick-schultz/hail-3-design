@@ -38,7 +38,7 @@ fn columns(dataset: &Dataset) -> Columns {
         nested: vec![],
     };
     let all = Scheduled::read(&["col"], vec![part]).unwrap();
-    let cases = all.compact(&Expr::field(THIS, "is_case"), "up").unwrap();
+    let cases = all.filter(&Expr::field(THIS, "is_case"), "up").unwrap();
     let lists = Scheduled::statement(lists_of(&cases)).unwrap();
     Columns { all, cases, lists }
 }
@@ -180,7 +180,7 @@ fn a_gather_is_by_the_numbers_that_the_lists_have() {
     let f = entries(&dataset, places).unwrap();
     let gathered = |cases: &Scheduled, role: &str| {
         let weighed = Expr::apply("is_defined", [Expr::field(THIS, "w")]);
-        let fewer = cases.compact(&weighed, "up2").unwrap();
+        let fewer = cases.filter(&weighed, "up2").unwrap();
         let up = Body::Index(Subscript::Through(FieldRef::new("C", "up2")));
         let up = vec![output("up2", [("kept", "d")], None, up)];
         let inputs = vec![read_at("C", &fewer, [("col", "d")])];
@@ -216,14 +216,14 @@ fn a_condition_reads_fields_with_one_value_for_each_row() {
     let dataset = stored();
     let f = entries(&dataset, Places::Every(dataset.extent("col"))).unwrap();
     let common = Expr::apply(">", [Expr::field(THIS, "AF"), Expr::field(THIS, "AF")]);
-    let kept = f.compact(&common, "up").unwrap();
+    let kept = f.filter(&common, "up").unwrap();
     assert_eq!(
         kept.field("DP").unwrap().nested,
         f.field("DP").unwrap().nested
     );
     let deep = Expr::apply("is_defined", [Expr::field(THIS, "DP")]);
     assert_eq!(
-        f.compact(&deep, "up").unwrap_err(),
+        f.filter(&deep, "up").unwrap_err(),
         TypeError::UnknownField(FieldRef::new(THIS, "DP")).into()
     );
 }
@@ -384,7 +384,7 @@ fn a_group_is_numbered_by_its_key() {
     let sorted = groups.sort(&["x".into()], "up").unwrap_err();
     assert_eq!(sorted, held);
     let known = Expr::apply("is_defined", [Expr::field(THIS, "x")]);
-    let kept = groups.compact(&known, "up").unwrap();
+    let kept = groups.filter(&known, "up").unwrap();
     let up = Body::Index(Subscript::Through(FieldRef::new("K", "up")));
     let copied = Scheduled::statement(statement(
         None,
@@ -427,7 +427,7 @@ fn a_read_is_cut_by_rising_values_of_its_key() {
         assert_eq!(cut(by, at.clone()).unwrap_err(), bad, "{by:?} {at:?}");
     }
     let kept = Expr::apply("is_defined", [Expr::field(THIS, "depth")]);
-    let kept = sites.compact(&kept, "up").unwrap();
+    let kept = sites.filter(&kept, "up").unwrap();
     let cuts = Cuts {
         by: vec!["pos".into()],
         at: one(),
@@ -670,7 +670,7 @@ fn places_in_a_block_stay_with_the_block() {
 
     let moved = FrameError::BlocksMoved("row".into());
     let first = Expr::Literal(HailType::Bool, Value::Bool(true));
-    assert_eq!(lists.compact(&first, "up").unwrap_err(), moved);
+    assert_eq!(lists.filter(&first, "up").unwrap_err(), moved);
     assert_eq!(lists.sort(&[], "up").unwrap_err(), moved);
 }
 

@@ -1,7 +1,5 @@
 # Print and parse unscheduled frames in the new notation
 
-Blocked by: `issues/rename-compact-to-filter.md`
-
 ## The problem
 
 What an action prints leaves out details, such as the facts of its index fields and which of two dimensions with one label is meant.

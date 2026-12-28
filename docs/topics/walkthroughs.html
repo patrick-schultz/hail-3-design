@@ -40,10 +40,10 @@ mt.cols().write(path)</code></pre>
     </p>
 
     <h3 id="canary-1-unscheduled">What the Hail 2 layer emits</h3>
-<pre><code>C1                 = compact(C, pop == 'EUR')                     # filter_cols: over col1, with up_c
+<pre><code>C1                 = filter(C, pop == 'EUR')                      # filter_cols: over col1, with up_c
 E1[r, c1]          = E[r, C1.up_c[c1]]
 
-R1                 = compact(R, AF &gt; 0.01)                        # filter_rows: over row1, with up_r
+R1                 = filter(R, AF &gt; 0.01)                         # filter_rows: over row1, with up_r
 E2[r1, c1]         = E1[R1.up_r[r1], c1]
 
 exists[r1, c1]     = coalesce(E2.DP[r1, c1] &gt;= 10, False)         # filter_entries
@@ -55,7 +55,7 @@ seen[r1, C2.to_g[c1]] += count()                                     weight exis
 cs[r1, g]          = call_stats(ac[r1, g], len(R1.alleles[r1]))
 qc[r1]             = dict over g of (G.cohort[g], cs[r1, g])      weight seen[r1, g] &gt; 0
 
-R2                 = compact(R1 + qc, qc['A'].AN &gt; 100)           # filter_rows: over row2, with up_r1
+R2                 = filter(R1 + qc, qc['A'].AN &gt; 100)            # filter_rows: over row2, with up_r1
 E3[r2, c1]         = (E2.DP, exists)[R2.up_r1[r2], c1]
 
 sqc[c1]            = stats over r2 of E3.DP[r2, c1]               weight E3.exists[r2, c1]    # annotate_cols
@@ -91,13 +91,13 @@ out[c1]            = (C1[c1], sqc[c1])                            # cols()</code
 K[][c1]        = C2.{up_c, s, pop, cohort, mean_dp, to_g}[c1]                  # materialize: small, three readers
 Q[][g]         = G.cohort[g]                                                   # materialize: small
 F0[r]          = read R.{AF, alleles}[r], E.{GT, DP}[r][K.up_c[][c1]]          # GT and DP: lists over col1
-F1             = compact(F0, AF &gt; 0.01)                                        # over r1
+F1             = filter(F0, AF &gt; 0.01)                                         # over r1
 F2 = F1 + exists[r1][c1]            = coalesce(DP[r1][c1] &gt;= 10, False)
 F3 = F2 + ac[r1][K.to_g[][c1]]     += allele_counts(GT[r1][c1])                weight exists[r1][c1]
         + seen[r1][K.to_g[][c1]]   += count()                                  weight exists[r1][c1]
         + cs[r1][g]                 = call_stats(ac[r1][g], len(alleles[r1]))
         + qc[r1]                   += dict(Q.cohort[][g], cs[r1][g])           weight seen[r1][g] &gt; 0
-F4             = compact(F3, qc['A'].AN &gt; 100)                                 # over r2
+F4             = filter(F3, qc['A'].AN &gt; 100)                                  # over r2
 S.sqc[][c1]   += stats(F4.DP[r2][c1])                                          weight F4.exists[r2][c1]
 out[c1]        = (K[][c1], S[][c1])</code></pre>
     <p>
@@ -169,10 +169,10 @@ hl.ld_matrix(mt.LGT.n_alt_alleles(), mt.locus, radius=1e6).write(…)       # (c
     <h3 id="canary-2-unscheduled">What the Hail 2 layer emits</h3>
 <pre><code># filter_intervals
 Gx                  = lookup(G, G.locus, X, contains)             # over genome, with x_of: an index field into the exons
-G1                  = compact(Gx, defined(x_of))                  # over genome1, with up_p
+G1                  = filter(Gx, defined(x_of))                   # over genome1, with up_p
 Ref1[p1, s]         = Ref[G1.up_p[p1], s]
 Ra                  = lookup(R, R.locus, G1)                      # over variant, with at1: an index field into genome1
-R1                  = compact(Ra, defined(at1))                   # over variant1, with up_v
+R1                  = filter(Ra, defined(at1))                    # over variant1, with up_v
 V1[v1, s]           = V[R1.up_v[v1], s]
 
 # (a) interval_coverage
@@ -187,7 +187,7 @@ g[v1, s]            = n_alt(LGT[v1, s])
 
 # (b) realized_relationship_matrix
 q[v1]               = (n: count, sum, sumsq) over s of g[v1, s]   weight defined(g[v1, s])
-R2                  = compact(R1 + q + (mean, len), len &gt; 0.1)    # drops constant variants: over v2, with up_v1
+R2                  = filter(R1 + q + (mean, len), len &gt; 0.1)     # drops constant variants: over v2, with up_v1
 z[v2, s]            = coalesce((g[R2.up_v1[v2], s] - R2.mean[v2]) / R2.len[v2], 0.0)
 rrm[s, s2]          = dot over v2 of (z[v2, s], z[v2, s2])
 out[s, s2]          = rrm[s, s2] * (count over s of C) / (count over v2 of R2)
@@ -197,7 +197,7 @@ ld[v1, w1]          = dot over s of (z[v1, s], z[w1, s])          weight near(R1
     <ul>
       <li>One field, <code>x_of</code>, does all the interval work: it filters the genome, through it the variants, and it groups the bases.
       <code>interval_coverage</code> asks for the same Lookup again, on <code>genome1</code>; it is written once here.</li>
-      <li>The genome is <a href="continuous-dimensions.html#filtering">filtered like the samples</a> of Canary&nbsp;1: a Compact, and a gather for the fields that span it.</li>
+      <li>The genome is <a href="continuous-dimensions.html#filtering">filtered like the samples</a> of Canary&nbsp;1: a Filter, and a gather for the fields that span it.</li>
       <li>Hail&nbsp;2 writes the standardized matrix to a temporary file, through <code>BlockMatrix.from_entry_expr</code>.
       The layer <a href="../modules/hail2.html#temporary-files">does not copy that</a>; whether <code>z</code> is stored is for <code>schedule</code> to decide.</li>
       <li>Dense calls are a statement with two <a href="../modules/frames.html#branches">branches</a>.
@@ -217,7 +217,7 @@ g[v1, s] += first(0)                              where Ref.covered[R1.at_locus[
       (b) and (c) read <code>V.{present, LGT}</code> and <code>Ref.covered</code>, so they never open depth or quality.</li>
       <li>In (a) the gather through <code>up_p</code> is already on the read, and stays there.</li>
       <li>In (b) and (c) the filtered genome is gone.
-      <code>up_p[at1[v1]]</code> is <code>at_locus[v1]</code> by the rule for <a href="../modules/restrict.html#lookup-into-a-compact">a Lookup into a filtered dimension</a>, and <code>defined(at1)</code> asks whether an exon contains the variant’s own locus.
+      <code>up_p[at1[v1]]</code> is <code>at_locus[v1]</code> by the rule for <a href="../modules/restrict.html#lookup-into-a-filter">a Lookup into a filtered dimension</a>, and <code>defined(at1)</code> asks whether an exon contains the variant’s own locus.
       <code>covered</code> is read only at the loci of <code>R1</code>.</li>
       <li><code>n_alt</code> has moved <a href="../modules/restrict.html#map-into-branches">into the branches</a>, where <code>n_alt(0/0)</code> is the constant 0.
       What is made dense is then a count and not a call.</li>
@@ -276,7 +276,7 @@ T = S + g[st][r, s] += first(n_alt(V.LGT[st, s, S.up_v[st][r]]))   where V.prese
 F0.g[T.v1[st][r]][s] = T.g[st][r, s]                                             # out of the strips
 F1 = F0 + q[v1] += (count, sum, sumsq)(g[v1][s])                weight defined(g[v1][s])
         + mean[v1], len[v1]
-F2               = compact(F1, len &gt; 0.1)                                       # over v2
+F2               = filter(F1, len &gt; 0.1)                                        # over v2
 G[st, cb][v2, c] = F2.g[v2][cb, c]                                              # materialize: for a product, with mean and len</code></pre>
 <pre><code>S   = γ[strip; v1, up_v, at_locus = array_agg(… ORDER BY v1)](σ[in_intervals(locus, X1)](R))
 A   = π[strip, from, to = searchsorted(shared(S.up_v), v | v + 1), s, g = n_alt(LGT)](V ⋈[strip] S)      -- from = to: writes nothing
@@ -482,10 +482,10 @@ X = Write(Sort[w](π[w, cb, split_entry(e, i)](Scan(W) ⋈[box, v] Scan(E))))   
 
     <h3 id="canary-3-trios">(b) Mendel errors</h3>
 <pre><code># what the Hail 2 layer emits
-C1          = compact(C, call_rate &gt;= 0.95)                       # filter_cols: over s1, with up_c
+C1          = filter(C, call_rate &gt;= 0.95)                        # filter_cols: over s1, with up_c
 K1          = sort(C1, key: s)                                    # over k: the samples by id
 T1          = T + kid, dad, mom: lookup of id, pat_id, mat_id in K1
-T2          = compact(T1, defined(kid) &amp; defined(dad) &amp; defined(mom))      # complete trios: over t
+T2          = filter(T1, defined(kid) &amp; defined(dad) &amp; defined(mom))       # complete trios: over t
 T3          = T2 + kid_c, dad_c, mom_c: K1.up_c[kid], K1.up_c[dad], K1.up_c[mom]
 
 code[v, t]  = mendel_error_code(R.locus[v], T3.is_female[t], E.GT[v, T3.dad_c[t]], E.GT[v, T3.mom_c[t]], E.GT[v, T3.kid_c[t]])
@@ -523,7 +523,7 @@ per_trio   = γ[; each(sum)(…)](F1)                                           
       <li><strong>Errors are filtered inside the row.</strong>
       Nearly every code is <code>NA</code>, so dropping those before the Unnest avoids a row for every trio at every variant.
       The result is in key order, because <code>T</code> is sorted by id; only variants that occur twice need their rows sorted.</li>
-      <li><strong>The rule for <a href="../modules/restrict.html#lookup-into-a-compact">a Lookup into a filtered dimension</a> was not needed.</strong>
+      <li><strong>The rule for <a href="../modules/restrict.html#lookup-into-a-filter">a Lookup into a filtered dimension</a> was not needed.</strong>
       The filtered samples are a small frame that exists, so going through it is a small join.
       The rule matters where the filtered dimension is never built, as in Canary&nbsp;2.</li>
       <li><strong>Each table is its own pass,</strong> if each is written by its own action, as in Hail&nbsp;2.</li>

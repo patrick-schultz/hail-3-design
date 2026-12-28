@@ -167,7 +167,7 @@
             <td>All fields.
             With a body between the two, <a href="#never-na">if <em>f</em> is never <code>NA</code> or the body is strict</a></td>
             <td><a href="../modules/restrict.html#moving-a-gather">Moving a gather</a> toward the reads.
-            <a href="../modules/restrict.html#lookup-into-a-compact">A Lookup into a filtered dimension</a>.</td>
+            <a href="../modules/restrict.html#lookup-into-a-filter">A Lookup into a filtered dimension</a>.</td>
           </tr>
           <tr>
             <td><strong>Pushes compose</strong></td>
@@ -181,7 +181,7 @@
             <td><strong>Base change</strong></td>
             <td><code>h*(f₊ x) = f′₊(h′* x)</code>, where <code>f′</code> and <code>h′</code> come from the matching pairs of <em>f</em> and <em>h</em>, and <code>NA</code> matches nothing</td>
             <td>All aggregators, <a href="#empty-is-not-na">if <em>h</em> is never <code>NA</code></a> or the empty result is <code>NA</code></td>
-            <td><a href="../modules/restrict.html#filter-through-a-write">A filter through a reduce-by</a>: <em>h</em> is the index field of a Compact.</td>
+            <td><a href="../modules/restrict.html#filter-through-a-write">A filter through a reduce-by</a>: <em>h</em> is the index field of a Filter.</td>
           </tr>
           <tr>
             <td><strong>Factoring</strong> (projection formula)</td>
@@ -286,7 +286,7 @@ s[k]      = sum_x[k] * y[k]                 #               NA there</code></pre
         </thead>
         <tbody>
           <tr>
-            <td>Compact</td>
+            <td>Filter</td>
             <td>A subset, with its inclusion</td>
           </tr>
           <tr>

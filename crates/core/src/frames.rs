@@ -216,7 +216,7 @@ pub enum FrameKind {
     Points,
     Index(Statement),
     /// The fields of `of` where `keep` is true, and `index`, an index field into its dimension.
-    Compact {
+    Filter {
         of: Frame,
         keep: TypedExpr,
         index: Name,
@@ -449,23 +449,23 @@ impl Frame {
 
     /// The coordinates where `keep` is true, in the same order: this frame's fields there, and an
     /// index field called `index` into the dimension it had. `keep` calls this frame [`THIS`].
-    pub fn compact(&self, keep: &Expr, index: &str) -> Result<Frame, FrameError> {
+    pub fn filter(&self, keep: &Expr, index: &str) -> Result<Frame, FrameError> {
         let old = self.listed()?;
         let new = Dimension::new(old.label().clone(), old.kind().clone());
-        self.compact_onto(keep, index, new)
+        self.filter_onto(keep, index, new)
     }
 
-    /// This Compact, made from another frame over the same dimension. It keeps its own dimension, so
+    /// This Filter, made from another frame over the same dimension. It keeps its own dimension, so
     /// `keep` has to be true at the same coordinates as before, which only a pass can promise.
-    pub(crate) fn compact_from(&self, of: &Frame, keep: &Expr) -> Result<Frame, FrameError> {
-        let FrameKind::Compact { of: old, index, .. } = self.kind() else {
-            panic!("only a Compact is made from another frame")
+    pub(crate) fn filter_from(&self, of: &Frame, keep: &Expr) -> Result<Frame, FrameError> {
+        let FrameKind::Filter { of: old, index, .. } = self.kind() else {
+            panic!("only a Filter is made from another frame")
         };
         assert_eq!(old.only_role()?.1, of.only_role()?.1, "the same dimension");
-        of.compact_onto(keep, index, self.only_role()?.1.clone())
+        of.filter_onto(keep, index, self.only_role()?.1.clone())
     }
 
-    fn compact_onto(&self, keep: &Expr, index: &str, new: Dimension) -> Result<Frame, FrameError> {
+    fn filter_onto(&self, keep: &Expr, index: &str, new: Dimension) -> Result<Frame, FrameError> {
         let (role, old) = self.only_role()?;
         let mut env = Env::default();
         for (field, ty) in self.fields() {
@@ -493,7 +493,7 @@ impl Frame {
             }
         }
         fields.push((index.into(), FieldType::Index(up)));
-        let kind = FrameKind::Compact {
+        let kind = FrameKind::Filter {
             of: self.clone(),
             keep,
             index: index.into(),
@@ -714,7 +714,7 @@ impl Frame {
         let mut key = match self.kind() {
             FrameKind::Read { .. } | FrameKind::Points => self.key_names().iter(),
             FrameKind::Sort { by, .. } | FrameKind::Group { by, .. } => by.iter(),
-            FrameKind::Compact { of, .. }
+            FrameKind::Filter { of, .. }
             | FrameKind::Lookup { of, .. }
             | FrameKind::BlockOf { of, .. } => {
                 return of.key_in(field);
@@ -732,7 +732,7 @@ impl Frame {
     /// dimension.
     pub fn made_from(&self) -> Option<(&Frame, &Name)> {
         match self.kind() {
-            FrameKind::Compact { of, index, .. } | FrameKind::Sort { of, index, .. } => {
+            FrameKind::Filter { of, index, .. } | FrameKind::Sort { of, index, .. } => {
                 Some((of, index))
             }
             FrameKind::Read { .. }
@@ -748,7 +748,7 @@ impl Frame {
     /// The frame that a constructor was given. All of them but a Group and the blocks carry its fields.
     pub(crate) fn given(&self) -> Option<&Frame> {
         match self.kind() {
-            FrameKind::Compact { of, .. }
+            FrameKind::Filter { of, .. }
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }
             | FrameKind::Lookup { of, .. }
@@ -761,7 +761,7 @@ impl Frame {
     /// The index field that a constructor adds to those it carries.
     pub(crate) fn own_index(&self) -> Option<&Name> {
         match self.kind() {
-            FrameKind::Compact { index, .. }
+            FrameKind::Filter { index, .. }
             | FrameKind::Sort { index, .. }
             | FrameKind::Lookup { index, .. }
             | FrameKind::BlockOf { index, .. } => Some(index),
@@ -777,7 +777,7 @@ impl Frame {
     /// those that a sort or a group is by, or those that are looked up, where one can be there twice.
     pub(crate) fn made_by(&self) -> Vec<Name> {
         match self.kind() {
-            FrameKind::Compact { keep, .. } => {
+            FrameKind::Filter { keep, .. } => {
                 let read = keep.fields_read().into_iter();
                 read.map(|field| field.field).collect()
             }
@@ -854,7 +854,7 @@ impl Frame {
                 .iter()
                 .flat_map(|branch| branch.inputs.iter().map(|input| &input.frame))
                 .collect(),
-            FrameKind::Compact { of, .. }
+            FrameKind::Filter { of, .. }
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }
             | FrameKind::Blocks { of } => vec![of],

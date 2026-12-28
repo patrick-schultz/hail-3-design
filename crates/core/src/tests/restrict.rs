@@ -63,7 +63,7 @@ fn a_filter_of_columns_moves_below_a_map_of_the_entries() {
         annotate(Axis::Rows, "m", mean("z")),
     ];
     let expected = "\
-F2 = compact(C, is_case)    # with up
+F2 = filter(C, is_case)    # with up
 F4.z[row, col] = (to_float64(E.DP[row, F2.up[col]]) / F2.w[col])
 F5.a0[row] += mean(F4.z[row, col]) over col
 F6.m[row] = F5.a0[row]
@@ -80,7 +80,7 @@ fn a_filter_of_rows_moves_below_a_reduction_over_the_columns() {
         keep(Axis::Rows, is_known),
     ];
     let expected = "\
-F1 = compact(R, is_defined(AF))    # with up
+F1 = filter(R, is_defined(AF))    # with up
 F3.a0[row] += mean(E.DP[F1.up[row], col]) over col
 F4.rid[row] = F1.rid[row]
 F4.AF[row] = F1.AF[row]
@@ -102,7 +102,7 @@ fn a_gather_stops_at_a_frame_with_another_reader() {
     let expected = "\
 F3.z[row, col] = (to_float64(E.DP[row, col]) / C.w[col])
 F4.a0[row] += mean(F3.z[row, col]) over col
-F5 = compact(C, is_case)    # with up
+F5 = filter(C, is_case)    # with up
 F6.a0[row] += mean(F3.z[row, F5.up[col]]) over col
 F7.all[row] = F4.a0[row]
 F7.m[row] = F6.a0[row]
@@ -116,12 +116,12 @@ collect F7
 #[test]
 fn a_gather_stops_at_what_its_filter_was_computed_from() {
     let expected = "\
-F1 = compact(C, (pop == \"EUR\"))    # with up
-F3 = compact(R, (AF > 0.01))    # with up
+F1 = filter(C, (pop == \"EUR\"))    # with up
+F3 = filter(R, (AF > 0.01))    # with up
 F5.a0[row] += count() over col
 F5.a1[row] += count() over col  weight is_defined(E.GT[F3.up[row], F1.up[col]])
 F6.cr[row] = (if (F5.a0[row] == 0) then NA else (F5.a1[row] / F5.a0[row]))
-F7 = compact(F6, (cr > 0.95))    # with up
+F7 = filter(F6, (cr > 0.95))    # with up
 F8.rid[row] = F3.rid[F7.up[row]]
 F8.AF[row] = F3.AF[F7.up[row]]
 F8.gene[row] = F3.gene[F7.up[row]]
@@ -136,7 +136,7 @@ collect F8
 fn a_filter_can_move_to_a_frame_that_has_its_name() {
     let stored = dataset(&mut Choices::new(vec![4, 3]));
     let here = |name| expr::Expr::field(THIS, name);
-    let first = stored.cols.compact(&here("is_case"), "up").unwrap();
+    let first = stored.cols.filter(&here("is_case"), "up").unwrap();
     let cols = |frame| [("col", dimension(frame, "col"))];
     let copy = statement(
         cols(&first),
@@ -148,9 +148,9 @@ fn a_filter_can_move_to_a_frame_that_has_its_name() {
         [("x", None, term([expr::Expr::field("C", "is_case")]))],
     );
     let second = Frame::index(copy).unwrap();
-    let second = second.compact(&here("x"), "up2").unwrap();
+    let second = second.filter(&here("x"), "up2").unwrap();
     let every = expr::Expr::Literal(HailType::Bool, Value::Bool(true));
-    let third = second.compact(&every, "up").unwrap();
+    let third = second.filter(&every, "up").unwrap();
     let count = statement(
         cols(&third),
         vec![input("F", &third, [("col", var("col"))])],
@@ -209,8 +209,8 @@ fn filters_move_together_once_no_lookup_needs_their_key() {
     };
     let known = |field| expr::Expr::apply("is_defined", [expr::Expr::field(THIS, field)]);
     let copies = copy(&dataset.rows, [("rid", "rid"), ("x", "AF")]);
-    let first = copies.compact(&known("rid"), "up").unwrap();
-    let second = first.compact(&known("x"), "up_2").unwrap();
+    let first = copies.filter(&known("rid"), "up").unwrap();
+    let second = first.filter(&known("x"), "up_2").unwrap();
     let asking = second.lookup(&["rid".into()], &second, "at").unwrap();
     let result = copy(&asking, [("rid", "rid"), ("x", "x")]);
     assert_same_result(&Action::Collect(result), &dataset);
@@ -222,7 +222,7 @@ fn a_field_can_be_looked_up_twice() {
     let [pop, s] = ["pop", "s"].map(Name::from);
     let (pairs, _) = dataset.cols.group(&[pop, s.clone()], "to").unwrap();
     let every = expr::Expr::Literal(HailType::Bool, Value::Bool(true));
-    let kept = dataset.cols.compact(&every, "up").unwrap();
+    let kept = dataset.cols.filter(&every, "up").unwrap();
     let found = kept.lookup(&[s.clone(), s], &pairs, "at").unwrap();
     let count = statement(
         [("c", dimension(&found, "col"))],

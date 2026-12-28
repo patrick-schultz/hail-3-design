@@ -387,9 +387,9 @@ pub(crate) fn rebuild_made(frame: &Frame, moves: bool, by: &Rewrite) -> Result<F
             .is_some_and(|own| new.field(own).is_some())
     };
     let remade = |new: &Frame, name: &dyn Fn(&Name) -> Name| match frame.kind() {
-        FrameKind::Compact { keep, .. } => {
+        FrameKind::Filter { keep, .. } => {
             let keep = keep.rename(&|field| FieldRef::new(THIS, &name(&field.field)));
-            frame.compact_from(new, &keep)
+            frame.filter_from(new, &keep)
         }
         FrameKind::Sort { by, .. } => {
             let by: Vec<Name> = by.iter().map(name).collect();

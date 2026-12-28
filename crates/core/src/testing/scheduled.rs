@@ -166,7 +166,7 @@ fn filtered(choices: &mut Choices, frame: &Scheduled, one_in: usize) -> Schedule
     }
     let keep = exprs::expr(choices, &readable(THIS, frame, &[]), &HailType::Bool, SHAPE);
     let index = format!("up{}", frame.fields().len());
-    frame.compact(&keep, &index).expect("a well-typed filter")
+    frame.filter(&keep, &index).expect("a well-typed filter")
 }
 
 /// A program of the forms that are built: small column fields, one pass over the entries that grows
@@ -490,7 +490,7 @@ fn kept(choices: &mut Choices, c: &Scheduled) -> Scheduled {
         c.sort(&["pop".into()], "at").expect("a string")
     } else {
         let keep = exprs::expr(choices, &readable(THIS, c, &[]), &HailType::Bool, SHAPE);
-        c.compact(&keep, "at").expect("a well-typed filter")
+        c.filter(&keep, "at").expect("a well-typed filter")
     };
     let fields = some.fields().iter();
     let lists = fields.map(|field| {

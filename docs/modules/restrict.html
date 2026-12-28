@@ -66,10 +66,10 @@ pub struct ReadRequest {
       A field nobody reads is removed from the statements that compute it and from the reads.
       DataFusion would prune top-level columns for us, but a scan receives column indices only, so a field inside a list-of-struct column would be read whole (<a href="#prune-every-field">decision</a>).</li>
       <li><strong>Moves gathers toward the reads.</strong>
-      A filter is a Compact, and a gather through its index field for each frame that spans the dimension.
+      Filtering a dataset is a Filter, and a gather through its index field for each frame that spans the dimension.
       The pass moves those gathers down, by substituting one statement into the next (<a href="#moving-a-gather">below</a>).</li>
       <li><strong>Restricts where a continuous dimension is sampled.</strong>
-      A filter on a genome is a Compact, and its gathers move like any others.
+      Filtering a genome is a Filter too, and its gathers move like any others.
       A filter on variants leaves the genome alone, but then its fields are read only at the variants that survive.
       Those become a set of loci on the read of the <a href="../topics/continuous-dimensions.html">continuous</a> fields.
       It is only a hint: the dimension does not change, and nobody reads elsewhere.
@@ -91,12 +91,12 @@ mt = mt.filter_cols(mt.pop == 'EUR')
 mt = mt.annotate_rows(mean_z = hl.agg.mean(mt.z))</code></pre>
 <pre><code># as emitted
 z[r, c]    = E.DP[r, c] / C.mean_dp[c]
-C1         = compact(C, pop == 'EUR')                       # over col1, with up_c
+C1         = filter(C, pop == 'EUR')                        # over col1, with up_c
 z1[r, c1]  = z[r, C1.up_c[c1]]
 mean_z[r]  = mean over c1 of z1[r, c1]
 
 # after restrict
-C1         = compact(C, pop == 'EUR')
+C1         = filter(C, pop == 'EUR')
 z1[r, c1]  = E.DP[r, C1.up_c[c1]] / C1.mean_dp[c1]
 mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
     <p>
@@ -131,7 +131,7 @@ mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
       So stopping early costs work and is never wrong.
     </p>
     <p>
-      Any body can be moved this way, because the index field of a Compact is <a href="frames.html#facts">never <code>NA</code></a>.
+      Any body can be moved this way, because the index field of a Filter is <a href="frames.html#facts">never <code>NA</code></a>.
       A gather through a Lookup could move only through a body that is strict in what it reads there, or with a test that the index is defined (<a href="../topics/algebra.html#never-na">why</a>).
     </p>
     <h4 id="reading-through-copies">Frames that only copy</h4>
@@ -160,11 +160,11 @@ mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
 <pre><code># as emitted
 G, C1              = group(C, pop)                     # over g, with to_g from c
 n[r, C1.to_g[c]]  += sum(n_alt(E.GT[r, c]))
-G1                 = compact(G, pop != 'oth')          # over g1, with up_g
+G1                 = filter(G, pop != 'oth')           # over g1, with up_g
 n1[r, g1]          = n[r, G1.up_g[g1]]
 
 # after restrict
-C2                 = compact(C1, pop != 'oth')         # over c2, with up_c: the columns that feed a kept group
+C2                 = filter(C1, pop != 'oth')          # over c2, with up_c: the columns that feed a kept group
 C3                 = lookup(C2, C2.pop, G1)            # at_g1 : c2 → g1, never NA
 n1[r, C3.at_g1[c2]] += sum(n_alt(E.GT[r, C2.up_c[c2]]))</code></pre>
     <p>
@@ -206,19 +206,19 @@ g[v, s]   += first(0)                    where covered[v, s]</code></pre>
       What is then made dense is the small result and not the whole call.
     </p>
 
-    <h3 id="lookup-into-a-compact">A Lookup into a filtered dimension</h3>
+    <h3 id="lookup-into-a-filter">A Lookup into a filtered dimension</h3>
     <p>
       When a dimension is filtered, what pointed into it needs a new index field, found by a Lookup.
       Reading the old fields then goes into the smaller dimension and straight back out:
     </p>
-<pre><code>G1           = compact(G, keep)                   # over genome1, with up_p
+<pre><code>G1           = filter(G, keep)                    # over genome1, with up_p
 Ra           = lookup(R, R.locus, G1)             # at1 : variant → genome1
 … Ref[G1.up_p[Ra.at1[v]], s]</code></pre>
     <p>
       One rule removes the detour:
     </p>
     <p>
-      <strong>A Lookup into a Compact is the Lookup into the original dimension, and <code>NA</code> where the condition does not hold.</strong>
+      <strong>A Lookup into a Filter is the Lookup into the original dimension, and <code>NA</code> where the condition does not hold.</strong>
     </p>
     <p>
       So <code>up_p[at1[v]]</code> becomes <code>at_locus[v]</code> wherever <code>at1</code> is defined, and <code>defined(at1)</code> becomes a test of the condition at the variant’s own locus.
@@ -228,7 +228,7 @@ Ra           = lookup(R, R.locus, G1)             # at1 : variant → genome1
 
     <h3 id="weights-as-restrictions">Weights as a source of filters</h3>
     <p>
-      The <a href="hail2.html#filtering">Hail 2 layer</a> starts by emitting a Compact for every row and column filter, so every filter begins as a Compact.
+      The <a href="hail2.html#filtering">Hail 2 layer</a> starts by emitting a Filter for every method that filters rows or columns.
       The planned next step is for it to emit keep masks as weights instead, which is what an xarray-style library would write.
       The pass then needs three more rules:
     </p>
@@ -236,9 +236,9 @@ Ra           = lookup(R, R.locus, G1)             # at1 : variant → genome1
       <li><strong>A keep mask is a filter.</strong>
       A reduction whose aggregates all carry the same 0-or-1 weight on the reduced dimension needs its inputs only where the weight is 1.</li>
       <li><strong>Hoist a shared weight.</strong>
-      That reduction equals a reduction over the Compact of the dimension.
+      That reduction equals a reduction over the Filter of the dimension.
       DataFusion never hoists an aggregate’s <code>FILTER</code>, so this is ours.</li>
-      <li><strong>Drop a keep mask</strong> that sits above a Compact by the same mask.</li>
+      <li><strong>Drop a keep mask</strong> that sits above a Filter by the same mask.</li>
     </ol>
     <p>
       For this to be reliable a keep mask is held as a list of conjuncts that are field references, so that “this mask implies that one” is set inclusion.
@@ -249,7 +249,7 @@ Ra           = lookup(R, R.locus, G1)             # at1 : variant → genome1
     <ul>
       <li><strong>The weight rules are worked through on paper only,</strong> for a filter followed by maps, by a reduction over the same dimension or another, and for a predicate that is itself an aggregate.
       A filtered looked-up side and <code>union_cols</code> have not been tried.
-      The fallback is local to the <a href="hail2.html#filtering">Hail 2 layer</a>: emit a Compact in the methods that hit a bad case.</li>
+      The fallback is local to the <a href="hail2.html#filtering">Hail 2 layer</a>: emit a Filter in the methods that hit a bad case.</li>
       <li><strong>Pruning inside a column may have an opt-in route in DataFusion</strong> (a scalar function’s <code>placement()</code> and a data source’s <code>try_swapping_with_projection</code>).
       It has not been investigated.</li>
       <li><strong>Our own logical nodes block DataFusion’s pushdown by default.</strong>

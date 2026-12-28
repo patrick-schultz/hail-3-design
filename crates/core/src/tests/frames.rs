@@ -25,7 +25,7 @@ fn stored() -> Dataset {
 fn cases(dataset: &Dataset) -> Frame {
     dataset
         .cols
-        .compact(&Expr::field("this", "is_case"), "up")
+        .filter(&Expr::field("this", "is_case"), "up")
         .unwrap()
 }
 
@@ -319,7 +319,7 @@ fn names_are_used_once() {
     outputs.branches[0].values.push(value);
     assert_eq!(rejected(outputs), FrameError::RepeatedName("x".into()));
 
-    let taken = dataset.cols.compact(&Expr::field("this", "is_case"), "s");
+    let taken = dataset.cols.filter(&Expr::field("this", "is_case"), "s");
     assert_eq!(taken.unwrap_err(), FrameError::RepeatedName("s".into()));
 }
 
@@ -355,11 +355,7 @@ fn a_sort_is_by_fields_whose_values_have_an_order() {
 #[test]
 fn a_filter_takes_a_bool_over_one_dimension() {
     let dataset = stored();
-    let error = |frame: &Frame, field| {
-        frame
-            .compact(&Expr::field("this", field), "up")
-            .unwrap_err()
-    };
+    let error = |frame: &Frame, field| frame.filter(&Expr::field("this", field), "up").unwrap_err();
     assert_eq!(
         error(&dataset.cols, "pop"),
         FrameError::BadCondition(HailType::Str)
@@ -469,7 +465,7 @@ fn a_continuous_dimension_is_read_through_an_index_field_only() {
     assert_eq!(over.unwrap_err(), each_point());
     let locus = ["locus".into()];
     let yes = Expr::apply("is_defined", [Expr::field("this", "locus")]);
-    assert_eq!(points.compact(&yes, "up").unwrap_err(), each_point());
+    assert_eq!(points.filter(&yes, "up").unwrap_err(), each_point());
     assert_eq!(points.sort(&locus, "up").unwrap_err(), each_point());
     assert_eq!(points.group(&locus, "to").unwrap_err(), each_point());
     let looked_up = points.lookup(&locus, &dataset.sites, "at");
@@ -526,7 +522,7 @@ fn an_action_prints_in_the_notation_of_the_design() {
     let expected = "\
 E = read E of mt (col, row).{GT, DP, y}
 C = read C of mt (col).{s, pop, is_case, w}
-F2 = compact(C, is_case)    # with up
+F2 = filter(C, is_case)    # with up
 F3.x[r, c1] = E.DP[r, F2.up[c1]]
 F4.dp[c1] += mean(F3.x[r, c1]) over r  weight (F3.x[r, c1] > 0)
 collect F4
@@ -607,7 +603,7 @@ fn a_lookup_needs_a_unique_key_that_the_frame_holds() {
     let other = named(Expr::field("R", "AF"));
     assert!(matches!(other.unique_key(), Err(FrameError::NoKey(_))));
     // A filter keeps the key.
-    let some = table.compact(
+    let some = table.filter(
         &Expr::apply("is_defined", [Expr::field("this", "score")]),
         "up",
     );

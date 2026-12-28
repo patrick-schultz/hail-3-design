@@ -63,8 +63,8 @@ fn write_frame(f: &mut fmt::Formatter<'_>, frame: &Frame, names: &Names) -> fmt:
             writeln!(f, "{this} = read {name} of {} {frame}", source.path)
         }
         FrameKind::Points => writeln!(f, "{this} = points {frame}"),
-        FrameKind::Compact { of, keep, index } => {
-            write!(f, "{this} = compact({}, ", names[of])?;
+        FrameKind::Filter { of, keep, index } => {
+            write!(f, "{this} = filter({}, ", names[of])?;
             keep.write(f, &|f, read| write!(f, "{}", read.field))?;
             writeln!(f, ")    # with {index}")
         }
@@ -325,8 +325,8 @@ fn write_scheduled(
             }
             writeln!(f, "{mark}")
         }
-        ScheduledKind::Compact { of, keep, index } => {
-            write!(f, "{this} = compact({}, ", names[of])?;
+        ScheduledKind::Filter { of, keep, index } => {
+            write!(f, "{this} = filter({}, ", names[of])?;
             keep.write(f, &|f, read| write!(f, "{}", read.field))?;
             writeln!(f, "){}    # with {index}", mark)
         }

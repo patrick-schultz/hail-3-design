@@ -41,7 +41,7 @@ pub fn rows(dataset: &Dataset, keep: Option<&Expr>) -> Scheduled {
     ];
     let rows = Scheduled::read(&["row"], parts).unwrap();
     match keep {
-        Some(keep) => rows.compact(keep, "up").unwrap(),
+        Some(keep) => rows.filter(keep, "up").unwrap(),
         None => rows,
     }
 }

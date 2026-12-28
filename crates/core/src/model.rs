@@ -151,7 +151,7 @@ impl Evaluator<'_> {
                 Ok(read)
             }
             FrameKind::Points => Ok(points(frame)),
-            FrameKind::Compact { of, keep, index } => self.compact(of, keep, index),
+            FrameKind::Filter { of, keep, index } => self.filter(of, keep, index),
             FrameKind::Sort { of, by, index } => Ok(self.sort(of, by, index)),
             FrameKind::Group { of, by } => Ok(self.group(of, by)),
             FrameKind::Lookup {
@@ -246,12 +246,7 @@ impl Evaluator<'_> {
         }
     }
 
-    fn compact(
-        &self,
-        of: &Frame,
-        keep: &TypedExpr,
-        index: &Name,
-    ) -> Result<ModelFrame, ModelError> {
+    fn filter(&self, of: &Frame, keep: &TypedExpr, index: &Name) -> Result<ModelFrame, ModelError> {
         let old = &self.frames[of];
         let mut kept = Vec::new();
         for place in 0..old.cells() {

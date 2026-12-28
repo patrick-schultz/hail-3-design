@@ -91,7 +91,7 @@ pub enum ScheduledKind {
     Strips(ReadStrips),
     /// The rows where `keep` is true, with every field, and `index`, an index field into the
     /// dimension the rows had. `keep` calls the frame [`THIS`].
-    Compact {
+    Filter {
         of: Scheduled,
         keep: TypedExpr,
         index: Name,
@@ -492,7 +492,7 @@ impl Scheduled {
     }
 
     /// The rows where `keep` is true, in the same order.
-    pub fn compact(&self, keep: &Expr, index: &str) -> Result<Scheduled, FrameError> {
+    pub fn filter(&self, keep: &Expr, index: &str) -> Result<Scheduled, FrameError> {
         let [old] = self.top() else {
             return Err(FrameError::NotOneDimension(self.top().len()));
         };
@@ -512,8 +512,8 @@ impl Scheduled {
         let rows = self.rows().ok_or(FrameError::NoRows)?;
 
         let at_rows = [(old.role.clone(), Via::Itself(old.dimension.clone()))];
-        let kept = gather(rows, &on_rows, &at_rows)?.compact(keep, index)?;
-        let kind = ScheduledKind::Compact {
+        let kept = gather(rows, &on_rows, &at_rows)?.filter(keep, index)?;
+        let kind = ScheduledKind::Filter {
             of: self.clone(),
             keep: typed,
             index: index.into(),
@@ -1052,7 +1052,7 @@ impl Scheduled {
                 })
                 .collect(),
             ScheduledKind::Strips(_) | ScheduledKind::Blocks(_) => vec![],
-            ScheduledKind::Compact { of, .. }
+            ScheduledKind::Filter { of, .. }
             | ScheduledKind::Sort { of, .. }
             | ScheduledKind::Tiles(Tiles { of, .. }) => vec![of],
             ScheduledKind::Statement(statement) => {

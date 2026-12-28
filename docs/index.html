@@ -85,7 +85,7 @@
     <pre><code>mt = mt.filter_rows(mt.AF &gt; 0.01)
 mt = mt.annotate_rows(mean_dp = hl.agg.mean(mt.DP))</code></pre>
     <p>The backend writes this as two lines:</p>
-    <pre><code>R1          = compact(R, AF &gt; 0.01)                     # the kept rows, a new dimension
+    <pre><code>R1          = filter(R, AF &gt; 0.01)                      # the kept rows, a new dimension
 mean_dp[r1] = mean over c of E.DP[R1.up_r[r1], c]       # one value for each kept row</code></pre>
     <ul>
       <li>The filter makes a new dimension, the kept rows.

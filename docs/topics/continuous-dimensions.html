@@ -87,13 +87,13 @@ dp[G1.k[p], s] += mean(ref.DP[p, s]), measured in base pairs</code></pre>
         <tbody>
           <tr>
             <td><code>filter_rows(p)</code>, <code>filter_variants</code></td>
-            <td>Compact</td>
+            <td>Filter</td>
             <td>Nothing: the reference data still covers those loci</td>
           </tr>
           <tr>
             <td><code>filter_intervals</code>, <code>filter_chromosomes</code></td>
-            <td>Compact</td>
-            <td><a href="#filtering">Compact</a>; runs are clipped</td>
+            <td>Filter</td>
+            <td><a href="#filtering">Filter</a>; runs are clipped</td>
           </tr>
           <tr>
             <td>A map over reference fields, column fields and globals</td>
@@ -116,11 +116,11 @@ dp[G1.k[p], s] += mean(ref.DP[p, s]), measured in base pairs</code></pre>
     <p>
       A filter makes a smaller dimension, by the same constructor as for samples:
     </p>
-    <pre><code>C1          = compact(C, pop == 'EUR')                   # over sample1, with up_c
+    <pre><code>C1          = filter(C, pop == 'EUR')                    # over sample1, with up_c
 GT1[v, s1]  = GT[v, C1.up_c[s1]]
 
 Gx          = lookup(G, G.locus, X, contains)            # G, and an index field x_of into the exons
-G1          = compact(Gx, defined(x_of))                 # over genome1, with up_p and x_of
+G1          = filter(Gx, defined(x_of))                  # over genome1, with up_p and x_of
 Ref1[p1, s] = Ref[G1.up_p[p1], s]</code></pre>
     <p>
       So <code>genome1</code> is the exons and nothing else, and “the fraction of it that is covered” divides by the size of the exons.
@@ -143,9 +143,9 @@ Ref1[p1, s] = Ref[G1.up_p[p1], s]</code></pre>
       That is a Lookup by key, and it also filters the variants:
     </p>
     <pre><code>Ra = lookup(R, R.locus, G1)           # R, and an index field at1 into genome1: NA outside the exons
-R1 = compact(Ra, defined(at1))        # over variant1</code></pre>
+R1 = filter(Ra, defined(at1))         # over variant1</code></pre>
     <p>
-      <a href="../modules/restrict.html#lookup-into-a-compact"><code>restrict</code></a> undoes the detour, so that the calls and the reference data are read by locus as before.
+      <a href="../modules/restrict.html#lookup-into-a-filter"><code>restrict</code></a> undoes the detour, so that the calls and the reference data are read by locus as before.
     </p>
     <p>
       <strong>None of this costs anything in the plan.</strong>
@@ -223,8 +223,8 @@ R1 = compact(Ra, defined(at1))        # over variant1</code></pre>
       </p>
     </div>
 
-    <div class="decision" id="filter-is-a-compact">
-      <div class="decision-title">A filter on a continuous dimension is a Compact</div>
+    <div class="decision" id="genome-filter-makes-a-dimension">
+      <div class="decision-title">Filtering a continuous dimension makes a new dimension</div>
       <p>
         Both kinds of dimension are then filtered in one way, and one rule in <code>restrict</code> moves both filters to the reads.
         A reduction over the filtered genome covers what was kept.
@@ -245,7 +245,7 @@ R1 = compact(Ra, defined(at1))        # over variant1</code></pre>
       <div class="decision-title">A genome is identified by its reference genome, not by the dataset</div>
       <p>
         A genome has no list of coordinates that could differ between datasets, so all of them share one, and reference data from several datasets combines with no comparison of keys.
-        A dataset that covers part of it, such as one written after a filter, is on a Compact of that genome, and <code>up_p</code> leads back.
+        A dataset that covers part of it, such as one written after a filter, is on a Filter of that genome, and <code>up_p</code> leads back.
         So reference data is put together by a statement with one <a href="../modules/frames.html#branches">branch</a> per dataset, all writing onto the genome: for new samples in <a href="combiner.html">the combiner</a>, and for other chromosomes in <a href="../modules/hail2.html#unions"><code>union_rows</code></a>.
       </p>
       <p>

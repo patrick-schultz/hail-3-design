@@ -71,7 +71,7 @@
 
     <h2 id="linear-regression">Linear regression</h2>
 <pre><code># small frames, which run first
-C1          = compact(C, defined(y) and defined(cov))          # over c: the complete samples
+C1          = filter(C, defined(y) and defined(cov))           # over c: the complete samples
 cov_q       = qr(collect over c of C1.cov[c]).q                # one small matrix
 Q[c, k]     = cov_q[pos[c], k]                              # pos: a sample’s place;  k: range(covariates)
 
@@ -92,7 +92,7 @@ res[r, p]   = f(mean[r], q0 + mean[r] * q1, y0 + mean[r] * y1, …)      # beta,
       <li><strong><code>Q</code> comes from <code>qr</code> on the whole matrix.</strong>
       Multiplying by the inverse of <code>R</code> instead would avoid collecting it, but gives other results when covariates are collinear.</li>
       <li>Lists of phenotypes with different complete samples have not been worked through.
-      Each list could give a weight over <code>c</code> in place of the Compact.</li>
+      Each list could give a weight over <code>c</code> in place of the Filter.</li>
     </ul>
 
     <h2 id="logistic-regression">Logistic regression</h2>
@@ -118,7 +118,7 @@ res[r, p]   = f(mean[r], q0 + mean[r] * q1, y0 + mean[r] * y1, …)      # beta,
       SKAT multiplies the genotypes of each gene with themselves, and genes have different numbers of variants.
       Arrays express that without a dimension whose length varies:
     </p>
-<pre><code>S               = sort(compact(R, defined(gene) and defined(weight)), by: gene)   # rows only, stored first
+<pre><code>S               = sort(filter(R, defined(gene) and defined(weight)), by: gene)    # rows only, stored first
 T[gene, c]      = collect over the gene’s rows of x[r, c]                  # x: with the mean filled in
 M[gene][i, j]   = sum over c of T[gene, c][i] * T[gene, c][j]              # i, j: places in the arrays
 q[gene]         = sum over the gene’s rows of weight[r] * t[r]²         # t, b: sums per variant, as above
@@ -196,7 +196,7 @@ ibd2 = (dd - F[s2] * dv - F[s] * vd + F[s] * F[s2] * vv) / vv</code></pre>
       The result is a set of variants in which no two nearby ones are strongly correlated.
       As in Hail&nbsp;2 it takes three steps:
     </p>
-<pre><code>R1             = compact(R, the variant varies)          # with group: (contig, index[r] // 1000)
+<pre><code>R1             = filter(R, the variant varies)           # with group: (contig, index[r] // 1000)
 P[group]       = ld_prune_local(collect over the group’s rows of (locus, packed calls))     # stored
 edges          = pairs in P within the window with r² ≥ threshold         # the banded product of Canary 2
 drop[contig]   = independent_set(collect over the contig’s edges of (v, w, tie-break))</code></pre>

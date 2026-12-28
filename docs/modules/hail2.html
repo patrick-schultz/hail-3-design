@@ -148,7 +148,7 @@ impl BlockMatrix { pub fn collect(&amp;self) -&gt; Action; }                    
           </tr>
           <tr>
             <td><code>filter_rows</code>, <code>filter_cols</code>, <code>Table.filter</code></td>
-            <td>Compact (<a href="#filtering">filtering</a>)</td>
+            <td>Filter (<a href="#filtering">filtering</a>)</td>
           </tr>
           <tr>
             <td><code>filter_entries</code>, <code>unfilter_entries</code></td>
@@ -278,16 +278,16 @@ mt.filter_rows(common)                  # which AF?</code></pre>
 
     <h3 id="filtering">Filtering rows and columns</h3>
     <p>
-      There are two ways to write <code>filter_rows(p)</code> in frames: a Compact, which makes a new dimension, or a keep mask, used as a 0-or-1 weight that every later reduction over rows carries.
+      There are two ways to write <code>filter_rows(p)</code> in frames: a Filter, which makes a new dimension, or a keep mask, used as a 0-or-1 weight that every later reduction over rows carries.
       The second is what an xarray-style library would emit, since there a filtered dimension is still the same dimension and fields cut from one root stay aligned.
     </p>
     <ol>
-      <li><strong>First, emit a Compact for every filter.</strong>
+      <li><strong>First, emit a Filter for every method that filters.</strong>
       It lowers to a DataFusion filter, and DataFusion places it.
       This is the shortest path to a working system.</li>
-      <li><strong>Early on, switch to emitting weights,</strong> with <a href="restrict.html#weights-as-restrictions"><code>restrict</code></a> recovering the Compacts.
+      <li><strong>Early on, switch to emitting weights,</strong> with <a href="restrict.html#weights-as-restrictions"><code>restrict</code></a> recovering the Filters.
       This exercises the path the later library needs while Hail&nbsp;2’s test suite is there to catch mistakes.</li>
-      <li><strong>If that proves difficult,</strong> stay with Compacts, or emit them only in the methods that hit a bad case.</li>
+      <li><strong>If that proves difficult,</strong> stay with Filters, or emit them only in the methods that hit a bad case.</li>
     </ol>
 
     <h3 id="entries-method"><code>entries()</code></h3>
@@ -369,7 +369,7 @@ E[Ua.to_v[R1a.to_u[r1]], C1a.to_d[c1]] = E1[r1, c1]
 E[Ua.to_v[R2a.to_u[r2]], C2a.to_d[c2]] = E2[r2, c2]</code></pre>
     <ul>
       <li><strong>This is the outer form.</strong>
-      The inner form, which is the default, adds a Compact of <code>V</code> to the keys that both sides have, and the filter <a href="restrict.html#filter-through-a-write">moves to each branch</a>.</li>
+      The inner form, which is the default, adds a Filter of <code>V</code> to the keys that both sides have, which <a href="restrict.html#filter-through-a-write">moves to each branch</a>.</li>
       <li><strong>Row fields</strong> come from the left side, by a reduction over the ties of <code>U</code>.</li>
       <li><strong>An entry nobody supplied is not a filtered entry.</strong>
       In the outer form Hail&nbsp;2 fills the gaps with entries whose fields are missing <em>(checked: LowerMatrixIR.scala:807)</em>.
@@ -392,7 +392,7 @@ Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
 
     <h3 id="interval-filters">Interval filters on a VDS</h3>
     <p>
-      <code>hl.vds.filter_intervals</code> is a Compact of the variants and one of the <a href="../topics/continuous-dimensions.html#filtering">genome</a>, so reference data outside the intervals is gone, to the base.
+      <code>hl.vds.filter_intervals</code> is a Filter of the variants and one of the <a href="../topics/continuous-dimensions.html#filtering">genome</a>, so reference data outside the intervals is gone, to the base.
       Intervals that overlap are merged first.
     </p>
     <p>
@@ -522,16 +522,16 @@ Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
       </p>
     </div>
 
-    <div class="decision" id="compacts-first-then-weights">
-      <div class="decision-title">Emit Compacts first, then move to weights</div>
+    <div class="decision" id="filters-first-then-weights">
+      <div class="decision-title">Emit Filters first, then move to weights</div>
       <p>
-        Compacts hand filter placement to DataFusion and need nothing new from <code>restrict</code>.
+        Filters hand filter placement to DataFusion and need nothing new from <code>restrict</code>.
         Weights are what a library with shared dimensions needs, and trying them early under Hail&nbsp;2’s tests is the cheapest way to learn whether that path works.
       </p>
       <p>
         <strong>Would reverse it.</strong>
         The weight rules in <code>restrict</code> missing cases often enough that plans regress.
-        Then Compacts stay, everywhere or where needed.
+        Then Filters stay, everywhere or where needed.
       </p>
     </div>
 
@@ -580,7 +580,7 @@ Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
       </p>
       <p>
         <strong>Alternatives.</strong>
-        A Compact of a frame over two dimensions, with an index field into each: a new form for one method, whose order would still have to be produced.
+        A Filter of a frame over two dimensions, with an index field into each: a new form for one method, whose order would still have to be produced.
       </p>
       <p>
         <strong>Would reverse it.</strong>

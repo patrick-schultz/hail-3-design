@@ -208,7 +208,7 @@ F11[row] = read E.{GT}[row][F2.at[][col]]
 F12 = F11 + gt[row][col] = n_alt_alleles(F11.GT[row][col])
 F13 = F12 + a0[row] += sum(F12.gt[row][col]) over col
          + a1[row] += count() over col  weight is_defined(F12.gt[row][col])
-F14 = compact(F13, ((a0 > 0) & (a0 < (2 * a1))))    # with up
+F14 = filter(F13, ((a0 > 0) & (a0 < (2 * a1))))    # with up
 F15.called[] += count() over row    # materialize
 F16.x[][row, col] = (F10.z[][row, col] / (to_float64(F15.called[]) / 2.0))
 collect F16"
@@ -250,7 +250,7 @@ collect F19"
 fn a_product_is_of_the_columns_with_themselves() {
     let dataset = dataset(&mut Choices::new(vec![4, 3]));
     let case = expr::Expr::field(THIS, "is_case");
-    let cases = dataset.cols.compact(&case, "up").unwrap();
+    let cases = dataset.cols.filter(&case, "up").unwrap();
     let col = |of: &Frame| dimension(of, "col");
     let limits = Cell::new(Limits::default());
     let products = |over: [Dimension; 2], at_b: Subscript, to: &[(&str, &str)], bodies: Vec<_>| {
@@ -375,18 +375,18 @@ fn the_tracer_is_one_pass_over_the_rows() {
     let mt = after(&tracer(0.01, 0.95));
     let cols = "\
 F0[col] = read C.{s, pop, is_case, w}[col]
-F1 = compact(F0, (pop == \"EUR\"))    # with up
+F1 = filter(F0, (pop == \"EUR\"))    # with up
 F2.s[][col] = F1.s[col]    # materialize
 F2.pop[][col] = F1.pop[col]
 F2.is_case[][col] = F1.is_case[col]
 F2.w[][col] = F1.w[col]
 F2.at[][col] = F1.up[col]
 F3[row] = read R.{AF}[row], E.{GT, DP}[row][F2.at[][col]]
-F4 = compact(F3, (AF > 0.01))    # with up
+F4 = filter(F3, (AF > 0.01))    # with up
 F5 = F4 + a0[row] += count() over col
         + a1[row] += count() over col  weight is_defined(F4.GT[row][col])
 F6 = F5 + cr[row] = (if (F5.a0[row] == 0) then NA else (F5.a1[row] / F5.a0[row]))
-F7 = compact(F6, (cr > 0.95))    # with up_2
+F7 = filter(F6, (cr > 0.95))    # with up_2
 F8.a0[][col] += mean(F7.DP[row][col]) over row    # materialize
 F9.s[col] = F2.s[][col]
 F9.pop[col] = F2.pop[][col]
@@ -398,14 +398,14 @@ collect F9
     assert_eq!(scheduled(&mt.cols().unwrap()), cols);
     let rows = "\
 F0[col] = read C.{pop}[col]
-F1 = compact(F0, (pop == \"EUR\"))    # with up
+F1 = filter(F0, (pop == \"EUR\"))    # with up
 F2.at[][col] = F1.up[col]    # materialize
 F3[row] = read R.{rid, AF, gene}[row], E.{GT}[row][F2.at[][col]]
-F4 = compact(F3, (AF > 0.01))    # with up
+F4 = filter(F3, (AF > 0.01))    # with up
 F5 = F4 + a0[row] += count() over col
         + a1[row] += count() over col  weight is_defined(F4.GT[row][col])
 F6 = F5 + cr[row] = (if (F5.a0[row] == 0) then NA else (F5.a1[row] / F5.a0[row]))
-F7 = compact(F6, (cr > 0.95))    # with up_2
+F7 = filter(F6, (cr > 0.95))    # with up_2
 F8.rid[row] = F7.rid[row]
 F8.AF[row] = F7.AF[row]
 F8.gene[row] = F7.gene[row]
@@ -515,14 +515,14 @@ fn a_pass_can_use_the_entries_at_several_sets_of_columns() {
 F0[row] = read R.{rid, AF, gene}[row], E.{DP, y}[row][col]
 F1 = F0 + a0[row] += mean(F0.DP[row][col]) over col
 F2[col] = read C.{pop, is_case}[col]
-F3 = compact(F2, is_case)    # with up
+F3 = filter(F2, is_case)    # with up
 F4.pop[][col] = F3.pop[col]    # materialize
 F4.at[][col] = F3.up[col]
 F5 = F1 + z[row][col] = (F1.y[row][F4.at[][col]] - F1.a0[row])
 F6 = F5 + a0_2[row] += mean(F5.z[row][col]) over col
 F7.pop[col] = F4.pop[][col]
 F7.at[col] = F4.at[][col]
-F8 = compact(F7, is_defined(pop))    # with up
+F8 = filter(F7, is_defined(pop))    # with up
 F9.at[][col] = F8.at[col]    # materialize
 F9.at_2[][col] = F8.up[col]
 F10 = F6 + a0_3[row] += mean(F6.z[row][F9.at_2[][col]]) over col
@@ -559,7 +559,7 @@ F2.score[][row] = F1.score[row]
 F2.at[][row] = row
 F3 = F0 + at[row] = lookup(F0.gene[row], F2.name)
 F4 = F3 + score[row] = F2.score[][F3.at[row]]
-F5 = compact(F4, is_defined(score))    # with up
+F5 = filter(F4, is_defined(score))    # with up
 F6[col] = read C.{pop}[col]
 F7.pop[][col] = F6.pop[col]    # materialize
 F7.at[][col] = col
@@ -625,7 +625,7 @@ F0[row] = read R.{rid, AF, gene}[row], E.{y}[row][col]    # cut into 3 by rid
 F1[row] = read S.{pos, alt, depth}[row]    # cut into 3 by pos
 F2 = F0 + depth[row] = F1.depth[F0.rid[row]] else NA
         + alt[row] = F1.alt[F0.rid[row]] else NA
-F3 = compact(F2, is_defined(depth))    # with up
+F3 = filter(F2, is_defined(depth))    # with up
 F4 = F3 + a0[row] += sum((F3.y[row][col] * F3.depth[row])) over col
 F5.rid[row] = F4.rid[row]
 F5.AF[row] = F4.AF[row]
@@ -778,7 +778,7 @@ fn a_cut_is_where_a_file_starts_with_another_key() {
 fn a_field_that_is_held_for_two_lookups_has_one_size() {
     let dataset = dataset(&mut Choices::new(vec![1; 300]));
     let known = expr::Expr::apply("is_defined", [expr::Expr::field(THIS, "score")]);
-    let some = dataset.table.compact(&known, "up").unwrap();
+    let some = dataset.table.filter(&known, "up").unwrap();
     let gene = ["gene".into()];
     let one = dataset.rows.lookup(&gene, &dataset.table, "at").unwrap();
     let both = one.lookup(&gene, &some, "at_some").unwrap();
@@ -865,7 +865,7 @@ fn columns_can_be_filtered_by_a_value_that_is_the_same_for_all() {
         [("n", None, term([expr::Expr::field("N", "n")]))],
     );
     let keep = expr::Expr::apply("is_defined", [expr::Expr::field(THIS, "n")]);
-    let kept = Frame::index(copy).unwrap().compact(&keep, "up").unwrap();
+    let kept = Frame::index(copy).unwrap().filter(&keep, "up").unwrap();
     let n = || term([expr::Expr::field("I", "n")]);
     let sum = over("col", &kept, at([]), [("x", Some("sum"), n())]);
     assert!(check(&Action::Collect(sum), &dataset).unwrap());
@@ -896,10 +896,10 @@ fn groups_are_a_relation_that_a_pass_goes_on_from() {
     let rows = "\
 F0[row] = read R.{AF, gene}[row], E.{GT, DP}[row][col]
 F1 = F0 + a0[row] += mean(F0.DP[row][col]) over col
-F2 = compact(F1, (a0 > AF))    # with up
+F2 = filter(F1, (a0 > AF))    # with up
 F3.g[F2.gene[row]] = F2.gene[row]
 F3.a1[F2.gene[row]][col] += count()  weight is_defined(F2.GT[row][col])
-F4 = compact(F3, is_defined(g))    # with up
+F4 = filter(F3, is_defined(g))    # with up
 F5 = F4 + a0[row] += mean(F4.a1[row][col]) over col
 F6.g[row] = F5.g[row]
 F6.most[row] = F5.a0[row]
@@ -910,7 +910,7 @@ collect F6
     let reduced = "\
 F5.g[F4.gene[row]] = F4.gene[row]
 F5.a0[F4.gene[row]][col] += mean(F4.DP[row][col])
-F6 = compact(F5, is_defined(g))    # with up
+F6 = filter(F5, is_defined(g))    # with up
 F7.a0[][col] += mean(F6.a0[row][col]) over row    # materialize
 ";
     assert!(cols.contains(reduced), "{cols}");
@@ -960,7 +960,7 @@ fn a_form_of_groups_that_is_not_built_is_an_error_that_names_it() {
 
     // A group may have none of the rows that are left.
     let keep = expr::Expr::apply("is_defined", [expr::Expr::field(THIS, "AF")]);
-    let some = members.compact(&keep, "up").unwrap();
+    let some = members.filter(&keep, "up").unwrap();
     let count = statement(
         [("r", dimension(&some, "row"))],
         vec![member(&some)],
@@ -1010,7 +1010,7 @@ fn a_form_of_groups_that_is_not_built_is_an_error_that_names_it() {
     assert_eq!(form(count), "groups of what is held as lists");
 
     let cases = expr::Expr::field(THIS, "is_case");
-    let cases = dataset.cols.compact(&cases, "up").unwrap();
+    let cases = dataset.cols.filter(&cases, "up").unwrap();
     let depths = |cols: &Frame, col: Subscript| {
         let inputs = vec![
             input("E", &dataset.entries, [("row", var("r")), ("col", col)]),
@@ -1099,7 +1099,7 @@ F5.rid[F4.at[strip][row]] = F4.rid[strip][row]
 F5.AF[F4.at[strip][row]] = F4.AF[strip][row]
 F5.gene[F4.at[strip][row]] = F4.gene[strip][row]
 F6 = F5 + a0[row] += mean(F5.DP[row][col]) over col  weight F5.exists[row][col]
-F7 = compact(F6, (a0 > AF))    # with up
+F7 = filter(F6, (a0 > AF))    # with up
 F8.rid[row] = F7.rid[row]
 F8.AF[row] = F7.AF[row]
 F8.gene[row] = F7.gene[row]

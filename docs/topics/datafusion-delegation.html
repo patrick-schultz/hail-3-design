@@ -52,7 +52,7 @@
             <td>Where a filter runs</td>
             <td>Pushes a filter through projections, sorts, unions, windows, unnests, the preserved side of a join, and an aggregate when the predicate is on its group keys.
             Carries a predicate on a join key to the other side.</td>
-            <td>A Compact lowered to a plain filter, from wherever <a href="../modules/restrict.html#moving-a-gather"><code>restrict</code></a> left it.
+            <td>A Filter lowered to DataFusion’s own filter, from wherever <a href="../modules/restrict.html#moving-a-gather"><code>restrict</code></a> left it.
             Our logical nodes must implement <code>prevent_predicate_push_down_columns</code>; the default blocks pushdown.
             With it, a filter passes through <code>OrderedUnion</code> <em>(run)</em>.</td>
           </tr>

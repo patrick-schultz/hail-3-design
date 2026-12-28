@@ -41,7 +41,7 @@ For one that depends on order, bags become lists, and what survives has to be wo
 ## Weights
 
 4. State the scaling laws (`docs/modules/aggregators.html#design-detail`) as an action of the weights on the aggregator's state, with 0 and 1 the only ones that also act on a field, and say which of the six laws need it.
-5. A keep mask as a weight, and a Compact by the same mask, give the same reduction. Derive the rules on `docs/modules/restrict.html#weights-as-restrictions` from that.
+5. A keep mask as a weight, and a Filter by the same mask, give the same reduction. Derive the rules on `docs/modules/restrict.html#weights-as-restrictions` from that.
 
 ## Continuous dimensions
 

@@ -93,7 +93,7 @@ pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the fram
     </p>
     <ul>
       <li><strong>A read gives each row its place in the stored dimension,</strong> as an <code>int64</code>, or its key.</li>
-      <li><strong>A Compact keeps the coordinates it was given.</strong>
+      <li><strong>A Filter keeps the coordinates it was given.</strong>
       They are still unique and in order, and now have gaps.
       So its index field into the old dimension is the coordinate itself, and takes no column.</li>
       <li><strong>A Group uses the key.</strong>

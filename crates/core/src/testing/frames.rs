@@ -632,9 +632,9 @@ fn made(choices: &mut Choices, frames: &[Frame]) -> Frame {
         return frame.sort(&by, &index).expect("fields that can be sorted");
     }
     let keep = exprs::expr(choices, &fields, &HailType::Bool, SHAPE);
-    // Compacting a compacted frame needs a second name.
+    // Filtering a filtered frame needs a second name.
     let index = format!("up{}", frame.fields().count());
-    frame.compact(&keep, &index).expect("a well-typed filter")
+    frame.filter(&keep, &index).expect("a well-typed filter")
 }
 
 /// The names and types of the fields that a key can have.

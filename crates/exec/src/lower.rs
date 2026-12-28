@@ -211,7 +211,7 @@ impl<'a> Lowering<'a> {
                 }
                 self.source.scan(frame)?
             }
-            ScheduledKind::Compact { of, keep, .. } => {
+            ScheduledKind::Filter { of, keep, .. } => {
                 let mut scope = Scope::default();
                 for field in of.fields().iter().filter(|field| field.nested.is_empty()) {
                     let read = Read {

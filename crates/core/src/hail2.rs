@@ -1,7 +1,7 @@
 //! The Hail 2 layer: tables and matrix tables as Hail 2 defines them, each method emitting
 //! unscheduled frames.
 //!
-//! A method that filters emits a Compact, and a gather of the entries through its index field.
+//! A method that filters emits a Filter, and a gather of the entries through its index field.
 //! `restrict` moves both to where they belong, so nothing here tries to emit few frames.
 //!
 //! An entry can be filtered in Hail 2, which is not the same as an entry whose fields are `NA`. That is
@@ -826,7 +826,7 @@ impl MatrixTable {
             expr::Expr::apply("~", [keep])
         };
         let up = unused(&of, "up");
-        let filtered = of.compact(&keep, &up)?;
+        let filtered = of.filter(&keep, &up)?;
 
         let role = if axis == Axis::Rows { ROW } else { COL };
         let fields = old.fields().map(|(name, _)| copy("F", name)).collect();

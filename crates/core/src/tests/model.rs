@@ -1,4 +1,4 @@
-//! Hand-written cases for each form, the laws a statement and a Compact obey, and the tracer's
+//! Hand-written cases for each form, the laws a statement and a Filter obey, and the tracer's
 //! pipeline against plain loops.
 
 use std::collections::{BTreeMap, HashMap};
@@ -70,7 +70,7 @@ fn defined(expr: Expr) -> Expr {
 fn tracer(dataset: &Dataset) -> (Frame, Frame) {
     let c1 = dataset
         .cols
-        .compact(
+        .filter(
             &Expr::apply("==", [Expr::field("this", "pop"), string("EUR")]),
             "up_c",
         )
@@ -93,7 +93,7 @@ fn tracer(dataset: &Dataset) -> (Frame, Frame) {
         ],
     ));
     let filter_rows = |rows: &Frame, entries: &Frame, keep: Expr, up: &'static str| {
-        let kept = rows.compact(&keep, up).unwrap();
+        let kept = rows.filter(&keep, up).unwrap();
         let moved = index(statement(
             [("r1", dimension(&kept, "row")), ("c1", col())],
             vec![
@@ -241,7 +241,7 @@ proptest! {
             at([("row", var("r"))]),
             [("x", Some("sum"), weighted(y(), is_case("C")))],
         ));
-        let cases = dataset.cols.compact(&is_case("this"), "up").unwrap();
+        let cases = dataset.cols.filter(&is_case("this"), "up").unwrap();
         let filtered = index(statement(
             [("r", row()), ("c1", dimension(&cases, "col"))],
             vec![
@@ -280,7 +280,7 @@ proptest! {
 
     #[test]
     fn a_scatter_undoes_a_gather_where_it_reaches(dataset in generated(250, dataset)) {
-        let cases = dataset.cols.compact(&Expr::field("this", "is_case"), "up").unwrap();
+        let cases = dataset.cols.filter(&Expr::field("this", "is_case"), "up").unwrap();
         let there = index(statement(
             [("c1", dimension(&cases, "col"))],
             vec![input("C1", &cases, [("col", var("c1"))])],
@@ -303,9 +303,9 @@ proptest! {
         dataset in generated(250, dataset)
     ) {
         let cols = &dataset.cols;
-        let c1 = cols.compact(&Expr::field("this", "is_case"), "up").unwrap();
+        let c1 = cols.filter(&Expr::field("this", "is_case"), "up").unwrap();
         let heavy = Expr::apply(">", [Expr::field("this", "w"), float(0.25)]);
-        let c2 = c1.compact(&heavy, "up2").unwrap();
+        let c2 = c1.filter(&heavy, "up2").unwrap();
         let composed = index(statement(
             [("c2", dimension(&c2, "col"))],
             vec![
@@ -536,8 +536,8 @@ proptest! {
         let is_case = || Expr::field("this", "is_case");
         let heavy = || Expr::apply(">", [Expr::field("this", "w"), float(0.25)]);
         let cols = &dataset.cols;
-        let twice = cols.compact(&is_case(), "up1").unwrap().compact(&heavy(), "up2").unwrap();
-        let both = cols.compact(&Expr::apply("&", [is_case(), heavy()]), "up1").unwrap();
+        let twice = cols.filter(&is_case(), "up1").unwrap().filter(&heavy(), "up2").unwrap();
+        let both = cols.filter(&Expr::apply("&", [is_case(), heavy()]), "up1").unwrap();
         let (kept, expected) = (evaluate(&dataset, &twice), evaluate(&dataset, &both));
         // `up1` was carried through the second filter, and still points into the first dimension.
         for field in ["s", "w", "up1"] {
@@ -641,15 +641,15 @@ fn eval_small(build: impl Fn(&Dataset) -> Result<Frame, FrameError>) -> ModelFra
 }
 
 #[test]
-fn a_compact_keeps_the_coordinates_where_its_condition_is_true() {
+fn a_filter_keeps_the_coordinates_where_its_condition_is_true() {
     // Not where it is NA.
-    let kept = eval_small(|d| d.cols.compact(&Expr::field("this", "is_case"), "up"));
+    let kept = eval_small(|d| d.cols.filter(&Expr::field("this", "is_case"), "up"));
     assert_eq!(kept.extents, BTreeMap::from([("col".into(), 1)]));
     assert_eq!(values(&kept, "s"), [Value::Str("x".into())]);
     assert_eq!(kept.fields["up"], ModelField::Index(vec![Some(0)]));
 
     let eur = Expr::apply("==", [Expr::field("this", "pop"), string("EUR")]);
-    let kept = eval_small(|d| d.cols.compact(&eur, "up"));
+    let kept = eval_small(|d| d.cols.filter(&eur, "up"));
     assert_eq!(kept.fields["up"], ModelField::Index(vec![Some(0), Some(2)]));
 }
 
@@ -737,7 +737,7 @@ fn a_row_field_is_broadcast_over_the_columns() {
 fn branches_are_combined_by_the_aggregator() {
     // The sum of w over all columns, and again over the cases.
     let total = eval_small(|d| {
-        let cases = d.cols.compact(&Expr::field("this", "is_case"), "up")?;
+        let cases = d.cols.filter(&Expr::field("this", "is_case"), "up")?;
         let sum = |frame: &Frame| {
             statement(
                 [("c", dimension(frame, "col"))],
@@ -757,7 +757,7 @@ fn branches_are_combined_by_the_aggregator() {
 fn a_reduction_over_no_coordinates_gives_the_empty_result() {
     let none = eval_small(|d| {
         let never = Expr::Literal(HailType::Bool, Value::Bool(false));
-        let none = d.rows.compact(&never, "up")?;
+        let none = d.rows.filter(&never, "up")?;
         Frame::index(statement(
             [
                 ("r1", dimension(&none, "row")),

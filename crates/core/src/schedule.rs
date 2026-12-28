@@ -372,7 +372,7 @@ impl<'a> Scheduler<'a> {
                         }
                     }
                 }
-                FrameKind::Compact { .. } | FrameKind::Sort { .. } | FrameKind::Group { .. } => {
+                FrameKind::Filter { .. } | FrameKind::Sort { .. } | FrameKind::Group { .. } => {
                     let (_, dimension) = frame.only_role()?;
                     scheduler.made.insert(dimension.clone(), frame);
                 }
@@ -584,7 +584,7 @@ impl<'a> Scheduler<'a> {
     fn is_as_stored(&self, dimension: &Dimension) -> bool {
         let made = self.lineage(dimension);
         let mut made = made.iter().filter_map(|dimension| self.made.get(dimension));
-        made.all(|frame| matches!(frame.kind(), FrameKind::Compact { .. }))
+        made.all(|frame| matches!(frame.kind(), FrameKind::Filter { .. }))
     }
 
     /// Whether a lookup in a dimension is a join.
@@ -628,7 +628,7 @@ impl<'a> Scheduler<'a> {
                 FrameKind::Lookup { into, .. } if is_points(into) => {}
                 // What it reads is in strips, and not small.
                 FrameKind::Index(statement) if statement.branches.len() > 1 => {}
-                FrameKind::Compact { of, .. } | FrameKind::Sort { of, .. } => {
+                FrameKind::Filter { of, .. } | FrameKind::Sort { of, .. } => {
                     let (_, over) = of.only_role()?;
                     let over = self.is_cols(over).then(|| (THIS.into(), over.clone()));
                     for need in self.needs(frame).into_values() {
@@ -1027,9 +1027,9 @@ impl<'a> Scheduler<'a> {
         let named = |name: &Name| columns.name(&needs[name]).clone();
         let index = unused(frame, "up");
         let new = match made.kind() {
-            FrameKind::Compact { keep, .. } => {
+            FrameKind::Filter { keep, .. } => {
                 let keep = keep.rename(&|field| FieldRef::new(THIS, &named(&field.field)));
-                frame.compact(&keep, &index)?
+                frame.filter(&keep, &index)?
             }
             FrameKind::Sort { by, .. } => {
                 let mut fields = frame.fields().iter();

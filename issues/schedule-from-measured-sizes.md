@@ -14,7 +14,7 @@ It is worth building only if bounds are often wrong in the pipelines users run, 
 
 ## Steps
 
-1. Go through the canaries and the stress-test scorecard (`docs/topics/walkthroughs.html`) for choices that rest on a bound: a Compact, Group or Lookup whose bound passes `max_small`, and cuts placed after a filter on values.
+1. Go through the canaries and the stress-test scorecard (`docs/topics/walkthroughs.html`) for choices that rest on a bound: a Filter, Group or Lookup whose bound passes `max_small`, and cuts placed after a filter on values.
    For each, write the plan from the bound and the plan from the exact size, and say whether the frame is materialized anyway.
 2. In the prototype, generalize the second scheduling step of a reordering in `engine` to any materialized frame, which `Metadata` describes like a stored input.
 3. Add a law to the `engine` suite: an action run in steps gives the same output as one planned once, on generated actions with frames on both sides of `max_small`.
