@@ -28,7 +28,7 @@ use super::{
 };
 use crate::expr::{Env, Expr, FieldRef, TypeError, TypedExpr, check};
 use crate::layout::{Coord, Layout, Level, Rows, Stored, StoredField, index_values};
-use crate::types::{HailType, Name, Value, key_order};
+use crate::types::{HailType, Name, Value, key_order, unused_name};
 
 /// One relation. Two are equal if they are the same node.
 #[derive(Clone)]
@@ -1386,8 +1386,10 @@ struct Grouped {
     role: Name,
     /// The unscheduled Group.
     groups: Frame,
-    /// What has the index field [`FOUND`] into the groups, at each of the variables it varies along.
+    /// What has the index field into the groups, at each of the variables it varies along.
     members: Input,
+    /// What that index field is called.
+    index: Name,
 }
 
 impl Grouped {
@@ -1537,12 +1539,14 @@ impl Erased {
             if varies.len() != 1 {
                 return Err(FrameError::NotOneDimension(varies.len()));
             }
-            let (found, members) = rows.group(&names, FOUND)?;
+            let index = unused_name(&names.iter().collect::<Vec<_>>(), FOUND);
+            let (found, members) = rows.group(&names, &index)?;
             let at = varies.iter();
             let at = at.map(|var| (role.clone(), Subscript::Var(var.clone())));
             groups.push(Grouped {
                 role: role.clone(),
                 groups: found,
+                index,
                 members: Input {
                     name: format!("{role} group").into(),
                     frame: members,
@@ -1622,7 +1626,7 @@ impl Erased {
         at: &[FieldRef],
         into: &Frame,
     ) -> Result<Frame, FrameError> {
-        let names = names_asked(at.len());
+        let names = names_asked(at.len(), &output.name);
         let asked = at.iter().zip(&names).map(|(field, name)| ScheduledOutput {
             name: name.clone(),
             nested: output.nested.clone(),
@@ -1657,7 +1661,7 @@ impl Erased {
         let vars = vars.filter(|(_, var)| !is_told(var));
         let vars = vars.map(|(role, var)| (role, Subscript::Var(var.clone())));
         let groups = self.groups.iter().map(|groups| {
-            let group = FieldRef::new(&groups.members.name, FOUND);
+            let group = FieldRef::new(&groups.members.name, &groups.index);
             (&groups.role, Subscript::Through(group))
         });
         let mut through = BTreeMap::new();
@@ -1846,14 +1850,14 @@ fn varies(inputs: &[Input], at: &Subscript) -> BTreeSet<Name> {
     }
 }
 
-/// The index field of the frame that means a Lookup in a subscript, or a group.
+/// The index field of the frame that means a Lookup in a subscript, or a group unless its key has the name.
 const FOUND: &str = "at";
 
-/// What the fields that are asked for are called in the frame that means a Lookup. No output has a name
-/// with a space.
-fn names_asked(count: usize) -> Vec<Name> {
-    let names = (0..count).map(|i| Name::from(format!("key {i}")));
-    names.collect()
+/// What the fields that are asked for are called in the frame that means a Lookup, which also has this
+/// index field.
+fn names_asked(count: usize, index: &Name) -> Vec<Name> {
+    let name = |i| unused_name(&[index], &format!("key_{i}"));
+    (0..count).map(name).collect()
 }
 
 fn copy_of(field: FieldRef) -> Body<Expr> {
@@ -1924,7 +1928,7 @@ fn asked(
         let finds = matches!(input.at.get(&top.role), Some(ScheduledSubscript::Lookup(_)));
         (of.name == input.name && finds).then_some((&top.role, &top.dimension))
     })?;
-    let names = names_asked(lookup.at.len());
+    let names = names_asked(lookup.at.len(), &FOUND.into());
     let (asking, varies) = asking(statement, &lookup.at, &names, None, inputs, fields)?;
     Ok((asking.lookup(&names, &into, FOUND)?, varies))
 }

@@ -1,12 +1,12 @@
 Sort: row ASC NULLS LAST
   Projection: row, rid, AF, gene, a0 AS x
     Filter: CASE WHEN a0 IS NULL OR AF IS NULL THEN Boolean(NULL) ELSE a0 > AF AND NOT isnan(a0) AND NOT isnan(AF) END
-      Projection: row, DP, the entry exists, rid, AF, gene, over(mean)(DP, the entry exists) AS a0
-        Projection: row, unshared(DP) AS DP, unshared(the entry exists) AS the entry exists, rid, AF, gene
-          Unnest: lists[row|depth=1, DP|depth=1, the entry exists|depth=1, rid|depth=1, AF|depth=1, gene|depth=1] structs[]
-            Projection: row, CAST(DP AS List(ListView(Int32))) AS DP, CAST(the entry exists AS List(ListView(Boolean))) AS the entry exists, rid, AF, gene
-              Projection: at AS row, DP, the entry exists, rid, AF, gene
-                Projection:  block AS strip, list 0 AS rid, list 1 AS AF, list 2 AS gene, list 3 AS at, list 4 AS at_rid, tile 0 AS DP, tile 1 AS the entry exists
+      Projection: row, DP, exists, rid, AF, gene, over(mean)(DP, exists) AS a0
+        Projection: row, unshared(DP) AS DP, unshared(exists) AS exists, rid, AF, gene
+          Unnest: lists[row|depth=1, DP|depth=1, exists|depth=1, rid|depth=1, AF|depth=1, gene|depth=1] structs[]
+            Projection: row, CAST(DP AS List(ListView(Int32))) AS DP, CAST(exists AS List(ListView(Boolean))) AS exists, rid, AF, gene
+              Projection: at AS row, DP, exists, rid, AF, gene
+                Projection:  block AS strip, list 0 AS rid, list 1 AS AF, list 2 AS gene, list 3 AS at, list 4 AS at_rid, tile 0 AS DP, tile 1 AS exists
                   Aggregate: groupBy=[[ block]], aggr=[[first_value( list 0) AS list 0, first_value( list 1) AS list 1, first_value( list 2) AS list 2, first_value( list 3) AS list 3, first_value( list 4) AS list 4, tile(first)( from,  to,  rows,  col, Int64(3),  value 0) AS tile 0, tile(first)( from,  to,  rows,  col, Int64(3),  value 1) AS tile 1]]
                     OrderedUnion:  block
                       Projection: strip AS  block, Int64(0) AS  from, Int64(0) AS  to, Int64(0) AS  col, rid AS  list 0, AF AS  list 1, gene AS  list 2, at AS  list 3, at_rid AS  list 4, CAST(array_length(rid) AS Int64) AS  rows, Int32(NULL) AS  value 0, Boolean(NULL) AS  value 1
@@ -35,9 +35,9 @@ SortPreservingMergeExec: [row@0 ASC NULLS LAST]
     ProjectionExec: expr=[row@0 as row, rid@1 as rid, AF@2 as AF, gene@3 as gene, a0@4 as x]
       SortExec: expr=[row@0 ASC NULLS LAST], preserve_partitioning=[true]
         FilterExec: CASE WHEN a0@4 IS NULL OR AF@2 IS NULL THEN NULL ELSE a0@4 > AF@2 AND NOT isnan(a0@4) AND NOT isnan(AF@2) END
-          ProjectionExec: expr=[row@0 as row, rid@3 as rid, AF@4 as AF, gene@5 as gene, over(mean)(unshared(DP@1), unshared(the entry exists@2)) as a0]
+          ProjectionExec: expr=[row@0 as row, rid@3 as rid, AF@4 as AF, gene@5 as gene, over(mean)(unshared(DP@1), unshared(exists@2)) as a0]
             UnnestExec
-              ProjectionExec: expr=[list 3@4 as row, CAST(tile 0@5 AS List(ListView(Int32))) as DP, CAST(tile 1@6 AS List(ListView(Boolean))) as the entry exists, list 0@1 as rid, list 1@2 as AF, list 2@3 as gene]
+              ProjectionExec: expr=[list 3@4 as row, CAST(tile 0@5 AS List(ListView(Int32))) as DP, CAST(tile 1@6 AS List(ListView(Boolean))) as exists, list 0@1 as rid, list 1@2 as AF, list 2@3 as gene]
                 AggregateExec: mode=SinglePartitioned, gby=[ block@0 as  block], aggr=[first_value( list 0) as list 0, first_value( list 1) as list 1, first_value( list 2) as list 2, first_value( list 3) as list 3, tile(first)( from,  to,  rows,  col, 3,  value 0) as tile 0, tile(first)( from,  to,  rows,  col, 3,  value 1) as tile 1], group_clustering_mode=Full
                   OrderedUnionExec:  block@0 ASC NULLS LAST
                     ProjectionExec: expr=[strip@0 as  block, 0 as  from, 0 as  to, 0 as  col, rid@1 as  list 0, AF@2 as  list 1, gene@3 as  list 2, at@4 as  list 3, CAST(array_length(rid@1) AS Int64) as  rows, NULL as  value 0, NULL as  value 1]

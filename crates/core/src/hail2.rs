@@ -22,7 +22,7 @@ use crate::frames::{
     Action, Body, Branch, Clause, Dimension, FieldType, Frame, FrameError, Input, Statement,
     Subscript, THIS, Term,
 };
-use crate::types::{HailType, Name, Value};
+use crate::types::{HailType, Name, Value, unused_name};
 use crate::{aggregators, functions};
 
 /// A Hail 2 expression: one that can have aggregations in it, and is well typed.
@@ -291,13 +291,13 @@ pub struct MatrixTable {
     cols: Frame,
     entries: Frame,
     col_key: Vec<Name>,
-    /// Whether the entries have [`EXISTS`]. They all exist if not.
-    has_filtered: bool,
+    /// The entry field that is true where the entry is not filtered, and `NA` or false where it is. They
+    /// all exist if there is none. A user does not see it, and it makes way for a field of theirs.
+    exists: Option<Name>,
 }
 
-/// The entry field that is true where the entry is not filtered, and `NA` or false where it is. A user
-/// does not see it, and no field of theirs has a name with spaces in the scripts we know.
-const EXISTS: &str = "the entry exists";
+/// What [`MatrixTable::exists`] is called, unless an entry field of the user has the name.
+const EXISTS: &str = "exists";
 
 /// Calls that are stored only where there is one, and reference data that is stored as runs along the
 /// genome. A reader presents both as fields that are `NA` elsewhere, and a field that says where there is
@@ -352,10 +352,9 @@ pub struct GroupedMatrixTable {
     groups: Frame,
     /// The old rows, with an index field into the groups.
     members: Frame,
+    /// What that index field is called.
+    to_group: Name,
 }
-
-/// The index field of [`GroupedMatrixTable::members`].
-const TO_GROUP: &str = "to_group";
 
 impl GroupedMatrixTable {
     /// `aggregate`: a row for each group, in the order of the key, with these entry fields. An
@@ -368,7 +367,7 @@ impl GroupedMatrixTable {
         // A group and a column have an entry even if nothing is aggregated.
         let mut inputs = vec![input("G", &self.groups), input("C", &self.mt.cols)];
         if !found.aggregations.is_empty() {
-            let to_group = Subscript::Through(FieldRef::new("M", TO_GROUP));
+            let to_group = Subscript::Through(FieldRef::new("M", &self.to_group));
             let to = [
                 (ROW.into(), to_group),
                 (COL.into(), Subscript::Var(COL.into())),
@@ -456,8 +455,9 @@ impl VariantDataset {
                 block.chain([first(yes(), covered())]).collect(),
             ),
         ];
+        let exists = unused_name(&names, EXISTS);
         let outputs = names.iter().map(|name| (*name).clone());
-        let outputs = outputs.chain([EXISTS.into()]);
+        let outputs = outputs.chain([exists.clone()]);
         let entries = Frame::index(Statement {
             branches,
             outputs: outputs.map(|name| (name, Some("first".into()))).collect(),
@@ -467,7 +467,7 @@ impl VariantDataset {
             cols: self.cols.clone(),
             entries,
             col_key: self.col_key.clone(),
-            has_filtered: true,
+            exists: Some(exists),
         };
         mt.check()?;
         Ok(mt)
@@ -512,18 +512,18 @@ impl MatrixTable {
             cols,
             entries,
             col_key,
-            has_filtered: false,
+            exists: None,
         };
         mt.check()?;
         Ok(mt)
     }
 
-    /// Whether every field has a name of its own, and every column key is a field.
+    /// Whether every field that a user sees has a name of its own, and every column key is a field.
     fn check(&self) -> Result<(), Hail2Error> {
         let mut known = BTreeSet::new();
         for axis in [Axis::Rows, Axis::Cols, Axis::Entries] {
             for (name, _) in self.frame(axis).fields() {
-                if !known.insert(name) {
+                if !self.is_hidden(axis, name) && !known.insert(name) {
                     return Err(Hail2Error::NameInUse(name.clone(), axis));
                 }
             }
@@ -538,7 +538,7 @@ impl MatrixTable {
     /// A field of the rows, the columns or the entries, which have no name in common.
     pub fn field(&self, name: &str) -> Result<Expr, Hail2Error> {
         let find = |axis: &Axis| match self.frame(*axis).field(name) {
-            Some(FieldType::Value(ty)) if name != EXISTS => {
+            Some(FieldType::Value(ty)) if !self.is_hidden(*axis, name) => {
                 let field = Kind::Field(self.frame(*axis).clone(), name.into());
                 Some(Expr::new(field, ty.clone()))
             }
@@ -595,7 +595,8 @@ impl MatrixTable {
     pub fn group_rows_by(&self, key: &[(Name, Expr)]) -> Result<GroupedMatrixTable, Hail2Error> {
         let keyed = self.computed(Axis::Rows, key, "group_rows_by", false)?;
         let names: Vec<Name> = key.iter().map(|(name, _)| name.clone()).collect();
-        let (groups, members) = match keyed.group(&names, TO_GROUP) {
+        let to_group = unused(&keyed, "to_group");
+        let (groups, members) = match keyed.group(&names, &to_group) {
             Err(FrameError::NotSortable(..)) => {
                 let key = "group_rows_by a key that is not of bools, integers or strings";
                 return Err(Hail2Error::NotBuilt(key));
@@ -606,6 +607,7 @@ impl MatrixTable {
             mt: self.clone(),
             groups,
             members,
+            to_group,
         })
     }
 
@@ -624,8 +626,8 @@ impl MatrixTable {
 
         // The value of an entry that is filtered is `NA` here.
         let mut alleles = apply("n_alt_alleles", &[call])?;
-        if self.has_filtered {
-            let exists = Kind::Field(self.entries.clone(), EXISTS.into());
+        if let Some(exists) = &self.exists {
+            let exists = Kind::Field(self.entries.clone(), exists.clone());
             let missing = Expr::literal(alleles.ty().clone(), Value::NA)?;
             alleles = Expr::if_else(Expr::new(exists, HailType::Bool), alleles, missing)?;
         }
@@ -706,14 +708,27 @@ impl MatrixTable {
 
     /// A name that no field has.
     fn unused(&self, name: &str) -> Name {
-        let mut unused = name.to_string();
-        while EVERY_AXIS
+        let taken = EVERY_AXIS
             .iter()
-            .any(|&axis| self.frame(axis).field(&unused).is_some())
-        {
-            unused.push('_');
+            .flat_map(|&axis| self.frame(axis).fields());
+        let taken: Vec<&Name> = taken.map(|(name, _)| name).collect();
+        unused_name(&taken, name)
+    }
+
+    /// Whether this is the field that says which entries exist.
+    fn is_hidden(&self, axis: Axis, name: &str) -> bool {
+        axis == Axis::Entries && self.exists.as_deref() == Some(name)
+    }
+
+    /// What the field that says which entries exist is called once the entries have these fields too.
+    fn exists_beside(&self, fields: &[(Name, Expr)]) -> Option<Name> {
+        let exists = self.exists.as_ref()?;
+        if fields.iter().all(|(name, _)| name != exists) {
+            return Some(exists.clone());
         }
-        unused.into()
+        let old = self.entries.fields().map(|(name, _)| name);
+        let taken: Vec<&Name> = old.chain(fields.iter().map(|(name, _)| name)).collect();
+        Some(unused_name(&taken, EXISTS))
     }
 
     pub fn rows(&self) -> Table {
@@ -779,7 +794,10 @@ impl MatrixTable {
                 return Err(Hail2Error::KeyReplaced(name.clone()));
             }
         }
-        let mt = self.with(axis, self.annotated(axis, fields, method)?);
+        let mut mt = self.with(axis, self.annotated(axis, fields, method)?);
+        if axis == Axis::Entries {
+            mt.exists = self.exists_beside(fields);
+        }
         mt.check()?;
         Ok(mt)
     }
@@ -875,6 +893,12 @@ impl MatrixTable {
 
         let mut outputs = Vec::new();
         for (name, _) in self.frame(axis).fields().filter(|_| keeps) {
+            if self.is_hidden(axis, name) {
+                let (_, aggregator, value) = copy(axis.input(), name);
+                let name = self.exists_beside(fields).expect("it is there");
+                outputs.push((name, aggregator, value));
+                continue;
+            }
             let replaced = new.iter().position(|(other, ..)| other == name);
             outputs.push(match replaced {
                 Some(i) => new.remove(i),
@@ -917,8 +941,8 @@ impl MatrixTable {
         reduced: &[&str],
     ) -> Result<Frame, Hail2Error> {
         let exists = || {
-            let exists = || expr::Expr::field(Axis::Entries.input(), EXISTS);
-            self.has_filtered.then(exists)
+            let exists = self.exists.as_ref()?;
+            Some(expr::Expr::field(Axis::Entries.input(), exists))
         };
         let outputs = found.aggregations.iter().enumerate();
         let outputs = outputs.map(|(i, aggregation)| {
@@ -1256,9 +1280,6 @@ fn branch(
 
 /// A name that no field of the frame has.
 fn unused(frame: &Frame, name: &str) -> Name {
-    let mut unused = name.to_string();
-    while frame.field(&unused).is_some() {
-        unused.push('_');
-    }
-    unused.into()
+    let taken: Vec<&Name> = frame.fields().map(|(name, _)| name).collect();
+    unused_name(&taken, name)
 }

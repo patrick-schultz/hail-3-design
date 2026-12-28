@@ -153,13 +153,51 @@ F2 = points (genome).{locus}
 F3 = lookup(R, rid, F2)    # with at_locus
 B = read B of mt (col, genome).{DP, covered}
 F5.DP[row, col] += first(V.DP[row, col])  weight V.present[row, col]
-F5.the entry exists[row, col] += first(True)  weight V.present[row, col]
+F5.exists[row, col] += first(True)  weight V.present[row, col]
 F5.DP[row, col] += first(B.DP[F3.at_locus[row], col])  weight B.covered[F3.at_locus[row], col]
-F5.the entry exists[row, col] += first(True)  weight B.covered[F3.at_locus[row], col]
+F5.exists[row, col] += first(True)  weight B.covered[F3.at_locus[row], col]
 ";
     assert!(action.to_string().contains(expected), "{action}");
-    let weight = "weight (F5.the entry exists[row, col] & (F5.DP[row, col] > 1))";
+    let weight = "weight (F5.exists[row, col] & (F5.DP[row, col] > 1))";
     assert!(action.to_string().contains(weight), "{action}");
+}
+
+/// The layer has a field of the entries called `exists`, which makes way for one of the user's.
+#[test]
+fn a_field_can_be_called_exists() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
+    let mt = variant_dataset(&dataset, &calls, &blocks)
+        .to_dense_mt()
+        .unwrap();
+    let hidden = Hail2Error::UnknownField("exists".into());
+    assert_eq!(mt.field("exists").unwrap_err(), hidden);
+
+    let defined = |name: &str| expr::Expr::apply("is_defined", [field(name)]);
+    let not = |name: &str| expr::Expr::apply("~", [field(name)]);
+    let count =
+        |name: &str, filter| annotate(Axis::Rows, name, Named::aggregate("count", [], filter));
+    for axis in [Axis::Rows, Axis::Cols, Axis::Entries] {
+        let of = match axis {
+            Axis::Rows => "rid",
+            Axis::Cols => "s",
+            Axis::Entries => "DP",
+        };
+        let methods = [
+            annotate(axis, "exists", defined(of)),
+            // The name that the field of the layer has now, and another value for the user's.
+            annotate(axis, "exists_2", not("exists")),
+            annotate(axis, "exists", not("exists_2")),
+            count("n", None),
+            count("n_true", Some(field("exists"))),
+            count("n_false", Some(field("exists_2"))),
+        ];
+        let reference = Reference::dense(&dataset, &calls);
+        let reference = methods.iter().fold(reference, |on, method| on.call(method));
+        let mt = run_on(&methods, mt.clone());
+        assert_eq!(mt.field("exists").unwrap().ty(), &HailType::Bool);
+        check(&mt, &reference, &dataset).unwrap();
+    }
 }
 
 /// A field of the reference data stands for one of the calls by its name, and `GT` for `LGT`.

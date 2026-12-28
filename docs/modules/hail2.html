@@ -219,6 +219,8 @@ impl BlockMatrix { pub fn collect(&amp;self) -&gt; Action; }                    
       In Hail&nbsp;2 an entry can be filtered, which is different from an entry whose fields are <code>NA</code>.
       The frame IR has <a href="frames.html#fields-are-total">total fields</a> and no such state, so the layer carries it as an ordinary Boolean field <code>exists</code> spanning <code>{row, col}</code>.
       A MatrixTable that has never been filtered has none, and pays nothing.
+      A user does not see the field.
+      If an entry field of theirs is called <code>exists</code>, the layer’s has <a href="frames.html#generated-names">another name</a>.
     </p>
     <ul>
       <li><code>filter_entries(p)</code> sets <code>exists = exists &amp; coalesce(p, False)</code> (with <code>~p</code> when <code>keep=False</code>).</li>

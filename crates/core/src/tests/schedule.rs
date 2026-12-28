@@ -830,6 +830,19 @@ F7.a0[][col] += mean(F6.a0[row][col]) over row    # materialize
     assert!(cols.contains(reduced), "{cols}");
 }
 
+/// These are what a pass calls the index field into the groups.
+#[test]
+fn groups_can_have_a_key_of_any_name() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    for name in ["at", "to_group"] {
+        let key = vec![(name.into(), field("gene").into())];
+        let n = Named::aggregate("count", [], None);
+        let methods = [Method::GroupRows(key, vec![("n".into(), n)])];
+        let action = restrict(&run(&methods, &dataset).rows().collect()).unwrap();
+        assert!(check(&action, &dataset).unwrap(), "{name}");
+    }
+}
+
 #[test]
 fn a_form_of_groups_that_is_not_built_is_an_error_that_names_it() {
     let dataset = dataset(&mut Choices::new(vec![4, 3]));
@@ -990,16 +1003,16 @@ F4 = F1 + DP[strip][row, col] += first(F2.DP[strip, col, F1.at[strip][row]])  \
 weight F2.present[strip, col, F1.at[strip][row]]
         + DP[strip][row, col] += first(F3.DP[strip, col, F1.at_rid[strip][row]])  \
 weight F3.covered[strip, col, F1.at_rid[strip][row]]
-        + the entry exists[strip][row, col] += first(True)  \
+        + exists[strip][row, col] += first(True)  \
 weight F2.present[strip, col, F1.at[strip][row]]
-        + the entry exists[strip][row, col] += first(True)  \
+        + exists[strip][row, col] += first(True)  \
 weight F3.covered[strip, col, F1.at_rid[strip][row]]
 F5.DP[F4.at[strip][row]][col] = F4.DP[strip][row, col]
-F5.the entry exists[F4.at[strip][row]][col] = F4.the entry exists[strip][row, col]
+F5.exists[F4.at[strip][row]][col] = F4.exists[strip][row, col]
 F5.rid[F4.at[strip][row]] = F4.rid[strip][row]
 F5.AF[F4.at[strip][row]] = F4.AF[strip][row]
 F5.gene[F4.at[strip][row]] = F4.gene[strip][row]
-F6 = F5 + a0[row] += mean(F5.DP[row][col]) over col  weight F5.the entry exists[row][col]
+F6 = F5 + a0[row] += mean(F5.DP[row][col]) over col  weight F5.exists[row][col]
 F7 = compact(F6, (a0 > AF))    # with up
 F8.rid[row] = F7.rid[row]
 F8.AF[row] = F7.AF[row]

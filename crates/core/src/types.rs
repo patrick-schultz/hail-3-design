@@ -22,6 +22,19 @@ use arrow::datatypes::{
 /// The name of a field, a role, an index variable or a function.
 pub type Name = Arc<str>;
 
+/// This name, or if it is taken, this name with the first number after it that makes one that is not. A
+/// pass names what it adds this way.
+pub(crate) fn unused_name(taken: &[&Name], name: &str) -> Name {
+    let is_taken = |name: &str| taken.iter().any(|other| ***other == *name);
+    let mut unused = name.to_string();
+    let mut i = 1;
+    while is_taken(&unused) {
+        i += 1;
+        unused = format!("{name}_{i}");
+    }
+    unused.into()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HailType {
     Bool,

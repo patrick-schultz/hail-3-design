@@ -745,7 +745,18 @@ fn method(choices: &mut Choices, on: &Reference, step: usize) -> Method {
         // Mostly a new field, and sometimes another value for one there is.
         let replaces = choices.one_in(4) && i == 0 && !known.is_empty();
         let old = replaces.then(|| choices.pick(&known).0.clone());
-        let name = old.unwrap_or_else(|| format!("x{step}_{i}").into());
+        // The name that the layer gives a field of its own, so that some pipelines need it too.
+        let is_new = !on
+            .types
+            .iter()
+            .flatten()
+            .any(|(name, _)| **name == *"exists");
+        let clashes = i == 0 && is_new && choices.one_in(4);
+        let new = || match clashes {
+            true => "exists".into(),
+            false => format!("x{step}_{i}").into(),
+        };
+        let name = old.unwrap_or_else(new);
         let ty = if choices.below(2) == 1 {
             HailType::Float64
         } else {

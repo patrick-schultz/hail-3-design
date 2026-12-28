@@ -151,6 +151,11 @@ fields:  rsid, qual         span {row}
       That is how <code>XᵀX</code>, kinship and LD span the column dimension twice.
       A frame’s roles are a set: nothing in the IR depends on an order of dimensions.
     </p>
+    <p id="generated-names">
+      A field can have any name, because a Hail field can.
+      A pass that adds a field gives it a plain identifier, such as <code>at</code>, and adds a number if the frame has a field of that name, as in <code>at_2</code>.
+      So no name is reserved, and only a user’s name can need quotes when it is printed.
+    </p>
 
     <h3 id="fields-are-total">Fields are total</h3>
     <p>

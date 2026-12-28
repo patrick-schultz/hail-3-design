@@ -43,7 +43,7 @@ use crate::frames::{
     ScheduledSubscript, Statement, Subscript, THIS, Target, Term,
 };
 use crate::layout::{Coord, Layout};
-use crate::types::{Name, Value, key_order};
+use crate::types::{Name, Value, key_order, unused_name};
 
 /// What is known of the stored datasets.
 pub trait Metadata {
@@ -2659,15 +2659,4 @@ fn unused(frame: &Scheduled, name: &str) -> Name {
         .chain(frame.top().iter().map(|top| &top.role))
         .collect();
     unused_name(&taken, name)
-}
-
-fn unused_name(taken: &[&Name], name: &str) -> Name {
-    let is_taken = |name: &str| taken.iter().any(|other| ***other == *name);
-    let mut unused = name.to_string();
-    let mut i = 1;
-    while is_taken(&unused) {
-        i += 1;
-        unused = format!("{name}_{i}");
-    }
-    unused.into()
 }

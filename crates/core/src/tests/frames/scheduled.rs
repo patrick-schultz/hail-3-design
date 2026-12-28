@@ -270,12 +270,12 @@ fn a_lookup_is_in_the_lists_of_a_whole_key() {
     let lists = vec![copy("key", "name"), copy("name", "score")];
     let lists = Scheduled::statement(statement(None, ["t"], of_table, [], lists)).unwrap();
 
-    let looked_up = |asked: &str, key: &[&str], into: ScheduledInput| {
+    let named = |name: &str, asked: &str, key: &[&str], into: ScheduledInput| {
         let lookup = Lookup {
             at: key.iter().map(|_| FieldRef::new("R", asked)).collect(),
             key: key.iter().map(|name| FieldRef::new("T", name)).collect(),
         };
-        let found = output("at", [], None, ScheduledBody::Lookup(lookup));
+        let found = output(name, [], None, ScheduledBody::Lookup(lookup));
         let row = [("row", "r")];
         let read = into.at.keys().next();
         let place = read.map(|role| ("t".into(), dimension(&into.frame, role)));
@@ -284,10 +284,14 @@ fn a_lookup_is_in_the_lists_of_a_whole_key() {
         found.vars.extend(place);
         Scheduled::statement(found)
     };
+    let looked_up = |asked: &str, key: &[&str], into| named("at", asked, key, into);
     let whole = || read_at("T", &lists, []);
     let found = looked_up("gene", &["key"], whole()).unwrap();
     let at = found.field("at").unwrap();
     assert!(matches!(&at.ty, FieldType::Index(ty) if ty.into == dimension(&lists, "t")));
+
+    // What is asked for has this name in the frame that the Lookup means, unless it is taken.
+    assert!(named("key_0", "gene", &["key"], whole()).is_ok());
 
     let rejected = |asked, key: &[&str], into| looked_up(asked, key, into).unwrap_err();
     let not_the_key = rejected("gene", &["name"], whole());

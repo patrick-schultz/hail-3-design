@@ -1,7 +1,5 @@
 # Revise the frame IR notation and add a round-trip parser
 
-Blocked by: `issues/plain-generated-names.md`
-
 ## The problem
 
 The current printed notation and the examples across `docs/` have drifted apart and hide plan-critical details:
