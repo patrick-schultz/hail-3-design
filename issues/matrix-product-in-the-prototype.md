@@ -10,6 +10,8 @@ More samples need all three, and nothing sparse.
 ## Steps
 
 1. List the products and cut the list into boxes, whose shape is set by hand at first.
+   The statement reads the tiles `G[st, cb]` and `G[st, cb2]` itself, and its boxes are a mark on it, so that erasing the schedule gives the product back.
+   The list is made by `lower`, and is not a frame of the IR. Replace the frame `B[b, i]` on `docs/topics/matrix-products.html#example`, which means nothing without its schedule.
    A box has a whole worker, and each product is one call with every thread.
    Load the tiles in the scan (`docs/modules/schedule.html#tasks-are-boxes`, `docs/modules/tiles.html#loading`).
    `to_numpy` is the only way to get the result.

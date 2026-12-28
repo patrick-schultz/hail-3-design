@@ -8,7 +8,7 @@ Every part of the core design has run in the prototype at least once, and the qu
 Only then do we decide what to deliver to users first.
 
 The prototype runs dense pipelines, with lookups in tables and groups of rows, dense calls from a VDS, and small matrix products (`docs/topics/code-structure.html#built`).
-The parts most likely to change the design are products and storage, so they come first.
+The parts most likely to change the design are products and storage, so they come first, with the notation between them.
 
 ## Phase 1: prove the design
 
@@ -17,7 +17,11 @@ In order. Each step adds as few new parts as it can, so that a failure points at
 1. **A matrix product:** `issues/matrix-product-in-the-prototype.md`.
    This tests blocks, boxes and tiles.
    - Would change the design: DataFusion's aggregates or exchanges not coping with tiles as values.
-2. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
+2. **The notation, and a parser for it:** `issues/revise-ir-notation-and-parser.md`.
+   It is several pieces of work: the rename of `compact`, the printer, the parser and the pages. Give each an issue of its own first.
+   This comes after the product because boxes are the last large form that a scheduled statement gets, and before the format pages so that they are written in it.
+   - Would change the design: `lower` needing something that the printed form does not say (`docs/modules/lower.html#function-of-the-ir-alone`).
+3. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
    This comes last because the steps before it show what the format has to support.
    - Would change the design: Vortex not giving the scans what they need (`docs/modules/storage.html#zipped-scan`).
 
