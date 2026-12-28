@@ -19,13 +19,14 @@
 //!   statement, which lists the groups too, and a pass can go on from there.
 //! - Calls and reference blocks that are stored in strips become entries strip by strip, in a statement with
 //!   a branch for each, and then a pass goes on as from a read. A task has whole strips.
-//! - A product of the columns with themselves ends a pass too. Every task holds a whole result, so one that
-//!   is over the limit is an error. The rows are read once, at two variables over the columns.
+//! - A product of the columns with themselves ends a pass too. If a task can hold a whole result, the rows
+//!   are multiplied as they are computed, and are read once, at two variables over the columns. If not, what
+//!   is multiplied is stored as tiles, and the product of those is computed in boxes.
 //! - A frame that two passes need is computed in both.
 //! - A sort is of a small frame, or of a table that has no entries.
 //!
-//! Anything else is an error that names the frame. Not built yet: the blocked order; boxes and their
-//! limits; missing rows; sparse layouts, but for dense calls from strips; reductions of the rows at two
+//! Anything else is an error that names the frame. Not built yet: the blocked order; choosing the shape of
+//! boxes and the size of tiles, which are given, and boxes of anything but a product; missing rows; sparse layouts, but for dense calls from strips; reductions of the rows at two
 //! sets of columns in one pass; a lookup in a large table by another key than that of the rows, or from
 //! the columns, or next to dense calls; groups of the columns, a lookup in groups, and reductions by one
 //! Group at two sets of columns; other joins; a product of two sets of columns or of rows, one with a weight,
@@ -40,7 +41,7 @@ use crate::frames::{
     Action, Body, Branch, Cell, Cuts, Dimension, DimensionKind, FieldType, Frame, FrameError,
     FrameKind, Key, Lookup, Match, NO_BLOCKS, Place, Places, ReadPart, ReadStrips, Scheduled,
     ScheduledAction, ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement,
-    ScheduledSubscript, Statement, Subscript, THIS, Target, Term,
+    ScheduledSubscript, Statement, Subscript, THIS, Target, Term, Tiles,
 };
 use crate::layout::{Coord, Layout};
 use crate::types::{Name, Value, key_order, unused_name};
@@ -67,8 +68,12 @@ pub struct Limits {
     pub max_small: u64,
     /// The most ranges of keys that the two sides of a join are cut into.
     pub partitions: usize,
-    /// The most bytes of a result that a task may hold.
+    /// The most bytes of a result that a task may hold. A larger product is computed in boxes.
     pub max_held: u64,
+    /// The rows and columns of a tile.
+    pub tile: [usize; 2],
+    /// The blocks in a box of a product: along its first set of columns, along the other, and strips.
+    pub product_box: [usize; 3],
     /// The processes that run tasks.
     pub workers: usize,
 }
@@ -79,6 +84,8 @@ impl Default for Limits {
             max_small: 64 << 20,
             partitions: 16,
             max_held: 4 << 30,
+            tile: [256, 4096],
+            product_box: [4, 4, 64],
             workers: 1,
         }
     }
@@ -88,11 +95,6 @@ impl Default for Limits {
 pub enum ScheduleError {
     #[error("{frame}: {form} is not built yet")]
     NotBuilt { frame: String, form: &'static str },
-    #[error(
-        "a product of {cols} columns takes {bytes} bytes in every task, and the limit is {limit}: a \
-         product in blocks is not built yet"
-    )]
-    TooLarge { cols: usize, bytes: u64, limit: u64 },
     /// A scheduled frame did not type-check, which is a mistake in this pass.
     #[error(transparent)]
     Frame(#[from] FrameError),
@@ -1912,69 +1914,230 @@ impl<'a> Scheduler<'a> {
         let form = self.form(frame)?;
         let (_, over) = form.row.expect("it has rows");
         let (_, cols) = form.col.expect("it has columns");
+        let outputs = statement.outputs.iter().map(|(name, _)| name);
+        let wanted = self.wants(frame, outputs)?;
+        let rows = self.relation(&over, wanted, false)?;
         // Those that are stored are at least as many as there are.
-        let count = self.metadata.coordinates(&self.stored(&cols));
-        let bytes = (count as u64).saturating_mul(count as u64);
+        let count = self.metadata.coordinates(&self.stored(&cols)) as u64;
+        let bytes = count.saturating_mul(count);
         let bytes = bytes.saturating_mul(size_of::<f64>() as u64);
-        let limit = self.limits.max_held;
-        if bytes > limit {
-            return Err(ScheduleError::TooLarge {
-                cols: count,
-                bytes,
-                limit,
-            });
+        if bytes > self.limits.max_held {
+            return self.product_of_tiles(frame, statement, vars, &cols, &rows);
         }
 
-        let outputs: Vec<&Name> = statement.outputs.iter().map(|(name, _)| name).collect();
-        let wanted = self.wants(frame, outputs.iter().copied())?;
-        let rows = self.relation(&over, wanted, false)?;
         // The rows are an input for each of the two, at the variable of its own.
         let one = Inputs::new(self, frame, Some(&rows), Some(&cols))?;
         let other = one.beside()?;
         let mut sides = [one, other];
         let mut found = Vec::new();
-        for name in outputs {
-            let (Body::Term(term), aggregator) = line(statement, name) else {
-                unreachable!("an index field is not built")
-            };
-            let places = term.args.iter().map(|arg| self.side(statement, arg, vars));
-            let places: Option<Vec<Option<usize>>> = places.collect();
-            // One that does not vary is at whichever is left.
-            let swapped = match places.as_deref() {
-                Some([Some(0) | None, Some(1) | None]) => false,
-                Some([Some(1) | None, Some(0) | None]) => true,
-                _ => return not_built(frame, "a dot of values that vary along the same columns"),
-            };
+        for (name, _) in &statement.outputs {
             let mut args = Vec::new();
-            for (i, arg) in term.args.iter().enumerate() {
-                let side = &mut sides[usize::from((i == 1) != swapped)];
-                let mut reads = HashMap::new();
-                for field in arg.fields_read() {
-                    let read = self.read(frame, statement, &field)?;
-                    reads.insert(field, side.field(&read)?);
-                }
-                args.push(arg.rename(&|field| reads[field].clone()));
+            for (arg, side) in self
+                .sides(frame, statement, name, vars)?
+                .iter()
+                .zip(&mut sides)
+            {
+                args.push(self.renamed(frame, statement, arg, side)?);
             }
-            // The one along the first variable comes first, and `dot` does not mind.
-            if swapped {
-                args.reverse();
-            }
-            let body = Term { args, weight: None };
-            found.push((name.clone(), aggregator.cloned(), ScheduledBody::Term(body)));
+            found.push((name, args));
         }
         let [one, other] = sides;
         let as_vars = [&one, &other].map(|side| side.col.clone().expect("it has columns").0);
-        let nested = Scheduler::nested(statement, vars, [&as_vars[0], &as_vars[1]]);
-        let outputs = found
-            .into_iter()
-            .map(|(name, aggregator, body)| ScheduledOutput {
-                name,
-                nested: nested.clone(),
-                aggregator,
-                body,
-            });
+        let nested = Scheduler::nested(statement, vars, as_vars.each_ref());
+        let outputs = found.into_iter();
+        let outputs = outputs.map(|(name, args)| dot(name, &nested, args));
         let product = one.with(other, outputs.collect())?;
         Ok(product.in_tasks(self.limits.workers))
+    }
+
+    /// What is multiplied is stored, and then multiplied:
+    ///
+    /// ```text
+    /// G.x[st, cb][v, c] = F.x[v][c]    # as tiles
+    /// K[ca, cb][a, b] += dot(G.x[st, ca][v, a], G.y[st, cb][v, b])    boxes (ca: …, cb: …, st: …)
+    /// ```
+    fn product_of_tiles(
+        &self,
+        frame: &Frame,
+        statement: &Statement,
+        vars: [&Name; 2],
+        cols: &Dimension,
+        rows: &Columns,
+    ) -> Result<Scheduled> {
+        // Both arguments at one variable over the columns, so that one that is there twice is stored once.
+        let mut inputs = Inputs::new(self, frame, Some(rows), Some(cols))?;
+        let mut stored: Vec<Expr> = Vec::new();
+        let mut products = Vec::new();
+        for (name, _) in &statement.outputs {
+            let mut args = Vec::new();
+            for arg in self.sides(frame, statement, name, vars)? {
+                let arg = self.renamed(frame, statement, arg, &mut inputs)?;
+                let known = stored.iter().position(|other| *other == arg);
+                args.push(known.unwrap_or_else(|| {
+                    stored.push(arg);
+                    stored.len() - 1
+                }));
+            }
+            products.push((name, args));
+        }
+        let (of, fields) = Scheduler::entries(rows, inputs, stored)?;
+        let (row, col) = (
+            &of.top()[0].role,
+            &of.field(&fields[0]).expect("it is stored").nested[0].0,
+        );
+
+        // The roles are columns of the result, which has these fields too.
+        let outputs = statement.outputs.iter().map(|(name, _)| name);
+        let roles = statement.branches[0].to.keys();
+        let mut taken: Vec<&Name> = outputs
+            .chain(roles)
+            .chain(&fields)
+            .chain([row, col])
+            .collect();
+        let strip = unused_name(&taken, "st");
+        let block = unused_name(&taken, "cb");
+        taken.extend([&strip, &block]);
+        let other_block = unused_name(&taken, "cb");
+        let other_col = unused_name(&taken, col);
+        let tiles = Tiles {
+            of: of.clone(),
+            fields: fields.clone(),
+            rows: self.limits.tile[0],
+            cols: self.limits.tile[1],
+        };
+        let tiles = Scheduled::tiles(tiles, [&strip, &block])?;
+
+        let of_tile = &tiles.fields()[0].nested;
+        let [st, cb] = [0, 1].map(|i| tiles.top()[i].dimension.clone());
+        let [r, c] = [0, 1].map(|i| of_tile[i].1.clone());
+        let input = |name: &str, block_var: &Name, col_var: &Name| {
+            let at = [
+                (&strip, &strip),
+                (&block, block_var),
+                (row, row),
+                (col, col_var),
+            ];
+            let at = at.map(|(role, var)| (role.clone(), ScheduledSubscript::Var(var.clone())));
+            ScheduledInput {
+                name: name.into(),
+                frame: tiles.clone(),
+                at: at.into(),
+            }
+        };
+        let nested = Scheduler::nested(statement, vars, [col, &other_col]);
+        let sides = ["F", "G"];
+        let outputs = products.into_iter().map(|(name, args)| {
+            let args = args.into_iter().zip(sides);
+            let args = args.map(|(i, side)| Expr::Field(FieldRef::new(side, &fields[i])));
+            dot(name, &nested, args.collect())
+        });
+        let top = [&block, &other_block];
+        let product = Scheduled::statement(ScheduledStatement {
+            extends: None,
+            vars: vec![
+                (strip.clone(), st),
+                (row.clone(), r),
+                (block.clone(), cb.clone()),
+                (col.clone(), c.clone()),
+                (other_block.clone(), cb),
+                (other_col.clone(), c),
+            ],
+            inputs: vec![
+                input(sides[0], &block, col),
+                input(sides[1], &other_block, &other_col),
+            ],
+            top: top
+                .map(|var| (var.clone(), Target::Var(var.clone())))
+                .into(),
+            outputs: outputs.collect(),
+        })?;
+        let sizes = [block, other_block, strip].into_iter();
+        let sizes: Vec<_> = sizes.zip(self.limits.product_box).collect();
+        Ok(product.in_boxes(&sizes)?)
+    }
+
+    /// A relation that has these entries, and what each is called in it: the rows, if they are all fields that
+    /// it has at these columns, or a statement that computes them.
+    fn entries(
+        rows: &Columns,
+        inputs: Inputs,
+        wanted: Vec<Expr>,
+    ) -> Result<(Scheduled, Vec<Name>)> {
+        let (row, _) = inputs.row.clone().expect("they are entries of rows");
+        let (col, _) = inputs.col.clone().expect("they are entries of columns");
+        let of_rows = &inputs.inputs[0];
+        let there = wanted.iter().map(|entry| {
+            let Expr::Field(field) = entry else {
+                return None;
+            };
+            let field = Some(field).filter(|field| field.input == of_rows.name)?;
+            let [(role, _)] = &rows.frame.field(&field.field)?.nested[..] else {
+                return None;
+            };
+            let is_here = of_rows.at.get(role) == Some(&ScheduledSubscript::Var(col.clone()));
+            is_here.then(|| field.field.clone())
+        });
+        if let Some(fields) = there.collect::<Option<Vec<Name>>>() {
+            return Ok((rows.frame.clone(), fields));
+        }
+        let names = (0..wanted.len()).map(|i| unused_name(&[&row, &col], &format!("x{i}")));
+        let names: Vec<Name> = names.collect();
+        let outputs = names
+            .iter()
+            .zip(wanted)
+            .map(|(name, entry)| ScheduledOutput {
+                name: name.clone(),
+                nested: vec![(col.clone(), col.clone())],
+                aggregator: None,
+                body: ScheduledBody::Term(Term {
+                    args: vec![entry],
+                    weight: None,
+                }),
+            });
+        let outputs = outputs.collect();
+        let entries = inputs.statement(None, vec![(row.clone(), Target::Var(row))], outputs)?;
+        Ok((entries, names))
+    }
+
+    /// The arguments of a dot: the one along the first variable and the one along the other. `dot` does not
+    /// mind which comes first. One that does not vary is whichever is left.
+    fn sides<'s>(
+        &self,
+        frame: &Frame,
+        statement: &'s Statement,
+        output: &Name,
+        vars: [&Name; 2],
+    ) -> Result<[&'s TypedExpr; 2]> {
+        let (Body::Term(term), _) = line(statement, output) else {
+            unreachable!("an index field is not built")
+        };
+        let places = term.args.iter();
+        let places = places.map(|arg| self.side(statement, arg, vars));
+        let places: Option<Vec<Option<usize>>> = places.collect();
+        let [x, y] = &term.args[..] else {
+            unreachable!("a dot has two arguments")
+        };
+        match places.as_deref() {
+            Some([Some(0) | None, Some(1) | None]) => Ok([x, y]),
+            Some([Some(1) | None, Some(0) | None]) => Ok([y, x]),
+            _ => not_built(frame, "a dot of values that vary along the same columns"),
+        }
+    }
+
+    /// An expression of a statement, as one of these inputs.
+    fn renamed(
+        &self,
+        frame: &Frame,
+        statement: &Statement,
+        expr: &TypedExpr,
+        inputs: &mut Inputs,
+    ) -> Result<Expr> {
+        let mut reads = HashMap::new();
+        for field in expr.fields_read() {
+            let read = self.read(frame, statement, &field)?;
+            reads.insert(field, inputs.field(&read)?);
+        }
+        Ok(expr.rename(&|field| reads[field].clone()))
     }
 
     /// Which of two variables over the columns an expression varies along, if it is one of them at most.
@@ -2001,13 +2164,18 @@ impl<'a> Scheduler<'a> {
         Some(side)
     }
 
-    /// `M[][a, b] = f(K.x[][a, b], V.y[])`
+    /// `M[][a, b] = f(K.x[][a, b], V.y[])`, or the same for each tile of `K`.
     fn map_of_square(
         &self,
         frame: &Frame,
         statement: &Statement,
         vars: [&Name; 2],
     ) -> Result<Scheduled> {
+        // What a block is called, which is a column of the result and a variable.
+        let taken = statement.outputs.iter().map(|(name, _)| name);
+        let taken = taken.chain(statement.branches[0].to.keys()).chain(vars);
+        let taken: Vec<&Name> = taken.collect();
+        let block = |role: &Name| unused_name(&taken, role);
         let mut inputs: Vec<ScheduledInput> = Vec::new();
         let mut outputs = Vec::new();
         let mut squares: Vec<(Frame, Scheduled)> = Vec::new();
@@ -2025,6 +2193,10 @@ impl<'a> Scheduler<'a> {
                         Some((_, square)) => square.clone(),
                         None => self.square(&cell.frame)?,
                     };
+                    let known = squares.iter().find(|(_, known)| *known != square);
+                    if known.is_some() && !square.top().is_empty() {
+                        return not_built(frame, "a matrix computed from two in blocks");
+                    }
                     squares.push((cell.frame.clone(), square.clone()));
                     let at = cell.at.iter().map(|(role, at)| match at {
                         Place::Var(var) => {
@@ -2032,7 +2204,11 @@ impl<'a> Scheduler<'a> {
                         }
                         Place::Through(..) => None,
                     });
-                    let Some(at) = at.collect() else {
+                    let blocks = square.top().iter().map(|top| {
+                        let var = ScheduledSubscript::Var(block(&top.role));
+                        Some((top.role.clone(), var))
+                    });
+                    let Some(at) = at.chain(blocks).collect() else {
                         return not_built(frame, "a gather from a matrix");
                     };
                     (add(&mut inputs, "V", &square, at), of)
@@ -2059,12 +2235,18 @@ impl<'a> Scheduler<'a> {
         let Some((_, square)) = squares.first() else {
             return not_built(frame, "a matrix that is computed from no other");
         };
+        let blocks = square.top().iter();
+        let blocks = blocks.map(|top| (block(&top.role), top.dimension.clone()));
+        let top = blocks.clone();
         let over = square.fields()[0].nested[0].1.clone();
+        let nested = vars.map(|var| (var.clone(), over.clone()));
         Ok(Scheduled::statement(ScheduledStatement {
             extends: None,
-            vars: vars.map(|var| (var.clone(), over.clone())).into(),
+            vars: blocks.chain(nested).collect(),
             inputs,
-            top: vec![],
+            top: top
+                .map(|(var, _)| (var.clone(), Target::Var(var)))
+                .collect(),
             outputs,
         })?)
     }
@@ -2328,6 +2510,16 @@ fn whole(frame: &Frame, field: &Name) -> Field {
     };
     let (cell, name) = cell.found(field);
     (cell.frame, name)
+}
+
+/// `K.name[..][nested] += dot(args)`
+fn dot(name: &Name, nested: &[(Name, Name)], args: Vec<Expr>) -> ScheduledOutput<Expr> {
+    ScheduledOutput {
+        name: name.clone(),
+        nested: nested.to_vec(),
+        aggregator: Some("dot".into()),
+        body: ScheduledBody::Term(Term { args, weight: None }),
+    }
 }
 
 fn is_read((frame, _): &Field) -> bool {

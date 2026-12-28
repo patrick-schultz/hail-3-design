@@ -12,7 +12,7 @@
 //! reducing the places is a reduction through the grid.
 //!
 //! Not built yet: missing rows, with `else` and `for every`, except those that a Lookup does not find;
-//! loop orders; boxes; filters, sorts and lookups of blocks; two variables over places in one block; joins
+//! loop orders; filters, sorts and lookups of blocks; two variables over places in one block; joins
 //! through an index field, but for those to a tile; several branches that are not over the same variables;
 //! writing through an index field, but to a group or out of a block; the elements of an array and the ties
 //! of a key as ragged roles.
@@ -44,6 +44,8 @@ struct Node {
     materialized: bool,
     /// How many tasks add up what it reduces, if that is not one for each partition.
     tasks: Option<usize>,
+    /// How many blocks of each variable a task has, if it is not the partitions of the input that say.
+    boxes: Option<Vec<(Name, usize)>>,
     /// An unscheduled frame over the top-level dimensions, for when no field is one of its own.
     rows: Option<Frame>,
 }
@@ -787,6 +789,30 @@ impl Scheduled {
         }))
     }
 
+    /// The same frame, computed in boxes. A box has this many blocks of each variable that is over blocks, or
+    /// what is left of them at the end, and is a task that has the threads of a whole worker. A box that is cut
+    /// along a variable that is reduced has a part of the result, and the parts are combined.
+    pub fn in_boxes(&self, sizes: &[(Name, usize)]) -> Result<Scheduled, FrameError> {
+        let bad = || FrameError::BadBoxes(boxes(sizes));
+        let ScheduledKind::Statement(statement) = self.kind() else {
+            return Err(bad());
+        };
+        let grids = statement.vars.iter();
+        let grids: Vec<&Grid> = grids.filter_map(|(_, over)| over.grid()).collect();
+        let blocks = statement.vars.iter();
+        let blocks = blocks.filter(|(_, over)| grids.iter().any(|grid| grid.blocks() == over));
+        let blocks: BTreeSet<&Name> = blocks.map(|(var, _)| var).collect();
+        let sized: BTreeSet<&Name> = sizes.iter().map(|(var, _)| var).collect();
+        let is_whole = sized.len() == sizes.len() && sizes.iter().all(|(_, size)| *size > 0);
+        if !is_whole || blocks != sized || blocks.is_empty() {
+            return Err(bad());
+        }
+        Ok(Scheduled(Arc::new(Node {
+            boxes: Some(sizes.to_vec()),
+            ..Node::clone(&self.0)
+        })))
+    }
+
     fn new(
         top: Vec<TopLevel>,
         fields: Vec<ScheduledField>,
@@ -833,6 +859,7 @@ impl Scheduled {
             kind,
             materialized: false,
             tasks: None,
+            boxes: None,
             rows,
         })))
     }
@@ -887,6 +914,11 @@ impl Scheduled {
     /// The number that [`in_tasks`](Self::in_tasks) was given.
     pub fn tasks(&self) -> Option<usize> {
         self.0.tasks
+    }
+
+    /// What [`in_boxes`](Self::in_boxes) was given.
+    pub fn boxes(&self) -> Option<&[(Name, usize)]> {
+        self.0.boxes.as_deref()
     }
 
     /// Whether the frames that read this one have it as a value in their plans.
@@ -946,6 +978,12 @@ impl Scheduled {
             }
         }
     }
+}
+
+/// The sizes of a box as they are written: `cb: 2, cb2: 1, st: 32`.
+pub(super) fn boxes(sizes: &[(Name, usize)]) -> String {
+    let sizes = sizes.iter().map(|(var, size)| format!("{var}: {size}"));
+    sizes.collect::<Vec<_>>().join(", ")
 }
 
 fn role_of<'a>(frame: &'a Frame, role: &str) -> Result<&'a Dimension, FrameError> {

@@ -388,29 +388,24 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
 
     <h3 id="canary-2-products">(b) and (c) The matrix products</h3>
     <p>
-      Both products read the tiles of the stored <code>G</code>, which a list of <a href="matrix-products.html#list-of-boxes">boxes</a> names in pairs, so nothing is joined.
+      Both products read the tiles of the stored <code>G</code>, which <a href="matrix-products.html#list-of-boxes">the scan lists in pairs</a>, so nothing is joined.
       The genotypes are standardized once a pair is loaded: <code>std(g, mean, len) = coalesce((g - mean) / len, 0.0)</code>.
     </p>
-<pre><code>B1[b, i]      = boxes over (cb, cb2, st), cb ≤ cb2,           with g: tile G[st, cb],  g2: tile G[st, cb2]
-B2[b, i]      = boxes over (st, st2, cb), st and st2 near,    with g: tile G[st, cb],  g2: tile G[st2, cb]
-                                                              # both with mean and len, lists of each strip
-
-rrm[cb, cb2][s, s2] += dot(std(B1.g[b, i][v, s], …), std(B1.g2[b, i][v, s2], …))    inputs B1   else 0.0
-ld[st, st2][v, w]   += dot(std(B2.g[b, i][v, s], …), std(B2.g2[b, i][w, s], …))     inputs B2   else 0.0
+<pre><code>rrm[cb, cb2][s, s2] += dot(std(G.g[st, cb][v, s], …), std(G.g[st, cb2][v, s2], …))  over st, v                       boxes (…)
+ld[st, st2][v, w]   += dot(std(G.g[st, cb][v, s], …), std(G.g[st2, cb][w, s], …))   over cb, s  where near[st, st2]  boxes (…)
 out = band(ld)</code></pre>
-<pre><code>rrm = γ[cb, cb2; tile(over(dot))(z, z2)](π[z = std(g, …), z2 = std(g2, …)](Scan(B1)))
+<pre><code>rrm = γ[cb, cb2; over(tile(dot))(z, z2)](π[z = std(g, …), z2 = std(g2, …)](TilePairs(G)))
 m   = γ[; sum(rows)](σ[cb = 0](Scan(G)))                                    -- variants kept; rrm is then scaled by samples / m
 
-ld  = π[band(…)](γ[strip, strip2; tile(over(dot))(z, z2)](
-          π[z = std(g, …), z2 = std(g2, …)](Scan(B2))))</code></pre>
+ld  = π[band(…)](γ[strip, strip2; over(tile(dot))(z, z2)](
+          π[z = std(g, …), z2 = std(g2, …)](TilePairs(G, near))))</code></pre>
     <ul>
-      <li><strong>Both are driven by a list of <a href="../modules/schedule.html#tasks-are-boxes">boxes</a>.</strong>
-      <code>B1</code> and <code>B2</code> have one row per product of two tiles, and are scanned one box per task.
+      <li><strong>Both are cut into <a href="../modules/schedule.html#tasks-are-boxes">boxes</a>.</strong>
+      The scan has one row for each product of two tiles, and one partition for each box.
       Every dimension can be cut, so a task does not grow with the samples or with the variants.
-      The tiles of <code>G</code> are stored by then, so the lists can say where each one is.</li>
-      <li><strong>The list says what is computed.</strong>
-      <code>B1</code> holds half of the symmetric result.
-      The LD weight <code>near</code> does not vary over <code>s</code>, so it decides which cells are computed at all: <code>B2</code> holds the pairs of strips with any variants in range, and <code>band</code> sets the remaining cells out of range to 0.0.</li>
+      The tiles of <code>G</code> are stored by then, so the scan can list them.</li>
+      <li><strong>The list holds only what is computed.</strong>
+      The LD weight <code>near</code> does not vary over <code>s</code>, so it decides which cells are computed at all: the scan lists the pairs of strips with any variants in range, and <code>band</code> sets the remaining cells out of range to 0.0.</li>
       <li><strong>The only exchange is DataFusion’s,</strong> between the two phases of the aggregate.
       It carries partial output blocks, at most one per box and output block.</li>
       <li><strong>The scan loads the tiles,</strong> <a href="../modules/tiles.html#loading">one product to a batch</a>.

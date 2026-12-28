@@ -179,11 +179,6 @@ fn a_product_is_an_aggregate_with_one_column_twice() {
     for operator in ["Join", "Repartition", "SortExec"] {
         assert!(!plan.contains(operator), "{plan}");
     }
-    let too_large = engine.with_max_held(4 * 4 * 8 - 1);
-    let error = block_on(too_large.collect(&action))
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("takes 128 bytes in every task"), "{error}");
 }
 
 /// The entries are read once and at every column. The aggregates of fewer columns share one gather.

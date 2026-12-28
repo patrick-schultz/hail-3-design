@@ -186,6 +186,19 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       The session has it as an extension, and the operator is given it when it is made.</li>
     </ul>
 
+    <h3 id="tile-pairs"><code>TilePairs</code></h3>
+    <p>
+      A table with a row for each two tiles of a strip, over a <code>StoredTiles</code>.
+      It is the input of <a href="../topics/matrix-products.html#list-of-boxes">a matrix product in blocks</a>.
+    </p>
+    <ul>
+      <li><strong>Its partitions are the boxes.</strong>
+      The product says how many blocks and strips a box has, and the list is made when the scan is planned, after the tiles are stored.</li>
+      <li><strong>It <a href="tiles.html#loading">loads the tiles</a>,</strong> in batches of one row, and holds those of two strips.</li>
+      <li><strong>One partition runs at a time in a process,</strong> because whoever multiplies the tiles uses every thread.
+      The others wait at a semaphore of the operator.</li>
+    </ul>
+
     <h3 id="write-through"><code>WriteThrough</code></h3>
     <p>
       A sink that passes its rows on, so that writing a frame and reducing it take <a href="schedule.html#several-readers">one pass</a>:

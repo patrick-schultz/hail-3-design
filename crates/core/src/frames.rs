@@ -345,6 +345,10 @@ pub enum FrameError {
     NotEntries(Name),
     #[error("a tile cannot have {0} rows and {1} columns")]
     BadTiles(usize, usize),
+    #[error(
+        "the boxes of a statement have a size for each variable over blocks, and no other: {0}"
+    )]
+    BadBoxes(String),
     #[error("a scheduled read is of stored frames, and one was computed")]
     NotStored,
     #[error("a read takes the places of {0} from a small materialized frame, held as lists")]

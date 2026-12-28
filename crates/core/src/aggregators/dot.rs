@@ -1,6 +1,7 @@
 //! `dot`, the sum of `x * y`: the leaf, and its state for each cell of a tile, where an input row has the
 //! `x` of every row of the tile and the `y` of every column.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, AsArray, Float64Array, ListArray};
@@ -125,7 +126,7 @@ impl Aggregator for TileOfDot {
 }
 
 /// How many rows are multiplied at a time. With fewer, more time goes to reading and writing the tile than
-/// to arithmetic.
+/// to arithmetic. As many rows that are in memory one after another are multiplied where they are.
 const AT_ONCE: usize = 256;
 
 /// The products of some rows, and the rows that are not multiplied yet.
@@ -175,6 +176,18 @@ impl Product {
         self.waiting += 1;
         if self.waiting == AT_ONCE {
             self.multiply();
+        }
+    }
+
+    /// Add rows that are one after another in memory, with no `y` if it is the same as `x`.
+    fn push_all(&mut self, x: &[f64], y: Option<&[f64]>, rows: usize) {
+        match y {
+            None if self.is_half => add_half_gram(&mut self.cells, x, rows),
+            None => add_gram(&mut self.cells, x, x, rows),
+            Some(y) => {
+                self.make_whole();
+                add_gram(&mut self.cells, x, y, rows);
+            }
         }
     }
 
@@ -245,6 +258,21 @@ impl Products {
     }
 }
 
+/// Some lists of a column, if they have one length and nothing is `NA`: that length, and their elements.
+fn block(column: &ListArray, lists: Range<usize>) -> Option<(usize, &[f64])> {
+    let values = column.values().as_primitive::<Float64Type>();
+    if column.null_count() > 0 || values.null_count() > 0 {
+        return None;
+    }
+    let ends = &column.value_offsets()[lists.start..=lists.end];
+    let length = ends[1] - ends[0];
+    if ends.windows(2).any(|pair| pair[1] - pair[0] != length) {
+        return None;
+    }
+    let [from, to] = [ends[0], ends[lists.len()]].map(|end| end.cast_unsigned() as usize);
+    Some((length.cast_unsigned() as usize, &values.values()[from..to]))
+}
+
 /// Whether two columns are the same memory.
 fn are_one(x: &ArrayRef, y: &ArrayRef) -> bool {
     Arc::ptr_eq(x, y) || x.to_data().ptr_eq(&y.to_data())
@@ -281,23 +309,40 @@ impl GroupedState for Products {
         let is_square = are_one(&args[0], &args[1]) && weights.factors.is_none();
         let [x, y] = [&args[0], &args[1]].map(|column| column.as_list::<i32>());
         self.resize(num_groups);
-        for (i, &group) in groups.of_each_value().iter().enumerate() {
-            if x.is_null(i) || y.is_null(i) {
+        let groups = groups.of_each_value();
+        let mut end = 0;
+        for run in groups.chunk_by(|a, b| a == b) {
+            let rows = end..end + run.len();
+            end = rows.end;
+            if run.len() >= AT_ONCE
+                && weights.factors.is_none()
+                && weights.kept.is_none()
+                && let [Some((height, xs)), Some((width, ys))] =
+                    [x, y].map(|column| block(column, rows.clone()))
+            {
+                let tile = self.tile(run[0], height, width)?;
+                tile.push_all(xs, (!is_square).then_some(ys), run.len());
                 continue;
             }
-            let [x, y] = [x, y].map(|column| elements(column, i));
-            let tile = self.tile(group, x.len(), y.len())?;
-            // A row that is not counted still says how large the tile is.
-            let factor = weights.factors.as_ref().map_or(1.0, |factors| factors[i]);
-            if weights.kept.as_ref().is_some_and(|kept| !kept.value(i)) || factor == 0.0 {
-                continue;
-            }
-            if spoils(&x, &y) {
-                tile.add_present(&x, &y, factor);
-            } else if is_square {
-                tile.push_square(or_zero(&x));
-            } else {
-                tile.push(or_zero(&x).map(|x| x * factor), or_zero(&y));
+            for i in rows {
+                let group = groups[i];
+                if x.is_null(i) || y.is_null(i) {
+                    continue;
+                }
+                let [x, y] = [x, y].map(|column| elements(column, i));
+                let tile = self.tile(group, x.len(), y.len())?;
+                // A row that is not counted still says how large the tile is.
+                let factor = weights.factors.as_ref().map_or(1.0, |factors| factors[i]);
+                if weights.kept.as_ref().is_some_and(|kept| !kept.value(i)) || factor == 0.0 {
+                    continue;
+                }
+                if spoils(&x, &y) {
+                    tile.add_present(&x, &y, factor);
+                } else if is_square {
+                    tile.push_square(or_zero(&x));
+                } else {
+                    tile.push(or_zero(&x).map(|x| x * factor), or_zero(&y));
+                }
             }
         }
         Ok(())

@@ -7,7 +7,7 @@ This is the top-level plan. It holds the order of the work and the reasons for i
 Every part of the core design has run in the prototype at least once, and the questions that cut across modules are settled.
 Only then do we decide what to deliver to users first.
 
-The prototype runs dense pipelines, with lookups in tables and groups of rows, dense calls from a VDS, and small matrix products (`docs/topics/code-structure.html#built`).
+The prototype runs dense pipelines, with lookups in tables and groups of rows, dense calls from a VDS, and a relatedness matrix, also in blocks (`docs/topics/code-structure.html#built`).
 The parts most likely to change the design are products and storage, so they come first, with the notation between them.
 
 ## Phase 1: prove the design

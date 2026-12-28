@@ -109,6 +109,9 @@ impl Scope {
         if tiles.is_empty() {
             return None;
         }
+        if let hail_core::expr::TypedKind::Field(_) = expr.kind() {
+            return Some(tiles.remove(0).1);
+        }
         let ty = |field: &FieldRef| types[field].arrow();
         let cell = translate(
             expr,

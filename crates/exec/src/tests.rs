@@ -5,6 +5,7 @@ mod distributed;
 mod engine;
 mod lower;
 mod processes;
+mod products;
 mod source;
 mod storage;
 mod stored;

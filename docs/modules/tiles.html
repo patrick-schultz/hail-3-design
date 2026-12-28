@@ -77,12 +77,12 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
 
     <ul>
       <li><strong>Matrix multiplication is an aggregate over pairs of tiles.</strong>
-      <a href="../topics/matrix-products.html#list-of-boxes"><code>schedule</code></a> lists the pairs, a scan loads them, and one aggregate, <a href="aggregators.html#tiles-as-state"><code>dot</code></a>, multiplies each pair and adds the product to its output tile:
-        <pre><code>A @ B  =  γ[rb, cb'; tile(over(dot))(a, b)]( Scan(pairs (A[rb, k], B[k, cb'])) )</code></pre>
+      <a href="../topics/matrix-products.html#list-of-boxes">A scan</a> lists the pairs and loads them, and one aggregate, <a href="aggregators.html#tiles-as-state"><code>dot</code></a>, multiplies each pair and adds the product to its output tile:
+        <pre><code>A @ B  =  γ[rb, cb'; over(tile(dot))(a, b)]( Scan(pairs (A[rb, k], B[k, cb'])) )</code></pre>
       </li>
       <li><strong>Pairs are found before the tiles are read.</strong>
       A join of tiles would collect thousands of 128&nbsp;MB values into one batch.
-      The names of the stored tiles are in the manifest, so <code>schedule</code> does the matching there, and tiles are never joined.</li>
+      Where each tile is stored is known when the scan is planned, so the matching is done there, and tiles are never joined.</li>
       <li><strong>Block sparsity is just row absence (zero extra metadata).</strong>
       The block variables are top-level and the fill is <code>0.0</code>, so a tile with no row in <code>T(rb, cb; x)</code> is all zeros.
       Every sparsity rule is then the combining rule of <a href="combine.html#design-detail">fills and combining</a> applied at the block level:</li>
@@ -171,11 +171,11 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
     <h3 id="loading">Loading tiles</h3>
     <p>
       An aggregator cannot load a tile: in DataFusion 56.0.0 its update is an ordinary function, and a wait for the network inside it would block a worker thread <em>(checked: groups_accumulator.rs:208)</em>.
-      So the scan of the list does it, which is a table provider in <a href="storage.html"><code>storage</code></a>.
+      So the scan that lists the pairs does it, <a href="df_ext.html#tile-pairs"><code>TilePairs</code></a>.
       Its partitions are the <a href="schedule.html#tasks-are-boxes">boxes</a>, with the products of a box in order of strip:
     </p>
     <ol>
-      <li>The scan reads the tiles of the next products ahead of time.</li>
+      <li>The scan reads the tiles of the next strip while those of this one are multiplied.</li>
       <li>It emits a batch of <strong>one row</strong>, <code>(cb, cb2, z, z2)</code>, whose values are the loaded buffers and not copies.</li>
       <li>If the tiles hold <a href="../topics/matrix-products.html#what-is-stored">a smaller form</a> of the product’s inputs, a projection computes the inputs from them.</li>
       <li>The aggregate multiplies the pair, adds to its state, and asks for the next batch.</li>
@@ -188,11 +188,11 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
       <li><strong>A batch of one row costs nothing that matters.</strong>
       A full product is 1.4 × 10<sup>11</sup> operations, about 2 seconds at the 62 GFLOP/s of <a href="#product-library">one core</a>.</li>
       <li><strong>There is no cache to tune.</strong>
-      The scan knows the whole list, so it drops a tile after the last product that uses it.
+      The products of a box go strip by strip, so the tiles of a strip are dropped after its last product.
       A box of 2 × 2 output blocks holds at most 4 tiles of a strip, and as much again for the strip being read ahead.
       As allele counts that is 0.13&nbsp;GB.</li>
-      <li><strong>Reads need threads of their own.</strong>
-      On a thread shared with BLAS they would stop for the length of a product.</li>
+      <li><strong>The next strip is read by a task of its own.</strong>
+      The thread that multiplies does not ask for it until the product is done, so a read that waits for that thread would not run ahead.</li>
     </ul>
 
 
@@ -230,7 +230,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
       <p>
         <strong>Alternatives.</strong>
         Loading inside the aggregator, which blocks a thread for each read and cannot read ahead.
-        An operator of our own between the list and the aggregate: the same code, and the way to go if a list ever comes from a plan and not from <code>schedule</code>.
+        An operator of our own between the list and the aggregate: the same code, and the way to go if a list ever comes from a plan.
       </p>
       <p>
         <strong>Would reverse it.</strong>

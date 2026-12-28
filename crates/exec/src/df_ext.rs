@@ -8,6 +8,7 @@
 //! Not built yet: windows, memory accounting, and the other plan nodes.
 
 mod codec;
+mod pairs;
 mod ranges;
 mod tasks;
 mod tiles;
@@ -46,6 +47,7 @@ use hail_core::aggregators::{Aggregator, GroupedState, Groups};
 use hail_core::functions;
 
 pub use codec::{Codec, TILE_OF_DOT, TILE_OF_FIRST};
+pub use pairs::{ReadPairsExec, TilePairs};
 pub use ranges::{MergeSorted, RangesExec};
 pub use tasks::{InTasks, InTasksExec};
 pub use tiles::{ReadTilesExec, Scratch, StoreTiles, StoreTilesExec, StoredTiles};

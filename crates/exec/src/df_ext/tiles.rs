@@ -452,6 +452,28 @@ impl StoredTiles {
     pub fn fill(&self, store: ObjectStoreUrl, partitions: Vec<Vec<RecordBatch>>) {
         let _ = self.stored.set((store, partitions));
     }
+
+    /// Where the tiles are, and those of each strip. The strips are numbered through all partitions.
+    pub(super) fn strips(&self) -> Result<(&ObjectStoreUrl, Vec<Vec<TileRef>>)> {
+        let Some((store, stored)) = self.stored.get() else {
+            return exec_err!("a stored frame is read before it was written");
+        };
+        let mut strips: Vec<Vec<TileRef>> = Vec::new();
+        for partition in stored {
+            // The strips of every partition before it.
+            let before = strips.len() as i64;
+            for tile in partition.iter().flat_map(from_batch) {
+                let strip = before + tile.strip;
+                if strips.len() as i64 == strip {
+                    strips.push(vec![]);
+                }
+                let tiles = strips.last_mut();
+                let tiles = tiles.ok_or_else(|| exec_datafusion_err!("a strip is missing"))?;
+                tiles.push(TileRef { strip, ..tile });
+            }
+        }
+        Ok((store, strips))
+    }
 }
 
 #[async_trait]
@@ -471,23 +493,7 @@ impl TableProvider for StoredTiles {
         _: &[Expr],
         _: Option<usize>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let Some((store, stored)) = self.stored.get() else {
-            return exec_err!("a stored frame is read before it was written");
-        };
-        let mut strips: Vec<Vec<TileRef>> = Vec::new();
-        for partition in stored {
-            // The strips of every partition before it.
-            let before = strips.len() as i64;
-            for tile in partition.iter().flat_map(from_batch) {
-                let strip = before + tile.strip;
-                if strips.len() as i64 == strip {
-                    strips.push(vec![]);
-                }
-                let tiles = strips.last_mut();
-                let tiles = tiles.ok_or_else(|| exec_datafusion_err!("a strip is missing"))?;
-                tiles.push(TileRef { strip, ..tile });
-            }
-        }
+        let (store, strips) = self.strips()?;
         let count = state.config().target_partitions().min(strips.len()).max(1);
         let mut partitions = vec![vec![]; count];
         let total = strips.len();
@@ -495,16 +501,24 @@ impl TableProvider for StoredTiles {
             partitions[i * count / total].extend(tiles);
         }
         let scan = ReadTilesExec::try_new(self.schema(), store.clone(), partitions)?;
-        let scan: Arc<dyn ExecutionPlan> = Arc::new(scan);
-        let Some(projection) = projection else {
-            return Ok(scan);
-        };
-        let columns = projection.iter().map(|&column| {
-            let name = self.schema.field(column).name();
-            ProjectionExpr::new(Arc::new(Column::new(name, column)), name)
-        });
-        Ok(Arc::new(ProjectionExec::try_new(columns, scan)?))
+        projected(Arc::new(scan), projection)
     }
+}
+
+/// A scan with only these of its columns.
+pub(super) fn projected(
+    scan: Arc<dyn ExecutionPlan>,
+    projection: Option<&[usize]>,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    let Some(projection) = projection else {
+        return Ok(scan);
+    };
+    let schema = scan.schema();
+    let columns = projection.iter().map(|&column| {
+        let name = schema.field(column).name();
+        ProjectionExpr::new(Arc::new(Column::new(name, column)), name)
+    });
+    Ok(Arc::new(ProjectionExec::try_new(columns, scan)?))
 }
 
 /// Reads tiles, in batches of one. The next one is read while the last is used.
@@ -621,13 +635,18 @@ impl ExecutionPlan for ReadTilesExec {
 }
 
 async fn read(store: &dyn ObjectStore, schema: &SchemaRef, tile: &TileRef) -> Result<RecordBatch> {
-    let path = Path::parse(&tile.path).map_err(failed)?;
-    let bytes = store.get_range(&path, tile.bytes.clone()).await?;
-    let mut bytes = Buffer::from(bytes);
-    let values = StreamDecoder::new().decode(&mut bytes)?;
-    let values = values.ok_or_else(|| exec_datafusion_err!("{path} does not hold a tile"))?;
+    let values = load(store, tile).await?;
     let places = [tile.strip, tile.block];
     let places = places.map(|place| -> ArrayRef { Arc::new(Int64Array::from(vec![place])) });
     let columns = places.into_iter().chain(values.columns().iter().cloned());
     Ok(RecordBatch::try_new(Arc::clone(schema), columns.collect())?)
+}
+
+/// The fields of a tile, on one row.
+pub(super) async fn load(store: &dyn ObjectStore, tile: &TileRef) -> Result<RecordBatch> {
+    let path = Path::parse(&tile.path).map_err(failed)?;
+    let bytes = store.get_range(&path, tile.bytes.clone()).await?;
+    let mut bytes = Buffer::from(bytes);
+    let values = StreamDecoder::new().decode(&mut bytes)?;
+    values.ok_or_else(|| exec_datafusion_err!("{path} does not hold a tile"))
 }

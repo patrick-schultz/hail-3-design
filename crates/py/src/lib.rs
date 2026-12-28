@@ -19,7 +19,7 @@ use datafusion::prelude::SessionConfig;
 use hail_core::expr::TypeError;
 use hail_core::frames::{Action, Domain};
 use hail_core::hail2::{self, COVERED, Hail2Error, PRESENT};
-use hail_core::layout::{COORDINATE, Coord};
+use hail_core::layout::{COORDINATE, Coord, Layout};
 use hail_core::schedule::ScheduleError;
 use hail_core::types::{HailType, Name, Value};
 use hail_exec::distributed::processes::Processes;
@@ -68,7 +68,7 @@ fn of_storage(error: StorageError) -> PyErr {
 fn of_engine(error: EngineError) -> PyErr {
     match error {
         EngineError::Plan(
-            PlanError::Schedule(ScheduleError::NotBuilt { .. } | ScheduleError::TooLarge { .. })
+            PlanError::Schedule(ScheduleError::NotBuilt { .. })
             | PlanError::Lower(LowerError::NotBuilt { .. }),
         ) => not_built(error),
         _ => hail_error(error),
@@ -100,8 +100,8 @@ fn engine() -> PyResult<Arc<Engine>> {
     Ok(Arc::clone(started.insert(engine)))
 }
 
-/// Start the engine. With workers, each is a process that `command` starts, and they exchange files
-/// in `scratch`. `task_memory` is the most bytes of a result that a task may hold.
+/// Start the engine. With workers, each is a process that `command` starts. What a pipeline stores until it
+/// ends is in `scratch`. `task_memory` is the most bytes of a result that a task may hold.
 #[pyfunction]
 fn start(
     workers: Option<usize>,
@@ -125,6 +125,8 @@ fn start(
         let processes = Processes::new(workers, program, command.collect());
         let engine_on = engine.with_workers(Arc::new(processes), scratch);
         engine = engine_on.map_err(of_storage)?;
+    } else {
+        engine = engine.with_scratch(scratch).map_err(of_storage)?;
     }
     *started = Some(Arc::new(engine));
     Ok(())
@@ -346,9 +348,10 @@ struct BlockMatrix(hail2::BlockMatrix);
 
 #[pymethods]
 impl BlockMatrix {
-    /// One row, whose one field is the list of the rows of the matrix.
+    /// One row, whose one field is the list of the rows of the matrix. If it is in blocks, there is a row for each,
+    /// in order, with the number of the row block and of the column block first.
     fn collect(&self, py: Python<'_>) -> PyResult<Batches> {
-        collect(py, self.0.collect())
+        run(py, self.0.collect(), |_| 0)
     }
 }
 
@@ -390,6 +393,12 @@ type Batches = PyArrowType<Box<dyn RecordBatchReader + Send>>;
 
 /// Run an action. The result has its fields, and not its coordinates.
 fn collect(py: Python<'_>, action: Action) -> PyResult<Batches> {
+    // The coordinates come first.
+    run(py, action, |layout| layout.coordinates().len())
+}
+
+/// Run an action. The result has the columns of its layout from some place on.
+fn run(py: Python<'_>, action: Action, first: impl Fn(&Layout) -> usize) -> PyResult<Batches> {
     let engine = engine()?;
     let output = wait(py, async move { engine.collect(&action).await })?;
     let output = output.map_err(of_engine)?;
@@ -401,8 +410,7 @@ fn collect(py: Python<'_>, action: Action) -> PyResult<Batches> {
     {
         return Err(not_built("a call as a Python value is not built yet"));
     }
-    // The coordinates come first.
-    let first = output.layout.coordinates().len();
+    let first = first(&output.layout);
     let schema = hail_core::layout::schema(&output.layout);
     let fields: Vec<_> = (first..schema.fields().len()).collect();
     let schema = schema.project(&fields).map_err(hail_error)?;

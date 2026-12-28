@@ -77,7 +77,7 @@ pub fn schedule(action: &amp;Action, metadata: &amp;dyn Metadata, limits: &amp;T
       <li>Every stored input can be read in the order written, or an explicit layout conversion stands in front of it.</li>
       <li>The boxes of a statement cover each block combination it needs exactly once.</li>
       <li>Which variables are cut can change the logical plan.
-      Where they are cut changes only the list of boxes.
+      Where they are cut changes no other part of the schedule.
       DataFusion may then need fewer exchanges, as when boxes are cut <a href="#cut-between-groups">between groups</a>.</li>
       <li>The limits change no result, except in the last digits of floating-point sums.</li>
       <li>The output needs nothing more to be lowered: brackets, missing rows, fills and input kinds are all written in it.
@@ -463,7 +463,7 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
       The table is for tasks of one core.
       A product is <a href="../topics/matrix-products.html#small-products">one call that uses every thread</a>, so with 16 cores a task of 3 minutes is a box of 1,024 products.
       The box 4 × 4 × 64 then moves the fewest bytes, 1.0&nbsp;TB where 2 × 1 × 32 moves 2.6, and holds 2.4&nbsp;GB for all 16 cores <em>(computed)</em>.
-      In the scheduled form such a frame is marked with its number of tasks, as in <code># in 6 tasks</code>.
+      In the scheduled form the product says how large its boxes are, and the rows of a small product are marked with their number of tasks, as in <code># in 6 tasks</code>.
     </p>
     <p>
       The familiar plans for a single matrix are boxes too:
@@ -510,7 +510,8 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
     <p>
       Each box is a partition of a scan.
       When inputs are joined on a key they are sorted by, the pass gives every scan <a href="../topics/physical-planning.html#range-alignment-rule">the same split points</a>.
-      For a product of tiles it writes <a href="../topics/matrix-products.html#list-of-boxes">a list of boxes</a>, and the plan scans the list.
+      For a product of tiles the statement says how large a box is, as in <code>boxes (cb: 4, cb2: 4, st: 64)</code>, and <a href="../topics/matrix-products.html#list-of-boxes">the scan of the tiles</a> cuts its list of products by that.
+      The prototype takes the size from a setting, which users do not see.
     </p>
     <p>
       The pass places no exchange.

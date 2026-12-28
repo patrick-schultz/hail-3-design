@@ -7,10 +7,10 @@ The first is a question of meaning; the other two are small.
 
 ## Half of a symmetric product reads as zero
 
-`docs/topics/matrix-products.html#example` lists only the products with `cb ≤ cb2`, and ends with `else 0.0`.
-A missing row reads as its fill, so the other half of `K` reads as 0.0, not as the mirrored value.
-The scheduled frame then means something else than the statement it came from, and no page says how the other half is restored.
-The same holds for `kin_n` and `kin_d` on `docs/topics/statistical-methods.html`, and for `B1` on `docs/topics/walkthroughs.html`.
+Only the products with `cb ≤ cb2` are needed, and the prototype computes all of them (`docs/topics/matrix-products.html#measured`).
+If a frame held only those and ended with `else 0.0`, a missing row would read as its fill, so the other half of `K` would read as 0.0, not as the mirrored value.
+The scheduled frame would then mean something else than the statement it came from, and no page says how the other half is restored.
+The same holds for `kin_n` and `kin_d` on `docs/topics/statistical-methods.html`, and for `rrm` on `docs/topics/walkthroughs.html`.
 
 1. Decide what a frame that stores one triangle means.
    One candidate is a declared property under which a missing block reads as the transpose of its mirror (the redundancy map of `docs/topics/prior-art.html#tensor-compilers`).

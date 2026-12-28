@@ -76,8 +76,8 @@ const ENTRIES_IN_A_BATCH: usize = 128_000;
 /// system, unless a store is added for others.
 pub struct Engine {
     context: SessionContext,
-    max_small: u64,
-    max_held: u64,
+    /// The number of partitions and of workers here are not used.
+    limits: Limits,
     cluster: Option<Cluster>,
     /// Where a run stores tiles, if that is not the directory of the system for temporary files.
     scratch: Option<ListingTableUrl>,
@@ -117,8 +117,7 @@ impl Engine {
         let worker = Arc::new(Worker::new(context.clone(), Arc::new(Codec)));
         Engine {
             context,
-            max_small: Limits::default().max_small,
-            max_held: Limits::default().max_held,
+            limits: Limits::default(),
             cluster: None,
             scratch: None,
             worker,
@@ -128,13 +127,29 @@ impl Engine {
     /// The most bytes of a table that is held in memory as a whole. A larger one is joined.
     #[must_use]
     pub fn with_max_small(mut self, bytes: u64) -> Engine {
-        self.max_small = bytes;
+        self.limits.max_small = bytes;
         self
     }
 
-    /// The most bytes of a result that a task may hold. A product that is larger is an error.
+    /// The most bytes of a result that a task may hold. A larger product is computed in boxes, from tiles that
+    /// are stored in the scratch directory.
+    #[must_use]
     pub fn with_max_held(mut self, bytes: u64) -> Engine {
-        self.max_held = bytes;
+        self.limits.max_held = bytes;
+        self
+    }
+
+    /// The rows and columns of a tile.
+    #[must_use]
+    pub fn with_tile(mut self, size: [usize; 2]) -> Engine {
+        self.limits.tile = size;
+        self
+    }
+
+    /// The blocks in a box of a product: along its first set of columns, along the other, and strips.
+    #[must_use]
+    pub fn with_product_box(mut self, size: [usize; 3]) -> Engine {
+        self.limits.product_box = size;
         self
     }
 
@@ -208,13 +223,12 @@ impl Engine {
             .collect();
         let datasets = Datasets::open(self, &sources).await?;
         let limits = Limits {
-            max_small: self.max_small,
-            max_held: self.max_held,
             partitions: self.context.state().config().target_partitions(),
             workers: match &self.cluster {
                 Some(cluster) => cluster.executor.workers(),
                 None => 1,
             },
+            ..self.limits
         };
         Ok(plan(action, &datasets, &datasets, limits)?)
     }

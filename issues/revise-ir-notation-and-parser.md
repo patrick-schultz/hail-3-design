@@ -11,7 +11,6 @@ The current printed notation and the examples across `docs/` have drifted apart 
   - `{...}` is overloaded across field sets (`E.{GT, DP}`) and sparse/dynamic-key nested subscripts (`F[r, cb]{c}`, `x[r]{k[r][c]}[i]`, which also breaks the two-bracket invariant into three groups).
   - Scheduled key lookups (`F1.depth[F0.rid[v]]`) and row groups (`F1.dp[F0.gene[v]][s]`) look identical to index-field gathers and reduce-bys, and multi-field key lookups look two-dimensional.
   - Unscheduled reductions use `= agg over c of ...` while reduce-bys and scheduled reductions use `+= agg(...)` (doubling the aggregator name in `+= sum(...)`).
-  - Matrix-product box lists (`B[b, i] = boxes over ...` on `docs/topics/matrix-products.html`) introduce a synthetic `(b, i)` frame that does not erase back to the unscheduled IR (`docs/modules/model.html#one-model-or-two`).
 - **Naming:** `compact` is less familiar to Hail developers than `filter`; rename `compact` to `filter` in both code and docs.
 - **No round-trip check:** there is no parser for the printed IR, so nothing verifies that the printed form loses no detail — a prerequisite for the principle that `lower` depends on the printed scheduled IR alone (`docs/index.html#three-principles`, `docs/modules/lower.html#function-of-the-ir-alone`).
 

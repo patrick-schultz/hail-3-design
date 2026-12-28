@@ -1061,6 +1061,36 @@ impl DotCase {
         }
     }
 
+    /// The rows of each group as the elements of a few lists, for the aggregator along a list.
+    fn update_along(&self, state: &mut State) {
+        let list = HailType::array(HailType::Float64);
+        for group in 0..2 {
+            let own = self.rows.iter().filter(|row| row.0 == group);
+            let own: Vec<&DotRow> = own.collect();
+            for rows in own.chunk_by(|a, b| a.2.is_none() == b.2.is_none()) {
+                let column = |ty: &HailType, value: &dyn Fn(&DotRow) -> Value| {
+                    let elements = rows.iter().map(|row| value(row)).collect();
+                    to_arrow(&HailType::array(ty.clone()), &[Value::Array(elements)])
+                };
+                let x = column(&list, &|row| row.1.clone());
+                let y = match rows[0].2 {
+                    None => Arc::clone(&x),
+                    Some(_) => column(&list, &|row| row.2.clone().unwrap()),
+                };
+                let weights = self.weight.map(|ty| {
+                    let weights: Vec<Value> = rows.iter().map(|row| row.3.clone()).collect();
+                    let weights = weights_to_arrow(ty, 0, &weights);
+                    let offsets = OffsetBuffer::from_lengths([rows.len()]);
+                    let field = Field::new_list_field(weights.data_type().clone(), true);
+                    Arc::new(ListArray::new(field.into(), offsets, weights, None)) as ArrayRef
+                });
+                let groups = Groups::Explicit(&[group]);
+                let updated = state.state.update(&[x, y], groups, weights.as_ref(), 2);
+                updated.unwrap();
+            }
+        }
+    }
+
     /// The sum for each cell by itself.
     fn expected(&self, group: usize) -> Value {
         let own = self.rows.iter().filter(|row| row.0 == group);
@@ -1117,6 +1147,11 @@ proptest! {
         }
         case.update(&mut merged, two);
         prop_assert_eq!(&merged.finish(), &expected);
+
+        // As lists of rows, which are multiplied where they are if there are enough.
+        let mut state = State::new(over(tile_of_dot()), 2);
+        case.update_along(&mut state);
+        prop_assert_eq!(&state.finish(), &expected);
     }
 }
 

@@ -361,12 +361,55 @@ def test_relatedness_of_no_samples(path):
     assert hl.genetic_relatedness_matrix(mt.GT).to_numpy().shape == (0, 0)
 
 
-def test_a_matrix_that_is_too_large_is_an_error(path):
+def test_the_input_of_a_large_product_is_stored_in_the_directory_that_was_given(path, tmp_path):
     hl.stop()
-    hl.init(task_memory=30 * 30 * 8 - 1)
-    mt = hl.read_matrix_table(path)
-    with pytest.raises(hl.NotBuiltError, match="a product of 30 columns takes 7200 bytes"):
-        hl.genetic_relatedness_matrix(mt.GT).to_numpy()
+    hl.init(tmp_dir=tmp_path / "given", task_memory=1)
+    matrix = hl.genetic_relatedness_matrix(hl.read_matrix_table(path).GT)
+    whole = matrix.to_numpy()
+    (tmp_path / "given").chmod(0o500)
+    with pytest.raises(hl.HailError, match="given"):
+        matrix.to_numpy()
+    (tmp_path / "given").chmod(0o700)
+    assert len(whole) and not list((tmp_path / "given").iterdir())
+    hl.stop()
+
+
+@pytest.mark.parametrize("workers", [None, 2])
+def test_a_matrix_that_is_too_large_for_a_task_is_computed_in_blocks(workers, tmp_path):
+    """Two blocks of samples, and more than one strip of rows, with the default sizes."""
+    samples, sites = 4100, 600
+    rng = np.random.default_rng(0)
+    calls = np.array([call(0, 0), call(0, 1), call(1, 1)], "i4")[
+        rng.integers(0, 3, (sites, samples))
+    ]
+    offsets = np.arange(sites + 1, dtype="i4") * samples
+    calls = pa.ListArray.from_arrays(
+        offsets, pa.array(calls.ravel(), mask=rng.random(calls.size) < 0.1)
+    )
+    hl.write_matrix_table(
+        tmp_path / "wide.mt",
+        pa.table({"i": np.arange(sites, dtype="i4"), "GT": calls}),
+        pa.table({"s": np.arange(samples, dtype="i4")}),
+        entries=["GT"],
+        row_key=["i"],
+        col_key=["s"],
+        calls=["GT"],
+    )
+
+    def relatedness(**limits):
+        hl.stop()
+        hl.init(tmp_dir=tmp_path / "tmp", **limits)
+        mt = hl.read_matrix_table(tmp_path / "wide.mt")
+        return hl.genetic_relatedness_matrix(mt.GT).to_numpy()
+
+    whole = relatedness()
+    blocks = relatedness(workers=workers, task_memory=samples * samples * 8 - 1)
+    assert blocks.shape == (samples, samples)
+    np.testing.assert_allclose(blocks, whole, rtol=1e-9, atol=1e-9)
+    assert not [path for path in (tmp_path / "tmp").rglob("*") if path.is_file()]
+    mt = hl.read_matrix_table(tmp_path / "wide.mt")
+    with pytest.raises(hl.HailError, match="there are no rows to multiply"):
+        hl.genetic_relatedness_matrix(mt.filter_rows(False).GT).to_numpy()
     hl.stop()
 
 

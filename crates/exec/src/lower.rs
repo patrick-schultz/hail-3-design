@@ -9,7 +9,9 @@
 //! that makes a tile for each of its rows. A subscript through a list of that frame is a join with the row that has
 //! the list, and then a search for the range of places that have the coordinates of an input row.
 //!
-//! A frame that is stored as tiles is a plan that writes them, and its readers scan where they are.
+//! A frame that is stored as tiles is a plan that writes them, and its readers scan where they are. A product
+//! of two such frames, which has boxes, is an aggregate over a table of the pairs of tiles that it multiplies.
+//! Its partitions are the boxes.
 //!
 //! A form that is not built is an error that names the frame. Not built yet: other joins; a reduction
 //! that keeps a top-level variable; two nested variables, but for a `dot` and a map of its results; giving
@@ -19,6 +21,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use arrow::datatypes::{Field, Schema};
 use datafusion::catalog::TableProvider;
 use datafusion::common::{DataFusionError, JoinType, ScalarValue};
 use datafusion::datasource::provider_as_source;
@@ -28,7 +31,7 @@ use datafusion::functions_window::expr_fn::row_number;
 use datafusion::logical_expr::{
     Expr as DfExpr, ExprFunctionExt, LogicalPlan, LogicalPlanBuilder, Subquery, cast, lit,
 };
-use hail_core::aggregators::tile_of_first;
+use hail_core::aggregators::{over, tile_of_dot, tile_of_first};
 use hail_core::expr::{FieldRef, TypedExpr, TypedKind};
 use hail_core::frames::{
     Dimension, FieldType, FrameError, Lookup, Places, ReadPart, Scheduled, ScheduledAction,
@@ -41,7 +44,8 @@ use hail_core::layout::{COORDINATE, Layout, Stored, index_values, key_column, sc
 use hail_core::types::{Name, Value};
 
 use crate::df_ext::{
-    InTasks, Materialized, OrderedUnion, StoreTiles, StoredTiles, TILE_OF_FIRST, aggregate_udf,
+    InTasks, Materialized, OrderedUnion, StoreTiles, StoredTiles, TILE_OF_DOT, TILE_OF_FIRST,
+    TilePairs, aggregate_udf,
 };
 use crate::primitives::{
     Call, Nested, Read, Scope, column, in_order, int, length, pack, places, project, unnest,
@@ -103,6 +107,7 @@ pub fn lower(action: &ScheduledAction, source: &dyn Source) -> Result<Lowered, L
         relations: HashMap::new(),
         lengths: Vec::new(),
         materialized: Vec::new(),
+        tiles: HashMap::new(),
     };
     for frame in action.frames() {
         lowering.frame(frame)?;
@@ -137,7 +142,8 @@ fn not_built(frame: &Scheduled, form: &'static str) -> LowerError {
     }
 }
 
-/// The most places that a stored list has, of those in the plan of a frame.
+/// The most entries that a row has in the plan of a frame: the places that a stored list has, or the cells of a
+/// tile of a product.
 fn width(frame: &Scheduled) -> usize {
     let of_inputs = frame.inputs().into_iter();
     let of_inputs = of_inputs
@@ -149,7 +155,12 @@ fn width(frame: &Scheduled) -> usize {
     };
     let nested = read.iter().flat_map(|part| &part.nested);
     let stored = nested.map(|(_, places)| places.stored());
-    stored.chain(of_inputs).max().unwrap_or(1)
+    let tiles = frame.boxes().map_or(vec![], |_| frame.inputs());
+    let cells = tiles.into_iter().map(|input| match input.kind() {
+        ScheduledKind::Tiles(tiles) => tiles.cols.saturating_mul(tiles.cols),
+        _ => 1,
+    });
+    stored.chain(of_inputs).chain(cells).max().unwrap_or(1)
 }
 
 struct Lowering<'a> {
@@ -159,6 +170,8 @@ struct Lowering<'a> {
     /// The number of places of each dimension that is held in lists.
     lengths: Vec<(Dimension, DfExpr)>,
     materialized: Vec<(Step, Filled)>,
+    /// The frames that are stored as tiles.
+    tiles: HashMap<&'a Scheduled, Arc<StoredTiles>>,
 }
 
 impl<'a> Lowering<'a> {
@@ -244,13 +257,14 @@ impl<'a> Lowering<'a> {
     }
 
     /// The plan stores the tiles, and the frame's readers load them.
-    fn tiles(&mut self, frame: &Scheduled, tiles: &Tiles) -> Result<LogicalPlan, LowerError> {
+    fn tiles(&mut self, frame: &'a Scheduled, tiles: &Tiles) -> Result<LogicalPlan, LowerError> {
         let of = self.relations[&tiles.of].clone();
         let columns = tiles.fields.iter();
         let columns = columns.map(|name| (name.clone(), column(name))).collect();
         let plan = StoreTiles::try_new(project(of, columns)?, tiles.rows, tiles.cols)?;
         let table = Arc::new(StoredTiles::new(schema(&frame.layout()).into()));
         let filled = Filled::Tiles(Arc::clone(&table));
+        self.tiles.insert(frame, Arc::clone(&table));
         self.run_first(frame, plan.into_plan(), table, filled)
     }
 
@@ -445,6 +459,9 @@ impl<'l> Lines<'l, '_> {
     }
 
     fn plan(&self) -> Result<LogicalPlan, LowerError> {
+        if let Some(sizes) = self.frame.boxes() {
+            return self.in_boxes(sizes);
+        }
         let mut outputs = self.statement.outputs.iter();
         if outputs.any(|output| matches!(output.body, ScheduledBody::Branches(_))) {
             return self.tiled();
@@ -506,6 +523,121 @@ impl<'l> Lines<'l, '_> {
             (None, _, false) => Err(self.not_built("a reduction that keeps a top-level variable")),
             _ => Err(self.not_built("moving two variables between brackets")),
         }
+    }
+
+    /// The products of the tiles of one frame with each other, one row for each two of a strip:
+    ///
+    /// ```text
+    /// γ[cb, cb2; over(tile(dot))(x, y)](π[cb, cb2, x, y](TilePairs[st, cb, cb2]))
+    /// ```
+    fn in_boxes(&self, sizes: &[(Name, usize)]) -> Result<LogicalPlan, LowerError> {
+        const NOT_A_PRODUCT: &str = "boxes of what is not a product of the tiles of one frame";
+        let inputs = self.statement.inputs.iter();
+        let (values, tiles): (Vec<_>, Vec<_>) = inputs.partition(|input| input.frame.is_value());
+        let [one, other] = tiles[..] else {
+            return Err(self.not_built(NOT_A_PRODUCT));
+        };
+        let stored = self.lowering.tiles.get(&one.frame);
+        let stored = stored.filter(|_| one.frame == other.frame);
+        let stored = stored.ok_or_else(|| self.not_built(NOT_A_PRODUCT))?;
+        let var = |input: &'l ScheduledInput, i: usize| {
+            let var = input.var(&input.frame.top()[i].role);
+            var.ok_or_else(|| self.not_built(NOT_A_PRODUCT))
+        };
+        let (strip, blocks) = (var(one, 0)?, [var(one, 1)?, var(other, 1)?]);
+        if var(other, 0)? != strip || blocks[0] == blocks[1] {
+            return Err(self.not_built(NOT_A_PRODUCT));
+        }
+
+        // The other is read at the same one, since a strip has places for one variable.
+        let row = one.frame.fields().first().map(|field| &field.nested[0].0);
+        let row = row.and_then(|row| one.var(row));
+        let row = row.ok_or_else(|| self.not_built(NOT_A_PRODUCT))?;
+
+        let mut scope = Scope::default();
+        let tiled = schema(&one.frame.layout());
+        let (places, fields) = tiled.fields().split_at(2);
+        let places = [&places[0], &places[1], &places[1]].into_iter();
+        let places = places.zip([strip, blocks[0], blocks[1]]);
+        let places = places.map(|(field, var)| field.as_ref().clone().with_name(var.as_ref()));
+        let mut columns: Vec<Field> = places.collect();
+        for input in [one, other] {
+            for (field, stored) in input.frame.fields().iter().zip(fields) {
+                let name = found(input, field);
+                columns.push(stored.as_ref().clone().with_name(name.as_ref()));
+                let vars = [0, 1].map(|i| input.var(&field.nested[i].0).cloned());
+                if let [Some(row), Some(col)] = vars {
+                    let tile = (column(&name), [row, col]);
+                    scope
+                        .tiles
+                        .insert(FieldRef::new(&input.name, &field.name), tile);
+                }
+            }
+        }
+        for input in values {
+            for field in input
+                .frame
+                .fields()
+                .iter()
+                .filter(|field| field.nested.is_empty())
+            {
+                let read = Read {
+                    expr: self.lowering.value(&input.frame, field)?,
+                    over: None,
+                };
+                scope
+                    .reads
+                    .insert(FieldRef::new(&input.name, &field.name), read);
+            }
+        }
+
+        let size = [blocks[0], blocks[1], strip].map(|var| {
+            let mut sizes = sizes.iter();
+            let (_, size) = sizes.find(|(sized, _)| sized == var).expect("each has one");
+            *size
+        });
+        let pairs = TilePairs::new(Arc::clone(stored), Schema::new(columns).into(), size);
+        let pairs = provider_as_source(Arc::new(pairs));
+        let pairs = LogicalPlanBuilder::scan("pairs", pairs, None)?;
+
+        let from = [
+            (strip, strip),
+            (blocks[0], blocks[0]),
+            (blocks[1], blocks[1]),
+        ];
+        let mut keys = self.coordinates(&from);
+        if keys.len() < self.statement.top.len() || self.statement.extends.is_some() {
+            return Err(self.not_built(NOT_A_PRODUCT));
+        }
+        let mut aggregates = Vec::new();
+        let mut columns = Vec::new();
+        for output in &self.statement.outputs {
+            let ([(_, a), (_, b)], Some("dot"), ScheduledBody::Term(term)) = (
+                &output.nested[..],
+                output.aggregator.as_deref(),
+                &output.body,
+            ) else {
+                return Err(self.not_built("boxes of an aggregate that is not a dot"));
+            };
+            let args = term.args.iter().zip([a, b]);
+            let args = args.map(|(arg, col)| scope.tile(arg, [row, col]));
+            let args: Option<Vec<DfExpr>> = args.collect();
+            let args = args.filter(|_| term.weight.is_none());
+            let args = args.ok_or_else(|| {
+                self.not_built("a dot whose arguments are not each computed from a tile")
+            })?;
+            let dot = aggregate_udf(format!("over({TILE_OF_DOT})"), over(tile_of_dot()), false);
+            aggregates.push(dot.call(args).alias(output.name.as_ref()));
+            columns.push((output.name.clone(), column(&output.name)));
+        }
+        let by = keys.iter().cloned();
+        let by: Vec<_> = by.map(|(name, old)| old.alias(name.as_ref())).collect();
+        for (name, column_of) in &mut keys {
+            *column_of = column(name);
+        }
+        let products = pairs.aggregate(by, aggregates)?.build()?;
+        keys.extend(columns);
+        Ok(project(products, keys)?)
     }
 
     /// `⟕`: the rows, with those of each input that a Lookup finds.

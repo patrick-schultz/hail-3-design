@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+use super::scheduled::boxes;
 use super::{
     Action, Body, Branch, Cuts, Frame, FrameKind, Lookup, Match, Places, ReadPart, Scheduled,
     ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledOutput,
@@ -291,6 +292,9 @@ fn write_scheduled(
     if let Some(tasks) = frame.tasks() {
         let s = if tasks == 1 { "" } else { "s" };
         mark = format!("    # in {tasks} task{s}");
+    }
+    if let Some(sizes) = frame.boxes() {
+        mark = format!("    boxes ({})", boxes(sizes));
     }
     if frame.is_materialized() {
         mark.push_str("    # materialize");

@@ -25,4 +25,5 @@ for samples in 2000 4000 8000; do
     done
     echo "memory, with freed pages given back"
     MallocLargeCache=0 python "$here/bench.py" "$data/$samples.mt" 18
+    MallocLargeCache=0 python "$here/bench.py" "$data/$samples.mt" 18 blocks
 done

@@ -416,8 +416,8 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
             The frame’s readers scan <a href="df_ext.html#store-tiles">the table of tiles</a></td>
           </tr>
           <tr>
-            <td>A product over <a href="../topics/matrix-products.html#list-of-boxes">a list of boxes</a></td>
-            <td>A scan of the list, which <a href="tiles.html#loading">loads the tiles</a>, and one <code>γ</code> by the output’s block variables</td>
+            <td>A product <a href="../topics/matrix-products.html#list-of-boxes">in boxes</a>, <code>K[i, j][a, b] += dot(G.x[k, i][r, a], G.x[k, j][r, b])</code></td>
+            <td><code>γ[i, j; over(tile(dot))(x, y)](TilePairs[boxes](G))</code>, whose scan <a href="tiles.html#loading">loads the tiles</a></td>
           </tr>
         </tbody>
       </table>

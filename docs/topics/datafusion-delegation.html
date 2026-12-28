@@ -257,6 +257,13 @@
             <td>Nothing expected</td>
           </tr>
           <tr>
+            <td>Pairing the tiles of a product, and running one box at a time</td>
+            <td>Our <a href="../modules/df_ext.html#tile-pairs"><code>TilePairs</code></a> scan</td>
+            <td>Its join of the tiles shuffles them by key, and the boxes are lost <em>(run)</em>.
+            It runs every partition at once, and each would hold its output tiles while they share the threads</td>
+            <td>Nothing expected</td>
+          </tr>
+          <tr>
             <td>The interval match</td>
             <td>Our <code>OrderedIntervalJoin</code> node</td>
             <td>No join by “interval contains point”</td>

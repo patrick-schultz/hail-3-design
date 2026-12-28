@@ -28,7 +28,7 @@ use crate::engine::Engine;
 use crate::lower::lower;
 
 /// `F[row] = read R.{..}[row], E.{..}[row][col]`, and perhaps a filter of its rows.
-fn rows(dataset: &Dataset, keep: Option<&Expr>) -> Scheduled {
+pub fn rows(dataset: &Dataset, keep: Option<&Expr>) -> Scheduled {
     let every = |frame: &Frame, nested| ReadPart {
         frame: frame.clone(),
         fields: frame.fields().map(|(name, _)| name.clone()).collect(),

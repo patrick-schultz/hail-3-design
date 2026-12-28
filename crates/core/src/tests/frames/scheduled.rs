@@ -811,6 +811,51 @@ fn two_places_of_one_grid_are_each_in_a_block() {
     assert_eq!(error, FrameError::PlacesOfOneBlock("st".into()));
 }
 
+/// A size for each variable over blocks, and for no other. What they are changes nothing that is meant.
+#[test]
+fn boxes_have_a_size_for_each_variable_over_blocks() {
+    let dataset = stored();
+    let tiles = entry_tiles(&dataset, [2, 2]);
+    let product = product(&tiles, false);
+    let sizes = |sizes: &[(&str, usize)]| -> Vec<(Name, usize)> {
+        let sizes = sizes.iter();
+        sizes.map(|(var, size)| ((*var).into(), *size)).collect()
+    };
+    let whole = sizes(&[("cb", 2), ("cb2", 1), ("st", 32)]);
+    let boxed = product.in_boxes(&whole).unwrap();
+    assert_eq!(boxed.boxes(), Some(&whole[..]));
+    assert_eq!(product.boxes(), None);
+    let printed = ScheduledAction::Collect(boxed.clone()).to_string();
+    let mark = "over st, r    boxes (cb: 2, cb2: 1, st: 32)\n";
+    assert!(
+        printed.contains(mark) && !printed.contains("boxes (cb: 2, cb2: 1, st: 32) "),
+        "{printed}"
+    );
+    let [plain, boxed] = [product.clone(), boxed].map(|frame| {
+        let action = ScheduledAction::Collect(frame);
+        in_strips(&dataset, &action, &[])
+    });
+    assert_eq!(plain, boxed);
+
+    for bad in [
+        &[][..],
+        &[("cb", 2), ("cb2", 1)],
+        &[("cb", 2), ("cb2", 1), ("st", 0)],
+        &[("cb", 2), ("cb2", 1), ("st", 1), ("r", 1)],
+        &[("cb", 2), ("cb2", 1), ("st", 1), ("st", 1)],
+    ] {
+        let error = product.in_boxes(&sizes(bad)).unwrap_err();
+        assert!(matches!(error, FrameError::BadBoxes(_)), "{error}");
+    }
+    let of_rows = rows_in_lists(&variants().0);
+    for frame in [&tiles, &of_rows] {
+        assert!(matches!(
+            frame.in_boxes(&whole),
+            Err(FrameError::BadBoxes(_))
+        ));
+    }
+}
+
 /// Places where the strips could start: in order, and perhaps with none in one.
 fn starts(choices: &mut Choices, count: usize) -> Vec<usize> {
     let strips = 1 + choices.below(4);

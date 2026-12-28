@@ -515,7 +515,7 @@ x[r]                 = a dictionary over the keys seen, of arrays of that length
     </p>
     <pre><code>T[st][r, s]         += first(call)                 tile(first)              a row is one call, or one run: a range of r
 K[][s, s2]          += dot(z[v][s], z[v][s2])      tile(dot)                a row is one variant
-K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   tile(over(dot))          a row is two tiles</code></pre>
+K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   over(tile(dot))          a row is two tiles</code></pre>
     <ul>
       <li><strong><code>first</code> keeps the first value sent to it,</strong> which may be <code>NA</code>.
       So its state tells “nothing yet” from “<code>NA</code>”, and in a tile that is what keeps a missing call from being replaced by the reference.
@@ -535,6 +535,7 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   tile(over(dot))      
       <li><strong><code>dot(x, y)</code> is the sum of <code>x * y</code>.</strong>
       It is an ordinary leaf, and its tile multiplies matrices through <a href="tiles.html"><code>tiles</code></a>.
       When a row is one variant, the state <a href="../topics/matrix-products.html#small-products">collects 256 rows</a> and multiplies them at once.
+      When a row is two tiles, they are multiplied where they are, without a copy.
       An <code>NA</code> is skipped as in <code>sum</code>: it counts as 0, unless the other list of the row has an infinity or a NaN, and then the row is added cell by cell.
       Hail&nbsp;2 has the same aggregator for its tiles, <code>NDArrayMultiplyAdd</code>.</li>
       <li><strong>Statistical methods use <code>dot</code> under two more stacks:</strong> <code>over(each(dot))</code>, a batch of rows times one small matrix, for <a href="../topics/statistical-methods.html#linear-regression">regression</a>, and <code>over(tile(dot))</code>, a tile times itself, for <a href="../topics/statistical-methods.html#skat">SKAT</a>.

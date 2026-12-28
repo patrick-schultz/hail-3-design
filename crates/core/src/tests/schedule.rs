@@ -68,14 +68,26 @@ impl Share {
     }
 }
 
-/// Limits by which most tables are not small.
+/// Limits by which most tables are not small, and most matrices are in blocks.
 fn tight() -> impl Strategy<Value = Limits> {
-    let limits = |(max_small, partitions)| Limits {
+    let limits = |(max_small, partitions, tile, product_box, workers)| Limits {
         max_small,
         partitions,
-        ..Limits::default()
+        max_held: 0,
+        tile,
+        product_box,
+        workers,
     };
-    (prop::sample::select(vec![0, 0, 20, 60]), 1..5_usize).prop_map(limits)
+    let small = prop::sample::select(vec![0, 0, 20, 60]);
+    let up_to = |most: usize| 1..=most;
+    (
+        small,
+        up_to(4),
+        [up_to(4), up_to(4)],
+        [up_to(3), up_to(3), up_to(3)],
+        up_to(3),
+    )
+        .prop_map(limits)
 }
 
 #[test]
@@ -141,7 +153,7 @@ fn relatedness(methods: &[Method], dataset: &Dataset) -> Option<Action> {
 
 #[test]
 fn a_scheduled_matrix_means_the_same() {
-    let share = Share::default();
+    let (share, in_blocks) = (Share::default(), Share::default());
     let programs = generated(600, |c| {
         let dataset = dataset(c);
         let methods = pipeline(c, &dataset);
@@ -152,11 +164,14 @@ fn a_scheduled_matrix_means_the_same() {
         if let Some(action) = relatedness(&methods, &dataset) {
             share.count(check(&action, &dataset)?);
             share.count(check(&restrict(&action).unwrap(), &dataset)?);
-            check_within(&action, &dataset, tight)?;
+            in_blocks.count(check_within(&action, &dataset, tight)?);
+            in_blocks.count(check_within(&restrict(&action).unwrap(), &dataset, tight)?);
         }
     });
     assert!(share.all.get() > 200, "{}", share.all.get());
     share.assert_above(95);
+    // The others look something up in a table that is not small.
+    in_blocks.assert_above(75);
 }
 
 /// The rows are read at two variables over the columns, and what the dot reads is computed once. The number
@@ -200,11 +215,22 @@ collect F16"
         on_workers.contains("over row    # in 6 tasks"),
         "{on_workers}"
     );
-    // A task may hold no more than this.
+    // A task may hold no more than this. What is after the product is done to each tile of it.
+    let in_blocks = scheduled(3 * 3 * 8 - 1).unwrap().to_string();
+    let product = in_blocks.lines().filter(|line| {
+        ["F10", "F11", "F17", "collect"]
+            .iter()
+            .any(|name| line.starts_with(name))
+    });
+    let product: Vec<&str> = product.collect();
     assert_eq!(
-        scheduled(3 * 3 * 8 - 1).unwrap_err().to_string(),
-        "a product of 3 columns takes 72 bytes in every task, and the limit is 71: a product in blocks \
-         is not built yet"
+        product.join("\n"),
+        "\
+F10.z[st, cb][row, col] = F9.z[row][col]    # materialize as tiles of 256 by 4096
+F11.z[cb, cb_2][col, col_2] += dot(F10.z[st, cb][row, col], F10.z[st, cb_2][row, col_2]) over st, row    \
+         boxes (cb: 4, cb_2: 4, st: 64)
+F17.x[cb, cb_2][row, col] = (F11.z[cb, cb_2][row, col] / (to_float64(F16.called[]) / 2.0))
+collect F17"
     );
 }
 
@@ -215,6 +241,7 @@ fn a_product_is_of_the_columns_with_themselves() {
     let case = expr::Expr::field(THIS, "is_case");
     let cases = dataset.cols.compact(&case, "up").unwrap();
     let col = |of: &Frame| dimension(of, "col");
+    let limits = Cell::new(Limits::default());
     let product = |over: [Dimension; 2], at_b: Subscript, to: &[(&str, &str)], body| {
         let mut inputs = vec![
             input(
@@ -232,7 +259,7 @@ fn a_product_is_of_the_columns_with_themselves() {
         let vars = [("r", dimension(&dataset.rows, "row")), ("a", a), ("b", b)];
         let dot = statement(vars, inputs, to.collect(), [("k", Some("dot"), body)]);
         let action = Action::Collect(Frame::index(dot).unwrap());
-        let found = schedule(&action, &dataset, Limits::default());
+        let found = schedule(&action, &dataset, limits.get());
         found.map(|found| found.to_string()).map_err(|error| {
             let ScheduleError::NotBuilt { form, .. } = error else {
                 panic!("{error}")
@@ -250,6 +277,34 @@ fn a_product_is_of_the_columns_with_themselves() {
     let found = of(plain([&x, &y])).unwrap();
     assert!(found.contains("over row"), "{found}");
     assert_eq!(of(plain([&y, &x])).unwrap(), found);
+
+    // What is stored is computed first, and once if both are the same.
+    limits.set(Limits {
+        max_held: 0,
+        ..Limits::default()
+    });
+    let stored = |args| {
+        let found = of(plain(args)).unwrap();
+        let lines = found
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.contains("dot"));
+        lines.map(String::from).collect::<Vec<_>>()
+    };
+    let computed = [
+        "F1.x0[row][col] = to_float64(F0.DP[row][col])",
+        "F2.x0[st, cb][row, col] = F1.x0[row][col]    # materialize as tiles of 256 by 4096",
+    ];
+    assert_eq!(stored([&x, &y]), computed);
+    let twice = expr::Expr::apply("+", [y.clone(), y.clone()]);
+    let computed = [
+        "F1.x0[row][col] = to_float64(F0.DP[row][col])",
+        "F1.x1[row][col] = (to_float64(F0.DP[row][col]) + to_float64(F0.DP[row][col]))",
+        "F2.x0[st, cb][row, col] = F1.x0[row][col]    # materialize as tiles of 256 by 4096",
+        "F2.x1[st, cb][row, col] = F1.x1[row][col]",
+    ];
+    assert_eq!(stored([&x, &twice]), computed);
+    limits.set(Limits::default());
 
     let sum = expr::Expr::apply("+", [x.clone(), y.clone()]);
     assert_eq!(
