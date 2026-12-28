@@ -621,7 +621,8 @@ Table:         G
         The two placements mean the same thing.
         Top-level is the baseline because DataFusion joins it for free and its row count is our sparsity estimate.
         Nested fibers, one row per sample per strip, may be faster.
-        The placement comparison among <a href="../../issues/run-the-first-experiments.md">the first experiments</a> settles it.
+        Making <a href="../topics/walkthroughs.html#dense-calls-against-a-sweep">dense calls</a> costs 2 to 4 times as much as a hand-written loop, and the cost is per stored row, which speaks for them.
+        A comparison on two pipelines settles it, at the start of the issue on <a href="../../issues/sparse-entries-in-the-prototype.md">sparse entries</a>.
       </p>
     </div>
 

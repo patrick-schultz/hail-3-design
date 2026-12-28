@@ -35,7 +35,7 @@
           <tr>
             <td><strong>Sort order</strong></td>
             <td>Equivalence properties; preserves order through streaming aggregates, sort-merge joins (except full outer), bounded windows, and ordered unions (<code>#318</code>)</td>
-            <td>Known upstream soundness bugs (tracked in sandbox <code>#325</code> / apache/datafusion <code>#25052</code>, <code>#26745</code>); explicit <code>AssertOrdered</code> logical/physical node</td>
+            <td><a href="#order-after-a-join">The order it declares after a join can be wrong</a>; explicit <code>AssertOrdered</code> logical/physical node</td>
           </tr>
           <tr>
             <td><strong>Uniqueness &amp; functional deps</strong></td>
@@ -56,6 +56,26 @@
         </tbody>
       </table>
     </div>
+
+    <h3 id="order-after-a-join">The order after a join</h3>
+    <p>
+      After a merge join, DataFusion declares the order of the left side followed by that of the right side <em>(read in 56.0.0: <code>equivalence/properties/joins.rs</code>)</em>.
+      That is wrong if keys repeat on both sides:
+    </p>
+    <pre><code>left  (k, a) = (1, 10), (1, 20)          # sorted by k
+right (k, b) = (1, 100), (1, 200)        # sorted by (k, b)
+
+joined on k:   (1, 10, 100), (1, 10, 200), (1, 20, 100), (1, 20, 200)      # declared to be in order of (k, b)</code></pre>
+    <p>
+      An <code>ORDER BY k, b</code> above it is then removed, and the result is out of order with no error.
+      The bug is <a href="https://github.com/apache/datafusion/issues/25052">apache/datafusion#25052</a>.
+      Its fix is on DataFusion’s main branch, and not in 56.0.0 or 56.1.0.
+    </p>
+    <p>
+      Every join we build finds at most one row on the right for each row on the left, by a key that the left side is sorted by.
+      What it finds then comes in the right side’s own order, so the declared order holds.
+      <code>lower</code> refuses a Join whose keys repeat on both sides until a release has the fix, or <a href="../modules/df_ext.html"><code>AssertOrdered</code></a> is there to check the order.
+    </p>
 
     <h2 id="tasks-and-scans">Tasks, boxes and the scan’s partitioning</h2>
     <p>

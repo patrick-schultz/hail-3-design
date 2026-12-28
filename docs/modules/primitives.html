@@ -173,14 +173,25 @@ pub fn convert(r: &amp;Relation, to: &amp;Layout) -&gt; Result&lt;Relation&gt;;<
 
     <h2 id="risks">Risks and remaining work</h2>
     <p>
+      The prototype’s module of this name holds helpers for expressions and projections, and <code>lower</code> builds joins and aggregates itself.
       The set of ten was checked against the lowering table, not against the <a href="../topics/statistical-methods.html">statistical methods</a>.
       If a node needs something outside it, the fix is a new primitive here, not plan-building code in <code>lower</code>.
     </p>
 
     <h2 id="decisions">Decisions</h2>
-    <p>
-      None recorded for this module yet.
-    </p>
+    <div class="decision open" id="ten-primitives">
+      <div class="decision-title">Open: whether every plan is built through the ten primitives</div>
+      <p>
+        They keep <code>lower</code> from growing with each layout: a new layout is a new column in the table above.
+        So far each form runs on one layout, and <code>lower</code> has not needed them.
+        <a href="../../issues/sparse-entries-in-the-prototype.md">Entries that stay sparse</a> are the first case where one form meets two layouts, so building those shows which it is.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Let <code>lower</code> choose a plan from the brackets alone, which already say what is a column and what is in a list.
+        The table above then stays as an account of the plan for each layout, and this module holds the helpers.
+      </p>
+    </div>
 
   </article>
 </body>

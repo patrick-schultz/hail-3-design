@@ -918,7 +918,8 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
     <ul>
       <li><strong>The heuristics are untried.</strong>
       The order of decisions and the sharing of one box between statements were worked out on paper, and no plan was run with them.
-      Only the full-width order was run, on small generated pipelines of row and column annotations and filters, where there is nothing to choose.
+      Only the full-width order has run, so the pass has had nothing to choose, except which frames are small and whether a product is cut into boxes.
+      The first choice to build is between that and the blocked order, once <a href="../../issues/full-width-or-blocked.md">a comparison</a> says when each is better.
       The box rule was tried in a small simulation on products and on statistics per row and per column.
       For the product above it found the best of all boxes of its volume, at each of the three input sizes.
       The default limits are not chosen, and need the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>

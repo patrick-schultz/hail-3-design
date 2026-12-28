@@ -1,31 +1,56 @@
-# Run a pipeline on entries that stay sparse
+# Run pipelines on entries that stay sparse
+
+Decides: `docs/modules/layout.html#vds-placement`, `docs/modules/primitives.html#ten-primitives`
 
 ## The problem
 
 The prototype reads a VDS only to make dense calls from it, strip by strip.
-So a large part of the design has not run (`docs/modules/lower.html#risks`):
+So these parts of the design have not run (`docs/modules/lower.html#risks`):
 
-- lists of the entries that are stored, and aligning two of them (`docs/modules/fibers.html`, `docs/modules/combine.html#aligning-nested`);
-- what a missing row reads as, and which inputs may be missing (`docs/modules/combine.html#fills-and-the-one-rule-for-combining`);
-- the joins that follow from these.
+- a reduction of stored calls that keeps some top-level variables;
+- the result of such a reduction, read again at the calls;
+- `for every`, with the missing rows it brings back (`docs/modules/lower.html#missing-rows`);
+- which inputs may be missing, and what a missing row reads as (`docs/modules/combine.html#fills-and-the-one-rule-for-combining`).
 
-## A proposal
+## The pipelines
 
-Quality control of the samples on the variant data of a VDS, without making it dense: per sample, the number of calls, the call types, and the mean depth of the alternate allele.
-The last reads `LAD` at the alleles in `LGT`, so an entry has a list of its own.
-It needs no join of two sparse inputs.
-A second pipeline that has one, such as the share of reference depth in the depth of a call, can follow once the first runs.
+Two methods of Hail 2, so that the results can be compared directly.
 
-The review of the design that begins phase 1 settles which pipelines to build (`issues/epic-core-design.md`).
+**`hl.vds.sample_qc`.**
+It counts the alleles of each variant, reads the counts again at each call to find singletons, and adds bases from the reference data, weighted by length:
+
+```
+ac[v]           += allele_counts(gt(V.LGT[v, s], V.LA[v, s]))                # from the stored calls only
+n_singleton[s]  += sum(singletons(gt(V.LGT[v, s], V.LA[v, s]), ac[v]))
+over_gq_v[s]    += count()    weight V.GQ[v, s] >= 20                        # and the other thresholds
+over_gq_r[s]    += count()    weight bp(p) * (Ref.GQ[p, s] >= 20)
+out[s]           = (n_singleton[s], over_gq_v[s] + over_gq_r[s], …)
+```
+
+`ac` reduces over the samples and the others over the variants, while the calls are sorted by sample.
+So this also shows what a second order inside a strip costs.
+
+**`hl.vds.interval_coverage`,** which is Canary 2 (a) (`docs/topics/walkthroughs.html#canary-2-coverage`).
+Its result has a row for each interval, also for one that no reference block reaches.
+That is the left join after an aggregate, with lists on the side that may be missing.
+
+Neither aligns two sparse lists, and we know of no operation that does (`docs/modules/fibers.html#risks`).
 
 ## Steps
 
-1. Choose the pipelines, and write each as unscheduled and as scheduled frames.
-2. Build what they need of `fibers` and `combine`, with their suites against the model.
-3. Schedule and lower them. Record each place where the plan did not follow from the printed statement.
-4. Compare the results with Hail 2's, and the time with a plain loop.
+1. **Choose the placement.**
+   Store the same generated calls and reference blocks as one row for each, and as one row per sample and strip with lists.
+   With hand-written plans, time both on the counts above and on making dense calls, next to the loop in `benchmarks/dense_calls`, with short and with long runs.
+   This comes first because it decides which plans the rest builds.
+2. Write both pipelines as unscheduled and as scheduled frames.
+3. Build `sample_qc` on the calls alone, then add the reference data, then build `interval_coverage`.
+   Build what they need of `combine`, with its suite against the model.
+   Record each place where the plan did not follow from the printed statement.
+4. Compare the results with Hail 2's, and the time with Hail 2 and with a plain loop.
+5. Say whether the plans went through the ten primitives, or `lower` chose them from the brackets.
 
 ## Done when
 
-- The pipelines give what the model and Hail 2 give, in one process and on workers.
+- Both methods give what the model and Hail 2 give, in one process and on workers.
+- The two open decisions are closed, with the measurements behind the first.
 - `docs/modules/lower.html#risks` says which sparse forms hold.

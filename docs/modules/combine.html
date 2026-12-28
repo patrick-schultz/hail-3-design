@@ -180,7 +180,7 @@ out[c]        = (C.pop[c], (n[c] else 0))                                   # C 
       That costs <em>O</em>(<em>n</em><sub>small</sub> log <em>n</em><sub>large</sub>) and uses only kernels <a href="fibers.html"><code>fibers</code></a> already has.</li>
       <li><strong>When either is optional,</strong> the baseline uses the fallback below.
       A two-way merge, <em>O</em>(<em>n</em> + <em>m</em>), would serve this case, and would also beat look-up when the two lengths are comparable.
-      It is the first kernel to add if <a href="../topics/risks.html#first-experiments-cheapest-highest-signal-first">the first experiments</a> show the need.</li>
+      It is the first kernel to add once <a href="fibers.html#risks">an operation needs one</a>.</li>
       <li><strong>The fallback</strong> for a combination with no kernel is to unnest it, let DataFusion join, and pack the result back into lists.
       Stock <code>Unnest</code> expands several list columns together, row by row <em>(checked: <code>datafusion-physical-plan/src/unnest.rs:918</code>)</em>.
       It keeps the order of the outer keys but does not know the unnested index is sorted within a fiber <em>(checked: <code>unnest.rs:164</code>)</em>, so a merge join after it needs our <code>AssertOrdered</code> node.

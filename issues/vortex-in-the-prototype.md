@@ -12,9 +12,11 @@ The format itself is designed in `issues/write-the-format-pages.md`. This issue 
 1. Check that Vortex's DataFusion integration works with the DataFusion release we use, and that its plans can be sent to workers.
 2. Check what its scan does with each thing we rely on: pruning columns, filtering rows before their entries are decoded, reading part of a list, sorted output, partitions we choose, and one tile as one value.
 3. Store a dense MatrixTable, a VDS and the tiles of a product, and compare size, scan time and memory with the Parquet the prototype has by then.
-4. Put it behind the interface of `storage`, so that no other module changes.
+4. Run the same on an object store, or a local server for one that adds the delay of a request, with the exchanges between workers there too.
+   Count the requests, and say where many small ones cost more than the work (`docs/topics/risks.html`).
+5. Put it behind the interface of `storage`, so that no other module changes.
 
 ## Done when
 
 - The prototype's pipelines run on Vortex files, or the reason to stay with Parquet is a decision on `docs/modules/storage.html`.
-- The comparison is on `docs/modules/storage.html`, with the releases of both.
+- The comparison is on `docs/modules/storage.html`, with the releases of both, and on a local disk and an object store.

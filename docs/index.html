@@ -191,6 +191,8 @@ mean_dp[r1] = mean over c of E.DP[R1.up_r[r1], c]       # one value for each kep
 
     <h2 id="risks">What could sink it</h2>
     <ul>
+      <li><strong>The choices of <code>schedule</code> have not been run.</strong>
+      The prototype has one loop order, so when to use another, and how to shape the tasks for it, is known <a href="modules/schedule.html#risks">on paper only</a>.</li>
       <li><strong><code>lower</code> may not stay mechanical.</strong>
       One general statement replaces a long list of node kinds, so <code>lower</code> has to recognize its many forms.
       It does for what is built: the dense forms, lookups in tables, groups of rows, dense calls from a VDS, and a matrix product in blocks.
@@ -203,7 +205,7 @@ mean_dp[r1] = mean over c of E.DP[R1.up_r[r1], c]       # one value for each kep
       <li><strong>DataFusion has to keep our tasks and sort orders.</strong>
       It did in <a href="topics/physical-planning.html#plans-built">small plans we built on release 56</a>.
       The prototype’s pipelines also keep them on workers, with joins, aggregates by key, and dense calls from a VDS.
-      Larger plans are not tested.</li>
+      Larger plans are not tested, and nothing has run against an object store.</li>
     </ul>
     <p>
       The others are on <a href="topics/risks.html">key risks</a> and on each module’s page.

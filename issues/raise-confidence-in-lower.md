@@ -62,7 +62,7 @@ The left join after an aggregate, the flag for a missing row, and padding a resu
 Only the first two were run, on single columns.
 
 1. **Lists under the left join.**
-   Build the end of Canary 2 (a).
+   `issues/sparse-entries-in-the-prototype.md` runs it, as the end of Canary 2 (a).
 2. **Order through the left join.**
    Check that a left join from a sorted frame keeps its order and adds no exchange when both sides have the same split points.
 

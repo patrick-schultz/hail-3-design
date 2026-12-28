@@ -1,8 +1,15 @@
-# Revise the frame IR notation and add a round-trip parser
+# Write the pages in the new notation
+
+Blocked by: `issues/print-and-parse-scheduled-frames.md`
 
 ## The problem
 
-The current printed notation and the examples across `docs/` have drifted apart and hide plan-critical details:
+The notation that the prototype prints and the examples across `docs/` have drifted apart, and both hide details that change a plan.
+This issue holds the new format, and ends with the pages written in it.
+The code comes first, in three issues of its own: `issues/rename-compact-to-filter.md`, `issues/print-and-parse-unscheduled-frames.md` and `issues/print-and-parse-scheduled-frames.md`.
+They change the format here where the code shows it to be wrong.
+
+What is wrong with the current notation:
 
 - **Plan-changing information lives in `# comments` or prose:** index fields (`# with up_c`), algebraic facts (`# never NA`, while one-to-one, onto, and order preservation are omitted), sharing marks (`# materialize`, `# recompute`), key-range cuts (`# cut into 3 by rid`, dropping the actual cut values), continuous read hints, and `loops:` / `in order of ...` banners.
 - **Dimension identity is invisible:** distinct dimensions with the same label (`row` before and after filtering) print identically, and keys, ties, and dimension kinds are not shown.
@@ -11,7 +18,6 @@ The current printed notation and the examples across `docs/` have drifted apart 
   - `{...}` is overloaded across field sets (`E.{GT, DP}`) and sparse/dynamic-key nested subscripts (`F[r, cb]{c}`, `x[r]{k[r][c]}[i]`, which also breaks the two-bracket invariant into three groups).
   - Scheduled key lookups (`F1.depth[F0.rid[v]]`) and row groups (`F1.dp[F0.gene[v]][s]`) look identical to index-field gathers and reduce-bys, and multi-field key lookups look two-dimensional.
   - Unscheduled reductions use `= agg over c of ...` while reduce-bys and scheduled reductions use `+= agg(...)` (doubling the aggregator name in `+= sum(...)`).
-- **Naming:** `compact` is less familiar to Hail developers than `filter`; rename `compact` to `filter` in both code and docs.
 - **No round-trip check:** there is no parser for the printed IR, so nothing verifies that the printed form loses no detail — a prerequisite for the principle that `lower` depends on the printed scheduled IR alone (`docs/index.html#three-principles`, `docs/modules/lower.html#function-of-the-ir-alone`).
 
 ## Target text format
@@ -122,7 +128,7 @@ Created dimensions, key signatures, and index fields go on the **LHS** (wrap and
 - `{+ ...}` carries all existing fields of the input plus the new field(s); `{...}` carries only the listed fields.
 - Inside `[...]`, write `[dim : sig]` whenever a constructor creates or changes a key (`sort`, `group`, `join`, `unnest`, `range`). Omit `: sig` on `filter` (inherits input key and ties).
 
-- **`filter`** (renamed from `compact`):
+- **`filter`:**
   - Unscheduled: `C1 [col1] {+ up_c: -> col (1:1, ord)} = filter(C, pop == 'EUR')`
   - Scheduled: `F1 [row1 : kept] {+ up_r = coord} = filter(F0, AF > 0.01)`
 - **`sort`:** `K1 [col2 : key*(s)] {+ up_s: -> col1 (1:1, onto)} = sort(C1, s, x desc)`
@@ -269,19 +275,14 @@ Out2 [col2 : key*(s)] {+ up_s: -> col1 (1:1, onto)} = sort(Out, s)
 write Out2 to path
 ```
 
-## Round-trip parser
+## Steps
 
-Implement a parser for both unscheduled and scheduled actions (supporting both the readable default and compact ASCII arrow forms) so that losslessness of the printed form is checked automatically:
-
-- Given the stored dataset schemas (field types, versions, and stored list lengths), parsing reconstructs the action through the type-checked constructors and verifies that printed index-field facts match what the type checker infers, and that an index field written through with `=` is `(1:1)`.
-- Property tests over generated unscheduled and scheduled actions check that:
-  1. printing, parsing, and printing again produces identical text (in both arrow modes);
-  2. the parsed action evaluates to the same result under `docs/modules/model.html`;
-  3. for scheduled actions, the parsed action lowers to the same DataFusion plan under `docs/modules/lower.html`.
+1. Write the format up as a new topic page, "Notation", and have the pages that define notation today link to it: `docs/modules/frames.html`, `docs/modules/schedule.html` and `docs/modules/layout.html`.
+2. Write the examples of the walkthroughs in it, and check them with the parser.
+3. Write the examples on the other pages in it, about 30 pages with code in all.
+   Examples of frames that the prototype can parse are checked with the parser too.
 
 ## Done when
 
-- `compact` is renamed to `filter` in code and docs.
-- The printer emits the format above (both readable default and compact arrow option) with no plan-changing comments.
-- The parser round-trips generated unscheduled and scheduled actions with the three property checks above passing.
-- The design pages in `docs/` use the new notation, and the repo checks and test suites pass.
+- The new page has the format, and no other page defines a part of it differently.
+- The design pages in `docs/` use the new notation, and the checks pass.

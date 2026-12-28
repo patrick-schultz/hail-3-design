@@ -307,13 +307,14 @@
       A filter on a computed column moves below the projection that computes it, and the function then runs in both.
       So an expensive kernel <a href="../modules/lower.html#kernels-under-filters">is declared volatile</a>.</li>
       <li><strong>Order.</strong>
-      The upstream soundness bugs in order tracking, and our <code>AssertOrdered</code> node, are on <a href="physical-planning.html">physical planning</a>.</li>
+      DataFusion can declare an order that does not hold, and then remove a sort that was needed (<a href="physical-planning.html#order-after-a-join">the order after a join</a>).</li>
     </ul>
 
     <h2 id="revisiting">Revisiting at a release</h2>
     <p>
       At each DataFusion release, read the release notes against the last column of the second table.
       A row whose condition is met becomes an issue to delete our code.
+      Also list the improvements that a row of that table keeps from our plans, since those are what the principle costs us.
       Release 56 added several hooks that have not been evaluated against this list: <code>AggregateUDFImpl::distinct_handling</code>, <code>ScalarUDFImpl::should_evaluate_const</code>, <code>ExecutionPlan::limit_behavior</code> and <code>TableProvider::supports_skip_pushdown</code>.
     </p>
 
@@ -331,7 +332,8 @@
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        DataFusion’s choices on our plans being poor often enough that the list of exceptions stops being short.
+        Releases of DataFusion whose main improvements do not reach our plans, because an exception on this page stands in the way.
+        The length of the list is no test: most rows are about something DataFusion cannot know, such as dimensions and blocks, or about how work is cut into tasks for several processes.
       </p>
     </div>
 

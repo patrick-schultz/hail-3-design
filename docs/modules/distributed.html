@@ -540,8 +540,8 @@ from the worker:  {"Ok":{"bytes":[48216]}}   or   {"Err":"Arrow error: Divide by
       The plan of a stage with 4,000 tasks is 7&nbsp;MB, and takes a worker 58&nbsp;ms <em>(run)</em>.
       With many more tasks and few for each worker, the scheduler could cut the plan down to the files of a task, as Ballista does.
       That needs a rule for each operator that says which partitions of its inputs a partition reads.</li>
-      <li><strong>Cuts have been tried on dense data only.</strong>
-      There DataFusion puts a merge or a <code>RepartitionExec</code> where a stage should end, also with joins and with aggregates by key <em>(run)</em>.
+      <li><strong>Cuts have not been tried on entries that stay sparse.</strong>
+      For dense entries, dense calls from a VDS and matrix products, DataFusion puts a merge or a <code>RepartitionExec</code> where a stage should end, also with joins and with aggregates by key <em>(run)</em>.
       In small plans for the canaries their exchanges also fall where we want them, with one partition per <a href="schedule.html#tasks-are-boxes">box</a> (<a href="../topics/physical-planning.html#plans-built">what building the plans showed</a>), but those plans ran in one process.
       If a real pipeline puts an exchange elsewhere, the fallback is to cut tasks ourselves before physical planning.
       That is not a local change, so it is recorded under <a href="../topics/risks.html">cross-cutting risks</a>.</li>
