@@ -120,6 +120,18 @@ impl Dataset {
         self.data["E"].extents[role]
     }
 
+    /// Every stored frame, as [`Action::parse`] asks for them.
+    pub fn stored(&self) -> Vec<Frame> {
+        let frames = [
+            &self.rows,
+            &self.cols,
+            &self.entries,
+            &self.table,
+            &self.sites,
+        ];
+        frames.map(Frame::clone).into()
+    }
+
     /// The values of a stored frame, as [`eval`](crate::model::eval) asks for them.
     pub fn read(&self, _: &SourceId, frame: &Name) -> ModelFrame {
         self.data[frame].clone()
@@ -935,6 +947,25 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
         outputs,
     })
     .expect("a well-typed statement")
+}
+
+/// The action that is read from what this one prints, if it prints the same, also with short arrows.
+///
+/// # Errors
+///
+/// If it does not, or if what is printed cannot be read.
+pub fn read_back(action: &Action, stored: &[Frame]) -> Result<Action, String> {
+    let texts = [action.to_string(), format!("{action:#}")];
+    let mut read = Vec::new();
+    for text in &texts {
+        let action = Action::parse(text, stored).map_err(|error| format!("{error}\n{text}"))?;
+        let again = [action.to_string(), format!("{action:#}")];
+        if again != texts {
+            return Err(format!("{text}\nprints as\n{}{}", again[0], again[1]));
+        }
+        read.push(action);
+    }
+    Ok(read.remove(0))
 }
 
 /// Whether two results are the same, up to the rounding of a sum that was taken in another order.

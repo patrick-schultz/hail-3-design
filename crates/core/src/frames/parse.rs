@@ -1,0 +1,1296 @@
+//! Reading unscheduled frames back from what [`print`](super::print) writes.
+//!
+//! Every frame is built by its type-checked constructor. What the text says beyond what that needs, such as
+//! the key of a dimension or the facts of an index field, has to be what the type checker finds.
+//!
+//! Not built yet: the forms that [`frames`](super) does not have, which are errors that name them.
+
+use std::collections::{BTreeMap, HashMap};
+
+use super::print::{facts, needs_order, signature};
+use super::{
+    Action, Body, Branch, Cell, Clause, Dimension, DimensionKind, Domain, FieldType, Frame,
+    FrameError, FrameKind, IndexType, Input, Key, Match, Place, Statement, Subscript, THIS, Term,
+};
+use crate::expr::{Expr, FieldRef, parse as parse_expr};
+use crate::text::{Cursor, ParseError, in_identifier};
+use crate::types::{Name, unused_name};
+
+type Result<T> = std::result::Result<T, ParseError>;
+
+impl Action {
+    /// The action that a text says, which reads some of these stored frames.
+    pub fn parse(text: &str, stored: &[Frame]) -> Result<Action> {
+        let mut parser = Parser {
+            text: Cursor::new(text),
+            stored,
+            given: vec![],
+            dimensions: HashMap::new(),
+            frames: HashMap::new(),
+            made: 0,
+        };
+        parser.action()
+    }
+}
+
+struct Parser<'a> {
+    text: Cursor<'a>,
+    stored: &'a [Frame],
+    /// The dimensions that the text starts with.
+    given: Vec<Given<'a>>,
+    dimensions: HashMap<Name, Known>,
+    frames: HashMap<Name, Built>,
+    /// How many dimensions were made.
+    made: usize,
+}
+
+struct Given<'a> {
+    id: Name,
+    kind: DimensionKind,
+    at: Cursor<'a>,
+}
+
+/// A dimension, and its place among all of them: that of the given one it comes from, and then when it
+/// was made.
+#[derive(Clone)]
+struct Known {
+    dimension: Dimension,
+    order: (usize, usize),
+}
+
+#[derive(Clone)]
+struct Built {
+    frame: Frame,
+    /// In the order in which the text subscripts them.
+    roles: Vec<Name>,
+}
+
+/// What is written of a frame to the left of `=`.
+struct Left<'a> {
+    at: Cursor<'a>,
+    name: Name,
+    header: Option<Vec<Slot<'a>>>,
+    fields: Option<Fields<'a>>,
+}
+
+/// One dimension of a frame: `[row1]`, `[role: row1]` or `[row1 : key(gene)]`.
+#[derive(Clone)]
+struct Slot<'a> {
+    at: Cursor<'a>,
+    role: Option<Name>,
+    id: Name,
+    kind: Option<DimensionKind>,
+}
+
+/// `{a, b}`, or `{+ up: -> col (1:1, ord)}` for one more than the given frame has.
+struct Fields<'a> {
+    are_added: bool,
+    fields: Vec<(Name, Option<Arrow<'a>>)>,
+}
+
+/// What is said of an index field.
+struct Arrow<'a> {
+    at: Cursor<'a>,
+    into: Name,
+    never_na: bool,
+    /// In the order of [`facts`].
+    facts: [bool; 3],
+}
+
+/// The branch of a statement that is being read.
+#[derive(Default)]
+struct Draft<'a> {
+    vars: Vec<(Name, Dimension)>,
+    inputs: Vec<Input>,
+    to: Option<BTreeMap<Name, Subscript>>,
+    names: Vec<Name>,
+    values: Vec<Body<Expr>>,
+    /// The variables that a line has after `over`.
+    over: Vec<(Cursor<'a>, Vec<Name>)>,
+}
+
+/// A name without the digits at its end.
+fn without_number(id: &str) -> &str {
+    id.trim_end_matches(|c: char| c.is_ascii_digit())
+}
+
+fn same_kind(a: &DimensionKind, b: &DimensionKind) -> bool {
+    signature(a) == signature(b)
+}
+
+impl<'a> Parser<'a> {
+    fn action(&mut self) -> Result<Action> {
+        if self.text.word() == "dims" && self.text.is_name_before(":") {
+            self.text.eat_word("dims");
+            self.text.expect(":")?;
+            while self.text.is_name_before(":") {
+                self.given()?;
+            }
+        }
+        loop {
+            if self.text.word() == "collect" {
+                self.text.eat_word("collect");
+                let (_, built) = self.known_frame()?;
+                if !self.text.rest().is_empty() {
+                    return self.text.expected("the end");
+                }
+                let unread = |given: &&Given| !self.dimensions.contains_key(&given.id);
+                if let Some(given) = self.given.iter().find(unread) {
+                    return given
+                        .at
+                        .error(format!("no frame has the dimension {}", given.id));
+                }
+                return Ok(Action::Collect(built.frame));
+            }
+            self.frame()?;
+        }
+    }
+
+    /// `row : key(rid)`
+    fn given(&mut self) -> Result<()> {
+        let at = self.text;
+        let id = self.text.name()?;
+        self.text.expect(":")?;
+        let Some(kind) = self.kind()? else {
+            return self
+                .text
+                .expected("`key`, `unkeyed`, `range` or `continuous`");
+        };
+        if self.given.iter().any(|given| given.id == id) {
+            return at.error(format!("the dimension {id} is there twice"));
+        }
+        let label = without_number(&id);
+        let is_numbered = self.given.iter().any(|given| *given.id == *label);
+        if let DimensionKind::Continuous { domain } = &kind {
+            let label = if is_numbered { label } else { &*id };
+            let dimension = Dimension::continuous(label, domain.clone());
+            self.bind(at, &id, dimension, (self.given.len(), 0))?;
+        }
+        self.given.push(Given { id, kind, at });
+        Ok(())
+    }
+
+    /// How a dimension's coordinates are told apart, if that is next.
+    fn kind(&mut self) -> Result<Option<DimensionKind>> {
+        let mut discrete = |word: &str, key| {
+            let is_next = self.text.eat_word(word);
+            is_next.then_some(DimensionKind::Discrete { key, ties: false })
+        };
+        if let Some(kind) = discrete("unkeyed", Key::None).or_else(|| discrete("range", Key::Range))
+        {
+            return Ok(Some(kind));
+        }
+        if self.text.eat_word("key") {
+            let ties = self.text.eat("*");
+            self.text.expect("(")?;
+            let key = Key::Fields(self.names(")")?);
+            return Ok(Some(DimensionKind::Discrete { key, ties }));
+        }
+        if self.text.eat_word("continuous") {
+            self.text.expect("(")?;
+            let contig = self.text.name()?;
+            self.text.expect(",")?;
+            self.text.expect("1..")?;
+            let digits = self
+                .text
+                .rest()
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap_or_default();
+            let Ok(length) = digits.parse() else {
+                return self.text.expected("a length");
+            };
+            self.text.pass(digits.len());
+            self.text.expect(")")?;
+            let domain = Domain { contig, length };
+            return Ok(Some(DimensionKind::Continuous { domain }));
+        }
+        Ok(None)
+    }
+
+    /// Names with commas between them, up to `end`.
+    fn names(&mut self, end: &str) -> Result<Vec<Name>> {
+        let mut names = Vec::new();
+        while !self.text.eat(end) {
+            if !names.is_empty() {
+                self.text.expect(",")?;
+            }
+            names.push(self.text.name()?);
+            if self.text.next_is(".") {
+                return self
+                    .text
+                    .error("reading some fields of a struct is not built yet");
+            }
+        }
+        Ok(names)
+    }
+
+    fn known_frame(&mut self) -> Result<(Name, Built)> {
+        let at = self.text;
+        let name = self.text.name()?;
+        match self.frames.get(&name) {
+            Some(built) => Ok((name, built.clone())),
+            None => at.error(format!("no frame before this is called {name}")),
+        }
+    }
+
+    fn dimension(&self, at: Cursor, id: &Name) -> Result<&Known> {
+        match self.dimensions.get(id) {
+            Some(known) => Ok(known),
+            None => at.error(format!("no dimension is called {id}")),
+        }
+    }
+
+    /// Let `id` be the name of a dimension, which has one name.
+    fn bind(
+        &mut self,
+        at: Cursor,
+        id: &Name,
+        dimension: Dimension,
+        order: (usize, usize),
+    ) -> Result<()> {
+        if let Some(known) = self.dimensions.get(id) {
+            return match known.dimension == dimension {
+                true => Ok(()),
+                false => at.error(format!("{id} is the name of another dimension")),
+            };
+        }
+        let mut others = self.dimensions.iter();
+        if let Some((other, _)) = others.find(|(_, known)| known.dimension == dimension) {
+            return at.error(format!("this dimension is called {other}"));
+        }
+        self.dimensions
+            .insert(id.clone(), Known { dimension, order });
+        Ok(())
+    }
+
+    /// Let the one dimension of `left` be one that was made from a dimension of `of`.
+    fn bind_made(&mut self, left: &Left, frame: &Frame, of: &Frame) -> Result<()> {
+        let slot = self.only_slot(left)?.clone();
+        if self.dimensions.contains_key(&slot.id) {
+            return slot.at.error(format!(
+                "a new dimension is made here, and {} is an old one",
+                slot.id
+            ));
+        }
+        let [new, old] = [frame, of].map(Frame::only_role);
+        let (Ok((_, new)), Ok((_, old))) = (new, old) else {
+            unreachable!("a constructor takes a frame over one dimension");
+        };
+        let mut known = self.dimensions.values();
+        let old = known
+            .find(|known| known.dimension == *old)
+            .expect("a frame before this has it");
+        self.made += 1;
+        let order = (old.order.0, self.made);
+        self.bind(slot.at, &slot.id, new.clone(), order)
+    }
+
+    fn only_slot<'b>(&self, left: &'b Left<'a>) -> Result<&'b Slot<'a>> {
+        match left.header.as_deref() {
+            Some([only]) => Ok(only),
+            _ => left
+                .at
+                .error(format!("{} is over one dimension", left.name)),
+        }
+    }
+
+    fn left(&mut self) -> Result<Left<'a>> {
+        let at = self.text;
+        let name = self.text.name()?;
+        if self.frames.contains_key(&name) {
+            return at.error(format!("the frame {name} is there twice"));
+        }
+        let header = if self.text.eat("[") {
+            Some(self.header()?)
+        } else {
+            None
+        };
+        let fields = if self.text.eat("{") {
+            Some(self.fields()?)
+        } else {
+            None
+        };
+        Ok(Left {
+            at,
+            name,
+            header,
+            fields,
+        })
+    }
+
+    fn header(&mut self) -> Result<Vec<Slot<'a>>> {
+        let mut slots = Vec::new();
+        while !self.text.eat("]") {
+            if !slots.is_empty() {
+                self.text.expect(",")?;
+            }
+            let at = self.text;
+            let mut slot = Slot {
+                at,
+                role: None,
+                id: self.text.name()?,
+                kind: None,
+            };
+            if self.text.eat(":") {
+                slot.kind = self.kind()?;
+                if slot.kind.is_none() {
+                    slot.role = Some(slot.id);
+                    slot.id = self.text.name()?;
+                    if self.text.eat(":") {
+                        slot.kind = self.kind()?;
+                        if slot.kind.is_none() {
+                            return self.text.expected("the key of a dimension");
+                        }
+                    }
+                }
+            }
+            slots.push(slot);
+        }
+        Ok(slots)
+    }
+
+    fn fields(&mut self) -> Result<Fields<'a>> {
+        let are_added = self.text.eat("+");
+        let mut fields = Vec::new();
+        while !self.text.eat("}") {
+            if !fields.is_empty() {
+                self.text.expect(",")?;
+            }
+            let name = self.text.name()?;
+            let arrow = if self.text.eat(":") {
+                Some(self.arrow()?)
+            } else {
+                None
+            };
+            fields.push((name, arrow));
+        }
+        Ok(Fields { are_added, fields })
+    }
+
+    /// `->? col (1:1, ord)`, or the same as `>=>? col`.
+    fn arrow(&mut self) -> Result<Arrow<'a>> {
+        let at = self.text;
+        // The first `>` of `>->` is a fact, and the only one of `->` is not.
+        let one_to_one = self.text.eat(">");
+        let keeps_order = self.text.eat("=");
+        if !keeps_order && !self.text.eat("-") {
+            return at.expected("an arrow");
+        }
+        self.text.expect(">")?;
+        let onto = self.text.eat(">");
+        let never_na = !self.text.eat("?");
+        let into = self.text.name()?;
+        let mut arrow = Arrow {
+            at,
+            into,
+            never_na,
+            facts: [one_to_one, onto, keeps_order],
+        };
+        if self.text.eat("(") {
+            const FACTS: [&str; 3] = ["1:1", "onto", "ord"];
+            loop {
+                let Some(fact) = FACTS.iter().position(|fact| self.text.eat(fact)) else {
+                    return self.text.expected("`1:1`, `onto` or `ord`");
+                };
+                arrow.facts[fact] = true;
+                if self.text.eat(")") {
+                    break;
+                }
+                self.text.expect(",")?;
+            }
+        }
+        Ok(arrow)
+    }
+
+    /// An index field is what the text says it is.
+    fn check_arrow(&self, arrow: &Arrow, name: &Name, ty: &IndexType) -> Result<()> {
+        let into = &self.dimension(arrow.at, &arrow.into)?.dimension;
+        if *into != ty.into {
+            return arrow
+                .at
+                .error(format!("{name} does not point into {}", arrow.into));
+        }
+        let known = facts(ty);
+        let never_na = [("never NA", ty.never_na)];
+        let said = [&[arrow.never_na][..], &arrow.facts].concat();
+        for ((fact, holds), said) in never_na.into_iter().chain(known).zip(said) {
+            if holds != said {
+                let (is, not) = if holds {
+                    ("is", "does not say so")
+                } else {
+                    ("is not", "says so")
+                };
+                return arrow
+                    .at
+                    .error(format!("{name} {is} known to be {fact}, and this {not}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Add a frame that has what `left` says, whose dimensions are all known.
+    fn add(&mut self, left: &Left<'a>, frame: Frame) -> Result<()> {
+        let mut roles = Vec::new();
+        for slot in left.header.iter().flatten() {
+            let dimension = &self.dimension(slot.at, &slot.id)?.dimension;
+            let role = slot.role.as_ref().unwrap_or(dimension.label());
+            if frame.roles().get(role) != Some(dimension) || roles.contains(role) {
+                return slot.at.error(format!(
+                    "{} has no other role {role} over {}",
+                    left.name, slot.id
+                ));
+            }
+            if let Some(kind) = &slot.kind
+                && !same_kind(kind, dimension.kind())
+            {
+                let known = signature(dimension.kind());
+                return slot.at.error(format!("{} is known to be {known}", slot.id));
+            }
+            roles.push(role.clone());
+        }
+        if roles.len() != frame.roles().len() {
+            return left.at.error(format!(
+                "{} is over {} dimensions",
+                left.name,
+                frame.roles().len()
+            ));
+        }
+        self.frames
+            .insert(left.name.clone(), Built { frame, roles });
+        Ok(())
+    }
+
+    /// The name of the index field that a constructor adds.
+    fn added(&self, left: &Left<'a>) -> Result<Name> {
+        match &left.fields {
+            Some(Fields {
+                are_added: true,
+                fields,
+            }) if fields.len() == 1 => Ok(fields[0].0.clone()),
+            _ => left.at.error(format!(
+                "{} has the fields of another and one more, as in {{+ up: -> col}}",
+                left.name
+            )),
+        }
+    }
+
+    /// Add a frame that a constructor made, with the index field it adds.
+    fn add_with_index(&mut self, left: &Left<'a>, frame: Frame) -> Result<()> {
+        let Some(Fields { fields, .. }) = &left.fields else {
+            unreachable!("the index field was read before");
+        };
+        let (name, arrow) = &fields[0];
+        match (frame.field(name), arrow) {
+            (Some(FieldType::Index(ty)), Some(arrow)) => self.check_arrow(arrow, name, ty)?,
+            _ => {
+                return left
+                    .at
+                    .error(format!("{name} is an index field, so it has an arrow"));
+            }
+        }
+        self.add(left, frame)
+    }
+
+    /// Whether the dimension that a constructor gives a key has it in the text.
+    fn has_key(&self, left: &Left<'a>) -> Result<()> {
+        let slot = self.only_slot(left)?;
+        match slot.kind {
+            Some(_) => Ok(()),
+            None => slot
+                .at
+                .error(format!("{} has a new key, which has to be here", slot.id)),
+        }
+    }
+
+    fn frame(&mut self) -> Result<()> {
+        let left = self.left()?;
+        let mut second = None;
+        if self.text.eat(",") {
+            second = Some(self.left()?);
+        }
+        self.text.expect("=")?;
+        let word = self.text.word();
+        let of = |error: FrameError| match left.at.error::<()>(format!("{}: {error}", left.name)) {
+            Err(error) => error,
+            Ok(()) => unreachable!("it is an error"),
+        };
+        let mut after = self.text;
+        after.eat_word(word);
+        let is_called = after.next_is("(");
+        if second.is_some() && !(word == "group" && is_called) {
+            return self.text.expected("`group(`, which alone makes two frames");
+        }
+        match word {
+            "read" => {
+                self.text.eat_word(word);
+                return self.read(&left);
+            }
+            "points" | "filter" | "sort" | "group" | "lookup" if is_called => {
+                self.text.eat_word(word);
+                self.text.expect("(")?;
+            }
+            "join" | "unnest" | "concat" | "range" | "blocks" | "block_of" if is_called => {
+                return self.text.error(format!("{word} is not built yet"));
+            }
+            _ => return self.statement(&left),
+        }
+        if word == "points" {
+            let at = self.text;
+            let id = self.text.name()?;
+            self.text.expect(")")?;
+            let dimension = self.dimension(at, &id)?.dimension.clone();
+            if dimension.domain().is_none() {
+                return at.error(format!("{id} is not continuous"));
+            }
+            let points = Frame::points(&dimension).map_err(of)?;
+            self.are_fields(&left, &points)?;
+            return self.add(&left, points);
+        }
+        let given = self.known_frame()?.1.frame;
+        match word {
+            "filter" => {
+                self.text.expect(",")?;
+                let mut field = |_: &mut Cursor<'a>, name: Name| Ok(Expr::field(THIS, &name));
+                let keep = parse_expr(&mut self.text, &mut field)?;
+                self.text.expect(")")?;
+                let frame = given.filter(&keep, &self.added(&left)?).map_err(of)?;
+                self.bind_made(&left, &frame, &given)?;
+                self.add_with_index(&left, frame)
+            }
+            "sort" => {
+                let by = self.by()?;
+                self.has_key(&left)?;
+                let index = self.added(&left)?;
+                let mut frame = given.sort(&by, &index).map_err(of)?;
+                // The key can have other names than the fields that its values come from.
+                if let Some(kind) = &self.only_slot(&left)?.kind
+                    && let DimensionKind::Discrete {
+                        key: Key::Fields(key),
+                        ties: true,
+                    } = kind
+                    && key.len() == by.len()
+                {
+                    let label = given.only_role().map_err(of)?.1.label().clone();
+                    let new = Dimension::new(label, kind.clone());
+                    frame = given.sort_onto(&by, &index, new).map_err(of)?;
+                }
+                self.bind_made(&left, &frame, &given)?;
+                self.add_with_index(&left, frame)
+            }
+            "group" => {
+                let by = self.by()?;
+                let (groups, members) = match &second {
+                    Some(second) => {
+                        let (groups, members) =
+                            given.group(&by, &self.added(second)?).map_err(of)?;
+                        (groups, Some((second, members)))
+                    }
+                    None => (given.groups(&by).map_err(of)?, None),
+                };
+                self.bind_made(&left, &groups, &given)?;
+                self.has_key(&left)?;
+                self.are_fields(&left, &groups)?;
+                self.add(&left, groups)?;
+                members.map_or(Ok(()), |(left, members)| self.add_with_index(left, members))
+            }
+            _ => {
+                self.text.expect(".")?;
+                self.text.expect("{")?;
+                let at = self.names("}")?;
+                if !self.text.eat_word("in") {
+                    return self.text.expected("`in`");
+                }
+                let into = self.known_frame()?.1.frame;
+                let mut matches = Match::Equal;
+                if self.text.eat(",") {
+                    if !self.text.eat_word("group") {
+                        return self
+                            .text
+                            .error("a lookup is by equal keys, or in a `group`");
+                    }
+                    matches = Match::Group;
+                }
+                self.text.expect(")")?;
+                let index = self.added(&left)?;
+                let frame = match matches {
+                    Match::Equal => given.lookup(&at, &into, &index),
+                    Match::Group if !is_group_of(&into, &given, &at) => {
+                        return left
+                            .at
+                            .error("this is not a lookup in the groups of the same dimension");
+                    }
+                    Match::Group => given.lookup_matching(&at, &into, &index, Match::Group),
+                };
+                self.add_with_index(&left, frame.map_err(of)?)
+            }
+        }
+    }
+
+    /// The fields that a sort or a group is by, up to the end of the call.
+    fn by(&mut self) -> Result<Vec<Name>> {
+        if self.text.eat(")") {
+            return Ok(vec![]);
+        }
+        self.text.expect(",")?;
+        let by = self.names(")");
+        if by.is_err() && self.text.word() == "desc" {
+            return self
+                .text
+                .error("sorting in descending order is not built yet");
+        }
+        by
+    }
+
+    /// Whether the text has the names of the frame's fields.
+    fn are_fields(&self, left: &Left<'a>, frame: &Frame) -> Result<()> {
+        let found = left.fields.iter().filter(|fields| !fields.are_added);
+        let found = found
+            .flat_map(|fields| &fields.fields)
+            .map(|(name, _)| name);
+        match found.eq(frame.fields().map(|(name, _)| name)) {
+            true => Ok(()),
+            false => left
+                .at
+                .error(format!("{} has other fields: {frame}", left.name)),
+        }
+    }
+
+    /// `mt@1.R {rid, AF}`
+    fn read(&mut self, left: &Left<'a>) -> Result<()> {
+        let at = self.text;
+        let path = self.text.name()?;
+        let mut version = None;
+        if self.text.eat("@") {
+            let rest = self.text.rest();
+            let end = rest.find(|c| !in_identifier(c)).unwrap_or(rest.len());
+            version = Some(if end == 0 {
+                self.text.name()?
+            } else {
+                rest[..end].into()
+            });
+            self.text.pass(end);
+        }
+        self.text.expect(".")?;
+        let name = self.text.name()?;
+        self.text.expect("{")?;
+        let names = self.names("}")?;
+        if self.text.word() == "where" {
+            return self.text.error("a read of some intervals is not built yet");
+        }
+        let is_it = |frame: &&Frame| match frame.kind() {
+            FrameKind::Read {
+                source,
+                name: stored,
+            } => {
+                let same_version = version
+                    .as_ref()
+                    .is_none_or(|version| source.version == *version);
+                source.path == path && same_version && *stored == name
+            }
+            _ => false,
+        };
+        let Some(stored) = self.stored.iter().find(is_it) else {
+            return at.error(format!("no stored frame {name} of {path} is known"));
+        };
+        let mut fields = Vec::new();
+        for field in names {
+            match stored.field(&field) {
+                Some(FieldType::Value(ty)) => fields.push((field, ty.clone())),
+                _ => return at.error(format!("{name} has no field {field}")),
+            }
+        }
+
+        for slot in left.header.iter().flatten() {
+            let mut roles = stored.roles().iter();
+            let found = match &slot.role {
+                Some(role) => stored.roles().get_key_value(role),
+                None => {
+                    let is_labelled = |id: &str| {
+                        stored
+                            .roles()
+                            .get_key_value(id)
+                            .filter(|(role, over)| *role == over.label())
+                    };
+                    is_labelled(&slot.id).or_else(|| is_labelled(without_number(&slot.id)))
+                }
+            };
+            let Some((_, dimension)) = found.or_else(|| {
+                // It has the label of another dimension that is continuous and has the same points.
+                let known = &self.dimensions.get(&slot.id)?.dimension;
+                roles.find(|(_, over)| *over == known)
+            }) else {
+                return slot
+                    .at
+                    .error(format!("{name} has no dimension {}", slot.id));
+            };
+            let Some(place) = self.given.iter().position(|given| given.id == slot.id) else {
+                return slot.at.error(format!("{} is not under `dims:`", slot.id));
+            };
+            if !same_kind(&self.given[place].kind, dimension.kind()) {
+                let known = signature(dimension.kind());
+                return self.given[place]
+                    .at
+                    .error(format!("{} is known to be {known}", slot.id));
+            }
+            self.bind(slot.at, &slot.id, dimension.clone(), (place, 0))?;
+        }
+        let FrameKind::Read { source, name } = stored.kind() else {
+            unreachable!("only a read was found");
+        };
+        match Frame::read(source, name, stored.roles().clone(), fields) {
+            Ok(frame) => self.add(left, frame),
+            Err(error) => at.error(error.to_string()),
+        }
+    }
+
+    /// `{ … }`, `F1.{a, b}[r, c]`, or both with a `+` between them.
+    fn statement(&mut self, left: &Left<'a>) -> Result<()> {
+        if left.fields.is_some() {
+            return left
+                .at
+                .error(format!("{} says which fields it has after `=`", left.name));
+        }
+        let mut header: Option<Vec<(Name, Dimension)>> = match &left.header {
+            None => None,
+            Some(slots) => {
+                let mut header: Vec<(Name, Dimension)> = Vec::new();
+                for slot in slots {
+                    let dimension = self.dimension(slot.at, &slot.id)?.dimension.clone();
+                    let role = slot.role.as_ref().unwrap_or(dimension.label()).clone();
+                    if header.iter().any(|(other, _)| *other == role) {
+                        return slot.at.error(format!(
+                            "{} already has a role {role}, so {} needs another one",
+                            left.name, slot.id
+                        ));
+                    }
+                    header.push((role, dimension));
+                }
+                Some(header)
+            }
+        };
+        let mut outputs: Vec<(Name, Option<Name>)> = Vec::new();
+        let mut arrows: Vec<(Name, Arrow)> = Vec::new();
+        let mut branches = vec![Draft::default()];
+        let mut has_lines = true;
+        if !self.text.next_is("{") {
+            let (name, base) = self.known_frame()?;
+            let fields = match self.text.eat(".") {
+                true => {
+                    self.text.expect("{")?;
+                    self.names("}")?
+                }
+                false => base.frame.fields().map(|(name, _)| name.clone()).collect(),
+            };
+            let draft = &mut branches[0];
+            let is_elsewhere = self.text.next_is("[");
+            if !is_elsewhere {
+                let own = base
+                    .roles
+                    .iter()
+                    .map(|role| (role.clone(), base.frame.roles()[role].clone()));
+                header.get_or_insert_with(|| own.collect());
+            }
+            let Some(header) = &header else {
+                return left
+                    .at
+                    .error(format!("{} needs its dimensions here", left.name));
+            };
+            let input = if is_elsewhere {
+                let input = self.input(draft, &name)?;
+                let mut to = BTreeMap::new();
+                for (role, over) in header {
+                    let mut vars = draft.vars.iter().filter(|(_, other)| other == over);
+                    let (Some((var, _)), None) = (vars.next(), vars.next()) else {
+                        return left
+                            .at
+                            .error(format!("{name} is not read at one variable for {role}"));
+                    };
+                    to.insert(role.clone(), Subscript::Var(var.clone()));
+                }
+                draft.to = Some(to);
+                input
+            } else {
+                // The lines say what the variables are called, and without any it does not matter.
+                let mut names: Vec<Name> =
+                    (0..header.len()).map(|i| format!("x{i}").into()).collect();
+                let mut ahead = self.text;
+                if ahead.eat("+") && ahead.eat("{") {
+                    ahead.name()?;
+                    ahead.expect("[")?;
+                    for (i, name) in names.iter_mut().enumerate() {
+                        if i > 0 {
+                            ahead.expect(",")?;
+                        }
+                        *name = ahead.name()?;
+                        if ahead.eat(":") {
+                            *name = ahead.name()?;
+                        }
+                    }
+                }
+                let at = header.iter().zip(&names);
+                let at: BTreeMap<_, _> = at
+                    .map(|((role, _), var)| (role.clone(), Subscript::Var(var.clone())))
+                    .collect();
+                draft.vars = names
+                    .into_iter()
+                    .zip(header.iter().map(|(_, over)| over.clone()))
+                    .collect();
+                draft.inputs.push(Input {
+                    name: name.clone(),
+                    frame: base.frame.clone(),
+                    at: at.clone(),
+                });
+                draft.to = Some(at);
+                name.clone()
+            };
+            for field in fields {
+                let read = FieldRef {
+                    input: input.clone(),
+                    field: field.clone(),
+                };
+                draft.values.push(match base.frame.field(&field) {
+                    Some(FieldType::Index(_)) => Body::Index(Subscript::Through(read)),
+                    _ => Body::Term(Term {
+                        args: vec![Expr::Field(read)],
+                        weight: None,
+                    }),
+                });
+                draft.names.push(field.clone());
+                outputs.push((field, None));
+            }
+            has_lines = self.text.eat("+");
+        }
+        let Some(header) = header else {
+            return left
+                .at
+                .error(format!("{} needs its dimensions here", left.name));
+        };
+        if has_lines {
+            self.text.expect("{")?;
+            while !self.text.eat("}") {
+                self.line(&header, &mut branches, &mut outputs, &mut arrows)?;
+            }
+        }
+
+        let mut orders = Vec::new();
+        let mut finished = Vec::new();
+        for draft in branches {
+            if draft.to.is_none() {
+                return left.at.error(format!("{} has no line", left.name));
+            }
+            if draft.values.len() != outputs.len() {
+                return left.at.error(format!(
+                    "each branch of {} has a line for every field",
+                    left.name
+                ));
+            }
+            let (branch, order) = self.finish(draft, &header)?;
+            finished.push(branch);
+            orders.push(order);
+        }
+        let frame = match Frame::index(Statement {
+            branches: finished,
+            outputs,
+        }) {
+            Ok(frame) => frame,
+            Err(error) => return left.at.error(format!("{}: {error}", left.name)),
+        };
+        let FrameKind::Index(statement) = frame.kind() else {
+            unreachable!("a statement was built");
+        };
+        for (branch, has_order) in statement.branches.iter().zip(orders) {
+            for ((name, aggregator), value) in statement.outputs.iter().zip(&branch.values) {
+                if let Body::Term(term) = value
+                    && !has_order
+                    && needs_order(branch, aggregator.as_ref(), term)
+                {
+                    return left.at.error(format!(
+                        "what {name} gets depends on the order of its variables, so they have to be after `over`"
+                    ));
+                }
+            }
+        }
+        for (name, arrow) in &arrows {
+            match frame.field(name) {
+                Some(FieldType::Index(ty)) => self.check_arrow(arrow, name, ty)?,
+                _ => return arrow.at.error(format!("{name} is not an index field")),
+            }
+        }
+        let roles = header.into_iter().map(|(role, _)| role).collect::<Vec<_>>();
+        if roles.len() != frame.roles().len() {
+            return left
+                .at
+                .error(format!("two dimensions of {} have one role", left.name));
+        }
+        self.frames
+            .insert(left.name.clone(), Built { frame, roles });
+        Ok(())
+    }
+
+    /// `x[r] <- mean(E.DP[r, c])  over …  for …  where …`
+    fn line(
+        &mut self,
+        header: &[(Name, Dimension)],
+        branches: &mut Vec<Draft<'a>>,
+        outputs: &mut Vec<(Name, Option<Name>)>,
+        arrows: &mut Vec<(Name, Arrow<'a>)>,
+    ) -> Result<()> {
+        let at = self.text;
+        if self.text.next_is("[") {
+            // Only a place that is written to, in a frame without fields.
+            if !outputs.is_empty() {
+                return self.text.expected("the name of a field");
+            }
+            if branches.last().is_some_and(|draft| draft.to.is_some()) {
+                branches.push(Draft::default());
+            }
+            let draft = branches.last_mut().expect("there is one");
+            draft.to = Some(self.subscripts(draft, header)?);
+            let nothing = Body::Term(Term {
+                args: vec![],
+                weight: None,
+            });
+            return self.clauses(draft, nothing).map(|_| ());
+        }
+        let name = self.text.name()?;
+        if branches
+            .last()
+            .is_some_and(|draft| draft.names.contains(&name))
+        {
+            branches.push(Draft::default());
+        }
+        let is_first = branches.len() == 1;
+        let draft = branches.last_mut().expect("there is one");
+        let place = draft.names.len();
+        if !is_first && outputs.get(place).is_none_or(|(first, _)| *first != name) {
+            return at.error("every branch has the same fields in one order");
+        }
+        let to = self.subscripts(draft, header)?;
+        match &draft.to {
+            None => draft.to = Some(to),
+            Some(first) if *first != to => {
+                return at.error("the lines of a branch write to one place, and this is another");
+            }
+            Some(_) => {}
+        }
+        let mut arrow = None;
+        if self.text.eat(":") {
+            arrow = Some(self.arrow()?);
+        }
+        let mut aggregator = None;
+        let value = if self.text.eat("<-") {
+            let function = self.text.name()?;
+            self.text.expect("(")?;
+            let mut args = Vec::new();
+            while !self.text.eat(")") {
+                if !args.is_empty() {
+                    self.text.expect(",")?;
+                }
+                args.push(self.expr(draft)?);
+            }
+            aggregator = Some(function);
+            Body::Term(Term { args, weight: None })
+        } else {
+            self.text.expect("=")?;
+            if self.text.word() == "scan" {
+                return self.text.error("a scan is not built yet");
+            }
+            match &arrow {
+                Some(_) => Body::Index(self.subscript(draft, None)?),
+                None => Body::Term(Term {
+                    args: vec![self.expr(draft)?],
+                    weight: None,
+                }),
+            }
+        };
+        if let Some(arrow) = arrow {
+            arrows.push((name.clone(), arrow));
+        }
+        let value = self.clauses(draft, value)?;
+        if is_first {
+            outputs.push((name.clone(), aggregator));
+        } else if outputs[place].1 != aggregator {
+            return at.error(format!("{name} has another aggregator in the first branch"));
+        }
+        draft.names.push(name);
+        draft.values.push(value);
+        Ok(())
+    }
+
+    fn clauses(&mut self, draft: &mut Draft<'a>, mut value: Body<Expr>) -> Result<Body<Expr>> {
+        loop {
+            let at = self.text;
+            let word = self.text.word();
+            match word {
+                "over" | "for" => {
+                    self.text.eat_word(word);
+                    let mut names = vec![self.text.name()?];
+                    while self.text.eat(",") {
+                        names.push(self.text.name()?);
+                    }
+                    let mut has_more = self.text.eat_word("in");
+                    while has_more {
+                        let (frame, built) = self.known_frame()?;
+                        if self.text.next_is("[") {
+                            self.input(draft, &frame)?;
+                        } else {
+                            let ([var], Ok((role, over))) = (&names[..], built.frame.only_role())
+                            else {
+                                return at.error(format!("{frame} needs its subscripts here"));
+                            };
+                            add_var(draft, var, over);
+                            let to = [(role.clone(), Subscript::Var(var.clone()))].into();
+                            let place = draft.inputs.len();
+                            add_input(draft, place, &frame, &built.frame, to);
+                        }
+                        has_more = self.text.eat(",");
+                    }
+                    let is_there = |name: &Name| draft.vars.iter().any(|(var, _)| var == name);
+                    if let Some(name) = names.iter().find(|name| !is_there(name)) {
+                        return at.error(format!(
+                            "no frame here is read at {name}, so it needs an `in`"
+                        ));
+                    }
+                    if word == "over" {
+                        draft.over.push((at, names));
+                    }
+                }
+                "where" | "weight" => {
+                    self.text.eat_word(word);
+                    let weight = self.expr(draft)?;
+                    match &mut value {
+                        Body::Term(term) if term.weight.is_none() => term.weight = Some(weight),
+                        Body::Term(_) => {
+                            return at
+                                .error("a condition and a weight in one line are not built yet");
+                        }
+                        Body::Index(_) => return at.error("a coordinate has no weight"),
+                    }
+                }
+                _ => return Ok(value),
+            }
+        }
+    }
+
+    fn expr(&mut self, draft: &mut Draft<'a>) -> Result<Expr> {
+        let mut text = self.text;
+        let read = parse_expr(&mut text, &mut |text, frame| {
+            self.text = *text;
+            let field = self.field(draft, text, &frame);
+            *text = self.text;
+            field.map(Expr::Field)
+        })?;
+        self.text = text;
+        Ok(read)
+    }
+
+    /// The rest of `E.DP[r, c]`, after the name of the frame.
+    fn field(&mut self, draft: &mut Draft<'a>, at: &Cursor<'a>, frame: &Name) -> Result<FieldRef> {
+        if !self.frames.contains_key(frame) {
+            return at.error(format!("no frame before this is called {frame}"));
+        }
+        self.text.expect(".")?;
+        let field = self.text.name()?;
+        Ok(FieldRef {
+            input: self.input(draft, frame)?,
+            field,
+        })
+    }
+
+    /// Read the subscripts of a frame, and add an input that is read there. Returns what the branch calls
+    /// it.
+    fn input(&mut self, draft: &mut Draft<'a>, name: &Name) -> Result<Name> {
+        let Built { frame, roles } = self.frames[name].clone();
+        // Before those that its subscripts go through.
+        let place = draft.inputs.len();
+        let header: Vec<_> = roles
+            .into_iter()
+            .map(|role| (role.clone(), frame.roles()[&role].clone()))
+            .collect();
+        let at = self.subscripts(draft, &header)?;
+        Ok(add_input(draft, place, name, &frame, at))
+    }
+
+    /// `[r, C1.up[c]]`, or `[row: r, row2: r2]` for a frame that has a dimension twice.
+    fn subscripts(
+        &mut self,
+        draft: &mut Draft<'a>,
+        header: &[(Name, Dimension)],
+    ) -> Result<BTreeMap<Name, Subscript>> {
+        let start = self.text;
+        self.text.expect("[")?;
+        let mut at = BTreeMap::new();
+        for i in 0.. {
+            if self.text.eat("]") {
+                break;
+            }
+            if i > 0 {
+                self.text.expect(",")?;
+            }
+            let slot = self.text;
+            let found = match self.text.is_name_before(":") {
+                true => {
+                    let role = self.text.name()?;
+                    self.text.expect(":")?;
+                    header.iter().find(|(other, _)| *other == role)
+                }
+                false => header.get(i),
+            };
+            let Some((role, over)) = found else {
+                return slot.error("the frame has no such dimension");
+            };
+            let subscript = self.subscript(draft, Some(over))?;
+            at.insert(role.clone(), subscript);
+        }
+        match at.len() == header.len() {
+            true => Ok(at),
+            false => start.error(format!(
+                "this needs a subscript for each of {} dimensions",
+                header.len()
+            )),
+        }
+    }
+
+    /// A variable, over a dimension that this may be the first to say, or an index field.
+    fn subscript(&mut self, draft: &mut Draft<'a>, over: Option<&Dimension>) -> Result<Subscript> {
+        let at = self.text;
+        let name = self.text.name()?;
+        if self.text.next_is(".") {
+            return self.field(draft, &at, &name).map(Subscript::Through);
+        }
+        if let Some(over) = over {
+            add_var(draft, &name, over);
+        }
+        Ok(Subscript::Var(name))
+    }
+
+    /// A branch, and whether it says in which order its reduced variables are.
+    fn finish(
+        &self,
+        draft: Draft<'a>,
+        header: &[(Name, Dimension)],
+    ) -> Result<(Branch<Expr>, bool)> {
+        let Draft {
+            vars,
+            inputs,
+            to,
+            over,
+            values,
+            ..
+        } = draft;
+        let to = to.unwrap_or_default();
+        // Those that say where to write, in order.
+        let mut kept: Vec<&Name> = Vec::new();
+        fn keep<'b>(inputs: &'b [Input], at: &'b Subscript, kept: &mut Vec<&'b Name>) {
+            match at {
+                Subscript::Var(var) if !kept.contains(&var) => kept.push(var),
+                Subscript::Var(_) => {}
+                Subscript::Through(field) => {
+                    let through = inputs.iter().filter(|input| input.name == field.input);
+                    through
+                        .flat_map(|input| input.at.values())
+                        .for_each(|at| keep(inputs, at, kept));
+                }
+            }
+        }
+        for (role, _) in header {
+            to.get(role)
+                .into_iter()
+                .for_each(|at| keep(&inputs, at, &mut kept));
+        }
+        let mut reduced: Vec<&Name> = vars
+            .iter()
+            .map(|(var, _)| var)
+            .filter(|var| !kept.contains(var))
+            .collect();
+        let order = |var: &Name| {
+            let (_, over) = vars.iter().find(|(other, _)| other == var)?;
+            let mut known = self.dimensions.values();
+            known
+                .find(|known| known.dimension == *over)
+                .map(|known| known.order)
+        };
+        kept.sort_by_key(|var| order(var));
+        reduced.sort_by_key(|var| order(var));
+        let mut ordered: Option<&Vec<Name>> = None;
+        for (at, names) in &over {
+            if let Some(name) = names.iter().find(|name| kept.contains(name)) {
+                return at.error(format!("{name} is kept, so it is not after `over`"));
+            }
+            if reduced.len() < 2 || names.len() < reduced.len() {
+                continue;
+            }
+            if ordered.is_some_and(|first| first != names) {
+                return at.error("another line of this branch has its variables in another order");
+            }
+            ordered = Some(names);
+        }
+        let reduced: Vec<Name> = match ordered {
+            Some(names) => names.clone(),
+            None => reduced.into_iter().cloned().collect(),
+        };
+        let in_order = kept.into_iter().chain(&reduced);
+        let vars = in_order
+            .filter_map(|var| vars.iter().find(|(other, _)| other == var))
+            .cloned();
+        let branch = Branch {
+            vars: vars.collect(),
+            clauses: reduced
+                .iter()
+                .map(|var| (var.clone(), Clause::Reduce))
+                .collect(),
+            inputs,
+            values,
+            to,
+        };
+        Ok((branch, ordered.is_some()))
+    }
+}
+
+fn add_var(draft: &mut Draft, name: &Name, over: &Dimension) {
+    if !draft.vars.iter().any(|(var, _)| var == name) {
+        draft.vars.push((name.clone(), over.clone()));
+    }
+}
+
+/// Add an input at a place among them, unless there is one that reads the same.
+fn add_input(
+    draft: &mut Draft,
+    place: usize,
+    name: &Name,
+    frame: &Frame,
+    at: BTreeMap<Name, Subscript>,
+) -> Name {
+    let mut inputs = draft.inputs.iter();
+    if let Some(same) = inputs.find(|input| input.frame == *frame && input.at == at) {
+        return same.name.clone();
+    }
+    let taken: Vec<&Name> = draft.inputs.iter().map(|input| &input.name).collect();
+    let name = unused_name(&taken, name);
+    draft.inputs.insert(
+        place,
+        Input {
+            name: name.clone(),
+            frame: frame.clone(),
+            at,
+        },
+    );
+    name
+}
+
+/// Whether every coordinate of `of` is in one of these groups: they are those of the same dimension, by
+/// fields that have the same values.
+fn is_group_of(groups: &Frame, of: &Frame, at: &[Name]) -> bool {
+    let FrameKind::Group { of: grouped, by } = groups.kind() else {
+        return false;
+    };
+    let dimension = |frame: &Frame| frame.only_role().map(|(_, dimension)| dimension.clone());
+    let source =
+        |frame: &Frame, field: &Name| Cell::alone(frame, Place::Var(THIS.into())).source(field);
+    let mut both = by.iter().zip(at);
+    dimension(grouped) == dimension(of)
+        && by.len() == at.len()
+        && at.iter().all(|name| of.field(name).is_some())
+        && both.all(|(by, at)| source(grouped, by) == source(of, at))
+}

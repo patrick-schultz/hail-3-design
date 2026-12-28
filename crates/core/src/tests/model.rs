@@ -527,6 +527,7 @@ proptest! {
                 prop_assert!(!ty.one_to_one || distinct.len() == points_to.len());
                 prop_assert!(!ty.keeps_order || points_to.is_sorted());
                 prop_assert!(!ty.onto || distinct.len() == extents[&ty.into]);
+                prop_assert!(!ty.never_na || points_to.len() == places.len());
             }
         }
     }

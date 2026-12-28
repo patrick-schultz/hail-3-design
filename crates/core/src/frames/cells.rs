@@ -139,6 +139,47 @@ impl Cell {
         (cell, field.clone())
     }
 
+    /// The field of the key of `frame`'s one dimension whose values a field has. It can have another name,
+    /// and a computed field can have the name and other values.
+    pub fn key_in(frame: &Frame, field: &Name) -> Option<Name> {
+        let here = Cell::alone(frame, Place::Var(THIS.into()));
+        let source = here.source(field);
+        let (from, name) = &source;
+        let is_key = match from.frame.kind() {
+            FrameKind::Read { .. } | FrameKind::Points | FrameKind::Group { .. } => {
+                from.frame.key_names().contains(name)
+            }
+            _ => false,
+        };
+        // Then along the filters and sorts from there to here, each of which has a dimension of its own.
+        let mut held = is_key.then(|| name.clone());
+        let mut at = from.at.values().next()?;
+        while let Place::Through(cell, index) = at {
+            let maker = cell.maker(index)?;
+            match maker.kind() {
+                FrameKind::Filter { .. } => {}
+                FrameKind::Sort { of, by, .. } => {
+                    let sorted = |name: &Name| Cell::alone(of, at.clone()).source(name) == source;
+                    // What the key calls it, which a pass keeps when it sorts by another field.
+                    let place = by.iter().position(sorted);
+                    held = place.map(|i| maker.key_names()[i].clone());
+                }
+                _ => return None,
+            }
+            at = cell.at.values().next()?;
+        }
+        held
+    }
+
+    /// The constructor that made an index field which the frame may only carry.
+    fn maker(&self, index: &Name) -> Option<&Frame> {
+        let mut frame = &self.frame;
+        while frame.own_index().is_some_and(|own| own != index) {
+            frame = frame.given()?;
+        }
+        Some(frame)
+    }
+
     /// Of the frames this one is computed from, the one over the fewest dimensions that is read at
     /// every coordinate of a variable. `None` if this one is not either.
     pub fn lister(&self, var: &Name) -> Option<Cell> {
@@ -208,12 +249,8 @@ impl Place {
         match self {
             Place::Var(var) => Some(var),
             Place::Through(cell, field) => {
-                let mut frame = &cell.frame;
-                while frame.own_index().is_some_and(|index| index != field) {
-                    frame = frame.given()?;
-                }
                 // The index field of a Lookup can be `NA`.
-                frame.made_from()?;
+                cell.maker(field)?.made_from()?;
                 cell.at.values().next()?.filtered()
             }
         }

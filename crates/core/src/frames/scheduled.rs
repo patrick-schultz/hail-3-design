@@ -1462,6 +1462,7 @@ fn places_held(
         one_to_one: false,
         onto: false,
         keeps_order: false,
+        never_na: false,
     }))
 }
 

@@ -2,6 +2,7 @@
 //! dimensions are the same. How an action prints.
 
 mod scheduled;
+mod text;
 
 use std::collections::HashSet;
 
@@ -438,7 +439,7 @@ fn a_continuous_dimension_is_read_through_an_index_field_only() {
     let points = Frame::points(&dimension(&reference, "genome")).unwrap();
     let located = dataset.rows.lookup(&["rid".into()], &points, "at").unwrap();
     // No two rows are at one locus here, since it is their whole key.
-    assert_eq!(last_index(&located), [true, false, true]);
+    assert_eq!(last_index(&located), [false, true, false, true]);
     let sample = |over: Dimension, frame, inner: Subscript| {
         let inputs = vec![
             input(
@@ -520,20 +521,24 @@ fn an_action_prints_in_the_notation_of_the_design() {
     ))
     .unwrap();
     let expected = "\
-E = read E of mt (col, row).{GT, DP, y}
-C = read C of mt (col).{s, pop, is_case, w}
-F2 = filter(C, is_case)    # with up
-F3.x[r, c1] = E.DP[r, F2.up[c1]]
-F4.dp[c1] += mean(F3.x[r, c1]) over r  weight (F3.x[r, c1] > 0)
-collect F4
+dims:
+  row : key(rid)
+  col : unkeyed
+
+E [row, col] = read mt@1.E {GT, DP, y}
+C [col] = read mt@1.C {s, pop, is_case, w}
+C1 [col1] {+ up: -> col (1:1, ord)} = filter(C, is_case)
+F [row, col1] = { x[r, c1] = E.DP[r, C1.up[c1]] }
+F1 [col1] = { dp[c1] <- mean(F.x[r, c1])  where F.x[r, c1] > 0 }
+collect F1
 ";
     assert_eq!(Action::Collect(mean).to_string(), expected);
 }
 
 /// What is known of the index field that a frame has last.
-fn last_index(frame: &Frame) -> [bool; 3] {
+fn last_index(frame: &Frame) -> [bool; 4] {
     match frame.fields().last() {
-        Some((_, FieldType::Index(ty))) => [ty.one_to_one, ty.onto, ty.keeps_order],
+        Some((_, FieldType::Index(ty))) => [ty.never_na, ty.one_to_one, ty.onto, ty.keeps_order],
         _ => panic!("{frame} does not end in an index field"),
     }
 }
@@ -549,10 +554,10 @@ fn a_group_has_a_unique_key_that_its_members_point_to() {
     );
     assert_ne!(dimension(&groups, "row"), dimension(&dataset.rows, "row"));
     assert_eq!(dimension(&members, "row"), dimension(&dataset.rows, "row"));
-    assert_eq!(last_index(&members), [false, true, false]);
+    assert_eq!(last_index(&members), [true, false, true, false]);
     // By the key of the rows, no two are in one group and the order stays.
     let (_, members) = dataset.rows.group(&["rid".into()], "to").unwrap();
-    assert_eq!(last_index(&members), [true, true, true]);
+    assert_eq!(last_index(&members), [true, true, true, true]);
 
     assert_eq!(
         dataset.rows.group(&["AF".into()], "to").unwrap_err(),
@@ -571,7 +576,7 @@ fn a_lookup_needs_a_unique_key_that_the_frame_holds() {
     let gene = ["gene".into()];
     let found = rows.lookup(&gene, table, "at").unwrap();
     assert_eq!(dimension(&found, "row"), dimension(rows, "row"));
-    assert_eq!(last_index(&found), [false, false, false]);
+    assert_eq!(last_index(&found), [false, false, false, false]);
     let rejected = |from: &Frame, at: &[Name], into| from.lookup(at, into, "at").unwrap_err();
 
     assert!(matches!(rejected(rows, &gene, cols), FrameError::NoKey(_)));
@@ -624,7 +629,7 @@ fn a_grid_is_an_index_field_that_keeps_order() {
         assert_eq!([grid.flat(), grid.blocks()], [&flat, &strips]);
         assert_eq!(grid.numbers().only_role().unwrap().1, &strips);
         assert!(grid.numbers().field(NUMBER).is_some());
-        assert_eq!(last_index(grid.block_of()), [false, false, true]);
+        assert_eq!(last_index(grid.block_of()), [true, false, false, true]);
         assert!(matches!(
             grid.block_of().kind(),
             FrameKind::BlockOf { index, .. } if **index == *BLOCK

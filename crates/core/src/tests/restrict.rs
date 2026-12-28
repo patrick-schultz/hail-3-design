@@ -38,14 +38,13 @@ fn mean(name: &str) -> Named {
     Named::aggregate("mean", [field(name)], None)
 }
 
-/// The frames that a pipeline ending in `mt.rows()` computes, without what it only returns.
+/// What a pipeline ending in `mt.rows()` computes, without what it reads.
 fn restricted(methods: &[Method]) -> String {
     let dataset = dataset(&mut Choices::new(vec![4, 3]));
     let action = run(methods, &dataset).rows().collect();
     let printed = restrict(&action).unwrap().to_string();
-    let lines = printed.lines();
-    let is_computed = |line: &&str| !line.contains(" = read ") && !line.contains("] = R.");
-    let lines = lines.filter(is_computed);
+    let (_, frames) = printed.split_once("\n\n").unwrap();
+    let lines = frames.lines().filter(|line| !line.contains(" = read "));
     lines.map(|line| format!("{line}\n")).collect()
 }
 
@@ -63,11 +62,11 @@ fn a_filter_of_columns_moves_below_a_map_of_the_entries() {
         annotate(Axis::Rows, "m", mean("z")),
     ];
     let expected = "\
-F2 = filter(C, is_case)    # with up
-F4.z[row, col] = (to_float64(E.DP[row, F2.up[col]]) / F2.w[col])
-F5.a0[row] += mean(F4.z[row, col]) over col
-F6.m[row] = F5.a0[row]
-collect F6
+C1 [col1] {+ up: -> col (1:1, ord)} = filter(C, is_case)
+F [row, col1] = { z[r, c1] = to_float64(E.DP[r, C1.up[c1]]) / C1.w[c1] }
+F1 [row] = { a0[r] <- mean(F.z[r, c1]) }
+R1 = R + { m[r] = F1.a0[r] }
+collect R1
 ";
     assert_eq!(restricted(&methods), expected);
 }
@@ -80,13 +79,10 @@ fn a_filter_of_rows_moves_below_a_reduction_over_the_columns() {
         keep(Axis::Rows, is_known),
     ];
     let expected = "\
-F1 = filter(R, is_defined(AF))    # with up
-F3.a0[row] += mean(E.DP[F1.up[row], col]) over col
-F4.rid[row] = F1.rid[row]
-F4.AF[row] = F1.AF[row]
-F4.gene[row] = F1.gene[row]
-F4.m[row] = F3.a0[row]
-collect F4
+R1 [row1] {+ up: -> row (1:1, ord)} = filter(R, is_defined(AF))
+F [row1] = { a0[r1] <- mean(E.DP[R1.up[r1], c]) }
+R2 = R1.{rid, AF, gene} + { m[r1] = F.a0[r1] }
+collect R2
 ";
     assert_eq!(restricted(&methods), expected);
 }
@@ -100,13 +96,15 @@ fn a_gather_stops_at_a_frame_with_another_reader() {
         annotate(Axis::Rows, "m", mean("z")),
     ];
     let expected = "\
-F3.z[row, col] = (to_float64(E.DP[row, col]) / C.w[col])
-F4.a0[row] += mean(F3.z[row, col]) over col
-F5 = filter(C, is_case)    # with up
-F6.a0[row] += mean(F3.z[row, F5.up[col]]) over col
-F7.all[row] = F4.a0[row]
-F7.m[row] = F6.a0[row]
-collect F7
+F [row, col] = { z[r, c] = to_float64(E.DP[r, c]) / C.w[c] }
+F1 [row] = { a0[r] <- mean(F.z[r, c]) }
+C1 [col1] {+ up: -> col (1:1, ord)} = filter(C, is_case)
+F2 [row] = { a0[r] <- mean(F.z[r, C1.up[c1]]) }
+R1 = R + {
+  all[r] = F1.a0[r]
+  m[r] = F2.a0[r]
+}
+collect R1
 ";
     assert_eq!(restricted(&methods), expected);
 }
@@ -116,17 +114,16 @@ collect F7
 #[test]
 fn a_gather_stops_at_what_its_filter_was_computed_from() {
     let expected = "\
-F1 = filter(C, (pop == \"EUR\"))    # with up
-F3 = filter(R, (AF > 0.01))    # with up
-F5.a0[row] += count() over col
-F5.a1[row] += count() over col  weight is_defined(E.GT[F3.up[row], F1.up[col]])
-F6.cr[row] = (if (F5.a0[row] == 0) then NA else (F5.a1[row] / F5.a0[row]))
-F7 = filter(F6, (cr > 0.95))    # with up
-F8.rid[row] = F3.rid[F7.up[row]]
-F8.AF[row] = F3.AF[F7.up[row]]
-F8.gene[row] = F3.gene[F7.up[row]]
-F8.cr[row] = F7.cr[row]
-collect F8
+R1 [row1] {+ up: -> row (1:1, ord)} = filter(R, AF > 0.01)
+C1 [col1] {+ up: -> col (1:1, ord)} = filter(C, pop == 'EUR')
+F [row1] = {
+  a0[r1] <- count()  over c1 in C1
+  a1[r1] <- count()  where is_defined(E.GT[R1.up[r1], C1.up[c1]])
+}
+F1 [row1] = { cr[r1] = if F.a0[r1] == 0i64 then NA: float64 else F.a1[r1] / F.a0[r1] }
+F2 [row2] {+ up: -> row1 (1:1, ord)} = filter(F1, cr > 0.95)
+R2 [row2] = R1.{rid, AF, gene}[F2.up[r2]] + { cr[r2] = F2.cr[r2] }
+collect R2
 ";
     assert_eq!(restricted(&tracer(0.01, 0.95)), expected);
 }
@@ -169,11 +166,11 @@ fn a_field_that_nothing_reads_is_not_read() {
     let action = run(&tracer(0.01, 0.95), &dataset).rows().collect();
     let printed = restrict(&action).unwrap().to_string();
     assert!(
-        printed.contains("E = read E of mt (col, row).{GT}\n"),
+        printed.contains("E [row, col] = read mt@1.E {GT}\n"),
         "{printed}"
     );
     assert!(
-        printed.contains("C = read C of mt (col).{pop}\n"),
+        printed.contains("C [col] = read mt@1.C {pop}\n"),
         "{printed}"
     );
 }

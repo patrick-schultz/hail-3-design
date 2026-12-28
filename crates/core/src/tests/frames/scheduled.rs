@@ -898,7 +898,7 @@ fn rows_are_left_out_by_a_weight_along_the_rows() {
     let action = ScheduledAction::Collect(half.clone());
     let printed = action.to_string();
     assert!(
-        printed.contains("over st, r  weight (F2.i[cb] <= F2.i[cb2])  else 0.0\n"),
+        printed.contains("over st, r  weight F2.i[cb] <= F2.i[cb2]  else 0.0\n"),
         "{printed}"
     );
     // The first two columns are a block, and the others are one: one corner is left out.

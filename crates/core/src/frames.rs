@@ -6,7 +6,8 @@
 //! builds, so a [`Frame`] is always well typed. What a frame means is what
 //! [`model`](crate::model) evaluates it to.
 //!
-//! Unscheduled frames are here, and scheduled ones in the child `scheduled`.
+//! Unscheduled frames are here, and scheduled ones in the child `scheduled`. An [`Action`] prints as text
+//! that [`Action::parse`] reads back, and a scheduled one does not yet.
 //!
 //! Not built yet: scans; Join, Unnest, Concat and Range; a Lookup of a key that repeats, of a prefix
 //! of a key, or of an interval; a Group of a frame over several dimensions; a statement or a constructor
@@ -15,7 +16,9 @@
 
 mod cells;
 mod grids;
+mod parse;
 mod print;
+mod print_scheduled;
 mod scheduled;
 mod statement;
 
@@ -36,6 +39,8 @@ pub use statement::{Body, Branch, Clause, Input, Statement, Subscript, Term};
 use crate::aggregators::AggError;
 use crate::expr::{Env, Expr, FieldRef, TypeError, TypedExpr, check};
 use crate::types::{HailType, Name};
+
+pub use crate::text::ParseError;
 
 /// An ordered list of coordinates. Its label is for printing, and two different dimensions can have
 /// the same one.
@@ -190,6 +195,8 @@ pub struct IndexType {
     pub onto: bool,
     /// A later coordinate never points to an earlier place.
     pub keeps_order: bool,
+    /// Every coordinate points somewhere.
+    pub never_na: bool,
 }
 
 /// One logical relation: roles, each naming a dimension, and fields that span all of them.
@@ -484,6 +491,7 @@ impl Frame {
             one_to_one: true,
             onto: false,
             keeps_order: true,
+            never_na: true,
         };
         let mut fields = self.0.fields.clone();
         for (_, ty) in &mut fields {
@@ -531,6 +539,7 @@ impl Frame {
             one_to_one: true,
             onto: true,
             keeps_order: false,
+            never_na: true,
         };
         let mut fields = self.0.fields.clone();
         for (_, ty) in &mut fields {
@@ -567,14 +576,18 @@ impl Frame {
     /// value that is last. The first frame has those fields, which are its key. The second is this one
     /// with an index field called `index` into the first.
     pub fn group(&self, by: &[Name], index: &str) -> Result<(Frame, Frame), FrameError> {
-        let old = self.listed()?;
+        let groups = self.groups(by)?;
+        let members = self.lookup_matching(by, &groups, index, Match::Group)?;
+        Ok((groups, members))
+    }
+
+    fn groups(&self, by: &[Name]) -> Result<Frame, FrameError> {
         let kind = DimensionKind::Discrete {
             key: Key::Fields(by.to_vec()),
             ties: false,
         };
-        let groups = self.group_onto(by, Dimension::new(old.label().clone(), kind))?;
-        let members = self.lookup_matching(by, &groups, index, Match::Group)?;
-        Ok((groups, members))
+        let new = Dimension::new(self.listed()?.label().clone(), kind);
+        self.group_onto(by, new)
     }
 
     /// This Group, made from another frame over the same dimension. It keeps its own dimension, so
@@ -612,13 +625,27 @@ impl Frame {
         index: &str,
         matches: Match,
     ) -> Result<Frame, FrameError> {
-        let own = self.key();
+        let (_, own) = self.only_role()?;
+        let key = self.key_names();
+        // Which of the fields of the key each value is, whatever it is called here.
+        let asked: Vec<Option<Name>> = at.iter().map(|name| Cell::key_in(self, name)).collect();
+        let is_unique = matches!(
+            own.kind(),
+            DimensionKind::Discrete {
+                key: Key::Fields(_),
+                ties: false
+            }
+        );
         let to = IndexType {
             into: into.only_role()?.1.clone(),
-            one_to_one: own
-                .is_some_and(|(own, ties)| !ties && own.iter().all(|name| at.contains(name))),
+            one_to_one: is_unique && key.iter().all(|name| asked.contains(&Some(name.clone()))),
             onto: matches == Match::Group,
-            keeps_order: own.is_some_and(|(own, _)| own.starts_with(at)),
+            keeps_order: asked.len() <= key.len()
+                && asked
+                    .iter()
+                    .zip(key)
+                    .all(|(asked, name)| asked.as_ref() == Some(name)),
+            never_na: matches == Match::Group,
         };
         self.lookup_onto(at, into, index, matches, to)
     }
@@ -704,28 +731,10 @@ impl Frame {
             DimensionKind::Continuous { .. } => false,
         };
         let key = self.key_names();
-        let holds = key.iter().all(|name| self.key_in(name) == Some(name));
+        let holds = key.iter().all(|name| {
+            self.field(name).is_some() && Cell::key_in(self, name).as_ref() == Some(name)
+        });
         holds.then_some((key, ties))
-    }
-
-    /// The field of the key whose values a field has. It can have another name, and a computed field
-    /// can have the name and other values.
-    fn key_in(&self, field: &Name) -> Option<&Name> {
-        let mut key = match self.kind() {
-            FrameKind::Read { .. } | FrameKind::Points => self.key_names().iter(),
-            FrameKind::Sort { by, .. } | FrameKind::Group { by, .. } => by.iter(),
-            FrameKind::Filter { of, .. }
-            | FrameKind::Lookup { of, .. }
-            | FrameKind::BlockOf { of, .. } => {
-                return of.key_in(field);
-            }
-            FrameKind::Blocks { .. } => return None,
-            FrameKind::Index(statement) => {
-                let (input, copied) = statement.copies(field)?;
-                return input.key_in(copied);
-            }
-        };
-        key.find(|name| *name == field && self.field(name).is_some())
     }
 
     /// The frame that a dimension constructor was given, and what it calls the index field into its

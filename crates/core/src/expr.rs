@@ -5,6 +5,8 @@
 //!
 //! Not built yet: lambdas, `let`, array forms, and aggregation over an array.
 
+mod text;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -17,6 +19,8 @@ use datafusion_functions::core::expr_fn::{get_field, named_struct};
 
 use crate::functions::{self, ScalarFunction, if_else, literal, resolve};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
+
+pub(crate) use text::parse;
 
 /// A field of one of the inputs in scope, written `input.field`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -328,70 +332,6 @@ impl TypedExpr {
 impl fmt::Display for TypedExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.write(f, &|f, field| write!(f, "{field}"))
-    }
-}
-
-impl TypedExpr {
-    /// Print the expression, with `field` printing what it reads.
-    pub fn write(
-        &self,
-        f: &mut fmt::Formatter<'_>,
-        field: &dyn Fn(&mut fmt::Formatter<'_>, &FieldRef) -> fmt::Result,
-    ) -> fmt::Result {
-        match self.kind() {
-            TypedKind::Literal(value) => write!(f, "{value}"),
-            TypedKind::Field(read) => field(f, read),
-            TypedKind::Apply(function, args) => {
-                let is_operator = !function.name.starts_with(|c: char| c.is_alphabetic());
-                match args.as_slice() {
-                    [a, b] if function.name == "[]" => {
-                        a.write(f, field)?;
-                        f.write_str("[")?;
-                        b.write(f, field)?;
-                        f.write_str("]")
-                    }
-                    [a, b] if is_operator => {
-                        f.write_str("(")?;
-                        a.write(f, field)?;
-                        write!(f, " {} ", function.name)?;
-                        b.write(f, field)?;
-                        f.write_str(")")
-                    }
-                    args => {
-                        write!(f, "{}(", function.name)?;
-                        for (i, arg) in args.iter().enumerate() {
-                            f.write_str(if i == 0 { "" } else { ", " })?;
-                            arg.write(f, field)?;
-                        }
-                        f.write_str(")")
-                    }
-                }
-            }
-            TypedKind::If(condition, then, otherwise) => {
-                f.write_str("(if ")?;
-                condition.write(f, field)?;
-                f.write_str(" then ")?;
-                then.write(f, field)?;
-                f.write_str(" else ")?;
-                otherwise.write(f, field)?;
-                f.write_str(")")
-            }
-            TypedKind::Struct(values) => {
-                let HailType::Struct(fields) = self.ty() else {
-                    unreachable!("a struct expression has a struct type")
-                };
-                f.write_str("(")?;
-                for (i, ((name, _), value)) in fields.iter().zip(values).enumerate() {
-                    write!(f, "{}{name}: ", if i == 0 { "" } else { ", " })?;
-                    value.write(f, field)?;
-                }
-                f.write_str(")")
-            }
-            TypedKind::GetField(base, name) => {
-                base.write(f, field)?;
-                write!(f, ".{name}")
-            }
-        }
     }
 }
 

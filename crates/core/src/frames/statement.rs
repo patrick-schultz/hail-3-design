@@ -5,7 +5,7 @@ use std::fmt;
 
 use super::{Dimension, FieldType, Frame, FrameError, IndexType};
 use crate::aggregators::{self, AggError, WeightType};
-use crate::expr::{Env, Expr, FieldRef, TypedExpr, TypedKind, check as check_expr};
+use crate::expr::{Env, Expr, FieldRef, TypedExpr, check as check_expr};
 use crate::types::{HailType, Name};
 
 /// The one node that computes: for each branch, loop over every combination of its index variables,
@@ -82,30 +82,6 @@ impl Body {
             Body::Index(Subscript::Through(field)) => [field.clone()].into(),
             Body::Index(Subscript::Var(_)) => BTreeSet::new(),
         }
-    }
-}
-
-impl Statement {
-    /// The field that an output is, at the same coordinate, if the statement is over one dimension and
-    /// copies it.
-    pub(super) fn copies(&self, output: &Name) -> Option<(&Frame, &Name)> {
-        let ([branch], i) = (
-            &self.branches[..],
-            self.outputs.iter().position(|(name, _)| name == output)?,
-        ) else {
-            return None;
-        };
-        let (None, Body::Term(term)) = (&self.outputs[i].1, &branch.values[i]) else {
-            return None;
-        };
-        let TypedKind::Field(read) = term.args[0].kind() else {
-            return None;
-        };
-        let input = branch.input(&read.input).ok()?;
-        let at_same = branch.to.len() == 1
-            && matches!(branch.to.values().next(), Some(Subscript::Var(_)))
-            && input.at.values().eq(branch.to.values());
-        at_same.then_some((&input.frame, &read.field))
     }
 }
 
@@ -273,6 +249,27 @@ impl<E> Branch<E> {
         Ok(self.vars.iter().any(|(var, _)| !told_apart.contains(var)))
     }
 
+    /// Whether a subscript is a coordinate for every combination of the variables.
+    fn never_na(&self, subscript: &Subscript) -> Result<bool, FrameError> {
+        let Subscript::Through(field) = subscript else {
+            return Ok(true);
+        };
+        let mut never = self.index_type(field)?.never_na;
+        for at in self.input(&field.input)?.at.values() {
+            never &= self.never_na(at)?;
+        }
+        Ok(never)
+    }
+
+    /// Whether every cell of the output is written, because it is over some of the variables.
+    fn writes_every_cell(&self) -> bool {
+        let to: Vec<&Subscript> = self.to.values().collect();
+        let own = |(i, at): (usize, &&Subscript)| {
+            matches!(at, Subscript::Var(_)) && !to[..i].contains(at)
+        };
+        to.iter().enumerate().all(own)
+    }
+
     /// The type of an output that holds this subscript's coordinates.
     fn holds(&self, subscript: &Subscript) -> Result<IndexType, FrameError> {
         let into = self.dimension(subscript)?.clone();
@@ -296,6 +293,7 @@ impl<E> Branch<E> {
             one_to_one: every(|ty| ty.one_to_one),
             onto: every(|ty| ty.onto),
             keeps_order: every(|ty| ty.keeps_order),
+            never_na: self.writes_every_cell() && self.never_na(subscript)?,
         })
     }
 

@@ -89,7 +89,10 @@ pub fn concat(frames: &amp;[Frame]) -&gt; (Frame, Vec&lt;Frame&gt;);           /
 pub fn lookup(from: &amp;Frame, at: &amp;[Name], into: &amp;Frame, on: Match) -&gt; Frame;   // the given frame with an index field into a key of the other, never into one of its ties
 pub fn range(n: usize) -&gt; Frame;                                  // the integers 0..n, as a range key
 
-pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: WriteTarget }, /* … */ }</code></pre>
+pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: WriteTarget }, /* … */ }
+impl Action {
+    pub fn parse(text: &amp;str, stored: &amp;[Frame]) -&gt; Result&lt;Action, ParseError&gt;;   // what an action prints, given the stored frames it can read
+}</code></pre>
     <p>
       Every constructor type-checks what it builds.
       The statement and the constructors are public and matchable, because <code>restrict</code>, <code>schedule</code>, <code>lower</code> and <code>model</code> each handle every form.
@@ -115,6 +118,12 @@ pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: Writ
       The generator picks an action over stored tiles and any split of the rows that keeps their order, with empty strips too, and <a href="model.html#one-model-or-two"><code>model</code></a> evaluates the action with it.
       The law can fail: a statement that squares the count of each strip before adding them up gives another result for another split.
       A result that is over the strips themselves is a type error.
+    </p>
+    <p id="text-round-trip">
+      <strong>An action can be read back from what it prints.</strong>
+      The action that is read prints as the same text, and <a href="model.html"><code>model</code></a> evaluates it to the same result.
+      Reading goes through the constructors, and a fact of an index field that is not the one they find is an error.
+      So a printout that leaves out a fact, a weight or a dimension fails the law.
     </p>
 
     <h2 id="design-detail">Design detail</h2>

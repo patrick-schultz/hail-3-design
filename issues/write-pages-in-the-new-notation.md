@@ -6,8 +6,8 @@ Blocked by: `issues/print-and-parse-scheduled-frames.md`
 
 The notation that the prototype prints and the examples across `docs/` have drifted apart, and both hide details that change a plan.
 This issue holds the new format, and ends with the pages written in it.
-The code comes first, in two issues of its own: `issues/print-and-parse-unscheduled-frames.md` and `issues/print-and-parse-scheduled-frames.md`.
-They change the format here where the code shows it to be wrong.
+The prototype prints and parses unscheduled frames in it, in `crates/core/src/frames/print.rs` and `parse.rs`.
+Scheduled frames come next, in `issues/print-and-parse-scheduled-frames.md`, which changes the format here where the code shows it to be wrong.
 
 What is wrong with the current notation:
 
@@ -18,7 +18,7 @@ What is wrong with the current notation:
   - `{...}` is overloaded across field sets (`E.{GT, DP}`) and sparse/dynamic-key nested subscripts (`F[r, cb]{c}`, `x[r]{k[r][c]}[i]`, which also breaks the two-bracket invariant into three groups).
   - Scheduled key lookups (`F1.depth[F0.rid[v]]`) and row groups (`F1.dp[F0.gene[v]][s]`) look identical to index-field gathers and reduce-bys, and multi-field key lookups look two-dimensional.
   - Unscheduled reductions use `= agg over c of ...` while reduce-bys and scheduled reductions use `+= agg(...)` (doubling the aggregator name in `+= sum(...)`).
-- **No round-trip check:** there is no parser for the printed IR, so nothing verifies that the printed form loses no detail — a prerequisite for the principle that `lower` depends on the printed scheduled IR alone (`docs/index.html#three-principles`, `docs/modules/lower.html#function-of-the-ir-alone`).
+- **No round-trip check for scheduled frames:** there is no parser for them, so nothing verifies that the printed form loses no detail — a prerequisite for the principle that `lower` depends on the printed scheduled IR alone (`docs/index.html#three-principles`, `docs/modules/lower.html#function-of-the-ir-alone`).
 
 ## Target text format
 
@@ -34,29 +34,43 @@ What is wrong with the current notation:
    - Frame headers and scheduled `read` parts use **dimension IDs** (full nouns with disambiguating suffixes: `row`, `row1`, `col`, `col1`, `variant`, `sample`, `genome`, `grp`).
    - Statement subscripts use **local index variables** (short lowercase: `r`, `r1`, `c`, `c1`, `v`, `s`, `p`, `g`).
    - Use `Genome` for a continuous genome key frame, reserving `G` for globals or groups.
+5. **One text for one action:** the printer chooses every name and order from what the action computes, and not from what its variables and inputs are called.
+   So text that is parsed and printed again is the same.
+   - A frame is named after the frame it is made from (`C`, `C1`), or `F` for a statement over several, `G` for groups, and the capitalized label for points.
+   - A variable is the first letter of its dimension's label with the number of the dimension's ID (`c1` over `col1`), and `p` for points.
+   - Frames are in the order in which the text of their readers mentions them.
+   - The parser takes any names, and any order in which each frame is after those it reads.
 
 ### 1. Dimensions, headers, and standalone frames
 
 - **Disambiguated dimension IDs:** distinct dimensions with the same label `L` print as `L`, `L1`, `L2`, and so on, so two distinct dimensions never print with the same ID.
   A continuous dimension is identified by its domain, so it prints under one ID wherever it appears and never takes a suffix.
-- **`dims:` header** at the top of an action (unscheduled and scheduled), listing all base dimensions introduced by reads or `range` (minted dimensions are declared inline on their constructor's LHS):
+- **`dims:` header** at the top of an action (unscheduled and scheduled), listing the dimensions of its reads and its continuous ones (minted dimensions are declared inline on their constructor's LHS).
+  They are in the order in which statements use them, those that stay before those that are reduced, and subscripts follow the same order:
   ```
   dims:
     row    : key(locus, alleles)     # unique sorted key
     t_row  : key*(gene)              # sorted key, ties allowed (`*`)
     col    : unkeyed                 # ordered only, no key
-    pheno  : range(12)               # dense integer range 0..12
+    pheno  : range                   # dense integers from 0
     genome : continuous(chr1, 1..248956422)   # every locus of one contig
   ```
-- **Scheduled `grids:` header** (whenever any dimension is blocked). Each line is one grid: it names the block dimension, declares the dimension of the places in a block, and maps a pair of them to a coordinate of the unscheduled dimension. A grid is identified by that map, so one block dimension can be on several lines, as `st` is below. The inner dimension is ragged in the block. Nothing else in the notation refers to blocks: a role is inside a block because its dimension is the inner one, and where a frame has two block roles of one grid, as in `[cb, cb2] {x[c, c2]}`, each inner role also names the block role it depends on (`docs/modules/frames.html#ragged`). A statement can also compare the numbers of two blocks, as in `i[cb] <= i[cb2]` (`docs/topics/matrix-products.html#symmetric-products`), so the notation needs a way to write the number of a block.
+- **Scheduled `grids:` header** (whenever any dimension is blocked). Each line is one grid: the dimension that is cut, a pair of its block dimension and the dimension of the places in a block, and after `by` the index field "block of", from the dimension to its blocks (`docs/modules/layout.html#grids`).
+  The field keeps order, so it makes each coordinate a pair and each pair a coordinate.
   ```
   grids:
-    row    = (st, r) by vds.strips
+    row    = (st, r) by vds.strips               # stored with the dataset
     genome = (st, p) by vds.strips
-    col    = (cb, c) by grid_c
+    col1   = (cb, c) by blocks(4096)             # made here
+    row1   = (st1, r1) by blocks(256 per partition)   # made as the rows arrive
   ```
-  Frames of one dataset that are stored in the same strips share the block dimension.
-- **Roles in frame headers:** write `[dim]` when role equals dimension ID, `[role: dim]` when they differ (e.g. `K [c: col, c2: col]`), and `[]` for zero roles.
+  - A block dimension can be on several lines, as `st` is: frames of one dataset that are stored in the same strips share it.
+  - The field always keeps order and is never `NA`, so its arrow is not written.
+  - A pair is written where a frame that is not blocked is read at a block and a place: `F5.z[(st, r)][(cb, c)]`.
+  - Which block a place is in is not written, also for two block roles of one grid, as in `[cb, cb2] {x[c, c2]}`. It follows from what a statement reads (`docs/modules/frames.html#ragged`).
+- **The numbers of the blocks** of a grid are a field of the frame over them, `B [cb] {i} = numbers(cb)`, which a statement can compare: `where B.i[cb] <= B.i[cb2]` (`docs/topics/matrix-products.html#symmetric-products`).
+  Nothing is stored for it, as for `points`. Blocks that are made as the rows arrive have no numbers.
+- **Roles in frame headers:** write `[dim]` when the role is the dimension's label, `[role: dim]` when it is not (e.g. `K [c: col, c2: col]`), and `[]` for zero roles. The label and not the ID, so `[col1]` has the role `col`, as it does before a filter.
 - **Standalone frames** (for error messages only; this form is not parsed and need not be lossless):
   - Unscheduled: `[role, role2: dim] {f1, f2}`.
   - Scheduled: `[top] {f1, f2[nested]}` (e.g. `[row] {AF, GT[col]}` or `[] {s[col], up[col]}`).
@@ -69,15 +83,15 @@ Every index field shows its target dimension and its four algebraic facts (`docs
   - Total (never `NA`): `name: -> target (facts)`
   - Partial (may be `NA`): `name: ->? target (facts)`
   - `facts` lists only properties that hold, in fixed order `(1:1, onto, ord)`. Omit `()` when none hold (`at: ->? other`).
-- **Optional short arrow form:**
+- **Optional short arrow form,** with the facts in the arrow. Both forms can be in one text, so `->` has to say the same in both, which is never `NA` and nothing else:
   ```
-  [>] (- | ~) (> | >>) [?]
+  [>] (- | =) (> | >>) [?]
    │     │       │      └─ ?  = may be NA (partial); omitted = never NA (total)
    │     │       └──────── >> = onto; > = not necessarily onto
-   │     └──────────────── -  = keeps order (ord); ~ = shuffles
+   │     └──────────────── =  = keeps order (ord); - = not necessarily
    └────────────────────── >  = 1:1 (injective)
   ```
-  Examples: `>->` (`filter`, `concat`), `>~>>` (`sort`), `~>>` (`group`, or `->>` on a key prefix), `->` (`unnest`), `~>?` (`lookup`, or `->?` when sorted by asking fields).
+  Examples: `>=>` (`filter`, `concat`), `>->>` (`sort`), `->>` (`group`, or `=>>` on a key prefix), `=>` (`unnest`), `->?` (`lookup`, or `=>?` when sorted by asking fields).
 - **Zero-column scheduled index fields:**
   - Index field stored as the row's own coordinate: `{+ up_c = coord}`.
   - Key fields stored in the coordinate: declared by `[grp : key(gene)]` on the LHS.
@@ -89,7 +103,7 @@ Every index field shows its target dimension and its four algebraic facts (`docs
   ```
   Name [dims] = read <source>.<frame> {<fields>}
   ```
-  - Source precedes frame name (include `@<version>` on `<source>` when a version is present).
+  - Source precedes frame name with its version, as in `mt@1.E`. A text that leaves the version out matches any.
   - Empty field set: `{}`.
   - Nested struct-field pruning: dotted paths (`{locus, alleles, info.AF}`).
   - Stored index fields carry their arrow signature (`{locus, alleles, at_locus: -> genome (ord)}`).
@@ -132,6 +146,7 @@ Created dimensions, key signatures, and index fields go on the **LHS** (wrap and
   - Unscheduled: `C1 [col1] {+ up_c: -> col (1:1, ord)} = filter(C, pop == 'EUR')`
   - Scheduled: `F1 [row1 : kept] {+ up_r = coord} = filter(F0, AF > 0.01)`
 - **`sort`:** `K1 [col2 : key*(s)] {+ up_s: -> col1 (1:1, onto)} = sort(C1, s, x desc)`
+  The header has the key's own names, which `restrict` can make differ from those of the fields sorted by, as in `F3 [col1 : key*(s)] {+ up: -> col (1:1, onto)} = sort(F2, a0)`.
   Ascending by default; write `desc` explicitly. `[col2 : unkeyed]` marks a sort that does not rekey (`order_by`).
 - **`group`:**
   - Single-frame form: `G [grp : key(cohort)] {cohort} = group(C1, cohort)` followed by `lookup(C1.{cohort} in G, group)`.
@@ -148,9 +163,9 @@ Created dimensions, key signatures, and index fields go on the **LHS** (wrap and
   C2a [col2]    {+ to_d: -> col_all (1:1, ord)}
     = concat(C1, C2)
   ```
-- **`range`:** `P [pheno : range(12)] {i} = range(12)`
+- **`range`:** `P [pheno : range] {i} = range(12)`
 - **`points`:** `Genome [genome] {locus} = points(genome)`
-  The frame over a continuous dimension whose one field, `locus`, is its key. Nothing is stored for it, so it is not a `read`. A `lookup` in it gives an index field into the dimension: `Ra [row] {+ at_locus: ->? genome (ord)} = lookup(R.{rid} in Genome)`. A subscript into a continuous dimension is always a point, so the unscheduled form needs no `contains`.
+  The frame over a continuous dimension whose one field, `locus`, is its key. Nothing is stored for it, so it is not a `read`. A `lookup` in it gives an index field into the dimension: `Ra [row] {+ at_locus: ->? genome (1:1, ord)} = lookup(R.{rid} in Genome)`. A subscript into a continuous dimension is always a point, so the unscheduled form needs no `contains`.
 
 ### 5. Frame-building forms and index statements
 
@@ -167,8 +182,11 @@ Created dimensions, key signatures, and index fields go on the **LHS** (wrap and
   - Index-field output: `kid_c[t]: -> col (ord) = K1.up_c[T2.kid[t]]`.
 - **`over` omission rule:**
   - Omit `over ...` whenever every reduced variable appears on the RHS and either there is 1 reduced variable or the aggregator is commutative.
-  - Write `over <var> in <Frame>` when a reduced variable does not appear anywhere on the RHS (e.g. unweighted `n_s[] <- count() over s in C`).
+  - When a reduced variable does not appear anywhere on the RHS, write the variables and then the frames that list their coordinates: `n_s[] <- count()  over s in C`, or `n[r] <- count()  over c in E[r, c]`. The subscripts of a frame are left out only if it has one dimension.
   - Write `over <v1>, <v2>` when ≥2 variables are reduced by an order-sensitive aggregator (`collect(E.GT[r, c]) over r, c`), and on multi-dimensional `scan`.
+- **`for`:** a variable that stays, and that no line of the branch reads, is listed by a frame in the same way: `x[r, c] = R.AF[r]  for c in C`.
+  The clauses of a line are in the order `over`, `for`, `where`, `weight`.
+- **A frame with no fields** is `R.{}` if it has the coordinates of another, and otherwise a line with a place and no value: `F [row1, col] = { [R1.to[r], c]  for c in E[r, c] }`.
 - **`where` and `weight`:**
   - `where <bool>` for Boolean 0/1 masks.
   - `weight <num>` for numeric weights and continuous measures (`weight bp(p)`, `weight cM(p)`).
@@ -187,8 +205,9 @@ Created dimensions, key signatures, and index fields go on the **LHS** (wrap and
       exists[st][r, c] <- first(True)                          where B.covered[st, c, S.at_rid[st][r]]
     }
     ```
-- **Names:** a field name that is not a plain identifier is written in backquotes, `` F.`my field`[r] ``. Only a user's field can need them.
-- **Typed literals:** annotate literals whose type is ambiguous (`NA: i64`, `3i64`, `1.5f32`), leaving unambiguous defaults (`3` for `i32`, `1.5` for `f64`, `True`/`False`, `'str'`) bare.
+- **Names:** a field name that is not a plain identifier is written in backquotes, `` F.`my field`[r] ``, and so is one that the notation uses as a word, such as `over`.
+- **Typed literals:** annotate literals whose type is ambiguous (`3i64`, `1.5f32`, `NA: int64`, `[]: array<str>`), with Hail's names for the types. The defaults are bare (`3` for `int32`, `1.5` for `float64`, `True`/`False`, `'str'`), and a call is `call(0, 1)`.
+- **Operators bind as in Python,** and a text has only the parentheses it needs. `if a then b else c` binds least.
 
 ### 6. Scheduled-only constructs
 
@@ -223,6 +242,7 @@ Created dimensions, key signatures, and index fields go on the **LHS** (wrap and
   - Sharing annotations above frame bindings: `@materialize`, `@recompute`, `@one_pass` (`@materialize` with `[]` first bracket is a driver-held value; with a non-empty first bracket it is stored tiles or a relation).
   - Cuts on `read`, by key fields or by a block variable, with the cut points themselves: `cut by k1, k2 at [v1, v2]`, `cut by st at [3, 6]`.
   - Block boxes on `read` or tile-product statements: `boxes (cb: 2, cb2: 1, st: 32)` (no synthetic `B[b, i]` frame; the statement subscripts materialized `G[st, cb]` and `G[st, cb2]` directly so erasure recovers the unscheduled statement).
+  - Tasks that bring together the rows of several partitions before they add them up, for a small product: `K [] = { ... } in 2 tasks`, where `boxes` would be.
   - No separate `loops:` banner (`[top][nested]` + `grids:` specifies the full loop order).
 - **Action terminator:** `collect <Frame>` or `write <Frame> to <path>`.
 
@@ -233,8 +253,8 @@ dims:
   row : key(locus, alleles)
   col : unkeyed
 grids:
-  row = (st, r) by grid_r
-  col = (cb, c) by grid_c
+  row = (st, r) by data.strips
+  col = (cb, c) by data.col_blocks
 
 C  [col]                          = read data.C {s, pop, cohort, mean_dp}
 C1 [col1 : kept] {+ up_c = coord} = filter(C, pop == 'EUR')

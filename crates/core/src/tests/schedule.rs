@@ -202,15 +202,15 @@ fn a_product_ends_a_pass_and_reads_its_rows_twice() {
     assert_eq!(
         product.join("\n"),
         "\
-F9 = F8 + z[row][col] = coalesce(((to_float64(F8.gt[row][col]) - F8.mean[row]) / F8.sd[row]), 0.0)
+F9 = F8 + z[row][col] = coalesce((to_float64(F8.gt[row][col]) - F8.mean[row]) / F8.sd[row], 0.0)
 F10.z[][col, col_2] += dot(F9.z[row][col], F9.z[row][col_2]) over row    # in 1 task
 F11[row] = read E.{GT}[row][F2.at[][col]]
 F12 = F11 + gt[row][col] = n_alt_alleles(F11.GT[row][col])
 F13 = F12 + a0[row] += sum(F12.gt[row][col]) over col
          + a1[row] += count() over col  weight is_defined(F12.gt[row][col])
-F14 = filter(F13, ((a0 > 0) & (a0 < (2 * a1))))    # with up
+F14 = filter(F13, (a0 > 0i64) & (a0 < 2i64 * a1))    # with up
 F15.called[] += count() over row    # materialize
-F16.x[][row, col] = (F10.z[][row, col] / (to_float64(F15.called[]) / 2.0))
+F16.x[][row, col] = F10.z[][row, col] / (to_float64(F15.called[]) / 2.0)
 collect F16"
     );
     // Each of several workers adds up a part of the rows.
@@ -237,10 +237,10 @@ collect F16"
 F10.z[st, cb][row, col] = F9.z[row][col]    # materialize as tiles of 256 by 4096
 F11[col] = blocks of col    # with i
 F12.z[cb, cb_2][col, col_2] += dot(F10.z[st, cb][row, col], F10.z[st, cb_2][row, col_2]) over st, row  \
-         weight (F11.i[cb] <= F11.i[cb_2])  else 0.0    boxes (cb: 4, cb_2: 4, st: 64)
-F13.z[cb, cb_2][row, col] = (if (F11.i[cb] <= F11.i[cb_2]) then F12.z[cb, cb_2][row, col] \
-         else F12.z[cb_2, cb][col, row])
-F19.x[cb, cb_2][row, col] = (F13.z[cb, cb_2][row, col] / (to_float64(F18.called[]) / 2.0))
+         weight F11.i[cb] <= F11.i[cb_2]  else 0.0    boxes (cb: 4, cb_2: 4, st: 64)
+F13.z[cb, cb_2][row, col] = if F11.i[cb] <= F11.i[cb_2] then F12.z[cb, cb_2][row, col] \
+         else F12.z[cb_2, cb][col, row]
+F19.x[cb, cb_2][row, col] = F13.z[cb, cb_2][row, col] / (to_float64(F18.called[]) / 2.0)
 collect F19"
     );
 }
@@ -316,7 +316,7 @@ fn a_product_is_of_the_columns_with_themselves() {
     let twice = expr::Expr::apply("+", [y.clone(), y.clone()]);
     let computed = [
         "F1.x0[row][col] = to_float64(F0.DP[row][col])",
-        "F1.x1[row][col] = (to_float64(F0.DP[row][col]) + to_float64(F0.DP[row][col]))",
+        "F1.x1[row][col] = to_float64(F0.DP[row][col]) + to_float64(F0.DP[row][col])",
         "F2.x0[st, cb][row, col] = F1.x0[row][col]    # materialize as tiles of 256 by 4096",
         "F2.x1[st, cb][row, col] = F1.x1[row][col]",
     ];
@@ -375,18 +375,18 @@ fn the_tracer_is_one_pass_over_the_rows() {
     let mt = after(&tracer(0.01, 0.95));
     let cols = "\
 F0[col] = read C.{s, pop, is_case, w}[col]
-F1 = filter(F0, (pop == \"EUR\"))    # with up
+F1 = filter(F0, pop == 'EUR')    # with up
 F2.s[][col] = F1.s[col]    # materialize
 F2.pop[][col] = F1.pop[col]
 F2.is_case[][col] = F1.is_case[col]
 F2.w[][col] = F1.w[col]
 F2.at[][col] = F1.up[col]
 F3[row] = read R.{AF}[row], E.{GT, DP}[row][F2.at[][col]]
-F4 = filter(F3, (AF > 0.01))    # with up
+F4 = filter(F3, AF > 0.01)    # with up
 F5 = F4 + a0[row] += count() over col
         + a1[row] += count() over col  weight is_defined(F4.GT[row][col])
-F6 = F5 + cr[row] = (if (F5.a0[row] == 0) then NA else (F5.a1[row] / F5.a0[row]))
-F7 = filter(F6, (cr > 0.95))    # with up_2
+F6 = F5 + cr[row] = if F5.a0[row] == 0i64 then NA: float64 else F5.a1[row] / F5.a0[row]
+F7 = filter(F6, cr > 0.95)    # with up_2
 F8.a0[][col] += mean(F7.DP[row][col]) over row    # materialize
 F9.s[col] = F2.s[][col]
 F9.pop[col] = F2.pop[][col]
@@ -398,14 +398,14 @@ collect F9
     assert_eq!(scheduled(&mt.cols().unwrap()), cols);
     let rows = "\
 F0[col] = read C.{pop}[col]
-F1 = filter(F0, (pop == \"EUR\"))    # with up
+F1 = filter(F0, pop == 'EUR')    # with up
 F2.at[][col] = F1.up[col]    # materialize
 F3[row] = read R.{rid, AF, gene}[row], E.{GT}[row][F2.at[][col]]
-F4 = filter(F3, (AF > 0.01))    # with up
+F4 = filter(F3, AF > 0.01)    # with up
 F5 = F4 + a0[row] += count() over col
         + a1[row] += count() over col  weight is_defined(F4.GT[row][col])
-F6 = F5 + cr[row] = (if (F5.a0[row] == 0) then NA else (F5.a1[row] / F5.a0[row]))
-F7 = filter(F6, (cr > 0.95))    # with up_2
+F6 = F5 + cr[row] = if F5.a0[row] == 0i64 then NA: float64 else F5.a1[row] / F5.a0[row]
+F7 = filter(F6, cr > 0.95)    # with up_2
 F8.rid[row] = F7.rid[row]
 F8.AF[row] = F7.AF[row]
 F8.gene[row] = F7.gene[row]
@@ -518,7 +518,7 @@ F2[col] = read C.{pop, is_case}[col]
 F3 = filter(F2, is_case)    # with up
 F4.pop[][col] = F3.pop[col]    # materialize
 F4.at[][col] = F3.up[col]
-F5 = F1 + z[row][col] = (F1.y[row][F4.at[][col]] - F1.a0[row])
+F5 = F1 + z[row][col] = F1.y[row][F4.at[][col]] - F1.a0[row]
 F6 = F5 + a0_2[row] += mean(F5.z[row][col]) over col
 F7.pop[col] = F4.pop[][col]
 F7.at[col] = F4.at[][col]
@@ -564,7 +564,7 @@ F6[col] = read C.{pop}[col]
 F7.pop[][col] = F6.pop[col]    # materialize
 F7.at[][col] = col
 F8.at[][col] = lookup(F7.pop[][col], F2.name)    # materialize
-F9 = F5 + a0[row] += sum((F5.y[row][col] * F2.score[][F8.at[][col]])) over col
+F9 = F5 + a0[row] += sum(F5.y[row][col] * F2.score[][F8.at[][col]]) over col
 F10 = F9 + score_2[row] = F2.score[][F9.at[row]]
 F11.rid[row] = F10.rid[row]
 F11.AF[row] = F10.AF[row]
@@ -626,7 +626,7 @@ F1[row] = read S.{pos, alt, depth}[row]    # cut into 3 by pos
 F2 = F0 + depth[row] = F1.depth[F0.rid[row]] else NA
         + alt[row] = F1.alt[F0.rid[row]] else NA
 F3 = filter(F2, is_defined(depth))    # with up
-F4 = F3 + a0[row] += sum((F3.y[row][col] * F3.depth[row])) over col
+F4 = F3 + a0[row] += sum(F3.y[row][col] * F3.depth[row]) over col
 F5.rid[row] = F4.rid[row]
 F5.AF[row] = F4.AF[row]
 F5.gene[row] = F4.gene[row]
@@ -896,7 +896,7 @@ fn groups_are_a_relation_that_a_pass_goes_on_from() {
     let rows = "\
 F0[row] = read R.{AF, gene}[row], E.{GT, DP}[row][col]
 F1 = F0 + a0[row] += mean(F0.DP[row][col]) over col
-F2 = filter(F1, (a0 > AF))    # with up
+F2 = filter(F1, a0 > AF)    # with up
 F3.g[F2.gene[row]] = F2.gene[row]
 F3.a1[F2.gene[row]][col] += count()  weight is_defined(F2.GT[row][col])
 F4 = filter(F3, is_defined(g))    # with up
@@ -1052,7 +1052,7 @@ fn a_form_that_is_not_built_is_an_error_that_names_it() {
     let dataset = dataset(&mut Choices::new(vec![4, 3]));
     let sorted = dataset.rows.sort(&["gene".into()], "up").unwrap();
     let error = schedule(&Action::Collect(sorted), &dataset, Limits::default()).unwrap_err();
-    let expected = "(row).{rid, AF, gene, up}: returning an index field is not built yet";
+    let expected = "[row] {rid, AF, gene, up}: returning an index field is not built yet";
     assert_eq!(error.to_string(), expected);
 }
 
@@ -1099,7 +1099,7 @@ F5.rid[F4.at[strip][row]] = F4.rid[strip][row]
 F5.AF[F4.at[strip][row]] = F4.AF[strip][row]
 F5.gene[F4.at[strip][row]] = F4.gene[strip][row]
 F6 = F5 + a0[row] += mean(F5.DP[row][col]) over col  weight F5.exists[row][col]
-F7 = filter(F6, (a0 > AF))    # with up
+F7 = filter(F6, a0 > AF)    # with up
 F8.rid[row] = F7.rid[row]
 F8.AF[row] = F7.AF[row]
 F8.gene[row] = F7.gene[row]

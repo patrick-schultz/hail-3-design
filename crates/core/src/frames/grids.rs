@@ -181,6 +181,7 @@ impl Frame {
             one_to_one: false,
             onto: false,
             keeps_order: true,
+            never_na: true,
         };
         let mut fields = self.0.fields.clone();
         fields.push((index.into(), FieldType::Index(to)));

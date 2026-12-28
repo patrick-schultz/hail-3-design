@@ -7,10 +7,13 @@ use datafusion_common::Column;
 use datafusion_expr::Expr as DfExpr;
 use proptest::prelude::*;
 
-use crate::expr::{Env, EvalError, Expr, FieldRef, TypeError, TypedExpr, check, eval, translate};
+use crate::expr::{
+    Env, EvalError, Expr, FieldRef, TypeError, TypedExpr, check, eval, parse, translate,
+};
 use crate::functions::evaluate;
 use crate::testing::exprs::{self, Shape};
 use crate::testing::{Choices, generated, values};
+use crate::text::{Cursor, ParseError};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
 
 type Row = BTreeMap<FieldRef, Value>;
@@ -74,6 +77,22 @@ fn case(choices: &mut Choices, may_raise: bool) -> Case {
     Case { fields, expr, rows }
 }
 
+/// Read an expression whose fields are written `R.x`.
+fn read(text: &str) -> Result<Expr, ParseError> {
+    let mut cursor = Cursor::new(text);
+    let read = parse(&mut cursor, &mut |cursor, input| {
+        cursor.expect(".")?;
+        Ok(Expr::Field(FieldRef {
+            input,
+            field: cursor.name()?,
+        }))
+    })?;
+    match cursor.rest() {
+        "" => Ok(read),
+        _ => cursor.expected("the end"),
+    }
+}
+
 fn eval_row(expr: &TypedExpr, row: &Row) -> Result<Value, EvalError> {
     eval(expr, &|field| row[field].clone())
 }
@@ -99,6 +118,20 @@ proptest! {
         let one_by_one: Vec<Value> =
             case.rows.iter().map(|row| eval_row(&case.expr, row).unwrap()).collect();
         prop_assert_eq!(from_arrow(case.expr.ty(), array.as_ref()), one_by_one);
+    }
+
+    /// The type is there too, and the text says which literals are a struct and which a struct of literals
+    /// only by what it means.
+    #[test]
+    fn an_expression_can_be_read_from_what_it_prints(case in generated(120, |c| case(c, true))) {
+        let text = case.expr.to_string();
+        let read = read(&text).unwrap();
+        let read = check(&read, &env(&case.fields)).unwrap();
+        prop_assert_eq!(read.to_string(), text);
+        prop_assert_eq!(read.ty(), case.expr.ty());
+        for row in &case.rows {
+            prop_assert_eq!(eval_row(&read, row), eval_row(&case.expr, row));
+        }
     }
 
     #[test]
@@ -266,6 +299,96 @@ fn an_expression_prints_as_it_would_be_written() {
     let expr = Expr::if_else(common, Expr::field("R", "x"), na(HailType::Int32));
     assert_eq!(
         check(&expr, &env(&fields)).unwrap().to_string(),
-        "(if (R.AF[0] > 0.01) then R.x else NA)"
+        "if R.AF[0] > 0.01 then R.x else NA: int32"
     );
+}
+
+#[test]
+fn operators_bind_as_in_python() {
+    let same = |text: &str, written: &str| {
+        let fields = ["x", "y", "p", "q"].map(|name| {
+            let is_int = matches!(name, "x" | "y");
+            let ty = if is_int {
+                HailType::Int32
+            } else {
+                HailType::Bool
+            };
+            (FieldRef::new("R", name), ty)
+        });
+        let read = check(&read(text).unwrap(), &env(&fields)).unwrap();
+        assert_eq!(read.to_string(), written);
+    };
+    let is_written = |text: &str| same(text, text);
+    is_written("R.x - R.y - -1 * 2");
+    is_written("R.x - (R.y - 1) // (R.x * 2)");
+    is_written("(R.x > 1) & (R.y == 2) | R.p");
+    is_written("~R.p & ~(R.x < R.y) == R.q");
+    is_written("if R.p & R.q then R.x else if R.q then R.y else NA: int32");
+    is_written("(if R.p then R.x else R.y) + 1");
+    is_written("(a: R.x, `b c`: 1.5).`b c`");
+    is_written("coalesce(NA: int32, R.x) > (NA: int32)");
+    same(
+        "((R.x)) + (R.y * 2)  # the rest is a comment",
+        "R.x + R.y * 2",
+    );
+}
+
+#[test]
+fn a_literal_says_its_type() {
+    let literals = [
+        ("3", HailType::Int32),
+        ("-2147483648", HailType::Int32),
+        ("3i64", HailType::Int64),
+        ("1e300", HailType::Float64),
+        ("-0.0", HailType::Float64),
+        ("-inf", HailType::Float64),
+        ("1.5f32", HailType::Float32),
+        ("nan: float32", HailType::Float32),
+        ("True", HailType::Bool),
+        (r"'it\'s \\ \n \u{7f} # é'", HailType::Str),
+        ("call(5)", HailType::Call),
+        ("[1, NA: int32]", HailType::array(HailType::Int32)),
+        ("[]: array<str>", HailType::array(HailType::Str)),
+    ];
+    for (text, ty) in literals {
+        let read = check(&read(text).unwrap(), &Env::default()).unwrap();
+        assert_eq!((read.to_string(), read.ty()), (text.to_string(), &ty));
+    }
+}
+
+#[test]
+fn what_is_not_an_expression_is_an_error_that_says_where() {
+    let cases = [
+        (
+            "R.x +",
+            "line 1, column 6: expected an expression, and found the end",
+        ),
+        (
+            "R.x +\n  )",
+            "line 2, column 3: expected an expression, and found `)`",
+        ),
+        ("(R.x", "line 1, column 5: expected `)`, and found the end"),
+        (
+            "if R.p then 1",
+            "line 1, column 14: expected `else`, and found the end",
+        ),
+        (
+            "1 < 2 < 3",
+            "line 1, column 7: a comparison of a comparison needs parentheses",
+        ),
+        (
+            "3000000000",
+            "line 1, column 1: 3000000000 is not a number, or is too large for its type",
+        ),
+        ("NA", "line 1, column 3: expected `:`, and found the end"),
+        ("[R.x]", "line 1, column 2: a list has only literals in it"),
+        ("'a", "line 1, column 1: no ' ends this"),
+        (
+            "inf: int32",
+            "line 1, column 1: inf is not a value of type int32",
+        ),
+    ];
+    for (text, error) in cases {
+        assert_eq!(read(text).unwrap_err().to_string(), error);
+    }
 }

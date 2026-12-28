@@ -6,11 +6,13 @@ use proptest::prelude::*;
 use serde_json::Value as Json;
 
 use crate::expr::{self, TypeError};
-use crate::frames::{Action, Dimension, DimensionKind, Domain, Frame, FrameError, Key, SourceId};
+use crate::frames::{
+    Action, Dimension, DimensionKind, Domain, Frame, FrameError, FrameKind, Key, SourceId,
+};
 use crate::hail2::{Axis, COVERED, Expr, Hail2Error, MatrixTable, PRESENT, Table, VariantDataset};
 use crate::model::{ModelField, ModelFrame, OnError, eval};
 use crate::restrict::restrict;
-use crate::testing::frames::{Dataset, dataset, same};
+use crate::testing::frames::{Dataset, dataset, read_back, same};
 use crate::testing::hail2::{
     Method, Named, Reference, annotate, field, keep, matrix_table, pipeline, pipeline_on, run,
     run_on, variant_dataset,
@@ -30,6 +32,14 @@ fn check(mt: &MatrixTable, reference: &Reference, dataset: &Dataset) -> Result<(
         prop_assert_eq!(&evaluate(&action, dataset), &expected, "{}", action);
         let restricted = restrict(&action).unwrap();
         prop_assert_eq!(&evaluate(&restricted, dataset), &expected, "{}", restricted);
+        // And so does what is read back from either.
+        for action in [&action, &restricted] {
+            let frames = action.frames().into_iter();
+            let stored = frames.filter(|frame| matches!(frame.kind(), FrameKind::Read { .. }));
+            let stored: Vec<Frame> = stored.cloned().collect();
+            let read = read_back(action, &stored).map_err(TestCaseError::fail)?;
+            prop_assert_eq!(&evaluate(&read, dataset), &expected, "{}", read);
+        }
     }
     Ok(())
 }
@@ -149,16 +159,17 @@ fn dense_calls_are_a_statement_with_two_branches() {
     ];
     let action = restrict(&run_on(&fields, mt).rows().collect()).unwrap();
     let expected = "\
-F2 = points (genome).{locus}
-F3 = lookup(R, rid, F2)    # with at_locus
-B = read B of mt (col, genome).{DP, covered}
-F5.DP[row, col] += first(V.DP[row, col])  weight V.present[row, col]
-F5.exists[row, col] += first(True)  weight V.present[row, col]
-F5.DP[row, col] += first(B.DP[F3.at_locus[row], col])  weight B.covered[F3.at_locus[row], col]
-F5.exists[row, col] += first(True)  weight B.covered[F3.at_locus[row], col]
+R1 [row] {+ at_locus: ->? genome (1:1, ord)} = lookup(R.{rid} in Genome)
+F [row, col] = {
+  DP[r, c] <- first(V.DP[r, c])  where V.present[r, c]
+  exists[r, c] <- first(True)  where V.present[r, c]
+
+  DP[r, c] <- first(B.DP[c, R1.at_locus[r]])  where B.covered[c, R1.at_locus[r]]
+  exists[r, c] <- first(True)  where B.covered[c, R1.at_locus[r]]
+}
 ";
     assert!(action.to_string().contains(expected), "{action}");
-    let weight = "weight (F5.exists[row, col] & (F5.DP[row, col] > 1))";
+    let weight = "where F.exists[r, c] & (F.DP[r, c] > 1)";
     assert!(action.to_string().contains(weight), "{action}");
 }
 
@@ -678,7 +689,7 @@ fn a_filter_is_of_every_aggregation_in_an_expression() {
     let action = mt.rows().collect().to_string();
     assert_eq!(
         action
-            .matches("((E.DP[row, col] > 0) & (E.DP[row, col] > 1))")
+            .matches("(E.DP[r, c] > 0) & (E.DP[r, c] > 1)")
             .count(),
         2,
         "{action}"
@@ -715,14 +726,15 @@ fn a_lookup_is_an_index_field_and_a_read_through_it() {
     let score = Named::lookup(table, field("gene"), "score");
     let mt = run(&[annotate(Axis::Rows, "score", score)], &dataset);
     let expected = "\
-R = read R of mt (row).{rid, AF, gene}
-T = read T of ht (row).{name, score}
-F2 = lookup(R, gene, T)    # with at
-F3.rid[row] = R.rid[row]
-F3.AF[row] = R.AF[row]
-F3.gene[row] = R.gene[row]
-F3.score[row] = T.score[F2.at[row]]
-collect F3
+dims:
+  row  : key(rid)
+  row1 : key(name)
+
+R [row] = read mt@1.R {rid, AF, gene}
+T [row1] = read ht@1.T {name, score}
+R1 [row] {+ at: ->? row1} = lookup(R.{gene} in T)
+R2 = R + { score[r] = T.score[R1.at[r]] }
+collect R2
 ";
     let restricted = restrict(&mt.rows().collect()).unwrap();
     assert_eq!(restricted.to_string(), expected);
@@ -744,11 +756,11 @@ fn entries_are_written_into_groups_through_an_index_field() {
     ];
     let cols = run(&methods, &dataset).cols().unwrap();
     let expected = "\
-R = read R of mt (row).{gene}
-F3 = group(R, gene)
-F4 = lookup(R, gene, F3)    # with to_group, never NA
-F5.a0[F4.to_group[row], col] += mean(E.DP[row, col])
-F6.a0[col] += sum(F5.a0[row, col]) over row
+R [row] = read mt@1.R {gene}
+G [row1 : key(gene)] {gene}, R1 [row] {+ to_group: -> row1 (onto)} = group(R, gene)
+E [row, col] = read mt@1.E {DP}
+F [row1, col] = { a0[R1.to_group[r], c] <- mean(E.DP[r, c]) }
+F1 [col] = { a0[c] <- sum(F.a0[r1, c]) }
 ";
     let restricted = restrict(&cols.collect()).unwrap().to_string();
     assert!(restricted.contains(expected), "{restricted}");
@@ -776,7 +788,7 @@ fn a_row_is_defined_where_its_key_is_found() {
     let row = table.index(&[mt.field("gene").unwrap()]).unwrap();
     let mt = mt.filter_rows(&row.is_defined, true).unwrap();
     let restricted = restrict(&mt.rows().collect()).unwrap().to_string();
-    let expected = "is_defined(T.name[F2.at[row]])";
+    let expected = "is_defined(T.name[R1.at[r]])";
     assert!(restricted.contains(expected), "{restricted}");
 
     let unkeyed = Table::new(dataset.cols.clone());

@@ -14,6 +14,7 @@ pub mod restrict;
 pub mod schedule;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod text;
 pub mod tiles;
 pub mod types;
 
