@@ -1,7 +1,5 @@
 # Store the prototype's datasets in Vortex
 
-Blocked by: `issues/matrix-product-in-the-prototype.md`
-
 ## The problem
 
 The design stores a dataset as Vortex files, and the prototype uses plain Parquet (`docs/modules/storage.html#first-format`).

@@ -1006,9 +1006,12 @@ fn dot_case(choices: &mut Choices) -> DotCase {
     // Most are the values of a few rows over and over, which are enough to reach the limit.
     let is_long = choices.one_in(4);
     let is_odd = choices.one_in(3);
+    // Whether a group has rows of one list and rows of two.
+    let is_mixed = choices.below(2) == 1;
     let rows = (0..choices.below(8)).map(|_| {
         let group = choices.below(2);
         let [rows, cols] = sizes[group];
+        let list_is_new = choices.below(2) == 1;
         let mut list = |length: usize| {
             if choices.one_in(12) {
                 return Value::NA;
@@ -1022,7 +1025,8 @@ fn dot_case(choices: &mut Choices) -> DotCase {
         };
         let x = list(rows);
         let y = (rows != cols).then(|| list(cols));
-        let y = y.or_else(|| (is_odd || group == 0).then(|| list(cols)));
+        let has_two = is_odd || group == 0;
+        let y = y.or_else(|| (has_two || is_mixed && list_is_new).then(|| list(cols)));
         let scale = weight.map_or(Value::NA, |ty| self::weight(choices, ty));
         (group, x, y, scale)
     });

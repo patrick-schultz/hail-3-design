@@ -129,6 +129,16 @@ impl Aggregator for TileOfDot {
 /// to arithmetic. As many rows that are in memory one after another are multiplied where they are.
 const AT_ONCE: usize = 256;
 
+/// Which cells of a tile are computed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Computed {
+    /// No row was added, so all of them are 0.
+    None,
+    /// Those up to the diagonal. `x` and `y` were the same in every row so far.
+    Half,
+    All,
+}
+
 /// The products of some rows, and the rows that are not multiplied yet.
 struct Product {
     rows: usize,
@@ -137,9 +147,8 @@ struct Product {
     x: Vec<f64>,
     y: Vec<f64>,
     waiting: usize,
-    /// Whether `x` and `y` were the same in every row so far. Then `y` is empty, and the cells above the
-    /// diagonal are not computed yet.
-    is_half: bool,
+    /// If it is half of them, `y` is empty.
+    computed: Computed,
 }
 
 impl Product {
@@ -151,18 +160,27 @@ impl Product {
             x: vec![],
             y: vec![],
             waiting: 0,
-            is_half: rows == cols,
+            computed: Computed::None,
         }
     }
 
     /// Add a row whose `x` and `y` are the same.
     fn push_square(&mut self, x: impl Iterator<Item = f64>) {
+        let is_half = self.is_half_with_square();
         let start = self.x.len();
         self.x.extend(x);
-        if !self.is_half {
+        if !is_half {
             self.y.extend_from_slice(&self.x[start..]);
         }
         self.pushed();
+    }
+
+    /// Whether half of the cells are enough after a row whose `x` and `y` are the same.
+    fn is_half_with_square(&mut self) -> bool {
+        if self.computed == Computed::None {
+            self.computed = Computed::Half;
+        }
+        self.computed == Computed::Half
     }
 
     fn push(&mut self, x: impl Iterator<Item = f64>, y: impl Iterator<Item = f64>) {
@@ -182,7 +200,7 @@ impl Product {
     /// Add rows that are one after another in memory, with no `y` if it is the same as `x`.
     fn push_all(&mut self, x: &[f64], y: Option<&[f64]>, rows: usize) {
         match y {
-            None if self.is_half => add_half_gram(&mut self.cells, x, rows),
+            None if self.is_half_with_square() => add_half_gram(&mut self.cells, x, rows),
             None => add_gram(&mut self.cells, x, x, rows),
             Some(y) => {
                 self.make_whole();
@@ -192,7 +210,7 @@ impl Product {
     }
 
     fn multiply(&mut self) {
-        if self.is_half {
+        if self.computed == Computed::Half {
             add_half_gram(&mut self.cells, &self.x, self.waiting);
         } else {
             add_gram(&mut self.cells, &self.x, &self.y, self.waiting);
@@ -204,11 +222,11 @@ impl Product {
 
     /// Compute every cell from now on.
     fn make_whole(&mut self) {
-        if self.is_half {
+        if self.computed == Computed::Half {
             self.multiply();
             mirror(&mut self.cells, self.cols);
-            self.is_half = false;
         }
+        self.computed = Computed::All;
     }
 
     /// Add the products of one row that are not `NA`, one at a time.
@@ -394,9 +412,11 @@ impl GroupedState for Products {
             tile.map_or((0, 0), |tile| (tile.rows, tile.cols))
         };
         let sizes: Vec<(usize, usize)> = tiles.iter().map(size).collect();
+        let count: usize = sizes.iter().map(|(rows, cols)| rows * cols).sum();
         let mut tiles = tiles.into_iter().flatten().map(Product::finish);
-        // The usual case is one tile, whose cells stay where they are.
+        // One tile stays where it is. Several are put in one buffer, so each is copied.
         let mut cells = tiles.next().unwrap_or_default();
+        cells.reserve_exact(count - cells.len());
         tiles.for_each(|tile| cells.extend(tile));
         let cells = Arc::new(Float64Array::from(cells));
         lists(&HailType::Float64, &sizes, cells)

@@ -204,6 +204,56 @@ G.z[st, cb][row, col]     = F9.z[row][col]                        # materialize 
       Each task makes a partial result for the output blocks its box touches, and DataFusion places the exchange that merges them.
       That exchange is the only one (<a href="physical-planning.html#plans-built">what building the plans showed</a>).
     </p>
+    <p>
+      A lower box gives more partial tiles for the same arithmetic.
+      This is the matrix of 24,000 samples <a href="#measured">below</a>, whose half has 21 output tiles of up to 128&nbsp;MB, from 36 strips of 256 rows:
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th>Strips in a box</th>
+          <th>Partial tiles</th>
+          <th>One process</th>
+          <th>Two workers</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>36</td>
+          <td>21</td>
+          <td>10.4&nbsp;s</td>
+          <td>12.6&nbsp;s</td>
+        </tr>
+        <tr>
+          <td>12</td>
+          <td>63</td>
+          <td>14.3&nbsp;s</td>
+          <td>15.4&nbsp;s</td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td>189</td>
+          <td>17.5&nbsp;s</td>
+          <td>21.5&nbsp;s</td>
+        </tr>
+      </tbody>
+    </table>
+    <ul>
+      <li><strong>A partial tile costs as much as about four products.</strong>
+      It takes about 50&nbsp;ms, and a product of two tiles 12.
+      So with 64 strips to a box, the default, merging adds about a fifteenth.</li>
+      <li><strong>Most of that is memory, not the exchange.</strong>
+      Each box fills new tiles, and puts those it has made in one buffer, a copy that DataFusion’s interface asks for.
+      Between workers a tile is also written to a file and read back, which adds about 10&nbsp;ms.</li>
+      <li><strong>DataFusion copes with several large values for each task.</strong>
+      A box had up to 16 tiles, 2&nbsp;GB, in one column.</li>
+      <li><strong>In one process there is no reason to cut the strips.</strong>
+      Boxes run one at a time there, and a higher one holds no more.
+      Between workers a cut is needed only when there are fewer boxes than workers.</li>
+    </ul>
+    <p>
+      Each time is of one run <em>(run on 56.0.0, on an Apple M5 Max)</em>.
+    </p>
 
     <h2 id="symmetric-products">Half of a symmetric product</h2>
     <p>
@@ -361,24 +411,24 @@ workers:       γ final(exchange(γ partial[; tile(dot)(z, z)](InTasks[workers](
         <tr>
           <td>4,000</td>
           <td>1</td>
-          <td>0.37&nbsp;s</td>
-          <td>0.44&nbsp;s</td>
+          <td>0.31&nbsp;s</td>
+          <td>0.35&nbsp;s</td>
           <td>0.6&nbsp;GB</td>
-          <td>0.8&nbsp;GB</td>
+          <td>0.6&nbsp;GB</td>
         </tr>
         <tr>
           <td>8,000</td>
           <td>4</td>
-          <td>1.28&nbsp;s</td>
-          <td>1.67&nbsp;s</td>
+          <td>1.12&nbsp;s</td>
+          <td>1.38&nbsp;s</td>
+          <td>1.4&nbsp;GB</td>
           <td>1.8&nbsp;GB</td>
-          <td>2.3&nbsp;GB</td>
         </tr>
         <tr>
           <td>24,000</td>
           <td>36</td>
-          <td>10.6&nbsp;s</td>
-          <td>12.7&nbsp;s</td>
+          <td>10.3&nbsp;s</td>
+          <td>11.2&nbsp;s</td>
           <td>9.5&nbsp;GB</td>
           <td>10.5&nbsp;GB</td>
         </tr>
@@ -386,17 +436,22 @@ workers:       γ final(exchange(γ partial[; tile(dot)(z, z)](InTasks[workers](
     </table>
     <ul>
       <li><strong>Storing and loading the tiles costs little.</strong>
-      With one output block the tiles are all that differs, and they add less than a fifth.</li>
+      With one output block the tiles are all that differs, and they add about a tenth.</li>
       <li><strong>Computing half of <code>K</code> is worth it.</strong>
-      With 36 blocks and every pair of them, the plan in blocks took 20.9&nbsp;s.</li>
+      With 36 blocks, computing every pair of them took 1.6 times as long.</li>
       <li><strong>Memory does not show the bound yet.</strong>
       The whole result is brought to one process, and at 24,000 samples it is 4.6&nbsp;GB.</li>
-      <li><strong>On workers, moving the result costs nearly as much as computing it.</strong>
-      At 24,000 samples two workers that share the cores took 22&nbsp;s.</li>
+      <li><strong>Two workers that share the cores take a quarter longer.</strong>
+      At 24,000 samples they took 14.0&nbsp;s.
+      About half of the difference is the driver, which reads the 4.6&nbsp;GB of the result and puts its tiles in order with one thread.
+      A result that the workers write would not pass through it.</li>
+      <li><strong>The copies of the result do not matter.</strong>
+      The exchange, the turned half, the sort and the files each copy it, and a worker spends less than a second on all of them.
+      <code>to_numpy</code> copies it once more, in 0.4&nbsp;s.</li>
     </ul>
     <p>
       <code>benchmarks/matrix_product</code> runs the first two rows again <em>(run on 56.0.0, on an Apple M5 Max)</em>.
-      No box was cut along the strips at these sizes, so partial tiles have been merged only in tests.
+      The same run differs by up to a fifth from one day to another, so times are best compared within a table.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
@@ -405,8 +460,12 @@ workers:       γ final(exchange(γ partial[; tile(dot)(z, z)](InTasks[workers](
       It grows far more slowly than the boxes would: at 32 strips to a box, an output block of the example merges 8 partial tiles, about 1&nbsp;GB.
       The merge is itself a sum over boxes, so the same rule could cut it into a tree.
       Hail&nbsp;2’s <code>tree_matmul</code> does one level of this, with the user giving the number of splits.</li>
+      <li><strong>With a memory limit, DataFusion would count tiles many times.</strong>
+      The tiles of a box share one buffer, and its exchange adds the size of the whole buffer for each of them <em>(read in 56.0.0: repartition/mod.rs:220)</em>.
+      So 2&nbsp;GB would count as 32, and be written to disk for nothing.
+      We set no limit yet.
+      The way out is a count of shared buffers, which DataFusion has and uses elsewhere, or our own exchange, as between workers.</li>
       <li><strong>Many tiles of 128&nbsp;MB in one column.</strong>
-      DataFusion’s partial aggregates and exchanges handle one output of 3.9&nbsp;GB for each task (<a href="#small-products-measured">above</a>), but several for each have not been tried.
       An array of 128 tiles passes what 32-bit list offsets can address, so a tile column needs 64-bit ones.
       Until then a partition of the result with that many full tiles stops the run.</li>
       <li><strong>A product of no rows is an error in blocks.</strong>
