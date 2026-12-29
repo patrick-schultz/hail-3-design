@@ -77,7 +77,7 @@ collect C3</code></pre>
       Merge the brackets, and each block with the place in it, drop the marks that <a href="#scheduled">the scheduled form adds</a>, and an unscheduled action with the same meaning is left.</li>
       <li><strong>Each kind of bracket has one job.</strong>
       <code>[…]</code> holds dimensions, roles and subscripts.
-      <code>{…}</code> holds fields and the lines that define them.
+      <code>{…}</code> holds fields and what defines them, in a frame and in a struct.
       <code>(…)</code> holds arguments, and what is known about an index field.</li>
       <li><strong>Dimensions have long names, and variables short ones.</strong>
       A header has dimensions, <code>[row1, col]</code>, and a line has the variables over them, <code>[r1, c]</code>.</li>
@@ -312,7 +312,9 @@ F4 [row] = { dp[r] &lt;- mean(E.DP[r, c])  weight C.mean_dp[c] }</code></pre>
       They are needed for a name that is not an identifier, or that the notation uses, such as <code>over</code>.</li>
       <li><strong>A literal has its type where that is not the default.</strong>
       <code>3</code> is an <code>int32</code> and <code>1.5</code> a <code>float64</code>.
-      Others are <code>3i64</code>, <code>1.5f32</code>, <code>NA: str</code>, <code>'EUR'</code>, <code>True</code> and <code>call(0, 1)</code>.</li>
+      Others are <code>3i64</code>, <code>1.5f32</code>, <code>NA: str</code>, <code>'EUR'</code>, <code>True</code>, <code>call(0, 1)</code> and <code>call(0, 1, phased=True)</code>.</li>
+      <li><strong>A struct</strong> is <code>{s = C.s[c], DP = E.DP[r, c]}</code>, and <code>x.s</code> is a field of one.
+      Its type is <code>struct{s: str, DP: int32}</code>.</li>
       <li><strong>Operators bind as in Python,</strong> and <code>if a then b else c</code> binds least.</li>
       <li><strong>A frame with no field</strong> is <code>R.{}</code> if it has the coordinates of another frame.
       Otherwise its line has a place and no value: <code>F [grp, col] = { [G.to[r], c]  for c in E[r, c] }</code>.</li>

@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 
 use crate::testing::{generated, values};
-use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
+use crate::types::{HailType, Name, Value, call, from_arrow, to_arrow};
 
 proptest! {
     #[test]
@@ -38,6 +38,32 @@ proptest! {
     ) {
         prop_assert!(value.has_type(&ty));
     }
+}
+
+#[test]
+fn a_call_is_packed_as_in_hail_2() {
+    // The numbers are those of `Call.scala`.
+    let calls: [(&[u32], bool, i32); 9] = [
+        (&[], false, 0),
+        (&[], true, 1),
+        (&[3], false, 26),
+        (&[0, 0], false, 4),
+        (&[0, 1], false, 12),
+        (&[1, 1], false, 20),
+        (&[0, 1], true, 13),
+        (&[1, 0], true, 21),
+        (&[2, 5], false, 140),
+    ];
+    for (alleles, phased, packed) in calls {
+        assert_eq!(call::pack(alleles, phased), Some(packed));
+        assert_eq!(call::unpack(packed), Some((alleles.to_vec(), phased)));
+    }
+    assert_eq!(call::pack(&[1, 0], false), Some(12));
+    assert_eq!(call::pack(&[0, 1, 1], false), None);
+    assert_eq!(call::pack(&[0, 40_000], false), None);
+    assert_eq!(call::pack(&[u32::MAX, u32::MAX], true), None);
+    // Three alleles, and an allele where there are none.
+    assert_eq!((call::unpack(6), call::unpack(8)), (None, None));
 }
 
 #[test]

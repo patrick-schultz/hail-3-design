@@ -706,7 +706,7 @@ E1 [row, trio1] = {
 
 # errors: entries() of the cells that have one
 B [row] = {
-  hits[r] &lt;- collect(struct(id = T4.id[t1], fam_id = T4.fam_id[t1], code = E1.code[r, t1]))
+  hits[r] &lt;- collect({id = T4.id[t1], fam_id = T4.fam_id[t1], code = E1.code[r, t1]})
     where is_defined(E1.code[r, t1])
 }
 Errors [hit : unkeyed] {elem, pos, parent: -&gt; row (ord)} = unnest(B.hits)

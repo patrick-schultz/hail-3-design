@@ -20,14 +20,19 @@ Two methods of Hail 2, so that the results can be compared directly.
 It counts the alleles of each variant, reads the counts again at each call to find singletons, and adds bases from the reference data, weighted by length:
 
 ```
-ac[v]           += allele_counts(gt(V.LGT[v, s], V.LA[v, s]))                # from the stored calls only
-n_singleton[s]  += sum(singletons(gt(V.LGT[v, s], V.LA[v, s]), ac[v]))
-over_gq_v[s]    += count()    weight V.GQ[v, s] >= 20                        # and the other thresholds
-over_gq_r[s]    += count()    weight bp(p) * (Ref.GQ[p, s] >= 20)
-out[s]           = (n_singleton[s], over_gq_v[s] + over_gq_r[s], …)
+F [variant] = { ac[v] <- allele_counts(gt(V.LGT[v, s], V.LA[v, s])) }        # from the stored calls only
+F1 [sample] = {
+  n_singleton[s] <- sum(singletons(gt(V.LGT[v, s], V.LA[v, s]), F.ac[v]))
+  over_gq[s] <- count()  where V.GQ[v, s] >= 20                              # and the other thresholds
+}
+F2 [sample] = { over_gq[s] <- count()  where Ref.GQ[p, s] >= 20  weight bp(p) }
+F3 [sample] = {
+  n_singleton[s] = F1.n_singleton[s]
+  over_gq[s] = F1.over_gq[s] + F2.over_gq[s]
+}
 ```
 
-`ac` reduces over the samples and the others over the variants, while the calls are sorted by sample.
+`F` reduces over the samples and `F1` over the variants, while the calls are sorted by sample.
 So this also shows what a second order inside a strip costs.
 
 **`hl.vds.interval_coverage`,** which is Canary 2 (a) (`docs/topics/walkthroughs.html#canary-2-coverage`).

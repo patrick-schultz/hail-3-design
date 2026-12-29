@@ -39,7 +39,7 @@
     </ul>
     <p>
       The product comes with projections, such as <code>variant × sample → sample</code>, and with diagonals, such as <code>variant → variant × variant</code>.
-      Both are used all the time: reading a sample field in an entry expression goes through a projection, and using one variable twice, as in <code>X[r, c] * X[r, c2]</code>, goes through a diagonal.
+      Both are used all the time: reading a sample field in an entry expression goes through a projection, and using one variable twice, as in <code>X.x[r, c] * X.x[r, c2]</code>, goes through a diagonal.
       So the category of dimensions and total maps is cartesian and not only monoidal.
       With maps defined on part of a dimension it is not: a pair of subscripts names a cell only where both are defined, so neither can be dropped, even if the field does not vary along it.
     </p>
@@ -106,27 +106,27 @@
         </thead>
         <tbody>
           <tr>
-            <td><code>x[r, c] = AD[r, c] / w[c]</code></td>
+            <td><code>x[r, c] = E.DP[r, c] / C.w[c]</code></td>
             <td><code>r × c</code></td>
-            <td><code>w</code>, along the projection to <code>c</code></td>
+            <td><code>C.w</code>, along the projection to <code>c</code></td>
             <td>None</td>
           </tr>
           <tr>
-            <td><code>w[r] = weight[k[r]]</code></td>
+            <td><code>y[r] = T.score[R1.at[r]]</code></td>
             <td><code>r</code></td>
-            <td><code>weight</code>, along <code>k</code></td>
+            <td><code>T.score</code>, along <code>R1.at</code></td>
             <td>None</td>
           </tr>
           <tr>
-            <td><code>n[r, to_g[c]] += sum(n_alt(GT[r, c]))</code></td>
+            <td><code>n[r, C1.to[c]] &lt;- sum(n_alt_alleles(E.GT[r, c]))</code></td>
             <td><code>r × c</code></td>
             <td>None</td>
-            <td>Along <code>to_g</code> on the second part</td>
+            <td>Along <code>C1.to</code> on the second part</td>
           </tr>
           <tr>
-            <td><code>K[c, c2] = sum over r of X[r, c] * X[r, c2]</code></td>
+            <td><code>x[row: c, col: c2] &lt;- sum(X.x[r, c] * X.x[r, c2])</code></td>
             <td><code>r × c × c2</code></td>
-            <td><code>X</code> twice, along two projections</td>
+            <td><code>X.x</code> twice, along two projections</td>
             <td>Along the projection to <code>c × c2</code></td>
           </tr>
         </tbody>
@@ -217,13 +217,15 @@
     <p>
       Two rewrites are correct for a total map and wrong for one that may be <code>NA</code>, such as that of a Lookup:
     </p>
-    <pre><code>B[t]    = coalesce(T.score[t], 0)
-x[r]    = B[at[r]]                          # NA where at is NA
-x[r]    = coalesce(T.score[at[r]], 0)       # wrong: 0 there
+    <pre class="unscheduled"><code>R1 [row] {+ at: -&gt;? gene} = lookup(R.{gene} in T)
 
-W[r, c] = w[r]
-y[a]    = W[f[a], g[a]]                     # NA where g is NA
-y[a]    = w[f[a]]                           # wrong: g is no longer asked</code></pre>
+B [gene] = { y[g] = coalesce(T.score[g], 0.0) }
+F [row] = { y[r] = B.y[R1.at[r]] }                          # NA where at is NA
+F1 [row] = { y[r] = coalesce(T.score[R1.at[r]], 0.0) }      # wrong: 0.0 there
+
+W [row, gene] = { y[r, g] = R.AF[r]  for g in T }
+F2 [row] = { y[r] = W.y[r, R1.at[r]] }                      # NA where at is NA
+F3 [row] = { y[r] = R.AF[r] }                               # wrong: at is no longer asked</code></pre>
     <p>
       The cause is the same.
       A pull gives <code>NA</code> because the index is <code>NA</code>, and after the rewrite the body has to do it.
@@ -239,11 +241,17 @@ y[a]    = w[f[a]]                           # wrong: g is no longer asked</code>
     <p>
       Base change and factoring each have a side where nothing is sent, and one where a result is read or multiplied:
     </p>
-    <pre><code>n[t[r]]  += sum(x[r])
-m[a]      = n[h[a]]                         # base change:  NA where h is NA; summing the matching rows gives 0
+    <pre class="unscheduled"><code>R1 [row] {+ at: -&gt;? gene} = lookup(R.{gene} in T)
+S [gene] = { x[R1.at[r]] &lt;- sum(R.AF[r]) }
 
-s[t[r]]  += sum(x[r] * y[t[r]])             # factoring:    0 where y is NA, since no product is sent
-s[k]      = sum_x[k] * y[k]                 #               NA there</code></pre>
+# base change
+F [row] = { x[r] = S.x[R1.at[r]] }                   # NA where at is NA; a sum over those rows is 0.0
+
+# factoring
+# 0.0 where score is NA, since no product is sent
+P [gene] = { x[R1.at[r]] &lt;- sum(R.AF[r] * T.score[R1.at[r]]) }
+# NA there
+P1 [gene] = { x[g] = S.x[g] * T.score[g] }</code></pre>
     <p>
       They agree if the aggregator’s empty result is <code>NA</code>, as for <code>max</code>, <code>min</code> and <code>first</code>.
       For <code>sum</code>, <code>count</code>, <code>mean</code> and <code>collect</code> the index field or the factor has to be never <code>NA</code>, or the <code>NA</code> has to be replaced by the empty result.
@@ -258,7 +266,7 @@ s[k]      = sum_x[k] * y[k]                 #               NA there</code></pre
     </p>
     <ul>
       <li><strong>Dropping the coordinates whose index is <code>NA</code></strong> before a reduction of what is read through it.
-      <code>xs[g[a]] += collect(T.score[at[a]])</code> has an <code>NA</code> for each of them.</li>
+      <code>xs[C1.to[c]] &lt;- collect(T.score[C1.at[c]])</code> has an <code>NA</code> for each of them.</li>
       <li><strong>Reducing results again.</strong>
       The <code>first</code> of several results of <code>first</code> cannot tell a group with no values from one whose first value is <code>NA</code>.
       Merging partial states is always correct, because a state <a href="../modules/aggregators.html#tiles-as-state">tells them apart</a>.</li>

@@ -2,13 +2,13 @@
 //!
 //! Operators bind as in Python, so `&` and `|` bind more tightly than a comparison. A literal says its
 //! type unless it is an int32, a float64, a bool, a string or a call, as in `3i64`, `1.5f32` and
-//! `NA: str`.
+//! `NA: str`. A struct is `{a = 1, b = 'x'}`. A call is written as in Hail, `call(0, 1)` or `call(0, 1, phased=True)`.
 
 use std::fmt::{self, Formatter};
 
 use super::{Expr, FieldRef, TypedExpr, TypedKind};
 use crate::text::{Cursor, ParseError, Written, in_identifier};
-use crate::types::{HailType, Name, Value};
+use crate::types::{HailType, Name, Value, call};
 
 /// The operators of two arguments, from those that bind least. One that starts with another is before it.
 const OPERATORS: [&[&str]; 5] = [
@@ -77,13 +77,13 @@ impl TypedExpr {
                 otherwise.write(f, field)
             }
             TypedKind::Struct(values) => {
-                f.write_str("(")?;
+                f.write_str("{")?;
                 let fields = members(self.ty()).iter().zip(values);
                 write_list(f, fields, |f, ((name, _), value)| {
-                    write!(f, "{}: ", Written(name))?;
+                    write!(f, "{} = ", Written(name))?;
                     value.write(f, field)
                 })?;
-                f.write_str(")")
+                f.write_str("}")
             }
             TypedKind::GetField(base, name) => {
                 base.write_in(f, field, ALONE)?;
@@ -156,13 +156,13 @@ pub(crate) fn write_literal(f: &mut Formatter<'_>, ty: &HailType, value: &Value)
             f.write_str("]")
         }
         (Value::Struct(values), _) => {
-            f.write_str("(")?;
+            f.write_str("{")?;
             let fields = members(ty).iter().zip(values);
             write_list(f, fields, |f, ((name, ty), value)| {
-                write!(f, "{}: ", Written(name))?;
+                write!(f, "{} = ", Written(name))?;
                 write_literal(f, ty, value)
             })?;
-            f.write_str(")")
+            f.write_str("}")
         }
         _ => write!(f, "{value}"),
     }
@@ -262,14 +262,14 @@ fn alone<'a>(text: &mut Cursor<'a>, field: ReadField<'a, '_>) -> Result<Expr, Pa
         ));
     }
     if text.eat("(") {
-        if !text.next_is(")") && !text.is_name_before(":") {
-            let inner = parse(text, field)?;
-            text.expect(")")?;
-            return Ok(inner);
-        }
-        return Ok(Expr::Struct(list(text, ")", |text| {
+        let inner = parse(text, field)?;
+        text.expect(")")?;
+        return Ok(inner);
+    }
+    if text.eat("{") {
+        return Ok(Expr::Struct(list(text, "}", |text| {
             let name = text.name()?;
-            text.expect(":")?;
+            text.expect("=")?;
             Ok((name, parse(text, field)?))
         })?));
     }
@@ -306,13 +306,41 @@ fn alone<'a>(text: &mut Cursor<'a>, field: ReadField<'a, '_>) -> Result<Expr, Pa
             if !text.eat("(") {
                 return field(text, name);
             }
-            let args = list(text, ")", |text| parse(text, field))?;
-            Ok(match (&*name, args.as_slice()) {
-                ("call", [Expr::Literal(_, Value::Int32(x))]) => {
-                    Expr::Literal(HailType::Call, Value::Call(*x))
-                }
-                _ => Expr::Apply(name, args),
-            })
+            if *name == *"call" {
+                return call_literal(text, start);
+            }
+            Ok(Expr::Apply(
+                name,
+                list(text, ")", |text| parse(text, field))?,
+            ))
+        }
+    }
+}
+
+/// Read what is in the parentheses of a call that starts at `start`.
+fn call_literal(text: &mut Cursor, start: Cursor) -> Result<Expr, ParseError> {
+    let mut phased = false;
+    let alleles = list(text, ")", |text| {
+        if text.eat_word("phased") {
+            text.expect("=")?;
+            phased = true;
+            return match text.eat_word("True") {
+                true => Ok(None),
+                false => text.expected("`True`"),
+            };
+        }
+        let start = *text;
+        match parse_literal(text)?.1 {
+            Value::Int32(allele) if allele >= 0 && !phased => Ok(Some(allele.cast_unsigned())),
+            _ => start
+                .error("a call has only the numbers of its alleles in it, and then `phased=True`"),
+        }
+    })?;
+    let alleles: Vec<u32> = alleles.into_iter().flatten().collect();
+    match call::pack(&alleles, phased) {
+        Some(packed) => Ok(Expr::Literal(HailType::Call, Value::Call(packed))),
+        None => {
+            start.error("a call has at most two alleles, with numbers that fit in 29 bits together")
         }
     }
 }

@@ -46,24 +46,31 @@
       The trimmed allele does not depend on which other alleles are at the site, or on which other samples are in the dataset.
       Trimming only the end also leaves the locus alone, which <code>min_rep</code> does not.
     </p>
-    <pre><code>X                    = read([…paths…])                       # over d: samples, u: input rows, k: alleles
-V, Ua                = group(X.rows, locus)                  # over v: one row per locus, with to_v
-A, Ka                = group(X.alleles, (locus, allele))     # over a: one per distinct allele, with to_a
-A1                   = lookup(A, A.locus, V)                 # A, and an index field v_of
+    <pre><code># one read of all inputs; elem has the alleles of each input row
+R [row] {locus}, A [elem] {locus, allele}, V [row, sample] {LA, DP, …}, Ref [genome, sample] {DP, …}
+  = read […paths…]
 
-alleles[A1.v_of[a]] += site_alleles(A1.allele[a])            # padded to the longest reference
-LA[Ua.to_v[u], d]    = X.LA[u, d], each element k read as Ka.to_a[k]
-DP[Ua.to_v[u], d]    = X.DP[u, d]                            # and the other call fields
-Ref[p, d]            = X.Ref[p, d]                           # and the other reference fields</code></pre>
+# one coordinate for each locus, and one for each distinct allele
+L [site : key(locus)] {locus}, R1 [row] {+ to: -&gt; site (onto)} = group(R, locus)
+B [allele : key(locus, allele)] {locus, allele}, A1 [elem] {+ to: -&gt; allele (onto)}
+  = group(A, locus, allele)
+B1 [allele] {+ at: -&gt; site (ord)} = lookup(B.{locus} in L)
+
+L1 [site] = { alleles[B1.at[a]] &lt;- site_alleles(B1.allele[a]) }      # padded to the longest reference
+V1 [site, sample] = {
+  LA[R1.to[r], s, i]: -&gt; allele = A1.to[V.LA[r, s, i]]
+  DP[R1.to[r], s] = V.DP[r, s]                                       # and the other call fields
+}
+Ref1 [genome, sample] = Ref.{DP, …}[p, s]</code></pre>
     <p>
       A <a href="../modules/frames.html#coordinates-are-opaque">coordinate is opaque</a>, and its stored form is ours to choose.
       Two choices here make most of the statements do nothing:
     </p>
     <ul>
       <li><strong><code>LA</code> stores each allele’s key, as a 64-bit id.</strong>
-      Then <code>to_a</code> takes an id to itself.</li>
+      Then <code>A1.to</code> takes an id to itself.</li>
       <li><strong>Calls are stored by locus.</strong>
-      Then <code>to_v</code> takes a locus to itself.</li>
+      Then <code>R1.to</code> takes a locus to itself.</li>
     </ul>
     <p>
       So calls and reference blocks are concatenated as they are, and <code>alleles</code> is the only thing computed.

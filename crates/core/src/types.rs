@@ -21,6 +21,8 @@ use arrow::datatypes::{
 
 use crate::text::{Cursor, ParseError, Written};
 
+pub mod call;
+
 /// The name of a field, a role, an index variable or a function.
 pub type Name = Arc<str>;
 
@@ -192,6 +194,7 @@ pub enum Value {
     Float32(f32),
     Float64(f64),
     Str(Arc<str>),
+    /// As [`call::pack`] packs it.
     Call(i32),
     Array(Vec<Value>),
     Struct(Vec<Value>),
@@ -283,7 +286,15 @@ impl fmt::Display for Value {
             Value::Float32(x) => write!(f, "{x:?}"),
             Value::Float64(x) => write!(f, "{x:?}"),
             Value::Str(x) => write!(f, "{x:?}"),
-            Value::Call(x) => write!(f, "call({x})"),
+            Value::Call(x) => {
+                let Some((alleles, phased)) = call::unpack(*x) else {
+                    return write!(f, "packed_call({x})");
+                };
+                let alleles = alleles.iter().map(u32::to_string);
+                let phased = phased.then(|| "phased=True".to_string());
+                let args: Vec<_> = alleles.chain(phased).collect();
+                write!(f, "call({})", args.join(", "))
+            }
             Value::Array(items) => list(f, "[", items, "]"),
             Value::Struct(items) => list(f, "(", items, ")"),
         }

@@ -257,8 +257,8 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
       Such an argument belongs to the group, and no aggregator takes one.
       It goes into a map after the reduction:
     </p>
-    <pre><code>ac[r]  += allele_counts(GT[r, c])                  # as long as the largest allele seen
-cs[r]   = call_stats(ac[r], len(alleles[r]))       # pads them, and computes the frequencies</code></pre>
+    <pre><code>F [row] = { ac[r] &lt;- allele_counts(E.GT[r, c]) }                # as long as the largest allele seen
+F1 = F + { cs[r] = call_stats(F.ac[r], len(R.alleles[r])) }     # pads them, and computes the frequencies</code></pre>
     <ul>
       <li><strong>The empty result is then a constant,</strong> which can be <a href="combine.html#reductions">a fill</a>.</li>
       <li><strong>A field of the group need not be on every input row,</strong> which would take a join.</li>
@@ -326,10 +326,15 @@ cs[r]   = call_stats(ac[r], len(alleles[r]))       # pads them, and computes the
       So a nest of any depth is a leaf aggregator with a list of variables:
     </p>
     <pre><code># annotate_rows(x = agg.group_by(k, agg.array_agg(lambda a: agg.sum(a), mt.AD)))
-sums[r]{k[r][c]}[i] += sum(AD[r][c, i])         weight exists[r][c]
-seen[r]{k[r][c]}    += count()                  weight exists[r][c]      # which keys the dictionary has
-lens[r]{k[r][c]}    += min_max(len(AD[r][c]))   weight exists[r][c]      # how long each array is
-x[r]                 = a dictionary over the keys seen, of arrays of that length</code></pre>
+F1 = F + {
+  sums[r][map F.k[r][c], i] &lt;- sum(F.AD[r][c, i])  where F.exists[r][c]
+  # which keys the dictionary has
+  seen[r][map F.k[r][c]] &lt;- count()  where F.exists[r][c]
+  # how long each array is
+  lens[r][map F.k[r][c]] &lt;- min_max(len(F.AD[r][c]))  where F.exists[r][c]
+}
+# a dictionary over the keys seen, of arrays of that length
+F2 = F1 + { x[r] = dict_of_arrays(F1.seen[r], F1.lens[r], F1.sums[r]) }</code></pre>
     <ul>
       <li><strong>A key exists if an entry reached it,</strong> even when nothing below it did: every element may be filtered out, or every array empty.
       So <code>seen</code> counts entries and not elements, with the weights that stand outside the <code>group_by</code> only.</li>
@@ -513,9 +518,12 @@ x[r]                 = a dictionary over the keys seen, of arrays of that length
     <p>
       Two nested variables that are kept make the state a tile, with one state of the leaf in each cell:
     </p>
-    <pre><code>T[st][r, s]         += first(call)                 tile(first)              a row is one call, or one run: a range of r
-K[][s, s2]          += dot(z[v][s], z[v][s2])      tile(dot)                a row is one variant
-K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   over(tile(dot))          a row is two tiles</code></pre>
+    <pre><code># tile(first): a row is one call, or one run, which is a range of v
+g[strip][v, s] &lt;- first(…)
+# tile(dot): a row is one variant
+x[][row: s, col: s2] &lt;- dot(F.z[v][s], F.z[v][s2])
+# over(tile(dot)): a row is two tiles
+x[row_cb: cb, col_cb: cb2][row: s, col: s2] &lt;- dot(G.z[st, cb][v, s], G.z[st, cb2][v, s2])</code></pre>
     <ul>
       <li><strong><code>first</code> keeps the first value sent to it,</strong> which may be <code>NA</code>.
       So its state tells “nothing yet” from “<code>NA</code>”, and in a tile that is what keeps a missing call from being replaced by the reference.
@@ -738,7 +746,7 @@ K[cb, cb2][s, s2]   += dot(z[…][v, s], z2[…][v, s2])   over(tile(dot))      
       <li><strong>Reducing two sets of columns in one loop gains nothing.</strong>
       Two means took 93&nbsp;µs in one loop, and 38 and 54 in two.</li>
       <li><strong>A function on the entries raises one more question.</strong>
-      For <code>mean(f(GT[r][K.up_c[][c1]]))</code>, <code>f</code> can run on the kept entries or on all of them.
+      For <code>mean(f(F.GT[r][K.up[][c1]]))</code>, <code>f</code> can run on the kept entries or on all of them.
       A mask needs it on all of them, which costs more if few are kept.</li>
       <li><strong>There is less to gain than this suggests.</strong>
       A call rate over half the columns takes 0.22&nbsp;s of CPU for 48M entries, copy included, and one over all of them 0.18 <em>(run)</em>.

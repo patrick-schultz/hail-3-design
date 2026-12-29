@@ -89,16 +89,15 @@ pub struct ReadRequest {
 <pre><code>mt = mt.annotate_entries(z = mt.DP / mt.mean_dp)
 mt = mt.filter_cols(mt.pop == 'EUR')
 mt = mt.annotate_rows(mean_z = hl.agg.mean(mt.z))</code></pre>
-<pre><code># as emitted
-z[r, c]    = E.DP[r, c] / C.mean_dp[c]
-C1         = filter(C, pop == 'EUR')                        # over col1, with up_c
-z1[r, c1]  = z[r, C1.up_c[c1]]
-mean_z[r]  = mean over c1 of z1[r, c1]
-
-# after restrict
-C1         = filter(C, pop == 'EUR')
-z1[r, c1]  = E.DP[r, C1.up_c[c1]] / C1.mean_dp[c1]
-mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
+<pre class="unscheduled"><code># as emitted
+Z [row, col] = { z[r, c] = to_float64(E.DP[r, c]) / C.mean_dp[c] }
+C1 [col1] {+ up: -&gt; col (1:1, ord)} = filter(C, pop == 'EUR')
+Z1 [row, col1] = Z.{z}[r, C1.up[c1]]
+F [row] = { mean_z[r] &lt;- mean(Z1.z[r, c1]) }</code></pre>
+<pre class="unscheduled"><code># after restrict
+C1 [col1] {+ up: -&gt; col (1:1, ord)} = filter(C, pop == 'EUR')
+Z1 [row, col1] = { z[r, c1] = to_float64(E.DP[r, C1.up[c1]]) / C1.mean_dp[c1] }
+F [row] = { mean_z[r] &lt;- mean(Z1.z[r, c1]) }</code></pre>
     <p>
       The first form divides for every column and drops most of the results.
       DataFusion cannot improve it, because the entries of a row are a list, and dropping columns is a <code>take</code> inside a projection and not a filter.
@@ -140,7 +139,7 @@ mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
       So the pass first makes each statement read a field where it was computed, through any frame that only copies it and any filter that only carries it.
       A filter is then made from the frame its condition reads, and keeps its dimension, because it keeps the same coordinates.
       One that a Lookup points into stays where it is, because it carries the key.
-      Afterwards a field gathered through a filter that already carries it is read from the filter: <code>C.pop[C1.up_c[c1]]</code> becomes <code>C1.pop[c1]</code>.
+      Afterwards a field gathered through a filter that already carries it is read from the filter: <code>C.pop[C1.up[c1]]</code> becomes <code>C1.pop[c1]</code>.
     </p>
     <div class="callout purple">
       <div class="callout-title">Later directions</div>
@@ -157,16 +156,17 @@ mean_z[r]  = mean over c1 of z1[r, c1]</code></pre>
     <p>
       Here the filter is on groups of columns:
     </p>
-<pre><code># as emitted
-G, C1              = group(C, pop)                     # over g, with to_g from c
-n[r, C1.to_g[c]]  += sum(n_alt(E.GT[r, c]))
-G1                 = filter(G, pop != 'oth')           # over g1, with up_g
-n1[r, g1]          = n[r, G1.up_g[g1]]
-
-# after restrict
-C2                 = filter(C1, pop != 'oth')          # over c2, with up_c: the columns that feed a kept group
-C3                 = lookup(C2, C2.pop, G1)            # at_g1 : c2 → g1, never NA
-n1[r, C3.at_g1[c2]] += sum(n_alt(E.GT[r, C2.up_c[c2]]))</code></pre>
+<pre class="unscheduled"><code># as emitted
+G [grp : key(pop)] {pop}, C1 [col] {+ to: -&gt; grp (onto)} = group(C, pop)
+N [row, grp] = { n[r, C1.to[c]] &lt;- sum(n_alt_alleles(E.GT[r, c])) }
+G1 [grp1] {+ up: -&gt; grp (1:1, ord)} = filter(G, pop != 'oth')
+N1 [row, grp1] = N.{n}[r, G1.up[g1]]</code></pre>
+<pre><code># after restrict
+G [grp : key(pop)] {pop}, C1 [col] {+ to: -&gt; grp (onto)} = group(C, pop)
+G1 [grp1] {+ up: -&gt; grp (1:1, ord)} = filter(G, pop != 'oth')
+C2 [col1] {+ up: -&gt; col (1:1, ord)} = filter(C1, pop != 'oth')       # the columns that feed a kept group
+C3 [col1] {+ at: -&gt; grp1} = lookup(C2.{pop} in G1, group)
+N1 [row, grp1] = { n[r, C3.at[c1]] &lt;- sum(n_alt_alleles(E.GT[r, C2.up[c1]])) }</code></pre>
     <p>
       One rule covers it:
     </p>
@@ -174,7 +174,7 @@ n1[r, C3.at_g1[c2]] += sum(n_alt(E.GT[r, C2.up_c[c2]]))</code></pre>
       <strong>To filter what is written through an index field, filter the coordinates that write to a kept place.</strong>
     </p>
     <p>
-      In general the condition is read through the index field: <code>keep[to_g[c]]</code>.
+      In general the condition is read through the index field: <code>G.keep[C1.to[c]]</code>.
       The new Lookup is into groups, so it matches <code>NA</code> with <code>NA</code>.
       An ordinary one would lose the columns of a kept group whose key is <code>NA</code>.
       This is <a href="../topics/algebra.html#laws">base change</a>, and it holds for every aggregator.
@@ -192,13 +192,17 @@ n1[r, C3.at_g1[c2]] += sum(n_alt(E.GT[r, C2.up_c[c2]]))</code></pre>
       <code>first</code> only chooses a value and does not change it, so the map can be applied to each branch:
     </p>
 <pre><code># as emitted
-LGT[v, s] += first(V.LGT[v, s])          where V.present[v, s]
-LGT[v, s] += first(0/0)                  where covered[v, s]
-g[v, s]    = n_alt(LGT[v, s])
+D [variant, sample] = {
+  LGT[v, s] &lt;- first(V.LGT[v, s])  where V.present[v, s]
+  LGT[v, s] &lt;- first(call(0, 0))  where Ref.covered[R1.at[v], s]
+}
+D1 [variant, sample] = { g[v, s] = n_alt_alleles(D.LGT[v, s]) }
 
 # after restrict
-g[v, s]   += first(n_alt(V.LGT[v, s]))   where V.present[v, s]
-g[v, s]   += first(0)                    where covered[v, s]</code></pre>
+D1 [variant, sample] = {
+  g[v, s] &lt;- first(n_alt_alleles(V.LGT[v, s]))  where V.present[v, s]
+  g[v, s] &lt;- first(0)  where Ref.covered[R1.at[v], s]
+}</code></pre>
     <p>
       The map has to give <code>NA</code> for <code>NA</code>, because that is what a cell no branch reaches holds.
       It may read other frames only if the branches still make the same joins.
@@ -211,9 +215,9 @@ g[v, s]   += first(0)                    where covered[v, s]</code></pre>
       When a dimension is filtered, what pointed into it needs a new index field, found by a Lookup.
       Reading the old fields then goes into the smaller dimension and straight back out:
     </p>
-<pre><code>G1           = filter(G, keep)                    # over genome1, with up_p
-Ra           = lookup(R, R.locus, G1)             # at1 : variant → genome1
-… Ref[G1.up_p[Ra.at1[v]], s]</code></pre>
+<pre><code>G1 [genome1] {+ up: -&gt; genome (1:1, ord)} = filter(G, keep)
+R1 [variant] {+ at: -&gt;? genome1 (ord)} = lookup(R.{locus} in G1)
+… Ref.DP[G1.up[R1.at[v]], s]</code></pre>
     <p>
       One rule removes the detour:
     </p>
@@ -221,7 +225,7 @@ Ra           = lookup(R, R.locus, G1)             # at1 : variant → genome1
       <strong>A Lookup into a Filter is the Lookup into the original dimension, and <code>NA</code> where the condition does not hold.</strong>
     </p>
     <p>
-      So <code>up_p[at1[v]]</code> becomes <code>at_locus[v]</code> wherever <code>at1</code> is defined, and <code>defined(at1)</code> becomes a test of the condition at the variant’s own locus.
+      So <code>G1.up[R1.at[v]]</code> becomes the index field of a Lookup into <code>G</code> wherever <code>R1.at</code> is defined, and <code>is_defined(at)</code> becomes a test of the condition at the variant’s own locus.
       It holds for discrete dimensions too, such as a table of trios that points into filtered samples.
       Without it the result is the same, with a join more.
     </p>

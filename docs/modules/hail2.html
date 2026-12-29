@@ -295,8 +295,8 @@ mt.filter_rows(common)                  # which AF?</code></pre>
       <code>entries()</code> turns a MatrixTable into a table with one row per entry that is not filtered, in the order of the row key and then the column key.
       It needs no constructor of its own:
     </p>
-    <pre><code>cells[r]  = collect over c of (C.s[c], E[r, c])        weight exists[r, c]
-T         = unnest(cells)                              # over q, with an index field to r</code></pre>
+    <pre><code>F [row] = { cells[r] &lt;- collect({s = C.s[c], GT = E.GT[r, c]})  where E.exists[r, c] }
+T [entry : unkeyed] {elem, pos, parent: -&gt; row (ord)} = unnest(F.cells)</code></pre>
     <ul>
       <li><strong>The nesting gives the order.</strong>
       Columns not stored in key order are collected through a Sort of the column frame.
@@ -349,9 +349,13 @@ T         = unnest(cells)                              # over q, with an index f
     <p>
       <strong><code>union_rows</code></strong> concatenates the rows:
     </p>
-    <pre><code>U, R1a, R2a = concat(R1, R2)                              # over u: merged by key, with to_u from each side
-E[R1a.to_u[r1], c] = E1[r1, c]
-E[R2a.to_u[r2], c] = E2[r2, c]</code></pre>
+    <pre><code># merged by key
+U [both : key*(locus, alleles)] {locus, alleles},
+  R1a [row] {+ to_u: -&gt; both (1:1, ord)}, R2a [row1] {+ to_u: -&gt; both (1:1, ord)} = concat(R1, R2)
+E [both, col] = {
+  GT[R1a.to_u[r], c] = E1.GT[r, c]
+  GT[R2a.to_u[r1], c] = E2.GT[r1, c]
+}</code></pre>
     <ul>
       <li><strong>The columns have to be the same dimension.</strong>
       When both sides come from one dataset, as in <code>split_multi_hts</code>, they are.
@@ -362,14 +366,21 @@ E[R2a.to_u[r2], c] = E2[r2, c]</code></pre>
       <strong><code>union_cols</code></strong> concatenates the columns and matches the rows.
       It keeps the first row of each key on both sides, as Hail&nbsp;2 does, and here <code>R1</code> and <code>R2</code> are what is left:
     </p>
-    <pre><code>D, C1a, C2a = concat(C1, C2)                              # over d: C1’s samples, then C2’s
-U, R1a, R2a = concat(R1, R2)                              # over u: merged by key
-V, Ua       = group(U, key)                               # over v: one row per key, with to_v from u
-E[Ua.to_v[R1a.to_u[r1]], C1a.to_d[c1]] = E1[r1, c1]
-E[Ua.to_v[R2a.to_u[r2]], C2a.to_d[c2]] = E2[r2, c2]</code></pre>
+    <pre><code># the samples of C1, then those of C2
+D [all] {s}, C1a [col] {+ to_d: -&gt; all (1:1, ord)}, C2a [col1] {+ to_d: -&gt; all (1:1, ord)}
+  = concat(C1, C2)
+# merged by key, and then one row for each key
+U [both : key*(locus, alleles)] {locus, alleles},
+  R1a [row] {+ to_u: -&gt; both (1:1, ord)}, R2a [row1] {+ to_u: -&gt; both (1:1, ord)} = concat(R1, R2)
+G [grp : key(locus, alleles)] {locus, alleles}, Ua [both] {+ to: -&gt; grp (onto, ord)}
+  = group(U, locus, alleles)
+E [grp, all] = {
+  GT[Ua.to[R1a.to_u[r]], C1a.to_d[c]] = E1.GT[r, c]
+  GT[Ua.to[R2a.to_u[r1]], C2a.to_d[c1]] = E2.GT[r1, c1]
+}</code></pre>
     <ul>
       <li><strong>This is the outer form.</strong>
-      The inner form, which is the default, adds a Filter of <code>V</code> to the keys that both sides have, which <a href="restrict.html#filter-through-a-write">moves to each branch</a>.</li>
+      The inner form, which is the default, adds a Filter of <code>G</code> to the keys that both sides have, which <a href="restrict.html#filter-through-a-write">moves to each branch</a>.</li>
       <li><strong>Row fields</strong> come from the left side, by a reduction over the ties of <code>U</code>.</li>
       <li><strong>An entry nobody supplied is not a filtered entry.</strong>
       In the outer form Hail&nbsp;2 fills the gaps with entries whose fields are missing <em>(checked: LowerMatrixIR.scala:807)</em>.
@@ -379,8 +390,11 @@ E[Ua.to_v[R2a.to_u[r2]], C2a.to_d[c2]] = E2[r2, c2]</code></pre>
       <strong><code>VariantDataset.union_rows</code></strong> is the first form for the variant data.
       The reference data takes no Concat, because every dataset is on <a href="../topics/continuous-dimensions.html#one-genome">one genome</a>:
     </p>
-    <pre><code>Ref[G1.up_p[p1], c] = Ref1[p1, c]                         # G1, G2: the part of the genome each dataset covers
-Ref[G2.up_p[p2], c] = Ref2[p2, c]</code></pre>
+    <pre><code># G1 and G2 are the parts of the genome that each dataset covers
+Ref [genome, all] = {
+  DP[G1.up[p1], C1a.to_d[s]] = Ref1.DP[p1, s]
+  DP[G2.up[p2], C2a.to_d[s2]] = Ref2.DP[p2, s2]
+}</code></pre>
     <p>
       How the layer knows that the parts do not overlap is <a href="../topics/continuous-dimensions.html#joining-genomes">open</a>.
     </p>

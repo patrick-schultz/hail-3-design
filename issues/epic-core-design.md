@@ -8,23 +8,20 @@ Every part of the core design has run in the prototype at least once, and the qu
 Only then do we decide what to deliver to users first.
 
 The prototype runs dense pipelines, with lookups in tables and groups of rows, dense calls from a VDS, and a relatedness matrix, also in blocks (`docs/topics/code-structure.html#built`).
-The parts that have not run and are most likely to change the design are sparse entries, a choice between loop orders, and storage, so they come first, after the notation they are written in.
+The parts that have not run and are most likely to change the design are sparse entries, a choice between loop orders, and storage, so they come first.
 
 ## Phase 1: prove the design
 
 In order. Each step adds as few new parts as it can, so that a failure points at one of them.
 
-1. **The notation on the pages,** first so that the next steps are written in it: `issues/write-pages-in-the-new-notation.md`.
-   The format is on `docs/topics/notation.html`, and the prototype prints and parses it.
-   - Would change the design: an example on a page that the format cannot say.
-2. **Entries that stay sparse:** `issues/sparse-entries-in-the-prototype.md`.
+1. **Entries that stay sparse:** `issues/sparse-entries-in-the-prototype.md`.
    The prototype reads a VDS only to make dense calls. This runs `hl.vds.sample_qc` and `hl.vds.interval_coverage`.
    - Would change the design: `lower` not following from the statement and the layouts of its inputs (`docs/modules/lower.html#risks`).
-3. **A second loop order:** `issues/full-width-or-blocked.md`.
+2. **A second loop order:** `issues/full-width-or-blocked.md`.
    `schedule` has had nothing to choose so far, and this is its first choice.
    It comes before storage because it decides whether dense entries are stored in column blocks.
    - Would change the design: the blocked order not being worth it, which leaves one order (`docs/modules/schedule.html#risks`).
-4. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
+3. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
    This comes last because the steps before it show what the format has to support.
    It is measured on an object store too, where nothing has run yet.
    Then tune the matrix product, whose best box and tile depend on how fast tiles load: the experiments on the shape of its boxes and on the smallest form of its input, in `issues/run-the-first-experiments.md`.

@@ -9,6 +9,8 @@ use datafusion_expr::{
     ColumnarValue, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
 };
 
+use crate::types::call::pair;
+
 /// The number of alleles of a call that are not the reference allele, 0.
 pub fn n_alt_alleles() -> Arc<ScalarUDF> {
     static UDF: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
@@ -51,24 +53,9 @@ fn n_alt(call: i32) -> i32 {
         0 => 0,
         1 => i32::from(representation != 0),
         _ => {
-            // Pairs (j, k) with j <= k are numbered along k: (0,0), (0,1), (1,1), (0,2), …
-            // A phased call j|k is stored as the pair (j, j + k).
             let (j, k) = pair(representation);
             let k = if phased { k - j } else { k };
             i32::from(j != 0) + i32::from(k != 0)
         }
     }
-}
-
-fn pair(index: u32) -> (u32, u32) {
-    // The largest k with k (k + 1) / 2 <= index. An index has at most 29 bits, so f64 is exact
-    // enough to need no correction beyond the floor.
-    let k = ((f64::from(index) * 8.0 + 1.0).sqrt() - 1.0) / 2.0;
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "k is between 0 and 2^15"
-    )]
-    let k = k as u32;
-    (index - k * (k + 1) / 2, k)
 }

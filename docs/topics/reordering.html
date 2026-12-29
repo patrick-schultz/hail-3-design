@@ -24,8 +24,8 @@
       <code>key_by</code> on new fields, or a split that moves variants, changes the order of the rows.
       The entries have to follow, and they are nearly all of the data.
     </p>
-    <pre><code>W        = sort(R, key: …)          # over w, with the index field to_v into the old rows.  materialize
-X[w, s]  = E[W.to_v[w], s]          # the entries follow: a gather</code></pre>
+    <pre class="unscheduled"><code>W [row1 : key*(gene)] {+ up: -&gt; row (1:1, onto)} = sort(R, gene)
+E1 [row1, col] = E.{GT}[W.up[w], c]                                # the entries follow: a gather</code></pre>
     <p>
       <a href="../modules/frames.html#lookup-and-join">Sort</a> handles row fields only.
       Its result <code>W</code> is stored before the entries are read, and it says which old row each new row comes from.
@@ -53,11 +53,13 @@ X[w, s]  = E[W.to_v[w], s]          # the entries follow: a gather</code></pre>
       In one round each would need about 11 rows from every input block, and the input would be read 382 times.
     </p>
     <p>
-      So the entries go through an intermediate dataset, whose rows are a third dimension <code>m</code>:
+      So the entries go through an intermediate dataset, whose rows are a third dimension, <code>row2</code>.
+      An input group is 64 neighbouring input strips:
     </p>
-    <pre><code>M              = sort(W, by: input group of to_v, w)      # over m, with to_w.  An input group is 64 neighbouring input strips
-Y[m, s]        = E[M.to_v[m], s]                          # round 1: one task per input group
-X[M.to_w[m], s] = Y[m, s]                                 # round 2: one task per box of the output</code></pre>
+    <pre><code>W1 = W + { group[w] = W.strip[w] // 64 }                 # strip: the input strip of the row W.up[w]
+M [row2 : key*(group)] {+ to: -&gt; row1 (1:1, onto)} = sort(W1, group)   # ties keep the order of W
+Y [row2, col] = E.{GT}[M.up[m], c]                       # round 1: one task per input group
+E1 [row1, col] = { GT[M.to[m], c] = Y.GT[m, c] }         # round 2: one task per box of the output</code></pre>
     <ol>
       <li><strong>Round 1</strong> reads one input group, puts its rows in output order, and writes one file.</li>
       <li><strong>Round 2</strong> reads one contiguous piece from each of the 382 files, and puts those rows in order.
@@ -94,12 +96,12 @@ X[M.to_w[m], s] = Y[m, s]                                 # round 2: one task pe
       The rows of a task arrive piece by piece and have to be written in order.
       The plan is a DataFusion sort on one integer column, the row’s place in the output:
     </p>
-    <pre><code>round 1:  Write(Sort[m](π[m, cb, entries](Scan(M) ⋈[v] Scan(E))))
-round 2:  Write(Sort[w](Scan(Y)))                                    -- w is stored with Y</code></pre>
+    <pre><code>Y  = Write(Sort[m](π[m, cb, entries](Scan(M) ⋈[up = row] Scan(E))))
+E1 = Write(Sort[w](Scan(Y)))      -- w is stored with Y</code></pre>
     <p>
-      In one round, two boxes can read the same strip, so <code>v</code> alone does not say which box a row is for.
-      The join is then <a href="physical-planning.html#declaring-ranges">on <code>(box, v)</code></a>, and needs no exchange <em>(run on 56.0.0)</em>.
-      The rows of <code>W</code> are sorted by <code>v</code> for it; they hold no entries.
+      In one round, two boxes can read the same strip, so <code>row</code> alone does not say which box a row is for.
+      The join is then <a href="physical-planning.html#declaring-ranges">on <code>(box, row)</code></a>, and needs no exchange <em>(run on 56.0.0)</em>.
+      The rows of <code>W</code> are sorted by <code>row</code> for it; they hold no entries.
     </p>
     <p>
       The sink declares the order it needs, and DataFusion adds the sort.

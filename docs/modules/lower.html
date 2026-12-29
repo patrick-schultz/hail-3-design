@@ -105,12 +105,12 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       It lives inside values, and our kernels coiterate it.</li>
       <li><strong>A frame that carries a mark is lowered as it is marked:</strong> once per reader, once before the action, or once with a <code>WriteThrough</code> (<a href="schedule.html#several-readers">frames with several readers</a>).</li>
     </ol>
-    <pre><code>af[r] += mean(n_alt(GT[r, cb][c]))   weight keep[cb][c]      else NaN
+    <pre><code>F [row] = { af[r] &lt;- mean(n_alt_alleles(E.GT[r, cb][c]))  where K.keep[cb][c]  fill nan }
 
-inputs:  GT   required, top-level (r, cb)
-         keep required, top-level (cb); materialized, small
+inputs:  E   required, top-level (r, cb)
+         K   required, top-level (cb); materialized, small
 
-plan:    γ[r; over(mean)(n_alt(GT), keep[cb])]( GT )      no join</code></pre>
+plan:    F = γ[r; af = over(mean)(n_alt(GT), K.keep[cb])](E)      no join</code></pre>
 
     <h3 id="from-brackets">From brackets to a plan</h3>
     <p>
@@ -165,11 +165,16 @@ plan:    γ[r; over(mean)(n_alt(GT), keep[cb])]( GT )      no join</code></pre>
       Otherwise it is a <code>π</code>.</li>
       <li>The function in it is the leaf aggregator with one <a href="aggregators.html#four-combinators-and-a-weight-one-trick">wrapper</a> for each nested variable, in order: <code>over</code> if the variable is reduced, <code>each</code> if it is kept, <code>by</code> if it is kept by key.</li>
     </ol>
-    <pre><code>x[r]{k[r][c]}[i]  += sum(AD[r][c, i])         π[…, x = over(by(each(sum)))(k, AD)]      # r stays
-sqc[][c]          += stats(DP[r][c])          γ[; each(stats)(DP)]                      # r is gone
-F3[cb, x][j]      += sum(F2[cb, st, x, j])    γ[cb, x; each(sum)(j, F2)]    else 0      # j moves inside
-K[][c1]            = C1.up_c[c1]              γ[; array_agg(up_c ORDER BY c1)]          # packing
-out[c1]            = S[][c1]                  Unnest(S)                                 # unpacking</code></pre>
+    <pre><code>F1 = F + { x[r][map F.k[r][c], i] &lt;- sum(F.AD[r][c, i]) }                    # r stays
+S [] = { sqc[][c] &lt;- stats(F.DP[r][c]) }                                     # r is gone
+F3 [cb, exon] = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x, j])  fill 0i64 }   # j moves inside
+K [] = { up[][c1]: -&gt; col (1:1, ord) = C1.up[c1] }                           # packing
+C2 [col1] = S1.{sqc}[][c1]                                                   # unpacking</code></pre>
+    <pre><code>F1 = π[…, x = over(by(each(sum)))(k, AD)](F)
+S  = γ[; sqc = each(stats)(DP)](F)
+F3 = γ[cb, x; dp = each(sum)(j, dp)](F2)
+K  = γ[; up = array_agg(up ORDER BY c1)](C1)
+C2 = Unnest(S1)</code></pre>
     <p>
       A row may cover a range of a nested variable, as a reference run does, and <code>each</code> then writes the whole range.
       A nested variable that becomes top-level and has a <code>where</code> is filtered inside the row, before the <code>Unnest</code>.
@@ -182,9 +187,9 @@ out[c1]            = S[][c1]                  Unnest(S)                         
       Only the second reads as the fill.
       So the side that may be missing gets a constant column, <code>matched</code>, which is null exactly where the join found no row:
     </p>
-    <pre><code>y[c] = f(C.w[c], (S.x[c] else 0))
+    <pre><code>F [col] = { y[c] = f(C.w[c], (S.x[c] else 0)) }
 
-y    = π[c, f(w, if matched is null then 0 else x)](C ⟕[c] π[c, x, matched = true](S))</code></pre>
+F = π[c, y = f(w, if matched is null then 0 else x)](C ⟕[c] π[c, x, matched = true](S))</code></pre>
     <ul>
       <li><strong>A fill of <code>NA</code> needs no flag,</strong> since all three then read the same.</li>
       <li><strong>Where the read goes through an index field,</strong> an <code>NA</code> index gives <code>NA</code> and not the fill, so the test asks for that first.</li>
@@ -198,14 +203,15 @@ y    = π[c, f(w, if matched is null then 0 else x)](C ⟕[c] π[c, x, matched =
       It is a <a href="../glossary.html#group-join">group-join</a>: one result for each coordinate, whether or not a row reached it.
       It is always lowered the same way, as an aggregate, a left join, and the aggregator’s empty result where nothing matched:
     </p>
-    <pre><code>n[k]  += count()                      for every k
+    <pre><code>G [grp : key(gene)] {gene}, F1 [row] {+ to: -&gt; grp (onto)} = group(F, gene)
+N [grp] (for every grp) = { n[F1.to[r]] &lt;- count()  over r in F1 }
 
-A      = γ[k; n = count(), matched = true](F)
-n      = π[k, if matched is null then 0 else n](K ⟕[k] A)</code></pre>
+A = γ[to; n = count(), matched = true](F1)
+N = π[grp, n = if matched is null then 0 else n](G ⟕[grp = to] A)</code></pre>
     <ul>
       <li><strong>The join comes after the aggregate,</strong> so both sides have at most one row per group.</li>
       <li><strong>With an empty first bracket there is no join.</strong>
-      <code>dp[][s] += …</code> always gives one row.
+      <code>dp[][c] &lt;- …</code> always gives one row.
       But if no row reaches the aggregate, it has seen no list and cannot know how many samples there are.
       So <code>lower</code> pads the result with empty results, to the length of the dimension.</li>
       <li><strong>A group-join operator would replace all of this,</strong> with no change to the IR.
@@ -217,8 +223,8 @@ n      = π[k, if matched is null then 0 else n](K ⟕[k] A)</code></pre>
       A frame marked Materialize because <a href="schedule.html#small-frames">it is small</a> has been computed before the plan that reads it.
       It enters that plan as one value, a list for each field, and a subscript picks an element:
     </p>
-    <pre><code>K[][c]     one row, lists over the columns                   K.cohort[][c]
-K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</code></pre>
+    <pre><code>K [][col]   one row, with lists over the columns                    K.cohort[][c]
+K [cb][c]   one row per column block, with lists within a block     K.cohort[cb][c]</code></pre>
     <p>
       In DataFusion this is a scalar subquery.
       It leaves the partitions and the order of the entries as they were, and neither kind of join does <em>(run on 56.0.0)</em>:
@@ -230,16 +236,21 @@ K[cb][c]   one row per column block, lists within a block    K.cohort[cb][c]</co
     <p>
       A subscript that goes through an index field of such a frame is a <code>take</code> at the positions it holds:
     </p>
-    <pre><code>cr_eur[r]  += mean(defined(F.GT[r][K.up_c[][c1]]))
-            π[…, cr_eur = over(mean)(defined(take(GT, K.up_c)))](F)</code></pre>
+    <pre class="scheduled"><code>C1 [col1 : kept] {+ up = coord} = filter(C, pop == 'EUR')
+@materialize
+K1 [] = { up[][c1]: -&gt; col (1:1, ord) = C1.up[c1] }
+F1 = F + { dp_eur[r] &lt;- mean(F.DP[r][K1.up[][c1]]) }</code></pre>
+    <pre><code>F1 = π[…, dp_eur = over(mean)(take(DP, K1.up))](F)</code></pre>
     <p>
       Several aggregates in one statement can read the same gather, and DataFusion computes it once <em>(run on 56.0.0)</em>.
     </p>
     <p id="search">
       A <a href="schedule.html#lookup-in-a-small-frame">Lookup into such a frame</a> is a binary search in the lists of its key, which are sorted:
     </p>
-    <pre><code>at[v]    = lookup(F.gene[v], T1.name)      π[…, at    = search(T1.name, gene)](F)
-score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, at)](F1)</code></pre>
+    <pre class="scheduled"><code>F1 = F + { at[r]: -&gt;? gene = lookup(F.gene[r] in T1.name) }
+F2 = F1 + { score[r] = T1.score[][F1.at[r]] }</code></pre>
+    <pre><code>F1 = π[…, at = search(T1.name, gene)](F)
+F2 = π[…, score = take_place(T1.score, at)](F1)</code></pre>
     <ul>
       <li><strong>It is cheap.</strong>
       In a list of 100,000 strings a search took about 0.14&nbsp;µs for each row, and taking the element 0.01&nbsp;µs <em>(run)</em>.</li>
@@ -253,7 +264,15 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
     <p>
       A <a href="schedule.html#lookup-in-a-large-frame">Lookup into any other frame</a> is written in the subscript of the read, and is one left join for all fields that are read through it:
     </p>
-    <pre><code>depth[v] = F1.depth[F0.rid[v]] else NA     π[…, depth](F0 ⟕[rid = pos] F1)</code></pre>
+    <pre class="scheduled"><code>dims:
+  row  : key(locus, alleles)
+  site : key(locus)
+
+F [row] = read data.R {locus, alleles}[row]  cut by locus at [1000, 5000]
+S [site] = read sites.S {locus, depth}[site]  cut by locus at [1000, 5000]
+F1 = F + { depth[r] = (S.depth[locus = F.locus[r]] else NA) }
+collect F1</code></pre>
+    <pre><code>F1 = π[…, depth](F ⟕[locus = locus] S)</code></pre>
     <ul>
       <li><strong>It is a merge, with no sort and no exchange,</strong> because both scans declare the order of the key and <a href="df_ext.html#ranges-of-a-key">the same ranges of it</a> <em>(run on 56.0.0)</em>.</li>
       <li><strong>A filter on the table alone moves into the table’s scan.</strong>
@@ -403,31 +422,31 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
             Its rows send nothing to the aggregate, but give every coordinate a row and carry the columns of <code>F</code> (<a href="../topics/walkthroughs.html#frame-in-the-union">why not a join</a>)</td>
           </tr>
           <tr>
-            <td>A stored coordinate read through a list, as in <code>V.DP[st, s, S.up_v[st][r]]</code></td>
+            <td>A stored coordinate read through a list, as in <code>V.DP[strip, s, S.up[strip][v1]]</code></td>
             <td>Join with the frame that has the list, then <code>searchsorted</code> for both ends of the stretch that the stored row covers.
             The list is <a href="../topics/walkthroughs.html#shared-loci">shared between the rows</a>.</td>
           </tr>
           <tr>
-            <td>A <a href="../topics/matrix-products.html#small-products">small product</a>, <code>K[][a, b] += dot(x[r][a], y[r][b])</code></td>
+            <td>A <a href="../topics/matrix-products.html#small-products">small product</a>, <code>x[][a, b] &lt;- dot(F.x[r][a], F.y[r][b])</code></td>
             <td><code>γ[; tile(dot)(x, y)](InTasks[n](…))</code>, where the frame ends with <code>in n tasks</code>.
             If there was no row, <code>tile_or</code> makes the tile of zeros after it</td>
           </tr>
           <tr>
-            <td>A map of such a tile, <code>M[][a, b] = f(K[][a, b])</code></td>
+            <td>A map of such a tile, <code>y[][a, b] = f(K.x[][a, b])</code></td>
             <td><code>π</code> with one <code>zip_map</code> inside another</td>
           </tr>
           <tr>
-            <td>Entries stored <a href="../topics/matrix-products.html#how-tiles-are-stored">as tiles</a>, <code>G.x[st, cb][r, c] = F.x[r][c]</code></td>
+            <td>Entries stored <a href="../topics/matrix-products.html#how-tiles-are-stored">as tiles</a>, <code>x[st, cb][r, c] = F.x[(st, r)][(cb, c)]</code></td>
             <td>A plan of its own, <code>StoreTiles[rows, cols](π[x](F))</code>.
             The frame’s readers scan <a href="df_ext.html#store-tiles">the table of tiles</a></td>
           </tr>
           <tr>
-            <td>A product <a href="../topics/matrix-products.html#list-of-boxes">in boxes</a>, <code>K[i, j][a, b] += dot(G.x[k, i][r, a], G.x[k, j][r, b])</code></td>
-            <td><code>γ[i, j; over(tile(dot))(x, y)](TilePairs[boxes](G))</code>, whose scan <a href="tiles.html#loading">loads the tiles</a>.
-            A weight by the numbers of the blocks, with <code>else</code>, is a <code>σ</code> above the scan, which takes it</td>
+            <td>A product <a href="../topics/matrix-products.html#list-of-boxes">in boxes</a>, <code>x[row_cb: cb, col_cb: cb2][row: c, col: c2] &lt;- dot(G.x[st, cb][r, c], G.x[st, cb2][r, c2])</code></td>
+            <td><code>γ[cb, cb2; over(tile(dot))(x, x2)](TilePairs[boxes](G))</code>, whose scan <a href="tiles.html#loading">loads the tiles</a>.
+            A <code>where</code> on the numbers of the blocks, with a <code>fill</code>, is a <code>σ</code> above the scan, which takes it</td>
           </tr>
           <tr>
-            <td>An <code>if</code> between two reads of one frame, by the order of two blocks: <code>K[i, j] = if i ≤ j then H[i, j] else H[j, i]</code></td>
+            <td>An <code>if</code> between two reads of one frame, by the order of two blocks: <code>if B.i[cb] &lt;= B.i[cb2] then H.x[row_cb: cb, col_cb: cb2]… else H.x[row_cb: cb2, col_cb: cb]…</code></td>
             <td><a href="df_ext.html#expand"><code>Expand</code></a> over <code>H</code>, which sends each row to where it is read.
             Where the nested variables are exchanged as well, the tile is <code>transposed</code>.
             If rows of <code>H</code> can be missing, the conditions must not ask for one</td>

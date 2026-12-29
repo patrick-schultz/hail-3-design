@@ -22,7 +22,7 @@ use crate::frames::{
     Action, Body, Branch, Clause, Dimension, FieldType, Frame, FrameError, Input, Statement,
     Subscript, THIS, Term,
 };
-use crate::types::{HailType, Name, Value, unused_name};
+use crate::types::{HailType, Name, Value, call, unused_name};
 use crate::{aggregators, functions};
 
 /// A Hail 2 expression: one that can have aggregations in it, and is well typed.
@@ -486,7 +486,7 @@ impl VariantDataset {
         if is_genotype {
             return match GENOTYPES.iter().find(|name| has(name)) {
                 Some(other) => expr::Expr::field("B", other),
-                None => expr::Expr::Literal(HailType::Call, Value::Call(HOM_REF)),
+                None => expr::Expr::Literal(HailType::Call, Value::Call(hom_ref())),
             };
         }
         let Some(FieldType::Value(ty)) = self.calls.field(name) else {
@@ -497,7 +497,9 @@ impl VariantDataset {
 }
 
 /// `hl.call(0, 0)`: diploid and not phased.
-const HOM_REF: i32 = 2 << 1;
+fn hom_ref() -> i32 {
+    call::pack(&[0, 0], false).expect("it is small")
+}
 
 impl MatrixTable {
     /// A matrix table of stored frames, over the roles `row` and `col`.

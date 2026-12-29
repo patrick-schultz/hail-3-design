@@ -28,33 +28,54 @@
     <h2 id="example">An example</h2>
     <p>
       Relatedness multiplies the standardized genotypes by themselves.
-      <code>g</code> holds allele counts, and is computed a <a href="../glossary.html#strip">strip</a> at a time by the statements before it:
+      The statements before it compute the allele counts, <code>D.g</code>, a <a href="../glossary.html#strip">strip</a> at a time, and the mean and length of each row of them, <code>M</code>:
     </p>
-    <pre><code>z[v, s]   = (g[v, s] - mean[v]) / len[v]
-K[s, s2]  = dot over v of (z[v, s], z[v, s2])</code></pre>
+    <pre><code>Z [row, col] = { z[v, s] = (D.g[v, s] - M.mean[v]) / M.len[v] }
+K [row: col, col] = { x[row: s, col: s2] &lt;- dot(Z.z[v, s], Z.z[v, s2]) }</code></pre>
     <p>
       <code>dot(x, y)</code> is the sum of <code>x * y</code>.
       The method writes it that way, so nothing has to recognize a product in a sum.
       A sum of <code>x * y</code> over two sets of columns could be turned into <code>dot</code> later, as an optimization.
     </p>
     <p>
-      <a href="../modules/schedule.html"><code>schedule</code></a> turns this into three statements:
+      <a href="../modules/schedule.html"><code>schedule</code></a> turns this into stored tiles and two statements:
     </p>
-    <pre><code>G[st, cb][v, s]    = g[v][cb, s]                                     # materialize as tiles of 256 by 4096
-H[cb, cb2][s, s2] += dot((G.g[st, cb][v, s]   - G.mean[st][v]) / G.len[st][v],
-                         (G.g[st, cb2][v, s2] - G.mean[st][v]) / G.len[st][v])  over st, v   where i[cb] ≤ i[cb2]  else 0.0
-                                                                                             boxes (cb: 4, cb2: 4, st: 64)
-K[cb, cb2][s, s2]  = if i[cb] ≤ i[cb2] then H[cb, cb2][s, s2] else H[cb2, cb][s2, s]</code></pre>
+    <pre><code>grids:
+  row = (st, v) by blocks(256 per partition)
+  col = (cb, s) by blocks(4096)
+
+@materialize
+G [st, cb] = { g[st, cb][v, s] = D.g[(st, v)][(cb, s)] }
+@materialize
+M1 [st] = {
+  mean[st][v] = M.mean[(st, v)]
+  len[st][v] = M.len[(st, v)]
+}
+B [cb] {i} = numbers(cb)
+H [row_cb: cb, col_cb: cb] = {
+  x[row_cb: cb, col_cb: cb2][row: s, col: s2] &lt;- dot(
+    (G.g[st, cb][v, s] - M1.mean[st][v]) / M1.len[st][v],
+    (G.g[st, cb2][v, s2] - M1.mean[st][v]) / M1.len[st][v])
+    where B.i[cb] &lt;= B.i[cb2]  fill 0.0
+} boxes (cb: 4, cb2: 4, st: 64)
+K [row_cb: cb, col_cb: cb] = {
+  x[row_cb: cb, col_cb: cb2][row: s, col: s2] =
+    if B.i[cb] &lt;= B.i[cb2]
+    then H.x[row_cb: cb, col_cb: cb2][row: s, col: s2]
+    else H.x[row_cb: cb2, col_cb: cb][row: s2, col: s]
+}</code></pre>
     <p>
-      The second reads two tiles of each strip and adds their product to one tile of the result.
-      It computes only half of the blocks, and the third <a href="#symmetric-products">reads the others from those</a>.
+      <code>G</code> has the tiles, of 256 rows by 4,096 columns, and <code>M1</code> has the row fields of each strip.
+      <code>H</code> reads two tiles of each strip and adds their product to one tile of the result.
+      It computes only half of the blocks, and <code>K</code> <a href="#symmetric-products">reads the others from those</a>.
       <code>boxes</code> says how that work is cut into tasks: here a task has up to 4 × 4 output blocks and 64 strips.
       It changes no value, and without it and the blocks the statement is the product again.
     </p>
     <p>
-      The plan for the second is a scan, a filter, a projection and an aggregate, and the third is one operator above it:
+      The plan for <code>H</code> is a scan, a filter, a projection and an aggregate, and <code>K</code> is one operator above it:
     </p>
-    <pre><code>H = γ[cb, cb2; over(tile(dot))(z, z2)](π[z = (g - mean) / len, z2 = (g2 - mean) / len](σ[cb ≤ cb2](TilePairs[4, 4, 64](G))))
+    <pre><code>H = γ[cb, cb2; over(tile(dot))(z, z2)](π[z = (g - mean) / len, z2 = (g2 - mean) / len](
+      σ[cb ≤ cb2](TilePairs[4, 4, 64](G))))
 K = Expand[(cb, cb2, x) where cb ≤ cb2; (cb2, cb, transposed(x)) where cb &lt; cb2](H)</code></pre>
     <ol>
       <li><a href="#what-is-stored">The input is stored as tiles</a>, in a small form.</li>
@@ -89,10 +110,10 @@ K = Expand[(cb, cb2, x) where cb ≤ cb2; (cb2, cb, transposed(x)) where cb &lt;
     <ul>
       <li><strong>Far fewer bytes move.</strong>
       In the example 0.1&nbsp;TB is stored, and the product then moves 2.6&nbsp;TB, counting what it sends twice.
-      Storing <code>z</code> would take 0.8&nbsp;TB, and the product would move 10.8&nbsp;TB.</li>
+      Storing <code>Z.z</code> would take 0.8&nbsp;TB, and the product would move 10.8&nbsp;TB.</li>
       <li><strong>The maps run again for every product, which costs little.</strong>
       A map does a few operations for each entry, and the product does 8,192.
-      Row and column fields such as <code>mean</code> are short lists that come with a tile.</li>
+      Row and column fields such as <code>M1.mean</code> are short lists that come with a tile.</li>
       <li><strong>It is decided from field types,</strong> so nothing is estimated.
       The mark shows in the printout.</li>
       <li><strong>A dense stored dataset may already be the smallest form.</strong>
@@ -104,10 +125,16 @@ K = Expand[(cb, cb2, x) where cb ≤ cb2; (cb2, cb, transposed(x)) where cb &lt;
 
     <h3 id="how-tiles-are-stored">How the tiles are stored</h3>
     <p>
-      Storing is a frame of its own in the scheduled form, which says how large a tile is:
+      Storing is a frame of its own in the scheduled form, and the grids say how large a tile is.
+      This one stores the product’s input as it is:
     </p>
-    <pre><code>F9.z[row][col]            = coalesce((F8.n_alt[row][col] - F8.mean[row]) / F8.sd[row], 0.0)
-G.z[st, cb][row, col]     = F9.z[row][col]                        # materialize as tiles of 256 by 4096</code></pre>
+    <pre><code>grids:
+  row = (st, v) by blocks(256 per partition)
+  col = (cb, s) by blocks(4096)
+
+F1 = F + { z[v][s] = coalesce((F.g[v][s] - F.mean[v]) / F.len[v], 0.0) }
+@materialize
+G [st, cb] = { z[st, cb][v, s] = F1.z[(st, v)][(cb, s)] }</code></pre>
     <ul>
       <li><strong>Each partition stores the rows that it computes.</strong>
       Nothing is exchanged and nothing goes through the driver, which is told only where each tile is.</li>
@@ -257,17 +284,17 @@ G.z[st, cb][row, col]     = F9.z[row][col]                        # materialize 
 
     <h2 id="symmetric-products">Half of a symmetric product</h2>
     <p>
-      If both arguments of <code>dot</code> are the same expression, at one set of columns and at the other, <code>K[s, s2]</code> equals <code>K[s2, s]</code>.
+      If both arguments of <code>dot</code> are the same expression, at one set of columns and at the other, the value for <code>s</code> and <code>s2</code> equals the one for <code>s2</code> and <code>s</code>.
       <code>schedule</code> then writes the two statements for <code>H</code> and <code>K</code> above.
       Both are ordinary, so nothing else has to know that <code>K</code> is symmetric:
     </p>
     <ul>
-      <li><strong><code>i[cb]</code> is the number of a block.</strong>
+      <li><strong><code>B.i[cb]</code> is the number of a block.</strong>
       It is a field of the frame over the blocks, and an ordinary expression can compare it.
       In a relation it is the column <code>cb</code> itself, so reading it joins nothing.</li>
-      <li><strong><code>where i[cb] ≤ i[cb2]</code> is an ordinary weight.</strong>
+      <li><strong><code>where B.i[cb] &lt;= B.i[cb2]</code> is an ordinary condition.</strong>
       The blocks above the diagonal are products, and those below it are sums of nothing, which are 0.0.
-      <code>else 0.0</code> says that <a href="../modules/schedule.html#missing-rows">their rows are missing</a>.</li>
+      <code>fill 0.0</code> says that <a href="../modules/schedule.html#missing-rows">their rows are missing</a>.</li>
       <li><strong><code>K</code> has every row and every value,</strong> so whatever reads it needs to know nothing.
       The other form would be a frame that holds half and is marked symmetric, and <a href="../modules/frames.html#symmetry">we do not have it</a>.</li>
     </ul>
@@ -290,7 +317,8 @@ G.z[st, cb][row, col]     = F9.z[row][col]                        # materialize 
       When both sides come from the same strip and the whole output fits the memory limit, the box spans every column.
       Each strip is then multiplied in the pass that makes it:
     </p>
-    <pre><code>K[][s, s2] += dot(z[v][s], z[v][s2])                              # one row per variant</code></pre>
+    <pre class="scheduled"><code>F1 = F + { z[v][s] = coalesce(to_float64(n_alt_alleles(F.GT[v][s])), 0.0) }     # one row for each variant
+K1 [] = { x[][row: s, col: s2] &lt;- dot(F1.z[v][s], F1.z[v][s2]) } in 6 tasks</code></pre>
     <p>
       Partitions read and compute the rows in parallel, and <a href="../modules/df_ext.html#in-tasks"><code>InTasks</code></a> brings those of a worker together below one <code>dot</code>, which multiplies with every thread:
     </p>
@@ -505,7 +533,7 @@ workers:       γ final(exchange(γ partial[; tile(dot)(z, z)](InTasks[workers](
         <strong>Would reverse it.</strong>
         A product of two inputs that cannot be stored in one pass.
         Fields that are stored together have the same strips, and those of two passes do not.
-        A product that keeps the rows, such as <a href="statistical-methods.html#pca"><code>Y[v][l]</code> in PCA</a>, does not reverse it, but needs the numbers of the rows stored with each strip.
+        A product that keeps the rows, such as <a href="statistical-methods.html#pca"><code>Y</code> in PCA</a>, does not reverse it, but needs the numbers of the rows stored with each strip.
       </p>
     </div>
 

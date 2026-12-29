@@ -1,6 +1,6 @@
 //! Generated types, and values of a type.
 
-use crate::types::{HailType, Name, Value};
+use crate::types::{HailType, Name, Value, call};
 
 use super::Choices;
 
@@ -90,19 +90,11 @@ fn small(choices: &mut Choices) -> i32 {
     *choices.pick(&[0, 1, 2, 3, 5, 8, -1, -4])
 }
 
-/// A call of ploidy 0, 1 or 2 over a few alleles, packed as Hail 2 packs it.
+/// A call of ploidy 0, 1 or 2 over a few alleles.
 fn call(choices: &mut Choices) -> i32 {
     let ploidy = 2 - choices.below(3).saturating_sub(choices.below(2) + 1);
-    let mut allele = || i32::try_from(choices.below(3)).expect("below 3");
+    let mut allele = || u32::try_from(choices.below(3)).expect("below 3");
     let (j, k) = (allele(), allele());
     let phased = allele() == 2;
-    let pair = |j: i32, k: i32| k * (k + 1) / 2 + j;
-    let representation = match (ploidy, phased) {
-        (0, _) => 0,
-        (1, _) => j,
-        (_, true) => pair(j, j + k),
-        (_, false) => pair(j.min(k), j.max(k)),
-    };
-    let ploidy = i32::try_from(ploidy).expect("at most 2");
-    representation << 3 | ploidy << 1 | i32::from(phased)
+    call::pack(&[j, k][..ploidy], phased).expect("they are small")
 }

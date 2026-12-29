@@ -85,13 +85,14 @@
     <pre><code>mt = mt.filter_rows(mt.AF &gt; 0.01)
 mt = mt.annotate_rows(mean_dp = hl.agg.mean(mt.DP))</code></pre>
     <p>The backend writes this as two lines:</p>
-    <pre><code>R1          = filter(R, AF &gt; 0.01)                      # the kept rows, a new dimension
-mean_dp[r1] = mean over c of E.DP[R1.up_r[r1], c]       # one value for each kept row</code></pre>
+    <pre class="unscheduled"><code>R1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)      # the kept rows, a new dimension
+F [row1] = { mean_dp[r1] &lt;- mean(E.DP[R1.up[r1], c]) }          # one value for each kept row</code></pre>
     <ul>
       <li>The filter makes a new dimension, the kept rows.
-      It comes with an <strong>index field</strong>, <code>up_r</code>, which says which original row each kept row is.</li>
+      It comes with an <strong>index field</strong>, <code>up</code>, which says which original row each kept row is.
+      No two kept rows are the same one, and they are in the same order: <code>1:1</code> and <code>ord</code>.</li>
       <li>The entries are not copied or filtered.
-      The second line reads them through <code>up_r</code>.</li>
+      The second line reads them through <code>up</code>.</li>
       <li>The second line is an <strong>index statement</strong>.
       Annotations, aggregations and matrix products are all this one form.</li>
     </ul>

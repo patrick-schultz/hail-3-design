@@ -72,16 +72,19 @@ pub fn decide(statement: &amp;Statement, operands: &amp;[Operand]) -&gt; Decisio
       Two optional inputs are a full outer join.</li>
     </ul>
     <p>
-      The answer is written in the statement, with <code>else</code>.
-      On a read it marks an optional input, and after a definition it says what a missing row of the output reads as:
+      The answer is written in the statement.
+      <code>else</code> on a read marks an optional input, and <code>fill</code> at the end of a line says what a missing row of the output reads as:
     </p>
-    <pre><code>z[…]          = LAD[…][0] / MIN_DP[…]                            else NA    # both required: an inner join
-C[rb, cb]     = A[rb, cb] * B[rb, cb]                            else 0.0   # the same
-C[rb, cb]     = (A[rb, cb] else 0.0) + (B[rb, cb] else 0.0)      else 0.0   # both optional: full outer join
-out[c]        = (C.pop[c], (n[c] else 0))                                   # C has every row, so out has</code></pre>
+    <pre><code># both required: an inner join
+z[…] = V.LAD[…][0] / Ref.MIN_DP[…]  fill NA
+x[rb, cb][r, c] = A.x[rb, cb][r, c] * B.x[rb, cb][r, c]  fill 0.0
+# both optional: a full outer join
+x[rb, cb][r, c] = (A.x[rb, cb][r, c] else 0.0) + (B.x[rb, cb][r, c] else 0.0)  fill 0.0
+# C has every row, so the output has
+out[c] = {pop = C.pop[c], n = (F.n[c] else 0i64)}</code></pre>
     <p>
       An output has every row if every required input has.
-      The fill is always the one in the input’s layout, and is repeated on the read so that a person need not look it up.
+      The fill after <code>else</code> is always the one in the input’s layout, and is repeated on the read so that a person need not look it up.
     </p>
 
     <h3 id="maps">Maps</h3>
@@ -154,7 +157,7 @@ out[c]        = (C.pop[c], (n[c] else 0))                                   # C 
       <strong>The fill of a reduction is the aggregator’s empty result:</strong> 0 for <code>count</code> and <code>sum</code>, <code>NA</code> for <code>max</code>, <code>[]</code> for <code>collect</code>.
       A reduction over a top-level variable makes a row only for the groups something reached, so its output can always have missing rows, even over dense data:
     </p>
-    <pre><code>cr[v]     += mean(defined(GT[v, cb][s]))           else NaN      # no row if no column block reached v</code></pre>
+    <pre><code>dp[r] &lt;- mean(E.DP[r, cb][c])  fill nan      # no row if no column block reached r</code></pre>
     <p>
       The empty result is always a constant, because <a href="aggregators.html#group-arguments">no aggregator takes an argument that belongs to its group</a>.
     </p>

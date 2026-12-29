@@ -325,7 +325,7 @@ fn operators_bind_as_in_python() {
     is_written("~R.p & ~(R.x < R.y) == R.q");
     is_written("if R.p & R.q then R.x else if R.q then R.y else NA: int32");
     is_written("(if R.p then R.x else R.y) + 1");
-    is_written("(a: R.x, `b c`: 1.5).`b c`");
+    is_written("{a = R.x, `b c` = 1.5}.`b c`");
     is_written("coalesce(NA: int32, R.x) > (NA: int32)");
     same(
         "((R.x)) + (R.y * 2)  # the rest is a comment",
@@ -346,7 +346,10 @@ fn a_literal_says_its_type() {
         ("nan: float32", HailType::Float32),
         ("True", HailType::Bool),
         (r"'it\'s \\ \n \u{7f} # é'", HailType::Str),
-        ("call(5)", HailType::Call),
+        ("call()", HailType::Call),
+        ("call(3)", HailType::Call),
+        ("call(0, 1)", HailType::Call),
+        ("call(1, 0, phased=True)", HailType::Call),
         ("[1, NA: int32]", HailType::array(HailType::Int32)),
         ("[]: array<str>", HailType::array(HailType::Str)),
     ];
@@ -380,8 +383,18 @@ fn what_is_not_an_expression_is_an_error_that_says_where() {
             "3000000000",
             "line 1, column 1: 3000000000 is not a number, or is too large for its type",
         ),
+        (
+            "call(0, 1, 1)",
+            "line 1, column 1: a call has at most two alleles, with numbers that fit in 29 bits together",
+        ),
+        (
+            "call(0, -1)",
+            "line 1, column 9: a call has only the numbers of its alleles in it, and then `phased=True`",
+        ),
         ("NA", "line 1, column 3: expected `:`, and found the end"),
         ("[R.x]", "line 1, column 2: a list has only literals in it"),
+        ("(a: 1)", "line 1, column 3: expected `.`, and found `:`"),
+        ("{a: 1}", "line 1, column 3: expected `=`, and found `:`"),
         ("'a", "line 1, column 1: no ' ends this"),
         (
             "inf: int32",

@@ -45,35 +45,46 @@
     </ol>
 
     <h2 id="a-vds-as-fields">A VDS as fields</h2>
-    <pre><code>dimensions:    variant (key: locus, alleles)     sample (key: s)     genome (continuous: the loci of GRCh38)
+    <pre><code>dims:
+  variant : key(locus, alleles)
+  sample  : unkeyed
+  genome  : continuous(GRCh38)
 
-fields:  at_locus               spans {variant}           an index field into genome
-         LGT, LA, LAD, DP, GQ   span {variant, sample}    stored sparsely, fill NA.  LA holds coordinates of an allele dimension
-         present                spans {variant, sample}   Boolean: a call is stored here
-         ref.DP, ref.GQ, …      span {genome, sample}     stored as runs, fill NA
-         covered                spans {genome, sample}    Boolean: a reference block covers this locus
-         locus                  spans {genome}            the key of genome, never stored</code></pre>
+R   [variant]          {locus, alleles, at_locus: -&gt; genome (ord)}
+C   [sample]           {s, pop}
+G   [genome]           {locus}                           # its key, never stored
+V   [variant, sample]  {LGT, LA, LAD, DP, GQ, present}   # sparse; present: a call is stored here
+Ref [genome, sample]   {DP, GQ, covered}                 # runs; covered: a block covers the locus</code></pre>
     <p>
-      Below, <code>R</code>, <code>C</code> and <code>G</code> are the frames over <code>variant</code>, <code>sample</code> and <code>genome</code> alone.
+      <code>at_locus</code> is an index field from each variant to its point of the genome.
+      <code>LA</code> holds coordinates of <a href="combiner.html#alleles-as-a-dimension">an allele dimension</a>.
+      A field of <code>V</code> reads as <code>NA</code> where no call is stored, and one of <code>Ref</code> where no block covers the locus.
     </p>
     <p>
       There is no VDS in the IR, and no entry field group either.
       How the reader’s files are organized is the reader’s business; what it presents is fields.
-      The three states of a sample at a variant are spelled with the two Boolean fields: a call is stored (<code>present</code>), only a reference block covers it (<code>covered[at_locus[v], s]</code> and not <code>present</code>), or neither.
+      The three states of a sample at a variant are spelled with the two Boolean fields: a call is stored (<code>present</code>), only a reference block covers it (<code>covered</code> at <code>at_locus[v]</code>, and not <code>present</code>), or neither.
     </p>
-    <pre><code># hl.vds.to_dense_mt: the call if one is stored, otherwise the covering block
-dense.DP[v, s] += first(DP[v, s])                  where present[v, s]
-dense.DP[v, s] += first(ref.DP[at_locus[v], s])    where covered[at_locus[v], s]
-dense.exists   = whether either branch sent anything, which every aggregation over the entries takes as a weight
+    <pre><code># hl.vds.to_dense_mt
+D [variant, sample] = {
+  # the call if one is stored
+  DP[v, s] &lt;- first(V.DP[v, s])  where V.present[v, s]
+  exists[v, s] &lt;- any(True)  where V.present[v, s]
+
+  # otherwise the covering block
+  DP[v, s] &lt;- first(Ref.DP[R.at_locus[v], s])  where Ref.covered[R.at_locus[v], s]
+  exists[v, s] &lt;- any(True)  where Ref.covered[R.at_locus[v], s]
+}
 
 # bases per sample at GQ ≥ 20: a reduction over genome, so it names a measure
-n[s]       = sum over p of (ref.GQ[p, s] ≥ 20), measured in base pairs
+N [sample] = { n[s] &lt;- count()  where Ref.GQ[p, s] &gt;= 20  weight bp(p) }
 
 # hl.vds.interval_coverage: loci grouped by the interval that contains them
-G1         = lookup(G, G.locus, intervals, contains)       # G, and an index field k
-dp[G1.k[p], s] += mean(ref.DP[p, s]), measured in base pairs</code></pre>
+G1 [genome] {+ x_of: -&gt;? exon (ord)} = lookup(G.{locus} in X, contains)
+F [exon, sample] = { dp[G1.x_of[p], s] &lt;- mean(Ref.DP[p, s])  weight bp(p) }</code></pre>
     <p>
-      In the last statement <code>k</code> is itself a piecewise-constant field on <code>genome</code>, so the reduce-by needs no new rule.
+      <code>exists</code> says whether either branch sent anything, and every aggregation over the entries has it as a condition.
+      In the last statement <code>x_of</code> is itself a piecewise-constant field on <code>genome</code>, so the reduce-by needs no new rule.
     </p>
     <div class="table-wrap">
       <table>
@@ -116,23 +127,23 @@ dp[G1.k[p], s] += mean(ref.DP[p, s]), measured in base pairs</code></pre>
     <p>
       A filter makes a smaller dimension, by the same constructor as for samples:
     </p>
-    <pre><code>C1          = filter(C, pop == 'EUR')                    # over sample1, with up_c
-GT1[v, s1]  = GT[v, C1.up_c[s1]]
+    <pre><code>C1 [sample1] {+ up: -&gt; sample (1:1, ord)} = filter(C, pop == 'EUR')
+V1 [variant, sample1] = V.{LGT}[v, C1.up[s1]]
 
-Gx          = lookup(G, G.locus, X, contains)            # G, and an index field x_of into the exons
-G1          = filter(Gx, defined(x_of))                  # over genome1, with up_p and x_of
-Ref1[p1, s] = Ref[G1.up_p[p1], s]</code></pre>
+G1 [genome] {+ x_of: -&gt;? exon (ord)} = lookup(G.{locus} in X, contains)
+G2 [genome1] {+ up: -&gt; genome (1:1, ord)} = filter(G1, is_defined(x_of))
+Ref1 [genome1, sample] = Ref.{DP, covered}[G2.up[p1], s]</code></pre>
     <p>
       So <code>genome1</code> is the exons and nothing else, and “the fraction of it that is covered” divides by the size of the exons.
       Three things are particular to a continuous dimension:
     </p>
     <ul>
       <li><strong>Its index field shifts stretches.</strong>
-      An index field from one continuous dimension into another, such as <code>up_p</code>, takes each stretch to one of the same length, in the same order.
+      An index field from one continuous dimension into another, such as <code>G2.up</code>, takes each stretch to one of the same length, in the same order.
       Rule&nbsp;1 is for fields that hold values, and an index field holds coordinates.</li>
       <li><strong>Measures carry over.</strong>
       Base pairs are the same on <code>genome1</code>, because lengths are kept.
-      Any other measure is read through <code>up_p</code>.</li>
+      Any other measure is read through <code>G2.up</code>.</li>
       <li><strong>Runs may touch where something was removed.</strong>
       Two equal runs on either side of an intron are one run on <code>genome1</code>.
       By rule&nbsp;4 nothing can tell.</li>
@@ -142,15 +153,15 @@ Ref1[p1, s] = Ref[G1.up_p[p1], s]</code></pre>
       <code>at_locus</code> goes to <code>genome</code>, and reading <code>Ref1</code> takes an index field into <code>genome1</code>.
       That is a Lookup by key, and it also filters the variants:
     </p>
-    <pre><code>Ra = lookup(R, R.locus, G1)           # R, and an index field at1 into genome1: NA outside the exons
-R1 = filter(Ra, defined(at1))         # over variant1</code></pre>
+    <pre><code>R1 [variant] {+ at: -&gt;? genome1 (ord)} = lookup(R.{locus} in G2)          # NA outside the exons
+R2 [variant1] {+ up: -&gt; variant (1:1, ord)} = filter(R1, is_defined(at))</code></pre>
     <p>
       <a href="../modules/restrict.html#lookup-into-a-filter"><code>restrict</code></a> undoes the detour, so that the calls and the reference data are read by locus as before.
     </p>
     <p>
       <strong>None of this costs anything in the plan.</strong>
       A coordinate is <a href="../modules/frames.html#what-a-dimension-is">opaque</a>, so a point of <code>genome1</code> is stored as the locus it came from.
-      Then <code>up_p</code> is the identity and takes no column, and the filter is only a clipping of runs: the larger of the two starts and the smaller of the two ends.
+      Then <code>G2.up</code> is the identity and takes no column, and the filter is only a clipping of runs: the larger of the two starts and the smaller of the two ends.
     </p>
     <p>
       <strong>A dataset written after such a filter stores the kept intervals</strong> as the extent of its genome dimension.
@@ -245,7 +256,7 @@ R1 = filter(Ra, defined(at1))         # over variant1</code></pre>
       <div class="decision-title">A genome is identified by its reference genome, not by the dataset</div>
       <p>
         A genome has no list of coordinates that could differ between datasets, so all of them share one, and reference data from several datasets combines with no comparison of keys.
-        A dataset that covers part of it, such as one written after a filter, is on a Filter of that genome, and <code>up_p</code> leads back.
+        A dataset that covers part of it, such as one written after a filter, is on a Filter of that genome, and the index field of the Filter leads back.
         So reference data is put together by a statement with one <a href="../modules/frames.html#branches">branch</a> per dataset, all writing onto the genome: for new samples in <a href="combiner.html">the combiner</a>, and for other chromosomes in <a href="../modules/hail2.html#unions"><code>union_rows</code></a>.
       </p>
       <p>
