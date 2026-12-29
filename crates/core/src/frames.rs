@@ -7,7 +7,7 @@
 //! [`model`](crate::model) evaluates it to.
 //!
 //! Unscheduled frames are here, and scheduled ones in the child `scheduled`. An [`Action`] prints as text
-//! that [`Action::parse`] reads back, and a scheduled one does not yet.
+//! that [`Action::parse`] reads back, and a [`ScheduledAction`] as text that [`ScheduledAction::parse`] does.
 //!
 //! Not built yet: scans; Join, Unnest, Concat and Range; a Lookup of a key that repeats, of a prefix
 //! of a key, or of an interval; a Group of a frame over several dimensions; a statement or a constructor
@@ -17,8 +17,10 @@
 mod cells;
 mod grids;
 mod parse;
+mod parse_scheduled;
 mod print;
 mod print_scheduled;
+mod reads;
 mod scheduled;
 mod statement;
 
@@ -29,6 +31,7 @@ use std::sync::{Arc, LazyLock};
 
 pub(crate) use cells::{Cell, NO_BLOCKS, Place, Rewrite, rebuild, rebuild_made};
 pub use grids::{BLOCK, Grid, NUMBER};
+pub use parse_scheduled::StoredFrame;
 pub use scheduled::{
     Cuts, Lookup, Places, ReadPart, ReadStrips, Scheduled, ScheduledAction, ScheduledBody,
     ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement,
@@ -131,6 +134,17 @@ impl Dimension {
     /// A new dimension, equal to no other unless it is continuous.
     fn new(label: Name, kind: DimensionKind) -> Dimension {
         Dimension(Arc::new(DimensionNode::new(label, kind)))
+    }
+
+    /// The same dimension of a stored dataset, with another label.
+    fn labelled(&self, label: &Name) -> Dimension {
+        Dimension(Arc::new(DimensionNode {
+            label: label.clone(),
+            kind: self.0.kind.clone(),
+            stored: self.0.stored.clone(),
+            grid: self.0.grid.clone(),
+            counted: self.0.counted,
+        }))
     }
 
     pub fn label(&self) -> &Name {
@@ -309,6 +323,10 @@ pub enum FrameError {
     CircularSubscript(Name),
     #[error("no input is subscripted by the variable {0}, so nothing lists its coordinates")]
     VariableNotRead(Name),
+    #[error("no line needs the input {0}")]
+    InputNotRead(Name),
+    #[error("no line needs a subscript for the role {role} of input {input}")]
+    SubscriptNotRead { input: Name, role: Name },
     #[error("the variable {0} is reduced, so the output cannot use it")]
     ReducedVariableWritten(Name),
     #[error("the variable {0} is neither reduced nor used by the output")]

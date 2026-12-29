@@ -404,11 +404,6 @@ fn sorted(
     Ok(project(plan, columns)?)
 }
 
-/// The column that a field has once its input was joined. No other column has a space in its name.
-fn found(input: &ScheduledInput, field: &ScheduledField) -> Name {
-    format!("{} {}", input.name, field.name).into()
-}
-
 /// A field of a relation, as an expression over its columns.
 fn stored(frame: &Scheduled, field: &ScheduledField) -> DfExpr {
     match &field.stored {
@@ -781,13 +776,16 @@ impl<'l> Lines<'l, '_> {
         let mut scope = Scope::default();
         let tiled = schema(&one.frame.layout());
         let (places, fields) = tiled.fields().split_at(2);
+        // The blocks of each of the two that are multiplied.
+        let [of_strip, of_block] = [0, 1].map(|i| one.frame.top()[i].role.clone());
+        let of_blocks = [one, other].map(|input| self.found(input, &of_block));
         let places = [&places[0], &places[1], &places[1]].into_iter();
-        let places = places.zip([strip, blocks[0], blocks[1]]);
-        let places = places.map(|(field, var)| field.as_ref().clone().with_name(var.as_ref()));
+        let places = places.zip([&of_strip, &of_blocks[0], &of_blocks[1]]);
+        let places = places.map(|(field, name)| field.as_ref().clone().with_name(name.as_ref()));
         let mut columns: Vec<Field> = places.collect();
         for input in [one, other] {
             for (field, stored) in input.frame.fields().iter().zip(fields) {
-                let name = found(input, field);
+                let name = self.found(input, &field.name);
                 columns.push(stored.as_ref().clone().with_name(name.as_ref()));
                 let vars = [0, 1].map(|i| input.var(&field.nested[i].0).cloned());
                 if let [Some(row), Some(col)] = vars {
@@ -826,9 +824,10 @@ impl<'l> Lines<'l, '_> {
         if let Some(weight) = self.frame.left_by() {
             for input in numbers {
                 let var = input.var(&input.frame.top()[0].role);
-                let var = var.filter(|var| blocks.contains(var));
+                let block = blocks.iter().position(|block| Some(*block) == var);
+                let block = block.ok_or_else(|| self.not_built(NOT_A_PRODUCT))?;
                 let read = Read {
-                    expr: column(var.ok_or_else(|| self.not_built(NOT_A_PRODUCT))?),
+                    expr: column(&of_blocks[block]),
                     over: None,
                 };
                 let field = &input.frame.fields()[0].name;
@@ -842,9 +841,9 @@ impl<'l> Lines<'l, '_> {
         }
 
         let from = [
-            (strip, strip),
-            (blocks[0], blocks[0]),
-            (blocks[1], blocks[1]),
+            (&of_strip, strip),
+            (&of_blocks[0], blocks[0]),
+            (&of_blocks[1], blocks[1]),
         ];
         let mut keys = self.coordinates(&from);
         if keys.len() < self.statement.top.len() || self.statement.extends.is_some() {
@@ -882,6 +881,14 @@ impl<'l> Lines<'l, '_> {
         Ok(project(products, keys)?)
     }
 
+    /// The column that a field of an input has next to those of the others. The input is told by its place,
+    /// since its name is not in the text of a frame. No other column has a space in its name.
+    fn found(&self, input: &ScheduledInput, field: &Name) -> Name {
+        let mut inputs = self.statement.inputs.iter();
+        let place = inputs.position(|other| other.name == input.name);
+        format!("{} {field}", place.expect("it is an input")).into()
+    }
+
     /// `⟕`: the rows, with those of each input that a Lookup finds.
     fn joined(
         &self,
@@ -905,12 +912,13 @@ impl<'l> Lines<'l, '_> {
             let asked = asked.collect::<Result<Vec<_>, LowerError>>()?;
             let fields = input.frame.fields().iter();
             let fields = fields.filter(|field| field.nested.is_empty());
-            let fields = fields.map(|field| (found(input, field), stored(&input.frame, field)));
+            let fields =
+                fields.map(|field| (self.found(input, &field.name), stored(&input.frame, field)));
             let table = self.lowering.relations[&input.frame].clone();
             let table = project(table, fields.collect())?;
             let key = key.iter().map(|field| {
                 let field = self.statement.field(field)?;
-                Ok(column(&found(input, field)))
+                Ok(column(&self.found(input, &field.name)))
             });
             let key = key.collect::<Result<Vec<_>, LowerError>>()?;
             plan = LogicalPlanBuilder::from(plan)
@@ -967,7 +975,7 @@ impl<'l> Lines<'l, '_> {
             if !field.nested.is_empty() {
                 return Ok(None);
             }
-            column(&found(input, field))
+            column(&self.found(input, &field.name))
         } else {
             stored(&input.frame, field)
         };

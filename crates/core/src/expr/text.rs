@@ -131,7 +131,7 @@ fn write_list<T>(
     Ok(())
 }
 
-fn write_literal(f: &mut Formatter<'_>, ty: &HailType, value: &Value) -> fmt::Result {
+pub(crate) fn write_literal(f: &mut Formatter<'_>, ty: &HailType, value: &Value) -> fmt::Result {
     match (value, ty) {
         (Value::NA, _) => write!(f, "NA: {ty}"),
         (Value::Int64(x), _) => write!(f, "{x}i64"),
@@ -320,6 +320,16 @@ fn alone<'a>(text: &mut Cursor<'a>, field: ReadField<'a, '_>) -> Result<Expr, Pa
 fn annotation(text: &mut Cursor) -> Result<HailType, ParseError> {
     text.expect(":")?;
     HailType::read(text)
+}
+
+/// Read a literal and its type.
+pub(crate) fn parse_literal(text: &mut Cursor) -> Result<(HailType, Value), ParseError> {
+    let start = *text;
+    let mut field = |at: &mut Cursor, _: Name| at.expected("a literal");
+    match literal(parse(text, &mut field)?) {
+        Some(literal) => Ok(literal),
+        None => start.expected("a literal"),
+    }
 }
 
 /// The value of an expression that is a literal, or a struct of them.

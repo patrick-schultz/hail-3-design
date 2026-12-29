@@ -209,8 +209,15 @@ fn tiles_are_stored_where_the_rows_are_computed() {
     let stored = tiles(&rows(&dataset, None), &["DP".into()], [2, 3]);
     let action = ScheduledAction::Collect(stored);
     let printed = action.to_string();
-    let line = "DP[st, cb][row, col] = F0.DP[row][col]    # materialize as tiles of 2 by 3";
-    assert!(printed.contains(line), "{printed}");
+    let written = "\
+  row = (st, r) by blocks(2 per partition)
+  col = (cb, c) by blocks(3)
+";
+    let line = "F1 [st, cb] = { DP[st, cb][r, c] = F.DP[(st, r)][(cb, c)] }\n";
+    assert!(
+        printed.contains(written) && printed.contains(line),
+        "{printed}"
+    );
 
     // The directory for temporary files is the scratch directory of an engine that was given none.
     let engine = memory.engine();

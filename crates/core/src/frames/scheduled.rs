@@ -23,6 +23,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use super::reads::in_order;
 use super::{
     Action, BLOCK, Body, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError,
     FrameKind, Grid, IndexType, Input, Key, SourceId, Statement, Subscript, THIS, Term,
@@ -163,7 +164,8 @@ impl ReadStrips {
             key: Key::None,
             ties: false,
         };
-        Ok(Dimension::read(self.source()?, STRIPS, kind))
+        let label = self.layout.top.first().ok_or(FrameError::NotStored)?;
+        Ok(Dimension::read(self.source()?, STRIPS, kind).labelled(&label.0))
     }
 
     /// The dimension that has the places in a strip of what a role is over.
@@ -381,9 +383,42 @@ impl ScheduledField {
     }
 }
 
+/// The coordinates that a frame has along the first bracket, whatever they are along its other roles.
+fn rows_of(frame: &Frame, top: &[TopLevel]) -> Result<Frame, FrameError> {
+    let is_top = |role: &Name| top.iter().any(|top| top.role == *role);
+    let at = |role: &Name| (role.clone(), Subscript::Var(role.clone()));
+    let roles = frame.roles();
+    let branch = Branch {
+        vars: roles
+            .iter()
+            .map(|(role, over)| (role.clone(), over.clone()))
+            .collect(),
+        inputs: vec![Input {
+            name: "of".into(),
+            frame: frame.clone(),
+            at: roles.keys().map(at).collect(),
+        }],
+        clauses: roles
+            .keys()
+            .filter(|role| !is_top(role))
+            .map(|role| (role.clone(), Clause::Reduce))
+            .collect(),
+        values: vec![],
+        to: roles.keys().filter(|role| is_top(role)).map(at).collect(),
+    };
+    Frame::index(Statement {
+        branches: vec![branch],
+        outputs: vec![],
+    })
+}
+
 impl Scheduled {
     /// Read stored frames that have the same rows, with `top` as their top-level roles.
-    pub fn read(top: &[&str], parts: Vec<ReadPart>) -> Result<Scheduled, FrameError> {
+    pub fn read(top: &[&str], mut parts: Vec<ReadPart>) -> Result<Scheduled, FrameError> {
+        // Without a field there is nothing to read along the other roles.
+        for part in parts.iter_mut().filter(|part| part.fields.is_empty()) {
+            part.nested.clear();
+        }
         let first = &parts.first().ok_or(FrameError::NotStored)?.frame;
         let top = top
             .iter()
@@ -403,10 +438,13 @@ impl Scheduled {
             }
             fields.extend(read_part(&top, part)?);
         }
-        let over_rows = |part: &&ReadPart| part.nested.is_empty();
-        let rows = parts.iter().find(over_rows).map(|part| part.frame.clone());
+        let over_rows = |part: &&ReadPart| part.frame.roles().len() == top.len();
+        let rows = match parts.iter().find(over_rows) {
+            Some(part) => part.frame.clone(),
+            None => rows_of(first, &top)?,
+        };
         let kind = ScheduledKind::Read { parts, cuts: None };
-        Scheduled::new(top, fields, Ragged::new(), rows, kind)
+        Scheduled::new(top, fields, Ragged::new(), Some(rows), kind)
     }
 
     /// Read a frame that is stored in strips.
@@ -654,8 +692,8 @@ impl Scheduled {
             return Err(FrameError::NoFields);
         };
         // Where a strip ends depends on how many rows each partition has, and a block of columns does not.
-        let strips = Dimension::counted(&format!("blocks of {}", rows.role));
-        let blocks = Dimension::blocks(&format!("blocks of {col}"));
+        let strips = Dimension::counted(strip);
+        let blocks = Dimension::blocks(block);
         let places = |role: &Name, blocks: &Dimension| {
             let grid = Grid::new(&first.meaning, role, blocks)?;
             Ok((role.clone(), Dimension::places(grid, None)))
@@ -795,7 +833,7 @@ impl Scheduled {
         for (role, others) in base.iter().flat_map(|base| &base.frame.0.ragged) {
             depend(&mut ragged, role, others.clone())?;
         }
-        let statement = erased.typed(statement)?;
+        let statement = in_order(erased.typed(statement)?)?;
         let kind = ScheduledKind::Statement(statement);
         Scheduled::new(top, fields, ragged, rows, kind)
     }
@@ -909,6 +947,13 @@ impl Scheduled {
                 return Err(FrameError::NotInItsBlock(role.clone()));
             }
         }
+        let has_own = fields.iter().any(|field| field.nested.is_empty());
+        let rows = match (&rows, fields.first()) {
+            (None, Some(field)) if !has_own && ragged.is_empty() => {
+                Some(rows_of(&field.meaning, &top)?)
+            }
+            _ => rows,
+        };
         Ok(Scheduled(Arc::new(Node {
             top,
             fields,
@@ -1156,11 +1201,9 @@ fn read_part(top: &[TopLevel], part: &ReadPart) -> Result<Vec<ScheduledField>, F
         nested.push((role.clone(), dimension));
         via.push((role.clone(), by));
     }
-    if let Some(role) = part
-        .frame
-        .roles()
-        .keys()
-        .find(|role| !via.iter().any(|(given, _)| given == *role))
+    let is_missing = |role: &&Name| !via.iter().any(|(given, _)| given == *role);
+    if !part.fields.is_empty()
+        && let Some(role) = part.frame.roles().keys().find(is_missing)
     {
         return Err(FrameError::MissingSubscript {
             input: THIS.into(),
@@ -2137,19 +2180,35 @@ pub enum ScheduledAction {
 }
 
 impl ScheduledAction {
-    /// Every frame the action needs, each once, and after the frames it is made from.
+    /// Every frame the action needs, each once, after the frames it is made from and what makes its
+    /// dimensions. This is the order in which they are printed.
     pub fn frames(&self) -> Vec<&Scheduled> {
-        fn visit<'a>(frame: &'a Scheduled, frames: &mut Vec<&'a Scheduled>) {
-            if !frames.contains(&frame) {
-                for input in frame.inputs() {
-                    visit(input, frames);
-                }
-                frames.push(frame);
+        fn visit<'a>(
+            frame: &'a Scheduled,
+            tiles: &[&'a Scheduled],
+            frames: &mut Vec<&'a Scheduled>,
+        ) {
+            if frames.contains(&frame) {
+                return;
             }
+            if let ScheduledKind::Blocks(grid) = frame.kind() {
+                let has_blocks = |top: &TopLevel| top.dimension == *grid.blocks();
+                let mut tiles_of = tiles.iter();
+                if let Some(cut) = tiles_of.find(|tiles| tiles.top().iter().any(has_blocks)) {
+                    visit(cut, tiles, frames);
+                }
+            }
+            for input in frame.inputs() {
+                visit(input, tiles, frames);
+            }
+            frames.push(frame);
         }
         let ScheduledAction::Collect(frame) = self;
+        let mut every = Vec::new();
+        visit(frame, &[], &mut every);
+        every.retain(|frame| matches!(frame.kind(), ScheduledKind::Tiles(_)));
         let mut frames = Vec::new();
-        visit(frame, &mut frames);
+        visit(frame, &every, &mut frames);
         frames
     }
 

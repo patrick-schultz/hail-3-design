@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use proptest::prelude::*;
 
 use super::stored;
-use crate::frames::{Action, Frame};
+use crate::frames::{Action, Frame, ScheduledAction};
 use crate::model::{ModelField, ModelFrame, OnError, eval};
 use crate::testing::frames::{Dataset, action, dataset, read_back, same};
 use crate::testing::{Choices, generated};
-use crate::types::Name;
+use crate::text::ParseError;
+use crate::types::{Name, Value};
 
 fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
     let read = |source: &_, frame: &_| dataset.read(source, frame);
@@ -45,8 +46,8 @@ proptest! {
 
 /// The stored frames, with calls and reference blocks.
 fn all_stored() -> Vec<Frame> {
-    let (dataset, calls, reference) = stored().with_variants(&mut Choices::new(vec![]));
-    [dataset.stored(), vec![calls, reference]].concat()
+    let (dataset, ..) = stored().with_variants(&mut Choices::new(vec![]));
+    dataset.stored()
 }
 
 /// Forms that the generators do not make, or seldom do, as they are printed.
@@ -228,6 +229,70 @@ collect F
     assert_eq!(printed, expected);
 }
 
+/// A frame that has a dimension twice is read by the names of its roles, in any order. Where a line writes, the
+/// order says which list is inside the other.
+#[test]
+fn a_dimension_that_is_there_twice_is_told_by_its_role() {
+    let stored = stored().stored_frames();
+    let text = "\
+dims:
+  row : key(rid)
+  col : unkeyed
+
+E [row] = read mt@1.E {y}[row][col]
+F [] = { x[][row: c, col: c2] <- dot(E.y[r][c], E.y[r][c2]) }
+F1 [] = { z[][row: c, col: c2] = F.x[][row: c2, col: c] }
+collect F1
+";
+    let parse = |text: &str| ScheduledAction::parse(text, &stored).map(|read| read.to_string());
+    assert_eq!(parse(text).unwrap(), text);
+    let swapped = text.replace("F.x[][row: c2, col: c]", "F.x[][col: c, row: c2]");
+    assert_eq!(parse(&swapped).unwrap(), text);
+    let unnamed = text.replace("F.x[][row: c2, col: c]", "F.x[][c2, c]");
+    let error = parse(&unnamed).unwrap_err().to_string();
+    assert!(
+        error.starts_with("line 7, column 37: this has a dimension twice"),
+        "{error}"
+    );
+
+    let text = "\
+dims:
+  col : unkeyed
+  row : key(rid)
+
+E [col, row] = read mt@1.E {y}
+F [col, col2: col] = { x[col: c, col2: c2] <- sum(E.y[c, r] * E.y[c2, r]) }
+collect F
+";
+    let parse =
+        |text: &str| Action::parse(text, &super::stored().stored()).map(|read| read.to_string());
+    assert_eq!(parse(text).unwrap(), text);
+    let error = parse(&text.replace("[col: c, col2: c2]", "[c, c2]")).unwrap_err();
+    let expected = "line 6, column 26: the frame has a dimension twice, so this needs its role, as in `row: c`";
+    assert_eq!(error.to_string(), expected);
+}
+
+/// Each case is what is changed, to what, and the error.
+fn check_errors(
+    text: &str,
+    cases: &[(&str, &str, &str)],
+    parse: impl Fn(&str) -> Result<(), ParseError>,
+) {
+    let mut wrong = String::new();
+    for (from, to, expected) in cases {
+        let changed = text.replacen(from, to, 1);
+        assert_ne!(changed, text, "{from}");
+        let error = match parse(&changed) {
+            Ok(()) => "no error".to_string(),
+            Err(error) => error.to_string(),
+        };
+        if error != *expected {
+            wrong += &format!("{from} as {to}\n  gives {error}\n  not   {expected}\n");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
 /// Each is a text that can be read but for one change.
 #[test]
 fn what_cannot_be_read_is_an_error_that_says_where() {
@@ -388,19 +453,9 @@ collect F
             "line 10, column 42: a condition and a weight in one line are not built yet",
         ),
     ];
-    let mut wrong = String::new();
-    for (from, to, expected) in cases {
-        let changed = text.replacen(from, to, 1);
-        assert_ne!(changed, text, "{from}");
-        let error = match Action::parse(&changed, &stored) {
-            Ok(_) => "no error".to_string(),
-            Err(error) => error.to_string(),
-        };
-        if error != expected {
-            wrong += &format!("{from} as {to}\n  gives {error}\n  not   {expected}\n");
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong}");
+    check_errors(text, &cases, |text| {
+        Action::parse(text, &stored).map(|_| ())
+    });
     let unordered = "\
 dims:
   row : key(rid)
@@ -412,4 +467,204 @@ collect F";
     let expected = "line 5, column 1: what x gets depends on the order of its variables, so they have to be \
                     after `over`";
     assert_eq!(error, expected);
+}
+
+/// Rows that are cut by key and filtered, and the product of their tiles in boxes.
+const SCHEDULED: &str = "\
+dims:
+  row : key(rid)
+  col : unkeyed
+grids:
+  row1 = (st, r) by blocks(2 per partition)
+  col  = (cb, c) by blocks(2)
+
+F [row] = read mt@1.R {rid, AF}[row], mt@1.E {y}[row][col]  cut by rid at [1, 2]
+F1 [row1 : kept] {+ up = coord} = filter(F, AF > 0.5)
+F2 = F1 + { z[r1][c] = coalesce(F1.y[r1][c], 0.0) }
+@materialize
+F3 [st, cb] = { z[st, cb][r, c] = F2.z[(st, r)][(cb, c)] }
+B [cb] {i} = numbers(cb)
+F4 [row_cb: cb, col_cb: cb] = {
+  z[row_cb: cb, col_cb: cb2][row: c, col: c2] <- dot(F3.z[st, cb][r, c], F3.z[st, cb2][r, c2])  where B.i[cb] <= B.i[cb2]  fill 0.0
+} boxes (cb: 1, cb2: 2, st: 3)
+collect F4
+";
+
+#[test]
+fn a_scheduled_text_can_be_written_by_hand() {
+    let stored = stored().stored_frames();
+    let parse = |text: &str| ScheduledAction::parse(text, &stored).unwrap().to_string();
+    assert_eq!(parse(SCHEDULED), SCHEDULED);
+    let by_hand = SCHEDULED
+        .replace("F3", "Tiles")
+        .replace("cb2", "other")
+        .replace("[r1][c]", "[x][ y ]")
+        .replace("  ", " ")
+        .replace("mt@1", "mt");
+    assert_eq!(parse(&by_hand), SCHEDULED);
+    // How a frame is run is what the text says, and nothing is put in for what it leaves out.
+    for part in ["  cut by rid at [1, 2]", "  fill 0.0"] {
+        let without = parse(&SCHEDULED.replace(part, ""));
+        assert!(!without.contains(part.trim()), "{without}");
+    }
+}
+
+/// Each is a text that can be read but for one change.
+#[test]
+fn what_cannot_be_read_of_a_scheduled_text_is_an_error_that_says_where() {
+    let stored = stored().stored_frames();
+    let cases = [
+        // Which of two roles over one dimension a subscript is for has to be there.
+        (
+            "[row: c, col: c2]",
+            "[row: c, c2]",
+            "line 15, column 3: this has a dimension twice, so each subscript needs its role, as in `[row: c, col: c2]`",
+        ),
+        (
+            "[row_cb: cb, col_cb: cb2]",
+            "[cb, cb2]",
+            "line 15, column 3: this has a dimension twice, so each subscript needs its role, as in `[row: c, col: c2]`",
+        ),
+        (
+            "[row_cb: cb, col_cb: cb2]",
+            "[row_cb: cb, cb2]",
+            "line 15, column 4: either every role is named here, or none is",
+        ),
+        (
+            "[row_cb: cb, col_cb: cb2]",
+            "[row_cb: cb, row_cb: cb2]",
+            "line 15, column 17: this role has a subscript already",
+        ),
+        (
+            "[row_cb: cb, col_cb: cb2]",
+            "[row_cb: cb, other: cb2]",
+            "line 15, column 17: there is no role other here",
+        ),
+        (
+            "cut by rid at [1, 2]",
+            "cut by rid at [2, 1]",
+            "line 8, column 61: F: the rows along row are cut at rising values of the first fields of their key, which are read",
+        ),
+        (
+            "cut by rid at",
+            "cut by AF at",
+            "line 8, column 75: this is a value of type int32, and not float64",
+        ),
+        (
+            "[1, 2]",
+            "[1, 'a']",
+            "line 8, column 79: this is a value of type str, and not int32",
+        ),
+        (
+            "cut by rid",
+            "cut by st",
+            "line 8, column 61: F has no such key",
+        ),
+        (
+            "cut by rid at [1, 2]",
+            "in 0 tasks",
+            "line 8, column 64: there has to be a task",
+        ),
+        (
+            "[row1 : kept]",
+            "[row1]",
+            "line 9, column 5: row1 is stored as `kept`",
+        ),
+        (
+            "= coord",
+            "= r1",
+            "line 9, column 26: expected `coord`, and found `r1`",
+        ),
+        (
+            "@materialize\n",
+            "",
+            "line 11, column 1: tiles are stored before they are read: `@materialize`",
+        ),
+        (
+            "blocks(2 per partition)",
+            "blocks(2)",
+            "line 12, column 5: the rows of a tile are cut by `blocks(… per partition)`",
+        ),
+        (
+            "(cb, c) by blocks(2)",
+            "(cb, c) by blocks(2 per partition)",
+            "line 12, column 9: the columns of a tile are cut by `blocks(…)`",
+        ),
+        (
+            "[(st, r)][(cb, c)]",
+            "[(st, r)][(cb, r)]",
+            "line 12, column 54: the blocks and the places of tiles are the same on each side",
+        ),
+        (
+            "fill 0.0",
+            "fill NA",
+            "line 15, column 3: where a row is left out, each field has what its aggregator gives for nothing after `fill`",
+        ),
+        (
+            "boxes (cb: 1, cb2: 2, st: 3)",
+            "boxes (cb: 1, st: 3)",
+            "line 16, column 9: the boxes of a statement have a size for each variable over blocks, and no other: cb: 1, st: 3",
+        ),
+        (
+            "[row: c, col: c2]",
+            "[c, c2]",
+            "line 14, column 1: F4: col is over the places in a block, and is in two of them at once",
+        ),
+        (
+            "numbers(cb)",
+            "numbers(st)",
+            "line 13, column 1: B: a result is over st, which are blocks that are cut as the rows arrive, so it depends on the run",
+        ),
+        (
+            "[r1][c], 0.0",
+            "[r1, c], 0.0",
+            "line 10, column 42: expected `[`, and found `c`",
+        ),
+        (
+            "mt@1.E {y}[row][col]",
+            "mt@1.E {y}[row]",
+            "line 8, column 1: F: input this has no subscript for its role col",
+        ),
+        (
+            "F2 = F1 +",
+            "F2 [row1] = F1 +",
+            "line 10, column 1: F2 has the rows of F1, so it has no brackets",
+        ),
+    ];
+    check_errors(SCHEDULED, &cases, |text| {
+        ScheduledAction::parse(text, &stored).map(|_| ())
+    });
+}
+
+/// What extends a frame has its rows, also if the frame has only entries, or nothing.
+#[test]
+fn a_frame_has_rows_without_a_field_that_has_one_value_for_each() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let entries = "E [row] = read mt@1.E {y}[row][col]";
+    let frames = [
+        ("E", "E [row] = read mt@1.E {}[row]".to_string()),
+        ("E", entries.to_string()),
+        (
+            "F",
+            format!("{entries}\nF [row] = {{ z[r][c] = E.y[r][c] }}"),
+        ),
+    ];
+    for (name, lines) in frames {
+        let col = if lines.contains("col") {
+            "  col : unkeyed\n"
+        } else {
+            ""
+        };
+        let text = format!(
+            "dims:\n  row : key(rid)\n{col}\n{lines}\nF1 = {name} + {{ x[r] = 2 }}\n\
+             F2 [row] = F1.{{x}}[r]\ncollect F2\n"
+        );
+        let action = ScheduledAction::parse(&text, &dataset.stored_frames());
+        let action = action.unwrap_or_else(|error| panic!("{error}\n{text}"));
+        let found = evaluate(&action.meaning().unwrap(), &dataset);
+        let ModelField::Values(x) = &found.fields["x"] else {
+            panic!("x is a value")
+        };
+        assert_eq!(*x, vec![Value::Int32(2); 4], "{text}");
+    }
 }

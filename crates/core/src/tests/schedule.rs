@@ -13,8 +13,8 @@ use crate::restrict::restrict;
 use crate::schedule::{Limits, Metadata, ScheduleError, schedule};
 use crate::testing::Choices;
 use crate::testing::frames::{
-    Dataset, action, at, dataset, dimension, input, same, statement, term, through, var, weighted,
-    with_sites,
+    Dataset, action, at, dataset, dimension, input, read_back_scheduled, same, statement, term,
+    through, var, weighted, with_sites,
 };
 use crate::testing::generated;
 use crate::testing::hail2::{
@@ -54,6 +54,11 @@ fn check_within(action: &Action, dataset: &Dataset, limits: Limits) -> Result<bo
     let found = eval_in_blocks(&meaning, &read, &split, OnError::Raise).unwrap();
     let checked = same(&expected, &found);
     prop_assert!(checked.is_ok(), "{:?}\n{}\n{}", checked, action, scheduled);
+    // What it prints is all of it.
+    let again = read_back_scheduled(&scheduled, &dataset.stored_frames());
+    let again = again.map_err(TestCaseError::fail)?.meaning().unwrap();
+    let again = eval_in_blocks(&again, &read, &split, OnError::Raise).unwrap();
+    prop_assert_eq!(again, found, "{}", scheduled);
     Ok(true)
 }
 
@@ -202,16 +207,19 @@ fn a_product_ends_a_pass_and_reads_its_rows_twice() {
     assert_eq!(
         product.join("\n"),
         "\
-F9 = F8 + z[row][col] = coalesce((to_float64(F8.gt[row][col]) - F8.mean[row]) / F8.sd[row], 0.0)
-F10.z[][col, col_2] += dot(F9.z[row][col], F9.z[row][col_2]) over row    # in 1 task
-F11[row] = read E.{GT}[row][F2.at[][col]]
-F12 = F11 + gt[row][col] = n_alt_alleles(F11.GT[row][col])
-F13 = F12 + a0[row] += sum(F12.gt[row][col]) over col
-         + a1[row] += count() over col  weight is_defined(F12.gt[row][col])
-F14 = filter(F13, (a0 > 0i64) & (a0 < 2i64 * a1))    # with up
-F15.called[] += count() over row    # materialize
-F16.x[][row, col] = F10.z[][row, col] / (to_float64(F15.called[]) / 2.0)
-collect F16"
+E6 = E5 + { z[r1][c1] = coalesce((to_float64(E5.gt[r1][c1]) - E5.mean[r1]) / E5.sd[r1], 0.0) }
+F1 [] = { z[][row: c1, col: c2] <- dot(E6.z[r1][c1], E6.z[r1][c2]) } in 1 task
+E7 [row] = read mt@1.E {GT}[row][F.at[][col1]]
+E8 = E7 + { gt[r][c1] = n_alt_alleles(E7.GT[r][c1]) }
+E9 = E8 + {
+  a0[r] <- sum(E8.gt[r][c1])
+  a1[r] <- count()  where is_defined(E8.gt[r][c1])
+}
+E10 [row2 : kept] {+ up = coord} = filter(E9, (a0 > 0i64) & (a0 < 2i64 * a1))
+@materialize
+F2 [] = { called[] <- count()  over r2 in E10 }
+F3 [] = { x[][row: c1, col: c2] = F1.z[][row: c1, col: c2] / (to_float64(F2.called[]) / 2.0) }
+collect F3"
     );
     // Each of several workers adds up a part of the rows.
     let limits = Limits {
@@ -219,30 +227,39 @@ collect F16"
         ..Limits::default()
     };
     let on_workers = schedule(&action, &dataset, limits).unwrap().to_string();
-    assert!(
-        on_workers.contains("over row    # in 6 tasks"),
-        "{on_workers}"
-    );
+    assert!(on_workers.contains("} in 6 tasks\n"), "{on_workers}");
     // A task may hold no more than this. What is after the product is done to each tile of it.
     let in_blocks = scheduled(3 * 3 * 8 - 1).unwrap().to_string();
-    let product = in_blocks.lines().filter(|line| {
-        ["F10", "F11", "F12", "F13", "F19", "collect"]
-            .iter()
-            .any(|name| line.starts_with(name))
-    });
-    let product: Vec<&str> = product.collect();
+    let grids = "\
+grids:
+  row1 = (st, r) by blocks(256 per partition)
+  col1 = (cb, c) by blocks(4096)
+";
+    assert!(in_blocks.contains(grids), "{in_blocks}");
+    let product = in_blocks
+        .lines()
+        .skip_while(|line| !line.contains("coalesce"));
+    let product = product.take_while(|line| !line.contains("read"));
+    let product: Vec<&str> = product.skip(1).collect();
     assert_eq!(
         product.join("\n"),
         "\
-F10.z[st, cb][row, col] = F9.z[row][col]    # materialize as tiles of 256 by 4096
-F11[col] = blocks of col    # with i
-F12.z[cb, cb_2][col, col_2] += dot(F10.z[st, cb][row, col], F10.z[st, cb_2][row, col_2]) over st, row  \
-         weight F11.i[cb] <= F11.i[cb_2]  else 0.0    boxes (cb: 4, cb_2: 4, st: 64)
-F13.z[cb, cb_2][row, col] = if F11.i[cb] <= F11.i[cb_2] then F12.z[cb, cb_2][row, col] \
-         else F12.z[cb_2, cb][col, row]
-F19.x[cb, cb_2][row, col] = F13.z[cb, cb_2][row, col] / (to_float64(F18.called[]) / 2.0)
-collect F19"
+@materialize
+E7 [st, cb] = { z[st, cb][r, c] = E6.z[(st, r)][(cb, c)] }
+B [cb] {i} = numbers(cb)
+F1 [row_cb: cb, col_cb: cb] = {
+  z[row_cb: cb, col_cb: cb2][row: c, col: c2] <- dot(E7.z[st, cb][r, c], E7.z[st, cb2][r, c2])  where B.i[cb] <= B.i[cb2]  fill 0.0
+} boxes (cb: 4, cb2: 4, st: 64)
+F2 [row_cb: cb, col_cb: cb] = {
+  z[row_cb: cb, col_cb: cb2][row: c, col: c2] = if B.i[cb] <= B.i[cb2] then F1.z[row_cb: cb, col_cb: cb2][row: c, col: c2] else F1.z[row_cb: cb2, col_cb: cb][row: c2, col: c]
+}"
     );
+    let result = "
+F4 [row_cb: cb, col_cb: cb] = {
+  x[row_cb: cb, col_cb: cb2][row: c, col: c2] = F2.z[row_cb: cb, col_cb: cb2][row: c, col: c2] / (to_float64(F3.called[]) / 2.0)
+}
+collect F4";
+    assert!(in_blocks.trim_end().ends_with(result), "{in_blocks}");
 }
 
 /// `dot` commutes, so the one along the first variable can be put first. One that is along both cannot.
@@ -292,7 +309,8 @@ fn a_product_is_of_the_columns_with_themselves() {
     let of = |body| product(all(), var("b"), &both, body);
 
     let found = of(plain([&x, &y])).unwrap();
-    assert!(found.contains("over row"), "{found}");
+    let line = "k[][row: c, col: c2] <- dot(to_float64(E.DP[r][c]), to_float64(E.DP[r][c2])) } in 1 task\n";
+    assert!(found.contains(line), "{found}");
     assert_eq!(of(plain([&y, &x])).unwrap(), found);
 
     // What is stored is computed first, and once if both are the same.
@@ -304,25 +322,30 @@ fn a_product_is_of_the_columns_with_themselves() {
         let found = of(plain(args)).unwrap();
         let lines = found
             .lines()
-            .skip(1)
-            .take_while(|line| !line.contains("dot") && !line.contains("blocks of"));
+            .skip_while(|line| !line.contains("to_float64"))
+            .take_while(|line| !line.contains("numbers(") && !line.contains("dot("));
         lines.map(String::from).collect::<Vec<_>>()
     };
     let computed = [
-        "F1.x0[row][col] = to_float64(F0.DP[row][col])",
-        "F2.x0[st, cb][row, col] = F1.x0[row][col]    # materialize as tiles of 256 by 4096",
+        "F [row] = { x0[r][c] = to_float64(E.DP[r][c]) }",
+        "@materialize",
+        "F1 [st, cb] = { x0[st, cb][r, c] = F.x0[(st, r)][(cb, c)] }",
     ];
     assert_eq!(stored([&x, &y]), computed);
     let twice = expr::Expr::apply("+", [y.clone(), y.clone()]);
     let computed = [
-        "F1.x0[row][col] = to_float64(F0.DP[row][col])",
-        "F1.x1[row][col] = to_float64(F0.DP[row][col]) + to_float64(F0.DP[row][col])",
-        "F2.x0[st, cb][row, col] = F1.x0[row][col]    # materialize as tiles of 256 by 4096",
-        "F2.x1[st, cb][row, col] = F1.x1[row][col]",
+        "  x0[r][c] = to_float64(E.DP[r][c])",
+        "  x1[r][c] = to_float64(E.DP[r][c]) + to_float64(E.DP[r][c])",
+        "}",
+        "@materialize",
+        "F1 [st, cb] = {",
+        "  x0[st, cb][r, c] = F.x0[(st, r)][(cb, c)]",
+        "  x1[st, cb][r, c] = F.x1[(st, r)][(cb, c)]",
+        "}",
     ];
     assert_eq!(stored([&x, &twice]), computed);
     // Half of a product is computed only if it is of one thing with itself.
-    let is_half = |args| of(plain(args)).unwrap().contains("else 0.0");
+    let is_half = |args| of(plain(args)).unwrap().contains("  fill 0.0");
     assert!(is_half([&x, &y]) && !is_half([&x, &twice]));
     // One set of boxes computes all of the products of a pass, so that has to be true for each.
     let twice_y = expr::Expr::apply("+", [y.clone(), y.clone()]);
@@ -330,7 +353,7 @@ fn a_product_is_of_the_columns_with_themselves() {
     let is_half = |bodies: Vec<_>| {
         let found = products(all(), var("b"), &both, bodies).unwrap();
         assert_eq!(found.matches("dot(").count(), 2, "{found}");
-        found.contains("else 0.0")
+        found.contains("  fill 0.0")
     };
     assert!(is_half(vec![plain([&x, &y]), plain([&twice_x, &twice_y])]));
     assert!(!is_half(vec![plain([&x, &y]), plain([&x, &twice_y])]));
@@ -374,43 +397,47 @@ fn after(methods: &[Method]) -> MatrixTable {
 fn the_tracer_is_one_pass_over_the_rows() {
     let mt = after(&tracer(0.01, 0.95));
     let cols = "\
-F0[col] = read C.{s, pop, is_case, w}[col]
-F1 = filter(F0, pop == 'EUR')    # with up
-F2.s[][col] = F1.s[col]    # materialize
-F2.pop[][col] = F1.pop[col]
-F2.is_case[][col] = F1.is_case[col]
-F2.w[][col] = F1.w[col]
-F2.at[][col] = F1.up[col]
-F3[row] = read R.{AF}[row], E.{GT, DP}[row][F2.at[][col]]
-F4 = filter(F3, AF > 0.01)    # with up
-F5 = F4 + a0[row] += count() over col
-        + a1[row] += count() over col  weight is_defined(F4.GT[row][col])
-F6 = F5 + cr[row] = if F5.a0[row] == 0i64 then NA: float64 else F5.a1[row] / F5.a0[row]
-F7 = filter(F6, cr > 0.95)    # with up_2
-F8.a0[][col] += mean(F7.DP[row][col]) over row    # materialize
-F9.s[col] = F2.s[][col]
-F9.pop[col] = F2.pop[][col]
-F9.is_case[col] = F2.is_case[][col]
-F9.w[col] = F2.w[][col]
-F9.dp[col] = F8.a0[][col]
-collect F9
+dims:
+  col : unkeyed
+  row : key(rid)
+
+C [col] = read mt@1.C {s, pop, is_case, w}[col]
+C1 [col1 : kept] {+ up = coord} = filter(C, pop == 'EUR')
+@materialize
+C2 [][col1] = C1.{s, pop, is_case, w}[c1] + { at[][c1]: -> col (1:1, ord) = C1.up[c1] }
+F [row] = read mt@1.R {AF}[row], mt@1.E {GT, DP}[row][C2.at[][col1]]
+F1 [row1 : kept] {+ up = coord} = filter(F, AF > 0.01)
+F2 = F1 + {
+  a0[r1] <- count()  over c1 in F1.GT[r1][c1]
+  a1[r1] <- count()  where is_defined(F1.GT[r1][c1])
+}
+F3 = F2 + { cr[r1] = if F2.a0[r1] == 0i64 then NA: float64 else F2.a1[r1] / F2.a0[r1] }
+F4 [row2 : kept] {+ up_2 = coord} = filter(F3, cr > 0.95)
+@materialize
+F5 [] = { a0[][c1] <- mean(F4.DP[r2][c1]) }
+C3 [col1] = C2.{s, pop, is_case, w}[][c1] + { dp[c1] = F5.a0[][c1] }
+collect C3
 ";
     assert_eq!(scheduled(&mt.cols().unwrap()), cols);
     let rows = "\
-F0[col] = read C.{pop}[col]
-F1 = filter(F0, pop == 'EUR')    # with up
-F2.at[][col] = F1.up[col]    # materialize
-F3[row] = read R.{rid, AF, gene}[row], E.{GT}[row][F2.at[][col]]
-F4 = filter(F3, AF > 0.01)    # with up
-F5 = F4 + a0[row] += count() over col
-        + a1[row] += count() over col  weight is_defined(F4.GT[row][col])
-F6 = F5 + cr[row] = if F5.a0[row] == 0i64 then NA: float64 else F5.a1[row] / F5.a0[row]
-F7 = filter(F6, cr > 0.95)    # with up_2
-F8.rid[row] = F7.rid[row]
-F8.AF[row] = F7.AF[row]
-F8.gene[row] = F7.gene[row]
-F8.cr[row] = F7.cr[row]
-collect F8
+dims:
+  col : unkeyed
+  row : key(rid)
+
+C [col] = read mt@1.C {pop}[col]
+C1 [col1 : kept] {+ up = coord} = filter(C, pop == 'EUR')
+@materialize
+F [] = { at[][c1]: -> col (1:1, ord) = C1.up[c1] }
+F1 [row] = read mt@1.R {rid, AF, gene}[row], mt@1.E {GT}[row][F.at[][col1]]
+F2 [row1 : kept] {+ up = coord} = filter(F1, AF > 0.01)
+F3 = F2 + {
+  a0[r1] <- count()  over c1 in F2.GT[r1][c1]
+  a1[r1] <- count()  where is_defined(F2.GT[r1][c1])
+}
+F4 = F3 + { cr[r1] = if F3.a0[r1] == 0i64 then NA: float64 else F3.a1[r1] / F3.a0[r1] }
+F5 [row2 : kept] {+ up_2 = coord} = filter(F4, cr > 0.95)
+F6 [row2 : kept] = F5.{rid, AF, gene, cr}[r2]
+collect F6
 ";
     assert_eq!(scheduled(&mt.rows()), rows);
 }
@@ -422,44 +449,34 @@ fn a_sort_of_the_columns_is_of_their_lists() {
         Method::KeyColsBy(vec!["pop".into(), "s".into()]),
     ]);
     let cols = "\
-F0[col] = read C.{pop, s, is_case, w}[col]
-F1.pop[][col] = F0.pop[col]    # materialize
-F1.s[][col] = F0.s[col]
-F1.is_case[][col] = F0.is_case[col]
-F1.w[][col] = F0.w[col]
-F1.at[][col] = col
-F2[row] = read E.{DP}[row][col]
-F3.a0[][col] += mean(F2.DP[row][col]) over row    # materialize
-F4.s[col] = F1.s[][col]
-F4.pop[col] = F1.pop[][col]
-F4.is_case[col] = F1.is_case[][col]
-F4.w[col] = F1.w[][col]
-F4.a0[col] = F3.a0[][col]
-F5 = sort(F4, pop, s)    # with up
-F6.s[][col] = F5.s[col]    # materialize
-F6.pop[][col] = F5.pop[col]
-F6.is_case[][col] = F5.is_case[col]
-F6.w[][col] = F5.w[col]
-F6.a0[][col] = F5.a0[col]
-F6.at[][col] = F5.up[col]
-F7.s[col] = F6.s[][col]
-F7.pop[col] = F6.pop[][col]
-F7.is_case[col] = F6.is_case[][col]
-F7.w[col] = F6.w[][col]
-F7.dp[col] = F6.a0[][col]
-collect F7
+dims:
+  col : unkeyed
+  row : key(rid)
+
+C [col] = read mt@1.C {pop, s, is_case, w}[col]
+@materialize
+C1 [][col] = C.{pop, s, is_case, w}[c] + { at[][c]: -> col (1:1, onto, ord) = c }
+E [row] = read mt@1.E {DP}[row][col]
+@materialize
+F [] = { a0[][c] <- mean(E.DP[r][c]) }
+C2 [col] = C1.{s, pop, is_case, w}[][c] + { a0[c] = F.a0[][c] }
+C3 [col1 : key*(pop, s)] {+ up: -> col (1:1, onto)} = sort(C2, pop, s)
+@materialize
+C4 [][col1] = C3.{s, pop, is_case, w, a0}[c1] + { at[][c1]: -> col (1:1, onto) = C3.up[c1] }
+C5 [col1] = C4.{s, pop, is_case, w}[][c1] + { dp[c1] = C4.a0[][c1] }
+collect C5
 ";
     assert_eq!(scheduled(&mt.cols().unwrap()), cols);
     // Nothing has the entries in lists, so the columns are the rows of a table.
     let alone = after(&[Method::KeyColsBy(vec!["s".into()])]);
     let cols = "\
-F0[col] = read C.{s, pop, is_case, w}[col]
-F1 = sort(F0, s)    # with up
-F2.s[col] = F1.s[col]
-F2.pop[col] = F1.pop[col]
-F2.is_case[col] = F1.is_case[col]
-F2.w[col] = F1.w[col]
-collect F2
+dims:
+  col : unkeyed
+
+C [col] = read mt@1.C {s, pop, is_case, w}[col]
+C1 [col1 : key*(s)] {+ up: -> col (1:1, onto)} = sort(C, s)
+C2 [col1] = C1.{s, pop, is_case, w}[c1]
+collect C2
 ";
     assert_eq!(scheduled(&alone.cols().unwrap()), cols);
 }
@@ -470,7 +487,7 @@ fn mean(name: &str) -> Named {
 
 fn passes(methods: &[Method]) -> usize {
     let printed = scheduled(&after(methods).cols().unwrap());
-    printed.matches("E.{").count()
+    printed.matches("mt@1.E {").count()
 }
 
 #[test]
@@ -512,27 +529,29 @@ fn a_pass_can_use_the_entries_at_several_sets_of_columns() {
         annotate(Axis::Rows, "both", mean("z")),
     ]);
     let rows = "\
-F0[row] = read R.{rid, AF, gene}[row], E.{DP, y}[row][col]
-F1 = F0 + a0[row] += mean(F0.DP[row][col]) over col
-F2[col] = read C.{pop, is_case}[col]
-F3 = filter(F2, is_case)    # with up
-F4.pop[][col] = F3.pop[col]    # materialize
-F4.at[][col] = F3.up[col]
-F5 = F1 + z[row][col] = F1.y[row][F4.at[][col]] - F1.a0[row]
-F6 = F5 + a0_2[row] += mean(F5.z[row][col]) over col
-F7.pop[col] = F4.pop[][col]
-F7.at[col] = F4.at[][col]
-F8 = filter(F7, is_defined(pop))    # with up
-F9.at[][col] = F8.at[col]    # materialize
-F9.at_2[][col] = F8.up[col]
-F10 = F6 + a0_3[row] += mean(F6.z[row][F9.at_2[][col]]) over col
-F11.rid[row] = F10.rid[row]
-F11.AF[row] = F10.AF[row]
-F11.gene[row] = F10.gene[row]
-F11.all[row] = F10.a0[row]
-F11.cases[row] = F10.a0_2[row]
-F11.both[row] = F10.a0_3[row]
-collect F11
+dims:
+  row : key(rid)
+  col : unkeyed
+
+F [row] = read mt@1.R {rid, AF, gene}[row], mt@1.E {DP, y}[row][col]
+F1 = F + { a0[r] <- mean(F.DP[r][c]) }
+C [col] = read mt@1.C {pop, is_case}[col]
+C1 [col1 : kept] {+ up = coord} = filter(C, is_case)
+@materialize
+C2 [][col1] = C1.{pop}[c1] + { at[][c1]: -> col (1:1, ord) = C1.up[c1] }
+F2 = F1 + { z[r][col_2: c1] = F1.y[r][C2.at[][c1]] - F1.a0[r] }
+F3 = F2 + { a0_2[r] <- mean(F2.z[r][c1]) }
+C3 [col1] = C2.{pop, at}[][c1]
+C4 [col2 : kept] {+ up = coord} = filter(C3, is_defined(pop))
+@materialize
+C5 [][col2] = C4.{at}[c2] + { at_2[][c2]: -> col1 (1:1, ord) = C4.up[c2] }
+F4 = F3 + { a0_3[r] <- mean(F3.z[r][C5.at_2[][c2]]) }
+F5 [row] = F4.{rid, AF, gene}[r] + {
+  all[r] = F4.a0[r]
+  cases[r] = F4.a0_2[r]
+  both[r] = F4.a0_3[r]
+}
+collect F5
 ";
     assert_eq!(scheduled(&mt.rows()), rows);
 }
@@ -552,34 +571,38 @@ fn a_lookup_in_a_small_table_is_a_search_in_its_lists() {
         annotate(Axis::Rows, "x", Named::aggregate("sum", [product], None)),
     ]);
     let rows = "\
-F0[row] = read R.{rid, AF, gene}[row], E.{y}[row][col]
-F1[row] = read T.{name, score}[row]
-F2.name[][row] = F1.name[row]    # materialize
-F2.score[][row] = F1.score[row]
-F2.at[][row] = row
-F3 = F0 + at[row] = lookup(F0.gene[row], F2.name)
-F4 = F3 + score[row] = F2.score[][F3.at[row]]
-F5 = filter(F4, is_defined(score))    # with up
-F6[col] = read C.{pop}[col]
-F7.pop[][col] = F6.pop[col]    # materialize
-F7.at[][col] = col
-F8.at[][col] = lookup(F7.pop[][col], F2.name)    # materialize
-F9 = F5 + a0[row] += sum(F5.y[row][col] * F2.score[][F8.at[][col]]) over col
-F10 = F9 + score_2[row] = F2.score[][F9.at[row]]
-F11.rid[row] = F10.rid[row]
-F11.AF[row] = F10.AF[row]
-F11.gene[row] = F10.gene[row]
-F11.score[row] = F10.score_2[row]
-F11.x[row] = F10.a0[row]
-collect F11
+dims:
+  row  : key(rid)
+  col  : unkeyed
+  row1 : key(name)
+
+F [row] = read mt@1.R {rid, AF, gene}[row], mt@1.E {y}[row][col]
+T [row1] = read ht@1.T {name, score}[row1]
+@materialize
+T1 [][row1] = T.{name, score}[r1] + { at[][r1]: -> row1 (1:1, onto, ord) = r1 }
+F1 = F + { at[r]: ->? row1 = lookup(F.gene[r] in T1.name) }
+F2 = F1 + { score[r] = T1.score[][F1.at[r]] }
+F3 [row2 : kept] {+ up = coord} = filter(F2, is_defined(score))
+C [col] = read mt@1.C {pop}[col]
+@materialize
+C1 [][col] = C.{pop}[c] + { at[][c]: -> col (1:1, onto, ord) = c }
+@materialize
+F4 [] = { at[][c]: ->? row1 = lookup(C1.pop[][c] in T1.name) }
+F5 = F3 + { a0[r2] <- sum(F3.y[r2][c] * T1.score[][F4.at[][c]]) }
+F6 = F5 + { score_2[r2] = T1.score[][F5.at[r2]] }
+F7 [row2 : kept] = F6.{rid, AF, gene}[r2] + {
+  score[r2] = F6.score_2[r2]
+  x[r2] = F6.a0[r2]
+}
+collect F7
 ";
     assert_eq!(scheduled(&mt.rows()), rows);
 
     // Nothing has entries, so the columns are the rows of a table, which is not made into lists.
     let cols = after(&[annotate(Axis::Cols, "score", score("pop"))]);
     let cols = scheduled(&cols.cols().unwrap());
-    assert_eq!(cols.matches("materialize").count(), 1, "{cols}");
-    assert!(cols.contains("at[col] = lookup(F0.pop[col]"), "{cols}");
+    assert_eq!(cols.matches("@materialize").count(), 1, "{cols}");
+    assert!(cols.contains("= lookup(C.pop[c] in T1.name)"), "{cols}");
 
     // The size is of the fields that are read: the key and the score.
     let bytes = 8 * 2 * dataset.coordinates(dataset.table.only_role().unwrap().1) as u64;
@@ -621,22 +644,27 @@ fn a_lookup_in_a_large_table_is_one_join_of_rows_that_are_cut_alike() {
         schedule(&action, &dataset, limits).unwrap().to_string()
     };
     let rows = "\
-F0[row] = read R.{rid, AF, gene}[row], E.{y}[row][col]    # cut into 3 by rid
-F1[row] = read S.{pos, alt, depth}[row]    # cut into 3 by pos
-F2 = F0 + depth[row] = F1.depth[F0.rid[row]] else NA
-        + alt[row] = F1.alt[F0.rid[row]] else NA
-F3 = filter(F2, is_defined(depth))    # with up
-F4 = F3 + a0[row] += sum(F3.y[row][col] * F3.depth[row]) over col
-F5.rid[row] = F4.rid[row]
-F5.AF[row] = F4.AF[row]
-F5.gene[row] = F4.gene[row]
-F5.depth[row] = F4.depth[row]
-F5.x[row] = F4.a0[row]
-F5.alt[row] = F4.alt[row]
-collect F5
+dims:
+  row  : key(rid)
+  col  : unkeyed
+  row1 : key(pos)
+
+F [row] = read mt@1.R {rid, AF, gene}[row], mt@1.E {y}[row][col]  cut by rid at [4, 7]
+S [row1] = read sites@1.S {pos, alt, depth}[row1]  cut by pos at [4, 7]
+F1 = F + {
+  depth[r] = (S.depth[pos = F.rid[r]] else NA)
+  alt[r] = (S.alt[pos = F.rid[r]] else NA)
+}
+F2 [row2 : kept] {+ up = coord} = filter(F1, is_defined(depth))
+F3 = F2 + { a0[r2] <- sum(F2.y[r2][c] * F2.depth[r2]) }
+F4 [row2 : kept] = F3.{rid, AF, gene, depth}[r2] + {
+  x[r2] = F3.a0[r2]
+  alt[r2] = F3.alt[r2]
+}
+collect F4
 ";
     assert_eq!(within(3), rows);
-    assert_eq!(within(1).matches("# cut into 1 by").count(), 2);
+    assert_eq!(within(1).matches(" at []\n").count(), 2);
 }
 
 /// A dataset whose dimensions are all in files with these first and last keys.
@@ -894,24 +922,26 @@ fn groups_are_a_relation_that_a_pass_goes_on_from() {
     ]);
     // The rows are filtered by their entries, grouped and filtered again in one pass.
     let rows = "\
-F0[row] = read R.{AF, gene}[row], E.{GT, DP}[row][col]
-F1 = F0 + a0[row] += mean(F0.DP[row][col]) over col
-F2 = filter(F1, a0 > AF)    # with up
-F3.g[F2.gene[row]] = F2.gene[row]
-F3.a1[F2.gene[row]][col] += count()  weight is_defined(F2.GT[row][col])
-F4 = filter(F3, is_defined(g))    # with up
-F5 = F4 + a0[row] += mean(F4.a1[row][col]) over col
-F6.g[row] = F5.g[row]
-F6.most[row] = F5.a0[row]
-collect F6
+dims:
+  row : key(rid)
+  col : unkeyed
+
+F [row] = read mt@1.R {AF, gene}[row], mt@1.E {GT, DP}[row][col]
+F1 = F + { a0[r] <- mean(F.DP[r][c]) }
+F2 [row1 : kept] {+ up = coord} = filter(F1, a0 > AF)
+G [row2 : key(g)] = { a1[g = F2.gene[r1]][c] <- count()  where is_defined(F2.GT[r1][c]) }
+G1 [row3 : key(g)] {+ up = coord} = filter(G, is_defined(g))
+G2 = G1 + { a0[r3] <- mean(G1.a1[r3][c]) }
+G3 [row3 : key(g)] = G2.{g}[r3] + { most[r3] = G2.a0[r3] }
+collect G3
 ";
     assert_eq!(scheduled(&mt.rows()), rows);
     let cols = scheduled(&mt.cols().unwrap());
     let reduced = "\
-F5.g[F4.gene[row]] = F4.gene[row]
-F5.a0[F4.gene[row]][col] += mean(F4.DP[row][col])
-F6 = filter(F5, is_defined(g))    # with up
-F7.a0[][col] += mean(F6.a0[row][col]) over row    # materialize
+G [row2 : key(g)] = { a0[g = F2.gene[r1]][c] <- mean(F2.DP[r1][c]) }
+G1 [row3 : key(g)] {+ up = coord} = filter(G, is_defined(g))
+@materialize
+F3 [] = { a0[][c] <- mean(G1.a0[r3][c]) }
 ";
     assert!(cols.contains(reduced), "{cols}");
 }
@@ -1077,34 +1107,36 @@ fn dense_calls_are_made_strip_by_strip() {
     let action = restrict(&mt.rows().collect()).unwrap();
     let scheduled = schedule(&action, &dataset, Limits::default()).unwrap();
     let expected = "\
-F0[strip, row] = read R.{rid, AF, gene}[strip, row]    # cut into 3 by strip, with at
-F1.rid[strip][row] = F0.rid[strip, row]
-F1.AF[strip][row] = F0.AF[strip, row]
-F1.gene[strip][row] = F0.gene[strip, row]
-F1.at[strip][row] = F0.at[strip, row]
-F1.at_rid[strip][row] = point(F0.rid[strip, row], genome)
-F2[strip, col, row] = read V.{DP, present}[strip, col, row]    # cut into 3 by strip
-F3[strip, col, genome] = read B.{DP, covered}[strip, col, genome]    # cut into 3 by strip
-F4 = F1 + DP[strip][row, col] += first(F2.DP[strip, col, F1.at[strip][row]])  \
-weight F2.present[strip, col, F1.at[strip][row]]
-        + DP[strip][row, col] += first(F3.DP[strip, col, F1.at_rid[strip][row]])  \
-weight F3.covered[strip, col, F1.at_rid[strip][row]]
-        + exists[strip][row, col] += first(True)  \
-weight F2.present[strip, col, F1.at[strip][row]]
-        + exists[strip][row, col] += first(True)  \
-weight F3.covered[strip, col, F1.at_rid[strip][row]]
-F5.DP[F4.at[strip][row]][col] = F4.DP[strip][row, col]
-F5.exists[F4.at[strip][row]][col] = F4.exists[strip][row, col]
-F5.rid[F4.at[strip][row]] = F4.rid[strip][row]
-F5.AF[F4.at[strip][row]] = F4.AF[strip][row]
-F5.gene[F4.at[strip][row]] = F4.gene[strip][row]
-F6 = F5 + a0[row] += mean(F5.DP[row][col]) over col  weight F5.exists[row][col]
-F7 = filter(F6, a0 > AF)    # with up
-F8.rid[row] = F7.rid[row]
-F8.AF[row] = F7.AF[row]
-F8.gene[row] = F7.gene[row]
-F8.x[row] = F7.a0[row]
-collect F8
+dims:
+  row    : key(rid)
+  genome : continuous(chr1, 1..6)
+  col    : unkeyed
+grids:
+  row    = (strip, r) by mt@1.strips
+  genome = (strip, p) by mt@1.strips
+
+R [strip, r : row] {+ at = coord} = read mt@1.R {rid, AF, gene}  cut by strip at [1, 2]
+R1 [strip][r] = R.{rid, AF, gene, at}[strip, r] + { at_rid[strip][r]: ->? genome (1:1, ord) = point(R.rid[strip, r] in genome) }
+V [strip, col, r : row] = read mt@1.V {DP fill NA, present = True fill False}  cut by strip at [1, 2]
+B [strip, col, p : run] = read mt@1.B {DP fill NA, covered = True fill False}  cut by strip at [1, 2]
+R2 = R1 + {
+  DP[strip][r, c] <- first(V.DP[strip, c, R1.at[strip][r]])  where V.present[strip, c, R1.at[strip][r]]
+  exists[strip][r, c] <- first(True)  where V.present[strip, c, R1.at[strip][r]]
+
+  DP[strip][r, c] <- first(B.DP[strip, c, R1.at_rid[strip][r]])  where B.covered[strip, c, R1.at_rid[strip][r]]
+  exists[strip][r, c] <- first(True)  where B.covered[strip, c, R1.at_rid[strip][r]]
+}
+F [row] = {
+  DP[R2.at[strip][r]][c] = R2.DP[strip][r, c]
+  exists[R2.at[strip][r]][c] = R2.exists[strip][r, c]
+  rid[R2.at[strip][r]] = R2.rid[strip][r]
+  AF[R2.at[strip][r]] = R2.AF[strip][r]
+  gene[R2.at[strip][r]] = R2.gene[strip][r]
+}
+F1 = F + { a0[r] <- mean(F.DP[r][c])  where F.exists[r][c] }
+F2 [row1 : kept] {+ up = coord} = filter(F1, a0 > AF)
+F3 [row1 : kept] = F2.{rid, AF, gene}[r1] + { x[r1] = F2.a0[r1] }
+collect F3
 ";
     assert_eq!(scheduled.to_string(), expected);
 }

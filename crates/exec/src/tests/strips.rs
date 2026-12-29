@@ -25,6 +25,7 @@ use hail_core::types::{HailType, Name, Value, from_arrow};
 use proptest::prelude::*;
 
 use super::distributed::{FATES, SCRATCH, Workers, left_in};
+use super::source::prints_its_stored_plans;
 use super::stored::{PATH, block_on, engine, engine_on, fields, new_dataset, store_tables};
 use crate::engine::{Engine, EngineError, PlanError};
 use crate::lower::{LowerError, Step};
@@ -376,6 +377,7 @@ fn a_pipeline_on_dense_calls_gives_what_hail_2_defines() {
         let reference = methods.iter().fold(reference, |on, method| on.call(method));
         for (axis, table) in [(Axis::Rows, mt.rows()), (Axis::Cols, mt.cols().unwrap())] {
             let action = table.collect();
+            block_on(prints_its_stored_plans(&engine, &action)).map_err(TestCaseError::fail)?;
             let output = match block_on(engine.collect(&action)) {
                 Err(EngineError::Plan(
                     PlanError::Schedule(ScheduleError::NotBuilt { .. })

@@ -7,9 +7,9 @@ use super::frames::{Dataset, sort_key, term};
 use super::{Choices, values};
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
-    Body, Dimension, FieldType, Frame, Lookup, Places, ReadPart, Scheduled, ScheduledAction,
-    ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement, ScheduledSubscript,
-    Subscript, THIS, Target, Term,
+    Body, Dimension, FieldType, Frame, FrameError, Lookup, Places, ReadPart, Scheduled,
+    ScheduledAction, ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement,
+    ScheduledSubscript, Subscript, THIS, Target, Term,
 };
 use crate::types::{HailType, Name};
 
@@ -155,8 +155,35 @@ fn outputs<const N: usize>(
     (0..count).map(one).collect()
 }
 
+/// The frame of a statement, without the inputs and the subscripts that its lines turn out not to need.
+///
+/// # Errors
+///
+/// What else is wrong with it.
+pub fn of_needed(mut statement: ScheduledStatement<Expr>) -> Result<Scheduled, FrameError> {
+    loop {
+        match Scheduled::statement(statement.clone()) {
+            Err(FrameError::InputNotRead(name)) => {
+                statement.inputs.retain(|input| input.name != name);
+                // What goes through it is not needed either.
+                for input in &mut statement.inputs {
+                    input.at.retain(|_, at| {
+                        !matches!(at, ScheduledSubscript::Through(field) if field.input == name)
+                    });
+                }
+            }
+            Err(FrameError::SubscriptNotRead { input: name, role }) => {
+                let mut inputs = statement.inputs.iter_mut();
+                let input = inputs.find(|input| input.name == name);
+                input.expect("the error names an input").at.remove(&role);
+            }
+            found => return found,
+        }
+    }
+}
+
 fn built(statement: ScheduledStatement<Expr>) -> Scheduled {
-    Scheduled::statement(statement).expect("a well-typed statement")
+    of_needed(statement).expect("a well-typed statement")
 }
 
 /// The frame with some of its rows dropped, some of the time.

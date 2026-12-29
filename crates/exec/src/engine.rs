@@ -16,10 +16,10 @@ use datafusion::object_store::ObjectStore;
 use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::prelude::{SessionConfig, SessionContext};
-use hail_core::frames::{Action, FrameError, FrameKind};
+use hail_core::frames::{Action, FrameError, FrameKind, ScheduledAction};
 use hail_core::layout::Layout;
 use hail_core::restrict::restrict;
-use hail_core::schedule::{Limits, Metadata, ScheduleError, schedule};
+use hail_core::schedule::{Limits, ScheduleError, schedule};
 
 use crate::df_ext::{
     BufferLastMerge, Codec, ColumnsFirst, MergeSorted, NumberParametersLast, Planner, Scratch,
@@ -27,7 +27,7 @@ use crate::df_ext::{
 };
 use crate::distributed::processes::answer;
 use crate::distributed::{Cluster, Executor, Task, TaskOutput, Worker, delete, execute};
-use crate::lower::{Filled, LowerError, Lowered, Source, Step, lower};
+use crate::lower::{Filled, LowerError, Lowered, Step, lower};
 use crate::storage::{Datasets, NewDataset, StorageError, StoredDataset, Stores, directory, write};
 
 #[derive(Debug, thiserror::Error)]
@@ -55,17 +55,6 @@ pub enum EngineError {
 pub struct Output {
     pub layout: Layout,
     pub batches: Vec<RecordBatch>,
-}
-
-/// The plans of an action, through every pass.
-pub fn plan(
-    action: &Action,
-    metadata: &dyn Metadata,
-    source: &dyn Source,
-    limits: Limits,
-) -> Result<Lowered, PlanError> {
-    let scheduled = schedule(&restrict(action)?, metadata, limits)?;
-    Ok(lower(&scheduled, source)?)
 }
 
 /// The most entries a batch of rows should have, unless one row has more. A larger batch takes more
@@ -214,6 +203,15 @@ impl Engine {
 
     /// The plans of an action on stored datasets.
     pub async fn lower(&self, action: &Action) -> Result<Lowered, EngineError> {
+        let (scheduled, datasets) = self.schedule(action).await?;
+        Ok(lower(&scheduled, &datasets).map_err(PlanError::from)?)
+    }
+
+    /// The schedule of an action on stored datasets, and those datasets.
+    pub async fn schedule(
+        &self,
+        action: &Action,
+    ) -> Result<(ScheduledAction, Datasets), EngineError> {
         let sources = action.frames().into_iter();
         let sources: BTreeSet<_> = sources
             .filter_map(|frame| match frame.kind() {
@@ -230,7 +228,9 @@ impl Engine {
             },
             ..self.limits
         };
-        Ok(plan(action, &datasets, &datasets, limits)?)
+        let restricted = restrict(action).map_err(PlanError::from)?;
+        let scheduled = schedule(&restricted, &datasets, limits).map_err(PlanError::from)?;
+        Ok((scheduled, datasets))
     }
 
     /// Run the materialized frames, each after those it reads, and then the action. The result has

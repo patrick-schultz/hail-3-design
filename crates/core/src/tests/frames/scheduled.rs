@@ -13,9 +13,9 @@ use crate::frames::{
 use crate::layout::{Coord, Level, Rows, Stored, validate};
 use crate::model::{ModelField, ModelFrame, OnError, eval, eval_in_blocks};
 use crate::schedule::Metadata;
-use crate::testing::frames::{Dataset, dataset, term, weighted, with_sites};
+use crate::testing::frames::{Dataset, dataset, read_back_scheduled, term, weighted, with_sites};
 use crate::testing::scheduled::{
-    dimension, found_by, output, read_at, scheduled_action, sites, statement,
+    dimension, found_by, of_needed, output, read_at, scheduled_action, sites, statement,
 };
 use crate::testing::{Choices, generated};
 use crate::types::{HailType, Name, Value};
@@ -226,6 +226,40 @@ fn a_condition_reads_fields_with_one_value_for_each_row() {
         f.filter(&deep, "up").unwrap_err(),
         TypeError::UnknownField(FieldRef::new(THIS, "DP")).into()
     );
+}
+
+/// What no line needs would be computed, and is not in the printout.
+#[test]
+fn an_input_or_a_subscript_that_no_line_needs_is_an_error() {
+    let dataset = stored();
+    let all = columns(&dataset).all;
+    let f = entries(&dataset, Places::Every(dataset.extent("col"))).unwrap();
+    let col = [("col", "c")];
+    let w = output("w", col, None, term([Expr::field("C", "w")]));
+    let k = statement(None, ["c"], vec![read_at("C", &all, col)], [], vec![w]);
+    let k = Scheduled::statement(k).unwrap().materialize();
+
+    // `F + { x[r] <- sum(…) }`
+    let sum_of = |of: Expr, inputs| {
+        let sum = output("x", [], Some("sum"), term([of]));
+        let sum = statement(Some("F"), ["r", "c"], inputs, [("row", "r")], vec![sum]);
+        Scheduled::statement(sum)
+    };
+    let on_rows = read_at("F", &f, [("row", "r")]);
+    let on_entries = read_at("F", &f, [("row", "r"), ("col", "c")]);
+    let of_cols = read_at("K", &k, col);
+    let (w, dp) = (Expr::field("K", "w"), Expr::field("F", "DP"));
+    assert!(sum_of(w.clone(), vec![on_rows, of_cols.clone()]).is_ok());
+    assert!(sum_of(dp.clone(), vec![on_entries.clone()]).is_ok());
+    let unread = FrameError::InputNotRead("K".into());
+    let found = sum_of(dp, vec![on_entries.clone(), of_cols.clone()]);
+    assert_eq!(found.unwrap_err(), unread);
+    let unread = FrameError::SubscriptNotRead {
+        input: "F".into(),
+        role: "col".into(),
+    };
+    let found = sum_of(w, vec![on_entries, of_cols]);
+    assert_eq!(found.unwrap_err(), unread);
 }
 
 #[test]
@@ -571,7 +605,7 @@ fn tiles_mean_the_entries_they_hold() {
     let printed = format!("{tiles} is {tiles:?}");
     assert_eq!(
         printed,
-        "DP[st, cb][row, col] is DP[st, cb][row in st, col in cb]"
+        "[st, cb] {DP[row, col]} is [st, cb] {DP[row in st, col in cb]}"
     );
 
     let read = |source: &_, frame: &_| dataset.read(source, frame);
@@ -784,7 +818,10 @@ fn two_places_of_one_grid_are_each_in_a_block() {
     assert_eq!(c, c2);
     assert_eq!(product.depends_on("col"), [Name::from("cb")]);
     assert_eq!(product.depends_on("col2"), [Name::from("cb2")]);
-    assert_eq!(format!("{product:?}"), "x[cb, cb2][col in cb, col2 in cb2]");
+    assert_eq!(
+        format!("{product:?}"),
+        "[cb, cb2] {x[col in cb, col2 in cb2]}"
+    );
 
     // One name is not for places in both.
     let one = output("z", [("col", "c2")], None, term([Expr::field("P", "x")]));
@@ -826,11 +863,8 @@ fn boxes_have_a_size_for_each_variable_over_blocks() {
     assert_eq!(boxed.boxes(), Some(&whole[..]));
     assert_eq!(product.boxes(), None);
     let printed = ScheduledAction::Collect(boxed.clone()).to_string();
-    let mark = "over st, r    boxes (cb: 2, cb2: 1, st: 32)\n";
-    assert!(
-        printed.contains(mark) && !printed.contains("boxes (cb: 2, cb2: 1, st: 32) "),
-        "{printed}"
-    );
+    let mark = "} boxes (cb: 2, cb2: 1, st: 32)\n";
+    assert!(printed.contains(mark), "{printed}");
     let [plain, boxed] = [product.clone(), boxed].map(|frame| {
         let action = ScheduledAction::Collect(frame);
         in_strips(&dataset, &action, &[])
@@ -881,7 +915,7 @@ fn rows_are_left_out_by_a_weight_along_the_rows() {
         let outputs = vec![output("x", nested, Some("dot"), xy)];
         let mut half = statement(None, vars, inputs, blocks, outputs);
         change(&mut half);
-        Scheduled::statement(half).unwrap()
+        of_needed(half).unwrap()
     };
     let every = changed(&|_| {});
     let half = every.leave_out().unwrap();
@@ -898,7 +932,7 @@ fn rows_are_left_out_by_a_weight_along_the_rows() {
     let action = ScheduledAction::Collect(half.clone());
     let printed = action.to_string();
     assert!(
-        printed.contains("over st, r  weight F2.i[cb] <= F2.i[cb2]  else 0.0\n"),
+        printed.contains("  where B.i[cb] <= B.i[cb2]  fill 0.0\n"),
         "{printed}"
     );
     // The first two columns are a block, and the others are one: one corner is left out.
@@ -1034,7 +1068,10 @@ fn a_result_is_the_same_however_the_strips_are_cut() {
     });
     proptest!(ProptestConfig::with_cases(300), |((dataset, action, starts) in programs)| {
         let expected = in_strips(&dataset, &action, &[]);
-        prop_assert_eq!(in_strips(&dataset, &action, &starts), expected, "{} at {:?}", action, starts);
+        prop_assert_eq!(in_strips(&dataset, &action, &starts), expected.clone(), "{} at {:?}", action, starts);
+        let again = read_back_scheduled(&action, &dataset.stored_frames());
+        let again = again.map_err(TestCaseError::fail)?;
+        prop_assert_eq!(in_strips(&dataset, &again, &starts), expected, "{}", action);
         let mut cut = starts.clone();
         cut.dedup();
         cut.retain(|start| (1..dataset.extent("row")).contains(start));
@@ -1095,6 +1132,10 @@ proptest! {
     ) {
         let meaning = action.meaning().unwrap();
         let read = |source: &_, frame: &_| dataset.read(source, frame);
-        prop_assert!(eval(&meaning, &read, OnError::Raise).is_ok());
+        let found = eval(&meaning, &read, OnError::Raise).unwrap();
+        // And it can be read from what it prints.
+        let again = read_back_scheduled(&action, &dataset.stored_frames());
+        let again = again.map_err(TestCaseError::fail)?.meaning().unwrap();
+        prop_assert_eq!(eval(&again, &read, OnError::Raise).unwrap(), found, "{}", action);
     }
 }

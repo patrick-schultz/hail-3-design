@@ -92,7 +92,11 @@ pub fn range(n: usize) -&gt; Frame;                                  // the inte
 pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: WriteTarget }, /* … */ }
 impl Action {
     pub fn parse(text: &amp;str, stored: &amp;[Frame]) -&gt; Result&lt;Action, ParseError&gt;;   // what an action prints, given the stored frames it can read
-}</code></pre>
+}
+impl ScheduledAction {
+    pub fn parse(text: &amp;str, stored: &amp;[StoredFrame]) -&gt; Result&lt;ScheduledAction, ParseError&gt;;
+}
+pub struct StoredFrame { pub frame: Frame, pub counts: BTreeMap&lt;Name, usize&gt;, pub strips: Option&lt;Layout&gt; }   // what a text does not say of how a frame is stored</code></pre>
     <p>
       Every constructor type-checks what it builds.
       The statement and the constructors are public and matchable, because <code>restrict</code>, <code>schedule</code>, <code>lower</code> and <code>model</code> each handle every form.
@@ -124,6 +128,11 @@ impl Action {
       The action that is read prints as the same text, and <a href="model.html"><code>model</code></a> evaluates it to the same result.
       Reading goes through the constructors, and a fact of an index field that is not the one they find is an error.
       So a printout that leaves out a fact, a weight or a dimension fails the law.
+    </p>
+    <p id="scheduled-text-round-trip">
+      <strong>So can a scheduled action.</strong>
+      It has to give the same result, and <a href="lower.html#suite">the same plan</a>, which is the part that notices when the text leaves out how a frame is run, such as the keys that a scan is cut at.
+      The only things that the text does not have are facts of the stored datasets: how many coordinates a stored list has, and the layout of what is stored in strips.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
@@ -671,6 +680,8 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
       The two forms differ in what a frame may hold.
       An unscheduled frame’s fields all span exactly its dimensions.
       A scheduled frame is one relation over the <em>top-level</em> variables, those in <a href="schedule.html#two-brackets">the first bracket</a>, and every field is a value on each of its rows.
+      In a scheduled statement, an input or a subscript that no line needs is an error: it would be computed, and a person could not see it in the printout.
+      The inputs are in the order in which the lines read them, because the order of the joins follows from it.
       When only <code>r</code> is top-level, <code>GT[r]</code> is a list over the columns and <code>qc[r]</code> a struct, and one frame holds both.
       Each field keeps the dimensions it was declared to span (<a href="schedule.html#what-shares-a-relation">what shares a relation</a>).
     </p>

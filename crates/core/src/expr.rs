@@ -20,7 +20,7 @@ use datafusion_functions::core::expr_fn::{get_field, named_struct};
 use crate::functions::{self, ScalarFunction, if_else, literal, resolve};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
 
-pub(crate) use text::parse;
+pub(crate) use text::{parse, parse_literal, write_literal};
 
 /// A field of one of the inputs in scope, written `input.field`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

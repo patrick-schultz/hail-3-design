@@ -68,11 +68,12 @@ impl Scope {
 
     /// The values of an expression along a nested variable, as a list.
     pub fn list(&self, expr: &TypedExpr, var: &Name) -> DfExpr {
+        let types = types_read(expr);
         let mut lists: Vec<(FieldRef, DfExpr)> = Vec::new();
-        for field in expr.fields_read() {
-            let read = &self.reads[&field];
+        for (field, _) in &types {
+            let read = &self.reads[field];
             if read.over.as_ref() == Some(var) {
-                lists.push((field, read.expr.clone()));
+                lists.push((field.clone(), read.expr.clone()));
             }
         }
         if lists.is_empty() {
@@ -81,11 +82,10 @@ impl Scope {
         if let hail_core::expr::TypedKind::Field(_) = expr.kind() {
             return lists.remove(0).1;
         }
-        let types = types_read(expr);
         let body = translate(
             expr,
             &|field| match lists.iter().position(|(list, _)| list == field) {
-                Some(i) => element(i, &types[field].arrow()),
+                Some(i) => element(i, &type_of(&types, field)),
                 None => self.reads[field].expr.clone(),
             },
         );
@@ -97,7 +97,7 @@ impl Scope {
     pub fn tile(&self, expr: &TypedExpr, vars: [&Name; 2]) -> Option<DfExpr> {
         let types = types_read(expr);
         let mut tiles: Vec<(FieldRef, DfExpr)> = Vec::new();
-        for field in types.keys() {
+        for (field, _) in &types {
             match self.tiles.get(field) {
                 Some((tile, over)) if over.each_ref() == vars => {
                     tiles.push((field.clone(), tile.clone()));
@@ -112,7 +112,7 @@ impl Scope {
         if let hail_core::expr::TypedKind::Field(_) = expr.kind() {
             return Some(tiles.remove(0).1);
         }
-        let ty = |field: &FieldRef| types[field].arrow();
+        let ty = |field: &FieldRef| type_of(&types, field);
         let cell = translate(
             expr,
             &|field| match tiles.iter().position(|(tile, _)| tile == field) {
@@ -164,12 +164,25 @@ impl Scope {
     }
 }
 
-fn types_read(expr: &TypedExpr) -> BTreeMap<FieldRef, HailType> {
-    use hail_core::expr::TypedKind;
-    match expr.kind() {
-        TypedKind::Field(field) => [(field.clone(), expr.ty().clone())].into(),
-        kind => kind.children().flat_map(types_read).collect(),
+/// The fields that an expression reads, in the order in which it does.
+fn types_read(expr: &TypedExpr) -> Vec<(FieldRef, HailType)> {
+    fn add(expr: &TypedExpr, found: &mut Vec<(FieldRef, HailType)>) {
+        use hail_core::expr::TypedKind;
+        match expr.kind() {
+            TypedKind::Field(field) if found.iter().any(|(other, _)| other == field) => {}
+            TypedKind::Field(field) => found.push((field.clone(), expr.ty().clone())),
+            kind => kind.children().for_each(|child| add(child, found)),
+        }
     }
+    let mut found = Vec::new();
+    add(expr, &mut found);
+    found
+}
+
+fn type_of(types: &[(FieldRef, HailType)], field: &FieldRef) -> DataType {
+    let mut types = types.iter();
+    let (_, ty) = types.find(|(other, _)| other == field).expect("it is read");
+    ty.arrow()
 }
 
 /// What an aggregator does with the nested variables of its arguments.

@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
     Action, Body, Branch, Clause, Dimension, DimensionKind, Domain, FieldType, Frame, FrameKind,
-    Input, Key, SourceId, Statement, Subscript, THIS, Term,
+    Input, Key, ScheduledAction, SourceId, Statement, StoredFrame, Subscript, THIS, Term,
 };
 use crate::hail2::{COVERED, PRESENT};
 use crate::layout::{Coord, Layout, Rows, Stored, StoredField};
 use crate::model::{ModelField, ModelFrame};
-use crate::schedule::Metadata;
+use crate::schedule::{Metadata, stored_frame};
 use crate::types::{HailType, Name, Value, key_order};
 
 use super::exprs::{self, Shape};
@@ -111,6 +111,8 @@ pub struct Dataset {
     pub table: Frame,
     /// And one with the first field of the row key as its key, or with two fields that are like it.
     pub sites: Frame,
+    /// The calls and the reference blocks, if there are some.
+    variants: Vec<Frame>,
     data: BTreeMap<Name, ModelFrame>,
 }
 
@@ -129,7 +131,14 @@ impl Dataset {
             &self.table,
             &self.sites,
         ];
-        frames.map(Frame::clone).into()
+        let frames = frames.into_iter().chain(&self.variants);
+        frames.cloned().collect()
+    }
+
+    /// The same, as [`ScheduledAction::parse`] asks for them.
+    pub fn stored_frames(&self) -> Vec<StoredFrame> {
+        let frames = self.stored().into_iter();
+        frames.map(|frame| stored_frame(self, &frame)).collect()
     }
 
     /// The values of a stored frame, as [`eval`](crate::model::eval) asks for them.
@@ -318,6 +327,7 @@ pub fn dataset(choices: &mut Choices) -> Dataset {
         entries,
         table,
         sites,
+        variants: vec![],
         data,
     }
 }
@@ -410,6 +420,7 @@ impl Dataset {
                 (COVERED, HailType::Bool, covered),
             ],
         );
+        self.variants = vec![calls.clone(), reference.clone()];
         (self, calls, reference)
     }
 }
@@ -959,6 +970,30 @@ pub fn read_back(action: &Action, stored: &[Frame]) -> Result<Action, String> {
     let mut read = Vec::new();
     for text in &texts {
         let action = Action::parse(text, stored).map_err(|error| format!("{error}\n{text}"))?;
+        let again = [action.to_string(), format!("{action:#}")];
+        if again != texts {
+            return Err(format!("{text}\nprints as\n{}{}", again[0], again[1]));
+        }
+        read.push(action);
+    }
+    Ok(read.remove(0))
+}
+
+/// The scheduled action that is read from what this one prints, if it prints the same, as
+/// [`read_back`] has it.
+///
+/// # Errors
+///
+/// If it does not, or if what is printed cannot be read.
+pub fn read_back_scheduled(
+    action: &ScheduledAction,
+    stored: &[StoredFrame],
+) -> Result<ScheduledAction, String> {
+    let texts = [action.to_string(), format!("{action:#}")];
+    let mut read = Vec::new();
+    for text in &texts {
+        let action = ScheduledAction::parse(text, stored);
+        let action = action.map_err(|error| format!("{error}\n{text}"))?;
         let again = [action.to_string(), format!("{action:#}")];
         if again != texts {
             return Err(format!("{text}\nprints as\n{}{}", again[0], again[1]));

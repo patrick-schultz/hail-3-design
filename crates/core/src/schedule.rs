@@ -41,7 +41,7 @@ use crate::frames::{
     Action, Body, Branch, Cell, Cuts, Dimension, DimensionKind, FieldType, Frame, FrameError,
     FrameKind, Key, Lookup, Match, NO_BLOCKS, Place, Places, ReadPart, ReadStrips, Scheduled,
     ScheduledAction, ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement,
-    ScheduledSubscript, Statement, Subscript, THIS, Target, Term, Tiles,
+    ScheduledSubscript, Statement, StoredFrame, Subscript, THIS, Target, Term, Tiles,
 };
 use crate::layout::{Coord, Layout};
 use crate::types::{Name, Value, key_order, unused_name};
@@ -60,6 +60,18 @@ pub trait Metadata {
     /// The layout of a frame that is stored in strips of the genome, and how many there are. The strip is
     /// its first variable, and the columns are the next if it is over them.
     fn strips(&self, frame: &Frame) -> Option<(Layout, usize)>;
+}
+
+/// What [`ScheduledAction::parse`] has to know of a stored frame.
+pub fn stored_frame(metadata: &dyn Metadata, frame: &Frame) -> StoredFrame {
+    let listed = frame.roles().iter();
+    let listed = listed.filter(|(_, dimension)| dimension.domain().is_none());
+    let counts = listed.map(|(role, over)| (role.clone(), metadata.coordinates(over)));
+    StoredFrame {
+        frame: frame.clone(),
+        counts: counts.collect(),
+        strips: metadata.strips(frame).map(|(layout, _)| layout),
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1289,9 +1301,6 @@ impl<'a> Scheduler<'a> {
             wanted.push(Want::on_rows(of));
         }
         let mut columns = self.relation(parent, wanted, cut)?;
-        if columns.frame.rows().is_none() {
-            return not_built(made, ONLY_ENTRIES);
-        }
         (columns.frame, _) = self.make(made, &columns)?;
         Ok(columns)
     }
@@ -1606,17 +1615,13 @@ impl<'a> Scheduler<'a> {
         index: Option<Name>,
     ) -> Result<Scheduled> {
         let (layout, strips) = self.strips(of, stored)?;
-        let listed = stored.roles().iter();
-        let listed = listed.filter(|(_, dimension)| dimension.domain().is_none());
         let partitions = self.limits.partitions.clamp(1, strips.max(1));
         Ok(Scheduled::strips(ReadStrips {
             frame: stored.clone(),
             fields,
             index,
             layout,
-            counts: listed
-                .map(|(role, dimension)| (role.clone(), self.metadata.coordinates(dimension)))
-                .collect(),
+            counts: stored_frame(self.metadata, stored).counts,
             cuts: (1..partitions).map(|i| i * strips / partitions).collect(),
         })?)
     }
@@ -1814,7 +1819,7 @@ impl<'a> Scheduler<'a> {
         let key = into.key_names().iter().map(|name| {
             let field = whole(into, name);
             let columns = self.small(&field, Some(over))?;
-            let input = inputs.add(&columns.frame, BTreeMap::new());
+            let input = inputs.whole(&columns.frame);
             Ok(FieldRef::new(&input, columns.name(&field)))
         });
         let key = key.collect::<Result<_>>()?;
@@ -2053,7 +2058,13 @@ impl<'a> Scheduler<'a> {
             }
             dot
         });
-        let top = [&block, &other_block];
+        // A role over blocks is called after the one over their places: `row_cb` for `row`.
+        let mut top = Vec::new();
+        for (role, var) in &nested {
+            let blocks = if var == col { &block } else { &other_block };
+            let role = unused_name(&taken, &format!("{role}_{block}"));
+            top.push((role, Target::Var(blocks.clone())));
+        }
         let product = Scheduled::statement(ScheduledStatement {
             extends: None,
             vars: vec![
@@ -2065,9 +2076,7 @@ impl<'a> Scheduler<'a> {
                 (other_col.clone(), c),
             ],
             inputs,
-            top: top
-                .map(|var| (var.clone(), Target::Var(var.clone())))
-                .into(),
+            top,
             outputs: outputs.collect(),
         })?;
         let sizes = [block, other_block, strip].into_iter();
@@ -2515,9 +2524,9 @@ impl<'a> Scheduler<'a> {
             names.insert(field.clone().into(), name);
         }
         let lists = self.lists(cols)?;
-        let of_lists = inputs.add_here(&lists.columns.frame);
         let mut places = Vec::new();
         for (into, at) in lists.places.iter().filter(|(into, _)| into != cols) {
+            let of_lists = inputs.read(&lists.columns.frame, at, None);
             let taken: Vec<&Name> = outputs.iter().map(|output| &output.name).collect();
             let place = unused_name(&taken, "at");
             let through = Subscript::Through(FieldRef::new(&of_lists, at));
@@ -2722,6 +2731,8 @@ struct Inputs<'s, 'a> {
     inputs: Vec<ScheduledInput>,
     /// The sets of columns that entries are gathered from.
     gathered: Vec<Dimension>,
+    /// Those whose whole lists a Lookup searches.
+    whole: Vec<Name>,
 }
 
 impl<'s, 'a> Inputs<'s, 'a> {
@@ -2785,11 +2796,11 @@ impl<'s, 'a> Inputs<'s, 'a> {
             names,
             inputs: vec![],
             gathered: vec![],
+            whole: vec![],
         };
         if let Some(rows) = rows {
-            let mut at = inputs.at_cols(&rows.frame);
             let (var, _) = inputs.row.as_ref().expect("there are rows");
-            at.insert(var.clone(), ScheduledSubscript::Var(var.clone()));
+            let at = [(var.clone(), ScheduledSubscript::Var(var.clone()))].into();
             inputs.inputs.push(ScheduledInput {
                 name: names[0].into(),
                 frame: rows.frame.clone(),
@@ -2799,24 +2810,53 @@ impl<'s, 'a> Inputs<'s, 'a> {
         Ok(inputs)
     }
 
-    /// Where the lists of a frame are read if that is at the column variable.
-    fn at_cols(&self, frame: &Scheduled) -> BTreeMap<Name, ScheduledSubscript> {
-        let nested = frame.fields().iter().flat_map(|field| &field.nested);
-        let at = nested.filter_map(|(role, dimension)| {
-            let (var, cols) = self.col.as_ref()?;
-            (dimension == cols).then(|| (role.clone(), ScheduledSubscript::Var(var.clone())))
+    /// The input that has a field of a small frame. Its list is read at the column variable, or at what an
+    /// index field holds.
+    fn read(&mut self, frame: &Scheduled, field: &Name, by: Option<&FieldRef>) -> Name {
+        let nested = &frame.field(field).expect("it has the field").nested;
+        let at = nested.iter().filter_map(|(role, over)| match by {
+            Some(by) => Some((role.clone(), ScheduledSubscript::Through(by.clone()))),
+            None => Some((role.clone(), self.at_col(over)?)),
         });
-        at.collect()
-    }
-
-    /// A small frame, with its lists read at the column variable.
-    fn add_here(&mut self, frame: &Scheduled) -> Name {
-        let at = self.at_cols(frame);
+        let at: BTreeMap<Name, ScheduledSubscript> = at.collect();
+        let agrees = |input: &&mut ScheduledInput| {
+            let is_same = |(role, at)| input.at.get(role).is_none_or(|known| known == at);
+            input.frame == *frame && !self.whole.contains(&input.name) && at.iter().all(is_same)
+        };
+        if let Some(input) = self.inputs.iter_mut().find(agrees) {
+            input.at.extend(at);
+            return input.name.clone();
+        }
         self.add(frame, at)
     }
 
+    /// The column variable, if this is what it is over.
+    fn at_col(&self, over: &Dimension) -> Option<ScheduledSubscript> {
+        let (var, cols) = self.col.as_ref()?;
+        (over == cols).then(|| ScheduledSubscript::Var(var.clone()))
+    }
+
+    /// The input that has the whole lists of a small frame.
+    fn whole(&mut self, frame: &Scheduled) -> Name {
+        let mut inputs = self.inputs.iter();
+        let is_it =
+            |input: &&ScheduledInput| input.frame == *frame && self.whole.contains(&input.name);
+        if let Some(input) = inputs.find(is_it) {
+            return input.name.clone();
+        }
+        let name = self.add(frame, BTreeMap::new());
+        self.whole.push(name.clone());
+        name
+    }
+
     fn add(&mut self, frame: &Scheduled, at: BTreeMap<Name, ScheduledSubscript>) -> Name {
-        add(&mut self.inputs, self.names[1], frame, at)
+        let name = Name::from(format!("{}{}", self.names[1], self.inputs.len()));
+        self.inputs.push(ScheduledInput {
+            name: name.clone(),
+            frame: frame.clone(),
+            at,
+        });
+        name
     }
 
     fn field(&mut self, read: &Read) -> Result<FieldRef> {
@@ -2830,13 +2870,9 @@ impl<'s, 'a> Inputs<'s, 'a> {
         }
         let by = self.field(by)?;
         let columns = self.scheduler.small(&read.of, Some(into))?;
-        let lists = columns.frame.fields().iter();
-        let roles = lists.flat_map(|field| &field.nested).map(|(role, _)| {
-            let through = ScheduledSubscript::Through(by.clone());
-            (role.clone(), through)
-        });
-        let input = self.add(&columns.frame, roles.collect());
-        Ok(FieldRef::new(&input, columns.name(&read.of)))
+        let field = columns.name(&read.of);
+        let input = self.read(&columns.frame, field, Some(&by));
+        Ok(FieldRef::new(&input, field))
     }
 
     /// A field at the variables of the statement.
@@ -2845,10 +2881,13 @@ impl<'s, 'a> Inputs<'s, 'a> {
             Some(rows) if !self.scheduler.is_small(&read.0) => {
                 let name = rows.name(read);
                 let field = rows.frame.field(name).expect("it has the field");
-                if let [(role, _)] = &field.nested[..] {
+                if let [(role, over)] = &field.nested[..] {
                     let mut sets = rows.sets.iter();
                     let (set, _) = sets.find(|(_, other)| other == role).expect("its columns");
-                    if Some(set) != self.cols && !self.gathered.contains(set) {
+                    if Some(set) == self.cols {
+                        let at = self.at_col(over).expect("it is over these columns");
+                        self.inputs[0].at.insert(role.clone(), at);
+                    } else if !self.gathered.contains(set) {
                         self.gather(set, role)?;
                     }
                 }
@@ -2863,8 +2902,9 @@ impl<'s, 'a> Inputs<'s, 'a> {
     fn gather(&mut self, set: &Dimension, role: &Name) -> Result<()> {
         let cols = self.cols.expect("only these have entries");
         let lists = self.scheduler.lists(cols)?;
-        let input = self.add_here(&lists.columns.frame);
-        let through = ScheduledSubscript::Through(FieldRef::new(&input, lists.place(set)));
+        let place = lists.place(set);
+        let input = self.read(&lists.columns.frame, place, None);
+        let through = ScheduledSubscript::Through(FieldRef::new(&input, place));
         self.inputs[0].at.insert(role.clone(), through);
         self.gathered.push(set.clone());
         Ok(())
@@ -2872,8 +2912,9 @@ impl<'s, 'a> Inputs<'s, 'a> {
 
     fn small(&mut self, field: &Field) -> Result<FieldRef> {
         let columns = self.scheduler.small(field, self.cols)?;
-        let input = self.add_here(&columns.frame);
-        Ok(FieldRef::new(&input, columns.name(field)))
+        let field = columns.name(field);
+        let input = self.read(&columns.frame, field, None);
+        Ok(FieldRef::new(&input, field))
     }
 
     fn statement(
@@ -2909,7 +2950,8 @@ impl<'s, 'a> Inputs<'s, 'a> {
         })?)
     }
 
-    /// With an input that lists the columns, if nothing that is read does.
+    /// With something that lists the columns, if nothing that is read does: entries that the rows have, or else
+    /// a small frame.
     fn listed(mut self) -> Result<Inputs<'s, 'a>> {
         if let (Some((var, _)), Some(cols)) = (&self.col, self.cols) {
             let lists = |input: &ScheduledInput| {
@@ -2919,24 +2961,19 @@ impl<'s, 'a> Inputs<'s, 'a> {
                     .any(|at| *at == ScheduledSubscript::Var(var.clone()))
             };
             if !self.inputs.iter().any(lists) {
-                let lists = self.scheduler.lists(cols)?;
-                self.add_here(&lists.columns.frame);
-            }
-        }
-        if let Some(rows) = self.rows
-            && rows.frame.rows().is_none()
-        {
-            // The rows are then known from a field that can be read, at the columns there are here.
-            let at = &self.inputs[0].at;
-            let can_read =
-                |nested: &[(Name, Dimension)]| nested.iter().all(|(role, _)| at.contains_key(role));
-            if !rows
-                .frame
-                .fields()
-                .iter()
-                .any(|field| can_read(&field.nested))
-            {
-                return not_built(self.of, ONLY_ENTRIES);
+                let nested = |frame: &Scheduled| {
+                    let fields = frame.fields().iter();
+                    fields
+                        .flat_map(|field| &field.nested)
+                        .find_map(|(role, over)| Some((role.clone(), self.at_col(over)?)))
+                };
+                if let Some((role, at)) = self.rows.and_then(|rows| nested(&rows.frame)) {
+                    self.inputs[0].at.insert(role, at);
+                } else {
+                    let lists = self.scheduler.lists(cols)?.columns.frame;
+                    let at = nested(&lists).expect("it has lists over the columns");
+                    self.add(&lists, [at].into());
+                }
             }
         }
         Ok(self)

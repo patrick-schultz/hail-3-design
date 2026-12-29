@@ -7,10 +7,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::print::{facts, needs_order, signature};
+use super::print::{DIMENSION_WORDS, facts, needs_order, signature};
 use super::{
     Action, Body, Branch, Cell, Clause, Dimension, DimensionKind, Domain, FieldType, Frame,
-    FrameError, FrameKind, IndexType, Input, Key, Match, Place, Statement, Subscript, THIS, Term,
+    FrameError, FrameKind, IndexType, Input, Key, Match, Place, SourceId, Statement, Subscript,
+    THIS, Term,
 };
 use crate::expr::{Expr, FieldRef, parse as parse_expr};
 use crate::text::{Cursor, ParseError, in_identifier};
@@ -21,25 +22,18 @@ type Result<T> = std::result::Result<T, ParseError>;
 impl Action {
     /// The action that a text says, which reads some of these stored frames.
     pub fn parse(text: &str, stored: &[Frame]) -> Result<Action> {
-        let mut parser = Parser {
-            text: Cursor::new(text),
-            stored,
-            given: vec![],
-            dimensions: HashMap::new(),
-            frames: HashMap::new(),
-            made: 0,
-        };
-        parser.action()
+        Parser::new(text, stored.to_vec()).action()
     }
 }
 
-struct Parser<'a> {
-    text: Cursor<'a>,
-    stored: &'a [Frame],
+/// What a text has said so far. `F` is a frame that it has.
+pub(super) struct Parser<'a, F> {
+    pub text: Cursor<'a>,
+    pub stored: Vec<Frame>,
     /// The dimensions that the text starts with.
     given: Vec<Given<'a>>,
     dimensions: HashMap<Name, Known>,
-    frames: HashMap<Name, Built>,
+    pub frames: HashMap<Name, F>,
     /// How many dimensions were made.
     made: usize,
 }
@@ -53,8 +47,8 @@ struct Given<'a> {
 /// A dimension, and its place among all of them: that of the given one it comes from, and then when it
 /// was made.
 #[derive(Clone)]
-struct Known {
-    dimension: Dimension,
+pub(super) struct Known {
+    pub dimension: Dimension,
     order: (usize, usize),
 }
 
@@ -89,8 +83,8 @@ struct Fields<'a> {
 }
 
 /// What is said of an index field.
-struct Arrow<'a> {
-    at: Cursor<'a>,
+pub(super) struct Arrow<'a> {
+    pub at: Cursor<'a>,
     into: Name,
     never_na: bool,
     /// In the order of [`facts`].
@@ -110,44 +104,138 @@ struct Draft<'a> {
 }
 
 /// A name without the digits at its end.
-fn without_number(id: &str) -> &str {
+pub(super) fn without_number(id: &str) -> &str {
     id.trim_end_matches(|c: char| c.is_ascii_digit())
 }
 
-fn same_kind(a: &DimensionKind, b: &DimensionKind) -> bool {
+pub(super) fn same_kind(a: &DimensionKind, b: &DimensionKind) -> bool {
     signature(a) == signature(b)
 }
 
-impl<'a> Parser<'a> {
-    fn action(&mut self) -> Result<Action> {
-        if self.text.word() == "dims" && self.text.is_name_before(":") {
-            self.text.eat_word("dims");
-            self.text.expect(":")?;
-            while self.text.is_name_before(":") {
-                self.given()?;
-            }
-        }
-        loop {
-            if self.text.word() == "collect" {
-                self.text.eat_word("collect");
-                let (_, built) = self.known_frame()?;
-                if !self.text.rest().is_empty() {
-                    return self.text.expected("the end");
-                }
-                let unread = |given: &&Given| !self.dimensions.contains_key(&given.id);
-                if let Some(given) = self.given.iter().find(unread) {
-                    return given
-                        .at
-                        .error(format!("no frame has the dimension {}", given.id));
-                }
-                return Ok(Action::Collect(built.frame));
-            }
-            self.frame()?;
+/// Whether `path@version` is this dataset. Any version is if there is none.
+pub(super) fn is_source(source: &SourceId, path: &Name, version: Option<&Name>) -> bool {
+    source.path == *path && version.is_none_or(|version| source.version == *version)
+}
+
+impl<'a, F: Clone> Parser<'a, F> {
+    pub fn new(text: &'a str, stored: Vec<Frame>) -> Parser<'a, F> {
+        Parser {
+            text: Cursor::new(text),
+            stored,
+            given: vec![],
+            dimensions: HashMap::new(),
+            frames: HashMap::new(),
+            made: 0,
         }
     }
 
+    /// The dimensions that a text starts with.
+    pub fn all_given(&mut self) -> Result<()> {
+        if self.text.word() == "dims" && self.text.is_name_before(":") {
+            self.text.eat_word("dims");
+            self.text.expect(":")?;
+            while self.text.is_name_before(":") && self.text.word() != "grids" {
+                self.given()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every dimension that the text starts with is one that a frame has.
+    pub fn check_given(&self) -> Result<()> {
+        let unread = |given: &&Given| !self.dimensions.contains_key(&given.id);
+        match self.given.iter().find(unread) {
+            None => Ok(()),
+            Some(given) => given
+                .at
+                .error(format!("no frame has the dimension {}", given.id)),
+        }
+    }
+
+    /// `mt@1`. A text can leave the version out.
+    pub fn source(&mut self) -> Result<(Name, Option<Name>)> {
+        let path = self.text.name()?;
+        if !self.text.eat("@") {
+            return Ok((path, None));
+        }
+        let rest = self.text.rest();
+        let end = rest.find(|c| !in_identifier(c)).unwrap_or(rest.len());
+        let version = if end == 0 {
+            self.text.name()?
+        } else {
+            rest[..end].into()
+        };
+        self.text.pass(end);
+        Ok((path, Some(version)))
+    }
+
+    /// The stored frame that `mt@1.E` names.
+    pub fn stored_frame(&mut self) -> Result<Frame> {
+        let at = self.text;
+        let (path, version) = self.source()?;
+        self.text.expect(".")?;
+        let name = self.text.name()?;
+        let is_it = |frame: &&Frame| match frame.kind() {
+            FrameKind::Read {
+                source,
+                name: stored,
+            } => is_source(source, &path, version.as_ref()) && *stored == name,
+            _ => false,
+        };
+        match self.stored.iter().find(is_it) {
+            Some(frame) => Ok(frame.clone()),
+            None => at.error(format!("no stored frame {name} of {path} is known")),
+        }
+    }
+
+    /// The role of a stored frame that a text calls `[row]` or `[role: row]`, and its dimension.
+    pub fn stored_role(
+        &self,
+        at: Cursor,
+        stored: &Frame,
+        role: Option<&Name>,
+        id: &Name,
+    ) -> Result<(Name, Dimension)> {
+        let found = match role {
+            Some(role) => stored.roles().get_key_value(role),
+            None => {
+                let is_labelled = |id: &str| {
+                    let role = stored.roles().get_key_value(id);
+                    role.filter(|(role, over)| *role == over.label())
+                };
+                is_labelled(id).or_else(|| is_labelled(without_number(id)))
+            }
+        };
+        let found = found.or_else(|| {
+            // It has the label of another dimension that is continuous and has the same points.
+            let known = &self.dimensions.get(id)?.dimension;
+            stored.roles().iter().find(|(_, over)| *over == known)
+        });
+        match (found, stored.kind()) {
+            (Some((role, dimension)), _) => Ok((role.clone(), dimension.clone())),
+            (None, FrameKind::Read { name, .. }) => {
+                at.error(format!("{name} has no dimension {id}"))
+            }
+            _ => unreachable!("only a read is stored"),
+        }
+    }
+
+    /// Let `id` be the name of a dimension that is under `dims:`.
+    pub fn bind_given(&mut self, at: Cursor, id: &Name, dimension: &Dimension) -> Result<()> {
+        let Some(place) = self.given.iter().position(|given| given.id == *id) else {
+            return at.error(format!("{id} is not under `dims:`"));
+        };
+        if !same_kind(&self.given[place].kind, dimension.kind()) {
+            let known = signature(dimension.kind());
+            return self.given[place]
+                .at
+                .error(format!("{id} is known to be {known}"));
+        }
+        self.bind(at, id, dimension.clone(), (place, 0))
+    }
+
     /// `row : key(rid)`
-    fn given(&mut self) -> Result<()> {
+    pub fn given(&mut self) -> Result<()> {
         let at = self.text;
         let id = self.text.name()?;
         self.text.expect(":")?;
@@ -159,11 +247,8 @@ impl<'a> Parser<'a> {
         if self.given.iter().any(|given| given.id == id) {
             return at.error(format!("the dimension {id} is there twice"));
         }
-        let label = without_number(&id);
-        let is_numbered = self.given.iter().any(|given| *given.id == *label);
         if let DimensionKind::Continuous { domain } = &kind {
-            let label = if is_numbered { label } else { &*id };
-            let dimension = Dimension::continuous(label, domain.clone());
+            let dimension = Dimension::continuous(self.label(&id), domain.clone());
             self.bind(at, &id, dimension, (self.given.len(), 0))?;
         }
         self.given.push(Given { id, kind, at });
@@ -171,7 +256,7 @@ impl<'a> Parser<'a> {
     }
 
     /// How a dimension's coordinates are told apart, if that is next.
-    fn kind(&mut self) -> Result<Option<DimensionKind>> {
+    pub fn kind(&mut self) -> Result<Option<DimensionKind>> {
         let mut discrete = |word: &str, key| {
             let is_next = self.text.eat_word(word);
             is_next.then_some(DimensionKind::Discrete { key, ties: false })
@@ -209,7 +294,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Names with commas between them, up to `end`.
-    fn names(&mut self, end: &str) -> Result<Vec<Name>> {
+    pub fn names(&mut self, end: &str) -> Result<Vec<Name>> {
         let mut names = Vec::new();
         while !self.text.eat(end) {
             if !names.is_empty() {
@@ -225,7 +310,7 @@ impl<'a> Parser<'a> {
         Ok(names)
     }
 
-    fn known_frame(&mut self) -> Result<(Name, Built)> {
+    pub fn known_frame(&mut self) -> Result<(Name, F)> {
         let at = self.text;
         let name = self.text.name()?;
         match self.frames.get(&name) {
@@ -234,7 +319,22 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn dimension(&self, at: Cursor, id: &Name) -> Result<&Known> {
+    pub fn is_known(&self, id: &Name) -> bool {
+        self.dimensions.contains_key(id)
+    }
+
+    /// The label of a dimension that a text calls `id`: that name, or the one that it numbers.
+    pub fn label<'b>(&self, id: &'b Name) -> &'b str {
+        let label = without_number(id);
+        let mut given = self.given.iter();
+        let is_there = given.any(|given| *given.id == *label) || self.is_known(&label.into());
+        match is_there || DIMENSION_WORDS.contains(&label) {
+            true => label,
+            false => id,
+        }
+    }
+
+    pub fn dimension(&self, at: Cursor, id: &Name) -> Result<&Known> {
         match self.dimensions.get(id) {
             Some(known) => Ok(known),
             None => at.error(format!("no dimension is called {id}")),
@@ -242,7 +342,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Let `id` be the name of a dimension, which has one name.
-    fn bind(
+    pub fn bind(
         &mut self,
         at: Cursor,
         id: &Name,
@@ -262,6 +362,85 @@ impl<'a> Parser<'a> {
         self.dimensions
             .insert(id.clone(), Known { dimension, order });
         Ok(())
+    }
+
+    /// `->? col (1:1, ord)`, or the same as `>=>? col`.
+    pub fn arrow(&mut self) -> Result<Arrow<'a>> {
+        let at = self.text;
+        // The first `>` of `>->` is a fact, and the only one of `->` is not.
+        let one_to_one = self.text.eat(">");
+        let keeps_order = self.text.eat("=");
+        if !keeps_order && !self.text.eat("-") {
+            return at.expected("an arrow");
+        }
+        self.text.expect(">")?;
+        let onto = self.text.eat(">");
+        let never_na = !self.text.eat("?");
+        let into = self.text.name()?;
+        let mut arrow = Arrow {
+            at,
+            into,
+            never_na,
+            facts: [one_to_one, onto, keeps_order],
+        };
+        if self.text.eat("(") {
+            const FACTS: [&str; 3] = ["1:1", "onto", "ord"];
+            loop {
+                let Some(fact) = FACTS.iter().position(|fact| self.text.eat(fact)) else {
+                    return self.text.expected("`1:1`, `onto` or `ord`");
+                };
+                arrow.facts[fact] = true;
+                if self.text.eat(")") {
+                    break;
+                }
+                self.text.expect(",")?;
+            }
+        }
+        Ok(arrow)
+    }
+
+    /// An index field is what the text says it is.
+    pub fn check_arrow(&self, arrow: &Arrow, name: &Name, ty: &IndexType) -> Result<()> {
+        let into = &self.dimension(arrow.at, &arrow.into)?.dimension;
+        if *into != ty.into {
+            return arrow
+                .at
+                .error(format!("{name} does not point into {}", arrow.into));
+        }
+        let known = facts(ty);
+        let never_na = [("never NA", ty.never_na)];
+        let said = [&[arrow.never_na][..], &arrow.facts].concat();
+        for ((fact, holds), said) in never_na.into_iter().chain(known).zip(said) {
+            if holds != said {
+                let (is, not) = if holds {
+                    ("is", "does not say so")
+                } else {
+                    ("is not", "says so")
+                };
+                return arrow
+                    .at
+                    .error(format!("{name} {is} known to be {fact}, and this {not}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<'a> Parser<'a, Built> {
+    fn action(&mut self) -> Result<Action> {
+        self.all_given()?;
+        loop {
+            if self.text.word() == "collect" {
+                self.text.eat_word("collect");
+                let (_, built) = self.known_frame()?;
+                if !self.text.rest().is_empty() {
+                    return self.text.expected("the end");
+                }
+                self.check_given()?;
+                return Ok(Action::Collect(built.frame));
+            }
+            self.frame()?;
+        }
     }
 
     /// Let the one dimension of `left` be one that was made from a dimension of `of`.
@@ -366,67 +545,6 @@ impl<'a> Parser<'a> {
             fields.push((name, arrow));
         }
         Ok(Fields { are_added, fields })
-    }
-
-    /// `->? col (1:1, ord)`, or the same as `>=>? col`.
-    fn arrow(&mut self) -> Result<Arrow<'a>> {
-        let at = self.text;
-        // The first `>` of `>->` is a fact, and the only one of `->` is not.
-        let one_to_one = self.text.eat(">");
-        let keeps_order = self.text.eat("=");
-        if !keeps_order && !self.text.eat("-") {
-            return at.expected("an arrow");
-        }
-        self.text.expect(">")?;
-        let onto = self.text.eat(">");
-        let never_na = !self.text.eat("?");
-        let into = self.text.name()?;
-        let mut arrow = Arrow {
-            at,
-            into,
-            never_na,
-            facts: [one_to_one, onto, keeps_order],
-        };
-        if self.text.eat("(") {
-            const FACTS: [&str; 3] = ["1:1", "onto", "ord"];
-            loop {
-                let Some(fact) = FACTS.iter().position(|fact| self.text.eat(fact)) else {
-                    return self.text.expected("`1:1`, `onto` or `ord`");
-                };
-                arrow.facts[fact] = true;
-                if self.text.eat(")") {
-                    break;
-                }
-                self.text.expect(",")?;
-            }
-        }
-        Ok(arrow)
-    }
-
-    /// An index field is what the text says it is.
-    fn check_arrow(&self, arrow: &Arrow, name: &Name, ty: &IndexType) -> Result<()> {
-        let into = &self.dimension(arrow.at, &arrow.into)?.dimension;
-        if *into != ty.into {
-            return arrow
-                .at
-                .error(format!("{name} does not point into {}", arrow.into));
-        }
-        let known = facts(ty);
-        let never_na = [("never NA", ty.never_na)];
-        let said = [&[arrow.never_na][..], &arrow.facts].concat();
-        for ((fact, holds), said) in never_na.into_iter().chain(known).zip(said) {
-            if holds != said {
-                let (is, not) = if holds {
-                    ("is", "does not say so")
-                } else {
-                    ("is not", "says so")
-                };
-                return arrow
-                    .at
-                    .error(format!("{name} {is} known to be {fact}, and this {not}"));
-            }
-        }
-        Ok(())
     }
 
     /// Add a frame that has what `left` says, whose dimensions are all known.
@@ -659,40 +777,16 @@ impl<'a> Parser<'a> {
     /// `mt@1.R {rid, AF}`
     fn read(&mut self, left: &Left<'a>) -> Result<()> {
         let at = self.text;
-        let path = self.text.name()?;
-        let mut version = None;
-        if self.text.eat("@") {
-            let rest = self.text.rest();
-            let end = rest.find(|c| !in_identifier(c)).unwrap_or(rest.len());
-            version = Some(if end == 0 {
-                self.text.name()?
-            } else {
-                rest[..end].into()
-            });
-            self.text.pass(end);
-        }
-        self.text.expect(".")?;
-        let name = self.text.name()?;
+        let stored = self.stored_frame()?;
+        let name = match stored.kind() {
+            FrameKind::Read { name, .. } => name.clone(),
+            _ => unreachable!("only a read is stored"),
+        };
         self.text.expect("{")?;
         let names = self.names("}")?;
         if self.text.word() == "where" {
             return self.text.error("a read of some intervals is not built yet");
         }
-        let is_it = |frame: &&Frame| match frame.kind() {
-            FrameKind::Read {
-                source,
-                name: stored,
-            } => {
-                let same_version = version
-                    .as_ref()
-                    .is_none_or(|version| source.version == *version);
-                source.path == path && same_version && *stored == name
-            }
-            _ => false,
-        };
-        let Some(stored) = self.stored.iter().find(is_it) else {
-            return at.error(format!("no stored frame {name} of {path} is known"));
-        };
         let mut fields = Vec::new();
         for field in names {
             match stored.field(&field) {
@@ -702,38 +796,9 @@ impl<'a> Parser<'a> {
         }
 
         for slot in left.header.iter().flatten() {
-            let mut roles = stored.roles().iter();
-            let found = match &slot.role {
-                Some(role) => stored.roles().get_key_value(role),
-                None => {
-                    let is_labelled = |id: &str| {
-                        stored
-                            .roles()
-                            .get_key_value(id)
-                            .filter(|(role, over)| *role == over.label())
-                    };
-                    is_labelled(&slot.id).or_else(|| is_labelled(without_number(&slot.id)))
-                }
-            };
-            let Some((_, dimension)) = found.or_else(|| {
-                // It has the label of another dimension that is continuous and has the same points.
-                let known = &self.dimensions.get(&slot.id)?.dimension;
-                roles.find(|(_, over)| *over == known)
-            }) else {
-                return slot
-                    .at
-                    .error(format!("{name} has no dimension {}", slot.id));
-            };
-            let Some(place) = self.given.iter().position(|given| given.id == slot.id) else {
-                return slot.at.error(format!("{} is not under `dims:`", slot.id));
-            };
-            if !same_kind(&self.given[place].kind, dimension.kind()) {
-                let known = signature(dimension.kind());
-                return self.given[place]
-                    .at
-                    .error(format!("{} is known to be {known}", slot.id));
-            }
-            self.bind(slot.at, &slot.id, dimension.clone(), (place, 0))?;
+            let (_, dimension) =
+                self.stored_role(slot.at, &stored, slot.role.as_ref(), &slot.id)?;
+            self.bind_given(slot.at, &slot.id, &dimension)?;
         }
         let FrameKind::Read { source, name } = stored.kind() else {
             unreachable!("only a read was found");
@@ -1120,6 +1185,13 @@ impl<'a> Parser<'a> {
     ) -> Result<BTreeMap<Name, Subscript>> {
         let start = self.text;
         self.text.expect("[")?;
+        let mut over: Vec<&Dimension> = Vec::new();
+        for (_, dimension) in header {
+            if !over.contains(&dimension) {
+                over.push(dimension);
+            }
+        }
+        let is_repeated = over.len() < header.len();
         let mut at = BTreeMap::new();
         for i in 0.. {
             if self.text.eat("]") {
@@ -1134,6 +1206,11 @@ impl<'a> Parser<'a> {
                     let role = self.text.name()?;
                     self.text.expect(":")?;
                     header.iter().find(|(other, _)| *other == role)
+                }
+                false if is_repeated => {
+                    return slot.error(
+                        "the frame has a dimension twice, so this needs its role, as in `row: c`",
+                    );
                 }
                 false => header.get(i),
             };

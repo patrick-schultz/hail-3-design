@@ -14,10 +14,9 @@ The parts that have not run and are most likely to change the design are sparse 
 
 In order. Each step adds as few new parts as it can, so that a failure points at one of them.
 
-1. **The notation, and a parser for it,** first so that the next steps are written in it:
-   1. `issues/print-and-parse-scheduled-frames.md`. Unscheduled frames are done.
-   2. `issues/write-pages-in-the-new-notation.md`, which holds the format
-   - Would change the design: `lower` needing something that the printed form does not say (`docs/modules/lower.html#function-of-the-ir-alone`).
+1. **The notation on the pages,** first so that the next steps are written in it: `issues/write-pages-in-the-new-notation.md`, which holds the format.
+   The prototype already prints and parses it.
+   - Would change the design: an example on a page that the format cannot say.
 2. **Entries that stay sparse:** `issues/sparse-entries-in-the-prototype.md`.
    The prototype reads a VDS only to make dense calls. This runs `hl.vds.sample_qc` and `hl.vds.interval_coverage`.
    - Would change the design: `lower` not following from the statement and the layouts of its inputs (`docs/modules/lower.html#risks`).

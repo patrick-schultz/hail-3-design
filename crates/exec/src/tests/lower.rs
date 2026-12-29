@@ -46,6 +46,8 @@ fn a_lowered_action_gives_what_the_model_gives() {
         let checked = memory.run(&action).and_then(|found| same(&memory.expected(&action), &found));
         prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
 
+        memory.prints_its_plans(&action).map_err(TestCaseError::fail)?;
+
         // Every join is a Lookup in a subscript. Two frames that write the same one have one join.
         let (written, planned) = (lookups(&action), joins(&lower(&action, &memory).unwrap()));
         prop_assert!(planned <= written, "{planned} joins\n{action}");
@@ -346,7 +348,7 @@ fn a_form_that_is_not_built_is_an_error_that_names_it() {
         };
         match lower(&action, &memory) {
             Err(LowerError::NotBuilt { form, frame }) => {
-                assert!(frame.starts_with("x["), "{frame}");
+                assert!(frame.contains("{x"), "{frame}");
                 form
             }
             other => panic!("{other:?}"),
@@ -363,12 +365,14 @@ fn a_form_that_is_not_built_is_an_error_that_names_it() {
     let row = [("row", "r")];
 
     let g = entries(&dataset);
+    let both = Expr::apply("+", [Expr::field("F", "DP"), Expr::field("G", "DP")]);
+    let sum_of_both = vec![output("x", [], Some("sum"), term([both]))];
     let joined = statement(
         None,
         ["r", "c"],
         vec![whole("F"), read("G", &g)],
         row,
-        sum("DP", &[]),
+        sum_of_both,
     );
     assert_eq!(form(joined), "a join");
 

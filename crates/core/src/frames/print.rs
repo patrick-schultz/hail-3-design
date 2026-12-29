@@ -19,15 +19,24 @@ use crate::text::{Written, in_identifier, listed};
 use crate::types::{HailType, Name};
 
 /// Words that a line starts with or that follow `=`, so no frame is called one.
-const FRAME_WORDS: [&str; 10] = [
-    "read", "filter", "sort", "group", "lookup", "points", "collect", "write", "dims", "grids",
+pub(super) const FRAME_WORDS: [&str; 11] = [
+    "read", "filter", "sort", "group", "lookup", "points", "numbers", "collect", "write", "dims",
+    "grids",
 ];
 
 /// Words that say what a dimension is, so no dimension is called one.
-const DIMENSION_WORDS: [&str; 4] = ["key", "unkeyed", "range", "continuous"];
+pub(super) const DIMENSION_WORDS: [&str; 7] = [
+    "key",
+    "unkeyed",
+    "range",
+    "continuous",
+    "kept",
+    "run",
+    "grids",
+];
 
 /// The longest line that a block is put on.
-const LINE: usize = 100;
+pub(super) const LINE: usize = 100;
 
 impl fmt::Display for Action {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -104,7 +113,7 @@ pub(super) fn signature(kind: &DimensionKind) -> String {
 }
 
 /// The source of a read. A version may start with a digit.
-fn source(source: &SourceId) -> String {
+pub(super) fn source(source: &SourceId) -> String {
     let path = Written(&source.path);
     let version = &source.version;
     match version.chars().all(in_identifier) {
@@ -123,11 +132,73 @@ pub(super) fn facts(ty: &IndexType) -> [(&'static str, bool); 3] {
     ]
 }
 
+/// What is known of an index field, and where it points: `-> col (1:1, ord)`.
+pub(super) fn arrow(ty: &IndexType, target: &str, short: bool) -> String {
+    let target = Written(target);
+    let na = if ty.never_na { "" } else { "?" };
+    if short {
+        let first = if ty.one_to_one { ">" } else { "" };
+        let line = if ty.keeps_order { "=" } else { "-" };
+        let last = if ty.onto { ">>" } else { ">" };
+        return format!("{first}{line}{last}{na} {target}");
+    }
+    let facts = facts(ty).into_iter().filter(|(_, holds)| *holds);
+    let facts: Vec<&str> = facts.map(|(fact, _)| fact).collect();
+    match facts.is_empty() {
+        true => format!("->{na} {target}"),
+        false => format!("->{na} {target} ({})", facts.join(", ")),
+    }
+}
+
+/// `base`, or with the first number after it that makes a name that is not taken.
+pub(super) fn numbered(base: &str, from: usize, is_free: impl Fn(&str) -> bool) -> Name {
+    let mut names = (from..).map(|i| format!("{base}{i}"));
+    match is_free(base) {
+        true => base.into(),
+        false => names
+            .find(|name| is_free(name))
+            .expect("there is no last")
+            .into(),
+    }
+}
+
+/// What a variable over a dimension with this label starts with.
+pub(super) fn letter(label: &str, is_continuous: bool) -> String {
+    if is_continuous {
+        return "p".into();
+    }
+    let first = label.chars().next().filter(|c| c.is_alphabetic());
+    first.unwrap_or('x').to_lowercase().collect()
+}
+
+/// Lines in brackets, or one if it is short.
+pub(super) fn block(f: &mut Formatter<'_>, branches: &[Vec<String>]) -> fmt::Result {
+    if let [only] = &branches.concat()[..]
+        && only.len() < LINE
+    {
+        return write!(f, "{{ {only} }}");
+    }
+    writeln!(f, "{{")?;
+    for (i, branch) in branches.iter().enumerate() {
+        // A line for each branch needs nothing between them.
+        f.write_str(if i > 0 && branch.len() > 1 { "\n" } else { "" })?;
+        for line in branch {
+            writeln!(f, "  {line}")?;
+        }
+    }
+    f.write_str("}")
+}
+
 /// Whether what an output gets depends on the order of several reduced variables.
 pub(super) fn needs_order(branch: &Branch, aggregator: Option<&Name>, term: &Term) -> bool {
+    branch.clauses.len() > 1 && is_ordered(aggregator, term)
+}
+
+/// Whether what an aggregator gives depends on the order of what it is given.
+pub(super) fn is_ordered(aggregator: Option<&Name>, term: &Term) -> bool {
     let types: Vec<HailType> = term.args.iter().map(|arg| arg.ty().clone()).collect();
     let resolved = aggregator.and_then(|name| aggregators::resolve(name, &types));
-    branch.clauses.len() > 1 && resolved.is_some_and(|resolved| !resolved.properties().commutative)
+    resolved.is_some_and(|resolved| !resolved.properties().commutative)
 }
 
 /// What the text calls everything.
@@ -441,14 +512,10 @@ impl<'a> Names<'a> {
                 continue;
             }
             let label = dimension.label();
-            let is_free = |id: &str| !ids.contains(id) && !DIMENSION_WORDS.contains(&id);
-            let mut numbered = (1..).map(|i| Name::from(format!("{label}{i}")));
-            let id = match is_free(label) {
-                true => label.clone(),
-                false => numbered
-                    .find(|id| is_free(id) && !labels.contains(id))
-                    .expect("there is no last"),
-            };
+            let id = numbered(label, 1, |id| {
+                let is_free = !ids.contains(id) && !DIMENSION_WORDS.contains(&id);
+                is_free && (*id == **label || !labels.contains(&Name::from(id)))
+            });
             ids.insert(id.clone());
             let first = given.iter().position(|other| *other == root(dimension));
             let order = (
@@ -496,14 +563,9 @@ impl<'a> Names<'a> {
                     None => "F".into(),
                 },
             };
-            let is_free = |name: &str| !taken.contains(name) && !FRAME_WORDS.contains(&name);
-            let mut numbered = (1..).map(|i| Name::from(format!("{letter}{i}")));
-            let name = match is_free(&letter) {
-                true => letter.clone(),
-                false => numbered
-                    .find(|name| is_free(name))
-                    .expect("there is no last"),
-            };
+            let name = numbered(&letter, 1, |name| {
+                !taken.contains(name) && !FRAME_WORDS.contains(&name)
+            });
             taken.insert(name.clone());
             letters.insert(frame, letter);
             self.of.insert(frame, name);
@@ -559,22 +621,8 @@ impl<'a> Names<'a> {
         format!("[{}]", roles.collect::<Vec<_>>().join(", "))
     }
 
-    /// What is known of an index field, and where it points: `-> col (1:1, ord)`.
     fn arrow(&self, ty: &IndexType) -> String {
-        let target = Written(&self.dimension(&ty.into).id);
-        let na = if ty.never_na { "" } else { "?" };
-        if self.short {
-            let first = if ty.one_to_one { ">" } else { "" };
-            let line = if ty.keeps_order { "=" } else { "-" };
-            let last = if ty.onto { ">>" } else { ">" };
-            return format!("{first}{line}{last}{na} {target}");
-        }
-        let facts = facts(ty).into_iter().filter(|(_, holds)| *holds);
-        let facts: Vec<&str> = facts.map(|(fact, _)| fact).collect();
-        match facts.is_empty() {
-            true => format!("->{na} {target}"),
-            false => format!("->{na} {target} ({})", facts.join(", ")),
-        }
+        arrow(ty, &self.dimension(&ty.into).id, self.short)
     }
 
     /// A field that a constructor adds to those it carries.
@@ -721,20 +769,8 @@ impl<'a> Names<'a> {
                 f.write_str(" + ")?;
             }
         }
-        if let [only] = &lines.concat()[..]
-            && only.len() < LINE
-        {
-            return writeln!(f, "{{ {only} }}");
-        }
-        writeln!(f, "{{")?;
-        for (i, branch) in lines.iter().enumerate() {
-            // A line for each branch needs nothing between them.
-            f.write_str(if i > 0 && branch.len() > 1 { "\n" } else { "" })?;
-            for line in branch {
-                writeln!(f, "  {line}")?;
-            }
-        }
-        writeln!(f, "}}")
+        block(f, &lines)?;
+        writeln!(f)
     }
 }
 
@@ -781,13 +817,7 @@ impl<'a> WrittenBranch<'a> {
     fn name_variables(&mut self) {
         let natural = |over: &Dimension| {
             let named = self.names.dimension(over);
-            let letter = match over.domain() {
-                Some(_) => "p".to_string(),
-                None => {
-                    let first = named.label.chars().next().filter(|c| c.is_alphabetic());
-                    first.unwrap_or('x').to_lowercase().collect()
-                }
-            };
+            let letter = letter(named.label, over.domain().is_some());
             let number = named.id.strip_prefix(&**named.label).unwrap_or_default();
             (letter.clone(), format!("{letter}{number}"))
         };

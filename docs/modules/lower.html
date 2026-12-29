@@ -68,6 +68,11 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       The equivalence over generated scheduled actions and input layouts.
       Plan-shape cases, one per row of the tables below: the stated form produces the stated plan, with the stated number of joins.
     </p>
+    <p id="same-plan-from-the-text">
+      <strong>An action that is <a href="frames.html#scheduled-text-round-trip">read back from its printout</a> has the same plan.</strong>
+      The logical plans with their schemas, and the physical plans, are compared for generated scheduled actions and for generated pipelines on stored datasets.
+      A printout without the cuts of a scan, a <code>fill</code>, the size of a box or the number of tasks fails the law <em>(run)</em>.
+    </p>
 
     <h2 id="design-detail">Design detail</h2>
 
@@ -404,7 +409,7 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
           </tr>
           <tr>
             <td>A <a href="../topics/matrix-products.html#small-products">small product</a>, <code>K[][a, b] += dot(x[r][a], y[r][b])</code></td>
-            <td><code>γ[; tile(dot)(x, y)](InTasks[n](…))</code>, where the frame is marked <code># in n tasks</code>.
+            <td><code>γ[; tile(dot)(x, y)](InTasks[n](…))</code>, where the frame ends with <code>in n tasks</code>.
             If there was no row, <code>tile_or</code> makes the tile of zeros after it</td>
           </tr>
           <tr>
@@ -526,6 +531,7 @@ score[v] = T1.score[][F1.at[v]]            π[…, score = take_place(T1.score, 
       <p>
         The test for the frame IR is that a person can lower a scheduled frame to its plan in their head.
         Made exact: <code>lower</code> takes the scheduled IR and nothing else, so anything that changes the plan is visible in the IR’s printout.
+        <a href="#same-plan-from-the-text">The suite checks this</a> by lowering what was read back from the text.
       </p>
       <p>
         <strong>Alternatives.</strong>

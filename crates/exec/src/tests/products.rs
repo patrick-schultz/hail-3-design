@@ -26,12 +26,12 @@ use hail_core::testing::Choices;
 use hail_core::testing::frames::{Dataset, dataset, same, term, weighted};
 use hail_core::testing::generated;
 use hail_core::testing::hail2::{Method, Reference, pipeline};
-use hail_core::testing::scheduled::{output, read_at, statement};
+use hail_core::testing::scheduled::{of_needed, output, read_at, statement};
 use hail_core::types::{HailType, Name, Value, from_arrow};
 use proptest::prelude::*;
 
 use super::distributed::{FATES, Fate, SCRATCH, Workers, left_in};
-use super::source::{Memory, five_by_four, in_threes};
+use super::source::{Memory, five_by_four, in_threes, prints_its_stored_plans};
 use super::stored::{block_on, engine_on, matrix_table, store, store_tables};
 use super::tiles::rows;
 use crate::engine::{EngineError, Output, PlanError};
@@ -148,6 +148,7 @@ fn a_matrix_in_blocks_is_what_hail_2_defines() {
         let is_nan = |cell: &Value| matches!(cell, Value::Float64(cell) if cell.is_nan());
         let is_empty = cells.iter().all(is_nan);
         for engine in [&alone, &on_workers] {
+            block_on(prints_its_stored_plans(engine, &action)).map_err(TestCaseError::fail)?;
             let found = block_on(engine.collect(&action));
             prop_assert_eq!(left_in(&memory, "100% scratch"), 0);
             let Output { batches, layout } = match found {
@@ -340,6 +341,7 @@ fn a_half_is_read_at_both_of_its_places() {
             }
         };
         prop_assert!(is_there, "{action}");
+        memory.prints_its_plans(&action).map_err(TestCaseError::fail)?;
         let batches = block_on(memory.engine().run(&lowered)).unwrap();
         let found = put_together(&batches, &lowered.layout);
         let expected = memory.expected_in_tiles(&action, tile);
@@ -361,7 +363,7 @@ fn half_of_a_product_is_computed_once() {
     let mut product = dots(&dataset, &tiles);
     product.outputs.truncate(1);
     product.outputs[0].body = term([Expr::field("G", "y"), Expr::field("H", "y")]).into();
-    let half = Scheduled::statement(half_of(&product, &tiles, "<=")).unwrap();
+    let half = of_needed(half_of(&product, &tiles, "<=")).unwrap();
     let half = half
         .in_boxes(&boxes([2, 2, 9]))
         .unwrap()
@@ -378,10 +380,10 @@ fn half_of_a_product_is_computed_once() {
 SortPreservingMergeExec: [cb@0 ASC NULLS LAST, cb2@1 ASC NULLS LAST]
   SortExec: expr=[cb@0 ASC NULLS LAST, cb2@1 ASC NULLS LAST], preserve_partitioning=[true]
     ExpandExec: [cb@0, cb2@1, x@2] where cb2@1 >= cb@0; [cb2@1, cb@0, transposed(x@2)] where cb2@1 > cb@0
-      AggregateExec: mode=FinalPartitioned, gby=[cb@0 as cb, cb2@1 as cb2], aggr=[over(tile(dot))(pairs.G y, pairs.H y) as x]
+      AggregateExec: mode=FinalPartitioned, gby=[cb@0 as cb, cb2@1 as cb2], aggr=[over(tile(dot))(pairs.0 y, pairs.1 y) as x]
         RepartitionExec: partitioning=Hash([cb@0, cb2@1], 3), input_partitions=3
-          AggregateExec: mode=Partial, gby=[cb@0 as cb, cb2@1 as cb2], aggr=[over(tile(dot))(pairs.G y, pairs.H y) as x]
-            ProjectionExec: expr=[cb@1 as cb, cb2@2 as cb2, G y@3 as G y, H y@5 as H y]
+          AggregateExec: mode=Partial, gby=[0 cb@0 as cb, 1 cb@1 as cb2], aggr=[over(tile(dot))(pairs.0 y, pairs.1 y) as x]
+            ProjectionExec: expr=[0 cb@1 as 0 cb, 1 cb@2 as 1 cb, 0 y@3 as 0 y, 1 y@5 as 1 y]
               ReadPairsExec: 30 pairs of tiles, in 3 boxes of 2 by 2 by 9
 ";
     assert_eq!(plan, expected);
@@ -563,6 +565,7 @@ fn a_statement_in_boxes_gives_what_it_means() {
         let dots = dots(&dataset, &entry_tiles(&dataset, tile));
         let product = Scheduled::statement(dots).unwrap();
         let action = ScheduledAction::Collect(product.in_boxes(&boxes(product_box)).unwrap());
+        memory.prints_its_plans(&action).map_err(TestCaseError::fail)?;
         let lowered = lower(&action, &memory).unwrap();
         let batches = block_on(memory.engine().run(&lowered)).unwrap();
         let found = put_together(&batches, &lowered.layout);
@@ -583,7 +586,7 @@ fn a_product_in_boxes_is_an_aggregate_over_pairs_of_tiles() {
     let mut product = dots(&dataset, &entry_tiles(&dataset, [2, 3]));
     product.outputs.truncate(1);
     product.outputs[0].body = term([Expr::field("G", "y"), Expr::field("H", "y")]).into();
-    let product = Scheduled::statement(product).unwrap();
+    let product = of_needed(product).unwrap();
     let action = ScheduledAction::Collect(product.in_boxes(&boxes([1, 2, 2])).unwrap());
     let lowered = lower(&action, &memory).unwrap();
     let engine = memory.engine();
@@ -595,10 +598,10 @@ fn a_product_in_boxes_is_an_aggregate_over_pairs_of_tiles() {
     let expected = "\
 SortPreservingMergeExec: [cb@0 ASC NULLS LAST, cb2@1 ASC NULLS LAST]
   SortExec: expr=[cb@0 ASC NULLS LAST, cb2@1 ASC NULLS LAST], preserve_partitioning=[true]
-    AggregateExec: mode=FinalPartitioned, gby=[cb@0 as cb, cb2@1 as cb2], aggr=[over(tile(dot))(pairs.G y, pairs.H y) as x]
+    AggregateExec: mode=FinalPartitioned, gby=[cb@0 as cb, cb2@1 as cb2], aggr=[over(tile(dot))(pairs.0 y, pairs.1 y) as x]
       RepartitionExec: partitioning=Hash([cb@0, cb2@1], 3), input_partitions=4
-        AggregateExec: mode=Partial, gby=[cb@0 as cb, cb2@1 as cb2], aggr=[over(tile(dot))(pairs.G y, pairs.H y) as x]
-          ProjectionExec: expr=[cb@1 as cb, cb2@2 as cb2, G y@3 as G y, H y@5 as H y]
+        AggregateExec: mode=Partial, gby=[0 cb@0 as cb, 1 cb@1 as cb2], aggr=[over(tile(dot))(pairs.0 y, pairs.1 y) as x]
+          ProjectionExec: expr=[0 cb@1 as 0 cb, 1 cb@2 as 1 cb, 0 y@3 as 0 y, 1 y@5 as 1 y]
             ReadPairsExec: 12 pairs of tiles, in 4 boxes of 1 by 2 by 2
 ";
     assert_eq!(plan, expected);

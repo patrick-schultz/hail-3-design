@@ -877,7 +877,8 @@ impl Source for Datasets {
             };
             let stored = &dataset.description.frames[name];
             let nested = part.nested.iter().map(|(role, _)| role);
-            if stored.top != top.role || !nested.eq(&stored.nested) {
+            let is_same = part.fields.is_empty() || nested.eq(&stored.nested);
+            if stored.top != top.role || !is_same {
                 return Err(not_stored());
             }
         }

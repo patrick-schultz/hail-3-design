@@ -1,13 +1,10 @@
 # Write the pages in the new notation
 
-Blocked by: `issues/print-and-parse-scheduled-frames.md`
-
 ## The problem
 
 The notation that the prototype prints and the examples across `docs/` have drifted apart, and both hide details that change a plan.
 This issue holds the new format, and ends with the pages written in it.
-The prototype prints and parses unscheduled frames in it, in `crates/core/src/frames/print.rs` and `parse.rs`.
-Scheduled frames come next, in `issues/print-and-parse-scheduled-frames.md`, which changes the format here where the code shows it to be wrong.
+The prototype prints and parses it, except for the forms that it does not have yet: unscheduled frames in `crates/core/src/frames/print.rs` and `parse.rs`, and scheduled ones in `print_scheduled.rs` and `parse_scheduled.rs` there.
 
 What is wrong with the current notation:
 
@@ -18,7 +15,6 @@ What is wrong with the current notation:
   - `{...}` is overloaded across field sets (`E.{GT, DP}`) and sparse/dynamic-key nested subscripts (`F[r, cb]{c}`, `x[r]{k[r][c]}[i]`, which also breaks the two-bracket invariant into three groups).
   - Scheduled key lookups (`F1.depth[F0.rid[v]]`) and row groups (`F1.dp[F0.gene[v]][s]`) look identical to index-field gathers and reduce-bys, and multi-field key lookups look two-dimensional.
   - Unscheduled reductions use `= agg over c of ...` while reduce-bys and scheduled reductions use `+= agg(...)` (doubling the aggregator name in `+= sum(...)`).
-- **No round-trip check for scheduled frames:** there is no parser for them, so nothing verifies that the printed form loses no detail — a prerequisite for the principle that `lower` depends on the printed scheduled IR alone (`docs/index.html#three-principles`, `docs/modules/lower.html#function-of-the-ir-alone`).
 
 ## Target text format
 
@@ -59,8 +55,8 @@ What is wrong with the current notation:
   The field keeps order, so it makes each coordinate a pair and each pair a coordinate.
   ```
   grids:
-    row    = (st, r) by vds.strips               # stored with the dataset
-    genome = (st, p) by vds.strips
+    row    = (st, r) by vds@1.strips             # stored with the dataset
+    genome = (st, p) by vds@1.strips
     col1   = (cb, c) by blocks(4096)             # made here
     row1   = (st1, r1) by blocks(256 per partition)   # made as the rows arrive
   ```
@@ -70,7 +66,9 @@ What is wrong with the current notation:
   - Which block a place is in is not written, also for two block roles of one grid, as in `[cb, cb2] {x[c, c2]}`. It follows from what a statement reads (`docs/modules/frames.html#ragged`).
 - **The numbers of the blocks** of a grid are a field of the frame over them, `B [cb] {i} = numbers(cb)`, which a statement can compare: `where B.i[cb] <= B.i[cb2]` (`docs/topics/matrix-products.html#symmetric-products`).
   Nothing is stored for it, as for `points`. Blocks that are made as the rows arrive have no numbers.
+  It is written after the tiles that make the blocks.
 - **Roles in frame headers:** write `[dim]` when the role is the dimension's label, `[role: dim]` when it is not (e.g. `K [c: col, c2: col]`), and `[]` for zero roles. The label and not the ID, so `[col1]` has the role `col`, as it does before a filter.
+  A role over blocks is called after the one over their places: `F2 [row_cb: cb, col_cb: cb]`, for a matrix with the roles `row` and `col`.
 - **Standalone frames** (for error messages only; this form is not parsed and need not be lossless):
   - Unscheduled: `[role, role2: dim] {f1, f2}`.
   - Scheduled: `[top] {f1, f2[nested]}` (e.g. `[row] {AF, GT[col]}` or `[] {s[col], up[col]}`).
@@ -178,15 +176,19 @@ Created dimensions, key signatures, and index fields go on the **LHS** (wrap and
   - `=` — at most one value lands on each output cell (map, broadcast, gather, scatter, index copy/composition, and `scan`).
   - `<-` — multiple values may collide on one cell and are combined by the named aggregator (`af[r] <- mean(...)`).
   - `scan`: `running[r, c] = scan sum(E.x[r, c]) over r`.
-  - Repeated dimension roles name roles only where a frame uses one dimension twice: `K.val[c: i, c2: j]`.
+  - Subscripts have the names of their roles only where a frame uses one dimension twice: `K.val[c: i, c2: j]` (`docs/modules/frames.html#roles-not-positions`).
+    Then every role is named, also in the scheduled form: `F1.z[row_cb: cb2, col_cb: cb][row: c2, col: c]` reads the transpose. Leaving the names out is an error.
+    The second bracket on the left of a line also names a role that is not the label of its dimension, since that is where the role is made.
   - Index-field output: `kid_c[t]: -> col (ord) = K1.up_c[T2.kid[t]]`.
 - **`over` omission rule:**
   - Omit `over ...` whenever every reduced variable appears on the RHS and either there is 1 reduced variable or the aggregator is commutative.
   - When a reduced variable does not appear anywhere on the RHS, write the variables and then the frames that list their coordinates: `n_s[] <- count()  over s in C`, or `n[r] <- count()  over c in E[r, c]`. The subscripts of a frame are left out only if it has one dimension.
+    A variable of a second bracket is listed by a field: `over c1 in F1.GT[r1][c1]`.
   - Write `over <v1>, <v2>` when ≥2 variables are reduced by an order-sensitive aggregator (`collect(E.GT[r, c]) over r, c`), and on multi-dimensional `scan`.
 - **`for`:** a variable that stays, and that no line of the branch reads, is listed by a frame in the same way: `x[r, c] = R.AF[r]  for c in C`.
   The clauses of a line are in the order `over`, `for`, `where`, `weight`.
 - **A frame with no fields** is `R.{}` if it has the coordinates of another, and otherwise a line with a place and no value: `F [row1, col] = { [R1.to[r], c]  for c in E[r, c] }`.
+  A read of no field has no second bracket, `E [row] = read mt@1.E {}[row]`, and has a row for each row that is stored.
 - **`where` and `weight`:**
   - `where <bool>` for Boolean 0/1 masks.
   - `weight <num>` for numeric weights and continuous measures (`weight bp(p)`, `weight cM(p)`).
@@ -194,6 +196,7 @@ Created dimensions, key signatures, and index fields go on the **LHS** (wrap and
 - **Multi-branch statements:**
   - Single-output multi-branch: consecutive lines inside `{ ... }`.
   - Multi-output multi-branch: emit all outputs of branch 1, then a blank line, then all outputs of branch 2, and so on.
+    In the scheduled form an output can have fewer branches than another, and then has no line in the last ones.
   - The order of the branches is the order of their lines, and it is the order in which the aggregator sees them. There is no separate ordering mark.
   - A multi-branch statement can extend a frame, `T = S + { ... }`. The frame then gives every one of its rows a row in the result, so no `for every` is written.
     ```

@@ -19,7 +19,7 @@ use hail_core::testing::stored::denote;
 use hail_core::types::{HailType, Value};
 use proptest::prelude::*;
 
-use super::source::five_by_four;
+use super::source::{five_by_four, prints_its_stored_plans};
 use super::stored::{block_on, engine, matrix_table, new_table, store, store_tables};
 use crate::engine::{Engine, EngineError, PlanError};
 use crate::lower::{LowerError, Lowered};
@@ -78,6 +78,7 @@ fn a_pipeline_gives_what_hail_2_defines() {
             let checked = found.and_then(|found| same(&reference.table(axis), &found));
             prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
             ran.set(ran.get() + 1);
+            block_on(prints_its_stored_plans(&engine, &action)).map_err(TestCaseError::fail)?;
             let lowered = block_on(engine.lower(&action)).unwrap();
             joined.set(joined.get() + plans_with(&lowered, "Left Join"));
             grouped.set(grouped.get() + plans_with(&lowered, "groupBy=[["));
@@ -131,6 +132,7 @@ fn a_matrix_of_relatedness_is_what_hail_2_defines() {
         let checked = found.and_then(|found| same(&expected, &found));
         prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
         ran.set(ran.get() + 1);
+        block_on(prints_its_stored_plans(&engine, &action)).map_err(TestCaseError::fail)?;
         let cols = expected.extents.values().next().copied().unwrap_or(0);
         no_cols.set(no_cols.get() + u32::from(cols == 0));
         let ModelField::Values(cells) = &expected.fields["x"] else {
@@ -511,6 +513,7 @@ fn joins_by_keys_of_different_lengths_move_no_rows() {
         let engine = engine.with_max_small(0);
         let checked = same(&expected, &run(&engine));
         prop_assert!(checked.is_ok(), "{}\n{}", checked.unwrap_err(), action);
+        block_on(prints_its_stored_plans(&engine, &action)).map_err(TestCaseError::fail)?;
         let plans = block_on(async {
             let lowered = engine.lower(&action).await.unwrap();
             engine.physical_plans(&lowered).await.unwrap()
