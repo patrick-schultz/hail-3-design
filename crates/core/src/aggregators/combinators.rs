@@ -122,6 +122,10 @@ impl GroupedState for OverState {
     fn finish(&mut self, num_groups: usize) -> ArrayRef {
         self.0.finish(num_groups)
     }
+
+    fn split(&mut self, first: usize) -> Option<Box<dyn GroupedState>> {
+        Some(Box::new(OverState(self.0.split(first)?)))
+    }
 }
 
 #[derive(Debug)]

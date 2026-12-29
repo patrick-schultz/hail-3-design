@@ -171,6 +171,11 @@ pub fn convert(r: &amp;Relation, to: &amp;Layout) -&gt; Result&lt;Relation&gt;;<
     </p>
 
 
+    <p>
+      The calls and the reference blocks of a VDS are <a href="layout.html#vds-placement">sparse and nested</a>, so they use the last column.
+      The table has none for nested runs, which <a href="../../issues/sparse-entries-in-the-prototype.md">the first pipelines on sparse entries</a> have to fill in.
+    </p>
+
     <h2 id="risks">Risks and remaining work</h2>
     <p>
       The prototype’s module of this name holds helpers for expressions and projections, and <code>lower</code> builds joins and aggregates itself.

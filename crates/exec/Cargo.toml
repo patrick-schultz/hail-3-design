@@ -38,5 +38,9 @@ path = "../../benchmarks/dense_calls/sweep.rs"
 name = "product"
 path = "../../benchmarks/matrix_product/product.rs"
 
+[[example]]
+name = "placement"
+path = "../../benchmarks/placement/placement.rs"
+
 [lints]
 workspace = true

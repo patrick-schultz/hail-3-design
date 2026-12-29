@@ -868,9 +868,16 @@ impl TileCase {
         State::new(tile_of_first(&self.ty).unwrap(), 3)
     }
 
+    /// Each value is in a list of its own if the aggregator takes lists.
     fn update(&self, state: &mut State, rows: &[TileRow]) {
+        let in_lists = matches!(state.aggregator.signature().args[0], HailType::Array(_));
         let column = |ty: &HailType, value: &dyn Fn(&TileRow) -> Value| {
-            to_arrow(ty, &rows.iter().map(value).collect::<Vec<_>>())
+            let values = rows.iter().map(value);
+            if in_lists {
+                let lists: Vec<_> = values.map(|value| Value::Array(vec![value])).collect();
+                return to_arrow(&HailType::array(ty.clone()), &lists);
+            }
+            to_arrow(ty, &values.collect::<Vec<_>>())
         };
         let mut args: Vec<ArrayRef> = (0..5)
             .map(|i| column(&HailType::Int64, &|row| row.1[i].clone()))
@@ -939,16 +946,18 @@ proptest! {
         merged.reverse();
         prop_assert_eq!(&merged, &expected);
 
-        // With the first groups taken out.
-        let mut rest = case.state();
-        case.update(&mut rest, &case.rows);
-        let first = first.min(3);
-        let mut taken = rest.state.split(first).unwrap();
-        let ty = &rest.aggregator.signature().result;
-        let taken = from_arrow(ty, taken.finish(first).as_ref());
-        prop_assert_eq!(&taken[..], &expected[..first]);
-        let rest = from_arrow(ty, rest.state.finish(3 - first).as_ref());
-        prop_assert_eq!(&rest[..], &expected[first..]);
+        // With the first groups taken out, also of a state that is given lists.
+        let of_lists = State::new(over(tile_of_first(&case.ty).unwrap()), 3);
+        for mut rest in [case.state(), of_lists] {
+            case.update(&mut rest, &case.rows);
+            let first = first.min(3);
+            let mut taken = rest.state.split(first).unwrap();
+            let ty = &rest.aggregator.signature().result;
+            let taken = from_arrow(ty, taken.finish(first).as_ref());
+            prop_assert_eq!(&taken[..], &expected[..first]);
+            let rest = from_arrow(ty, rest.state.finish(3 - first).as_ref());
+            prop_assert_eq!(&rest[..], &expected[first..]);
+        }
     }
 }
 

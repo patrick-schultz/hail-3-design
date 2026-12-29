@@ -41,6 +41,7 @@ pub fn aggregate_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; AggregateUDF;   // ov
 pub fn in_row_udf(agg: Arc&lt;dyn Aggregator&gt;) -&gt; ScalarUDF;         // over the lists on a row; volatile, so that it runs once
 pub struct Materialized { /* a table whose rows are filled in after the plans that read it are built */ }
 pub struct RangesExec { /* operator: the rows of each partition that are in its range of the key */ }
+pub struct PackExec { /* operator: rows that agree on some columns as one row, with lists of the others */ }
 pub struct OrderedIntervalJoin { /* logical node, with its operator driving interval_merge */ }
 pub struct AssertOrdered { /* logical node and operator */ }
 pub struct OrderedUnion { /* logical node and operator: merges sorted inputs, one range of keys per partition */ }
@@ -58,6 +59,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       The weight reaches an aggregator as its last argument column.
       <code>OrderedIntervalJoin</code> declares the output ordering it produces.
       <code>RangesExec</code> returns each row of its input in the partition that has the row’s key in its range, in order, and declares both.
+      <code>PackExec</code> returns one row for each value of its key, in order, with lists that have the other columns of its input in their order.
       <code>AssertOrdered</code> passes sorted input through and fails on unsorted input.
       <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs, and declares that order and the inputs’ partitioning.
       <code>Expand</code> returns, for each row and each branch whose condition is true, the columns of that branch, in any order.
@@ -65,7 +67,7 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       What <code>StoredTiles</code> reads is what <code>StoreTiles</code> was given: every entry once, in tiles that are full but for the last strip of each partition and the last block of columns.
       <code>WriteThrough</code> writes what a plain sink would and returns its input unchanged, in order.
       A plan with a physical rule applied returns the same rows as the plan without it.
-      A function sent through <code>Codec</code> and back is equal to the one that was sent, and so are the operators: those of <code>OrderedUnion</code>, <code>Expand</code>, <code>InTasks</code>, <code>StoreTiles</code> and <code>StoredTiles</code>, and <code>RangesExec</code>.
+      A function sent through <code>Codec</code> and back is equal to the one that was sent, and so are the operators: those of <code>OrderedUnion</code>, <code>Expand</code>, <code>InTasks</code>, <code>StoreTiles</code> and <code>StoredTiles</code>, <code>RangesExec</code> and <code>PackExec</code>.
     </p>
 
     <h2 id="suite">Suite</h2>
@@ -127,6 +129,26 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       So the cut <code>500</code> of <code>locus</code> becomes the cut <code>500, ""</code> of <code>locus, alleles</code>.
       Both are in the same place, because <code>""</code> is the least string.
       After the join the ranges are written as before, for the next one.</li>
+    </ul>
+
+    <h3 id="pack"><code>PackExec</code></h3>
+    <p>
+      A scan uses it to give <a href="storage.html#rows-as-lists">stored rows as lists</a>.
+      Its input is sorted by the key, such as the strip and the sample, so a list is a stretch of rows.
+      It finds where the key changes, and gives lists that share those places and the memory of the columns.
+    </p>
+    <ul>
+      <li><strong>DataFusion can make the same lists, at a higher price.</strong>
+      With <code>array_agg</code> by the strip and the sample, a scan took 3 to 4.5 times as long as with this operator <em>(run on 56.0.0)</em>.
+      For the counts on the calls, that scan alone took longer than the whole plan does with the operator.</li>
+      <li><strong>A list that a batch cuts is put back together.</strong>
+      The rows of the last key of a batch wait for the next one, and only they are copied.
+      The operator that was timed did not do this yet: it gave a sample two rows there, which no sum notices.</li>
+      <li><strong>It asks its input for larger batches.</strong>
+      <a href="engine.html#rows-in-a-batch">The number of rows in a batch</a> counts lists above it and their elements below it.
+      A scan cuts its batches to the size in its context <em>(read: source.rs:462)</em>, so the operator runs its input with a context of its own.</li>
+      <li><strong>A key can have fewer columns.</strong>
+      If a plan does not read the sample, the list is over the strip.</li>
     </ul>
 
     <h3 id="ordered-union"><code>OrderedUnion</code></h3>

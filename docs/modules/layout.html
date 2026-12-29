@@ -124,10 +124,10 @@ K[][c1]     0  1  2                 # packed: up is the list [1, 3, 4]</code></p
     </p>
     <pre><code># dense: lists over the columns of a block
 E   [row, cb]                    {GT[c], DP[c]}
-# one row per stored call
-V   [strip, cb, j, v : variant]  {LGT fill NA, LAD fill NA, present = True fill False}
-# one row per run of loci
-Ref [strip, cb, j, p : run]      {DP fill NA, GQ fill NA}
+# the calls of a sample in a strip, as lists
+V   [strip, cb, j]               {LGT[sparse v] fill NA, LAD[sparse v] fill NA, present[sparse v] = True fill False}
+# its runs of loci, as lists
+Ref [strip, cb, j]               {DP[sparse p : run] fill NA, GQ[sparse p : run] fill NA}
 # a block-sparse matrix: one row per stored tile
 A   [rb, cb]                     {x[r, c] fill 0.0}</code></pre>
     <p>
@@ -150,12 +150,31 @@ A   [rb, cb]                     {x[r, c] fill 0.0}</code></pre>
       <code>cb</code> is over the column blocks and <code>c</code> over the places in them, and the second dimension knows its <a href="#grids">grid</a>.
     </p>
 
+    <h4 id="relation-not-file">A layout is of the relation, and not of the file</h4>
+    <p>
+      The layout of a stored frame is what its scan returns, and all that <a href="schedule.html"><code>schedule</code></a>, <a href="lower.html"><code>lower</code></a> and the kernels know of it.
+      How a file holds that relation is known to <a href="storage.html#rows-as-lists"><code>storage</code></a> alone.
+      The main freedom is in how the lengths of lists are stored:
+    </p>
+    <pre><code>calls of samples 0, 1, 2     [a, b]  [c]  [d, e, f]
+
+one sample for each call     0 0 1 2 2 2          # long runs of one number
+one length for each sample   2 1 3                # or where each list starts: 0 2 3 6</code></pre>
+    <ul>
+      <li><strong>Both say the same,</strong> as they do for any <a href="frames.html#ragged">ragged</a> dimension: the first is the index field from a call to its sample, and the second counts the calls that it sends to each.
+      CF calls them an index variable and a count variable (<a href="../topics/prior-art.html">prior art</a>).</li>
+      <li><strong>Both are read into the offsets of an Arrow list,</strong> which every field of the frame shares.</li>
+      <li><strong>A format uses the one it reads faster.</strong>
+      Two formats can differ, and no plan does.</li>
+    </ul>
+
     <h4 id="fill-per-field">Rows belong to the frame, fills to the field</h4>
     <p>
       The fields of one frame are columns of one relation, so where a row is missing they are all unstored.
+      The same goes for a place that a sparse list leaves out, since the fields of a frame share their places.
       They need not read the same there:
     </p>
-    <pre><code>F = V + { m[st, cb, j, v] = is_missing(V.LAD[st, cb, j, v])  fill True }      # LAD still reads as NA</code></pre>
+    <pre><code>F = V + { m[st, cb, j][sparse v] = is_missing(V.LAD[st, cb, j][v])  fill True }   # LAD still reads as NA</code></pre>
     <p>
       How a computed field gets its fill is on <a href="combine.html#design-detail"><code>combine</code></a>.
     </p>
@@ -163,7 +182,7 @@ A   [rb, cb]                     {x[r, c] fill 0.0}</code></pre>
     <h4 id="stored-constants">A field that takes no column</h4>
     <p>
       <code>V.present</code> is <code>True</code> at every stored call and <code>False</code> elsewhere.
-      Its value is the same on every row, so the layout holds it and the relation has no column for it.
+      Its value is the same wherever something is stored, so the layout holds it and the relation has no column for it.
       The same goes for <code>Ref.covered</code>, and for <a href="hail2.html#exists-encoding">the <code>exists</code> field</a> of a dataset that is stored sparsely.
     </p>
 
@@ -174,12 +193,13 @@ A   [rb, cb]                     {x[r, c] fill 0.0}</code></pre>
 sparse, nested       idx = [2, 6]    GT = [0/1, 1/1]                              fill 0/0
 sparse, top-level    (r, cb, c; GT) = (10, 0, 2; 0/1), (10, 0, 6; 1/1)            fill 0/0
 
+runs,   nested       (cb, j) = (0, 5)  lo = [1000, 6500]  hi = [5000, 14000]  DP = [30, 24]     fill NA
 runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 14000; 24)    fill NA</code></pre>
     <ul>
       <li><strong>Top-level, each stored entry is one DataFusion row.</strong>
       Nested, a row holds a whole list.</li>
       <li><strong>Runs are how a <a href="../topics/continuous-dimensions.html">continuous dimension</a> is stored,</strong> and a header says so: <code>p : run</code>.
-      The variable <code>p</code> stands for two columns, <code>lo</code> and <code>hi</code>.</li>
+      The variable <code>p</code> stands for <code>lo</code> and <code>hi</code>, which are two columns or two lists.</li>
       <li><strong>Reference data is stored sample by sample,</strong> because runs are only long along one sample’s genome.
       Dense entries are stored row by row.</li>
       <li><strong>Filtered entries are a Boolean field,</strong> <code>exists</code>, next to the others.
@@ -206,14 +226,14 @@ runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 
           </tr>
           <tr>
             <td>Variant calls <code>V</code></td>
-            <td><code>[st, cb, j, v]</code></td>
-            <td>None</td>
+            <td><code>[st, cb, j]</code></td>
+            <td><code>[sparse v]</code></td>
             <td><code>NA</code></td>
           </tr>
           <tr>
             <td>Reference data <code>Ref</code></td>
-            <td><code>[st, cb, j, p]</code></td>
-            <td>None</td>
+            <td><code>[st, cb, j]</code></td>
+            <td><code>[sparse p : run]</code></td>
             <td><code>NA</code></td>
           </tr>
           <tr>
@@ -239,7 +259,7 @@ runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 
     </div>
     <p>
       In a VDS, <code>st</code> is a strip and <code>j</code> a sample’s place in its column block.
-      Which bracket the last variable of <code>V</code> and <code>Ref</code> belongs in is <a href="#vds-placement">open</a>.
+      Each of the two has a row for a sample in a strip, with a list of its calls or of its runs (<a href="#vds-placement">decision</a>).
     </p>
 
     <h3 id="grids">Grids</h3>
@@ -288,8 +308,8 @@ col    = (cb, c)</code></pre>
 
 VDS:           G, C
                R   [variant]      {locus, alleles, allele_ids, …}  one row per variant
-               V   [strip, cb, j, v : variant]  {LA fill NA, LGT fill NA, LAD fill NA, …}     LA holds allele ids
-               Ref [strip, cb, j, p : run]      {DP fill NA, GQ fill NA, MIN_DP fill NA}      runs over the genome
+               V   [strip, cb, j]  {LA[sparse v] fill NA, LGT[sparse v] fill NA, …}     LA holds allele ids
+               Ref [strip, cb, j]  {DP[sparse p : run] fill NA, GQ[sparse p : run] fill NA, …}   runs over the genome
 
 BlockMatrix:   A   [rb, cb]       {x[r, c] fill 0.0}
 
@@ -305,6 +325,8 @@ Table:         G
       Where 256 rows of a 4,096-wide block have no nulls, their list buffers are one matrix that BLAS can take as it is.</li>
       <li><strong>Row fields are not repeated on the entries.</strong>
       <code>mt.rows()</code> never opens an entry, and <code>annotate_rows(f(locus))</code> is computed once per row.</li>
+      <li><strong><code>V</code> and <code>Ref</code> have no row for a sample with nothing in a strip.</strong>
+      What is read there is the fill, as at a place that a list leaves out.</li>
       <li><strong><code>V</code> names its row by locus,</strong> which is enough while no two rows share one.
       After <code>split_multi</code> it needs the full row key or <code>rid</code>.</li>
       <li>In a VDS the strips are <a href="../topics/combiner.html#strip-edges">stretches of the genome</a> and alleles are named <a href="../topics/combiner.html#allele-ids">by id</a>, so that datasets can be combined without rewriting calls.</li>
@@ -502,6 +524,11 @@ Table:         G
       <li><strong>Sparse fibers ship with a small set of kernels.</strong>
       Intersections walk one list and look up in the other, and unions use the fallback.
       Neither is measured, and a two-way merge kernel is the likely next addition.</li>
+      <li><strong>Runs in lists have not been through a scheduled frame.</strong>
+      The plans that were timed are hand-written, on generated rows with two alleles, so with no <code>LA</code>.
+      Finding the exons that a run meets was not among them: it gives a list for each run, which has to be opened.
+      <a href="../../issues/sparse-entries-in-the-prototype.md">Running pipelines on sparse entries</a> covers both.
+      The fallback is to unnest the frame that a statement cannot take as lists.</li>
       <li><strong>More than two dimensions is planned, not built.</strong>
       Ragged dimensions that are not places in a block, and genotype-indexed fields (<a href="#more-than-two-dimensions">above</a>) are undesigned, and the Python surface for a third dimension is an open API question.</li>
     </ul>
@@ -618,14 +645,22 @@ Table:         G
         A workload where a varying fill cannot be expressed as algebra over a constant-fill matrix, and where storing every value costs too much.
       </p>
     </div>
-    <div class="decision open" id="vds-placement">
-      <div class="decision-title">Open: top-level or nested placement for the VDS groups</div>
+    <div class="decision" id="vds-placement">
+      <div class="decision-title">Plans read calls and reference blocks as lists, and each file format chooses how to store them</div>
       <p>
-        The two placements mean the same thing.
-        Top-level is the baseline because DataFusion joins it for free and its row count is our sparsity estimate.
-        Nested fibers, one row per sample per strip, may be faster.
-        Making <a href="../topics/walkthroughs.html#dense-calls-against-a-sweep">dense calls</a> costs 2 to 4 times as much as a hand-written loop, and the cost is per stored row, which speaks for them.
-        A comparison on two pipelines settles it, at the start of the issue on <a href="../../issues/sparse-entries-in-the-prototype.md">sparse entries</a>.
+        What a plan costs on sparse entries is mostly per row that DataFusion handles, and a list makes one row of the calls of a sample in a strip.
+        Hand-written plans for the counts of <code>sample_qc</code> took 1.4 to 2.7 times as long on a row for each call or block, and those for dense calls 1.1 to 1.25 times (<a href="storage.html#rows-as-lists">the times</a>).
+        How a file stores the lists is a separate choice, because the fastest file for one format need not be for another.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A row for each call and each block.
+        DataFusion can then join by the variant or the locus with no <code>Unnest</code>, and its row counts say how sparse the data is.
+        In lists, a statement that needs that join unnests them first, and the number of calls has to come from the statistics of the file.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Most statements on sparse entries needing an <code>Unnest</code>, or DataFusion’s joins and aggregates getting much cheaper for each row.
       </p>
     </div>
 

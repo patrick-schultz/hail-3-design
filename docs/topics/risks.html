@@ -56,8 +56,6 @@
       <li><strong>Fill tracking is new logic:</strong> a plan-time evaluator and a small declaration table (<a href="../modules/combine.html#design-detail">fills and combining</a>).
       Missing declarations are safe; a wrong one silently gives wrong values on sparse data, so the table needs property tests against the dense layout.
       None of it is built.</li>
-      <li><strong>Unmeasured layout costs:</strong> <a href="../modules/layout.html#vds-placement">top-level or nested placement for the VDS fields</a> is decided by a comparison we have not run.
-      It begins the issue on <a href="../../issues/sparse-entries-in-the-prototype.md">sparse entries</a>.</li>
       <li><strong>The interface between a statement and a layout.</strong>
       The design reaches every layout through ten primitives, and the prototype has not needed them, with one plan for each form it runs.
       Whether they earn their place is <a href="../modules/primitives.html#ten-primitives">open</a>, and touches <code>primitives</code> and <code>lower</code>.</li>

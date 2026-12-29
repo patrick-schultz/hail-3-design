@@ -2,7 +2,7 @@
 
 Several choices rest on performance we have not measured (`docs/topics/risks.html`).
 Most need layouts or kernels that the prototype does not have yet, and can run on hand-built plans before it does.
-Two more have issues of their own, because the plan waits for them: `issues/sparse-entries-in-the-prototype.md` begins with the placement of a VDS's calls, and `issues/full-width-or-blocked.md` compares the loop orders.
+Two more have issues of their own, because the plan waits for them: `issues/sparse-entries-in-the-prototype.md` runs pipelines on the calls of a VDS, and `issues/full-width-or-blocked.md` compares the loop orders.
 Cheapest and highest signal first:
 
 1. **The rest of Canary 1 on a dense MatrixTable**, against Hail 2 and a hand-written Rust loop.

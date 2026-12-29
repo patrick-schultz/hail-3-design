@@ -129,6 +129,9 @@ mt/col/part-00000.parquet        # col, s, pop, …</code></pre>
     <pre><code>vds/row/part-00000.parquet         # strip, row, locus, alleles, …
 vds/calls/part-00000.parquet       # strip, col, row, LGT, DP, …            one row per call, by col and then row
 vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …   one row per block, by col and then lo</code></pre>
+    <p>
+      The scan of the last two <a href="#rows-as-lists">gives lists</a>.
+    </p>
     <ul>
       <li><strong>The writer takes the edges of the strips,</strong> as loci, and cuts the blocks there.
       A call names its row by number, so a dataset cannot take in the calls of another without rewriting them.</li>
@@ -136,6 +139,76 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
       The three tables, cut at the same strips, are joined and merged with no exchange.</li>
       <li><strong>Calls that do not fit are not written:</strong> a call at a row or column that there is not, two at one cell, two blocks of one sample that overlap, or a row outside the strip of its file.</li>
     </ul>
+
+    <h3 id="rows-as-lists">Calls and blocks: rows in the file, lists in the plan</h3>
+    <p>
+      A plan reads <a href="layout.html#vds-placement">the calls of a sample in a strip as lists</a>.
+      In Parquet they are stored as rows, and the scan puts <a href="df_ext.html#pack"><code>PackExec</code></a> above its own operators, which makes the rows into lists without a copy:
+    </p>
+    <pre><code>the file      col    0   0   1   2   2   2        the scan      col   0       1    2
+              row    3   9   3   0   3   7                      row   [3, 9]  [3]  [0, 3, 7]
+              GQ     30  99  20  60  60  45                     GQ    [30, 99] [20] [60, 60, 45]</code></pre>
+    <p>
+      The same work was timed on both forms of the file.
+      A plan on lists that are stored as lists, and one on rows that become lists, differ only in the scan:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Seconds on one thread</th>
+            <th>Calls, blocks in a list</th>
+            <th>Rows in both</th>
+            <th>Lists in both</th>
+            <th>Rows in the file, lists in the plan</th>
+            <th>A loop over the rows</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>The counts of <code>sample_qc</code> on the calls</td>
+            <td>80, 75<br />80, 740<br />20, 19</td>
+            <td>0.089<br />0.046<br />0.045</td>
+            <td>0.041<br />0.021<br />0.032</td>
+            <td>0.033<br />0.017<br />0.021</td>
+            <td>0.027<br />0.014<br />0.014</td>
+          </tr>
+          <tr>
+            <td>Its counts on the reference data</td>
+            <td>80, 75<br />80, 740<br />20, 19</td>
+            <td>0.044<br />0.194<br />0.025</td>
+            <td>0.034<br />0.132<br />0.026</td>
+            <td>0.027<br />0.117<br />0.018</td>
+            <td>0.031<br />0.150<br />0.018</td>
+          </tr>
+          <tr>
+            <td>Dense calls, and the mean of each row</td>
+            <td>80, 75<br />80, 740<br />20, 19</td>
+            <td>0.449<br />0.826<br />0.422</td>
+            <td>0.378<br />0.675<br />0.399</td>
+            <td>0.368<br />0.661<br />0.387</td>
+            <td>0.282<br />0.319<br />0.450</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>Reading lists from Parquet took 1.4 to 2.4 times as long as reading rows,</strong> and making lists of the rows added a tenth to a third to the read.
+      The files have about the same size.</li>
+      <li><strong>We think that is because Parquet has no lists.</strong>
+      It stores a small number with each value that says whether it starts a list, and does so again in every column.
+      As rows, the same is said once, by <code>col</code>, which is long runs of one number.
+      That would explain the times, but it was not tested by itself.</li>
+      <li><strong>Another format can be the other way around.</strong>
+      Vortex, as we understand it, stores the offsets of a list apart from its elements, so its own lists may be as fast or faster.
+      <a href="../../issues/vortex-in-the-prototype.md">Storing the prototype’s datasets in Vortex</a> measures it.</li>
+      <li><strong><code>dataset.json</code> says which form a file has.</strong>
+      The two scans return the same relation, so one suite covers both, and nothing outside this module can tell them apart.</li>
+    </ul>
+    <p>
+      The order is the same on four threads.
+      <code>benchmarks/placement</code> runs the comparison again <em>(run on 56.0.0, on an Apple M5 Max)</em>.
+    </p>
 
     <h3 id="small-strips">Small strips after a filter</h3>
     <p>
@@ -171,6 +244,22 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
     </ul>
 
     <h2 id="decisions">Decisions</h2>
+    <div class="decision" id="parquet-stores-rows">
+      <div class="decision-title">In Parquet, a call and a reference block are each a row</div>
+      <p>
+        Its scan reads rows faster than lists, and <a href="#rows-as-lists">makes lists of them</a> for less than the difference.
+        A plan is given the same lists either way.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A row for each sample in a strip, with lists.
+        The scan is then DataFusion’s alone, and took longer in every case that was timed.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A Parquet reader that decodes the lists of several columns about as fast as rows.
+      </p>
+    </div>
     <div class="decision open" id="rows-and-entries-in-one-file">
       <div class="decision-title">Open: whether row fields and entries share files</div>
       <p>
