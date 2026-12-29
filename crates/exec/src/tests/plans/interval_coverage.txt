@@ -1,0 +1,66 @@
+Projection: CASE WHEN start IS NULL THEN List([]) ELSE start END AS start, CASE WHEN end IS NULL THEN List([]) ELSE end END AS end
+  Aggregate: groupBy=[[]], aggr=[[array_agg(x.exon.start) ORDER BY [x.exon.exon ASC NULLS LAST] AS start, array_agg(x.exon.end) ORDER BY [x.exon.exon ASC NULLS LAST] AS end]]
+    TableScan: x.exon projection=[exon, start, end]
+
+Projection: get_field( runs, Utf8("lo")) AS genome lo, get_field( runs, Utf8("hi")) AS genome hi, get_field( runs, Utf8("place")) AS x_of
+  Projection: runs_of((<subquery>), (<subquery>)) AS  runs
+    Subquery:
+      Projection: materialized_0.start
+        TableScan: materialized_0
+    Subquery:
+      Projection: materialized_0.end
+        TableScan: materialized_0
+    EmptyRelation: rows=1
+
+Sort: x.exon.exon ASC NULLS LAST
+  Projection: x.exon.exon, sum_dp, deep, mean_dp, part_deep
+    Projection: x.exon.exon, x.exon.start, x.exon.end, CASE WHEN 1 exon IS NOT NULL THEN unshared(1 sum_dp) ELSE array_repeat(Int64(0), Int64(3)) END AS sum_dp, CASE WHEN 1 exon IS NOT NULL THEN unshared(1 deep) ELSE array_repeat(Int64(0), Int64(3)) END AS deep, zip_map(CASE WHEN 1 exon IS NOT NULL THEN unshared(1 sum_dp) ELSE array_repeat(Int64(0), Int64(3)) END, (x0) -> CAST(x0 AS Float64) / CAST(CAST(x.exon.end - x.exon.start AS Int64) AS Float64)) AS mean_dp, zip_map(CASE WHEN 1 exon IS NOT NULL THEN unshared(1 deep) ELSE array_repeat(Int64(0), Int64(3)) END, (x0) -> CAST(x0 AS Float64) / CAST(CAST(x.exon.end - x.exon.start AS Int64) AS Float64)) AS part_deep
+      Left Join: x.exon.exon = 1 exon
+        TableScan: x.exon projection=[exon, start, end]
+        Projection: CAST(sum_dp AS ListView(Int64)) AS 1 sum_dp, CAST(deep AS ListView(Int64)) AS 1 deep, CAST(array_length(sum_dp) AS Int64) AS 1  rows, exon AS 1 exon
+          Projection: exon, array_resize(sum_dp, Int64(3), Int64(0)) AS sum_dp, array_resize(deep, Int64(3), Int64(0)) AS deep
+            Aggregate: groupBy=[[exon AS exon]], aggr=[[each(sum)(sum_dp) AS sum_dp, each(sum)(deep) AS deep]]
+              Aggregate: groupBy=[[ block AS strip,  places AS exon]], aggr=[[at(sum)( col, Int64(3), 1 DP, CAST( to -  from AS UInt64)) AS sum_dp, at(count)( col, Int64(3), CASE WHEN 1 DP >= Int32(3) THEN CAST( to -  from AS UInt64) ELSE UInt64(NULL) END) AS deep]]
+                Projection:  block,  col,  from,  to,  places, 1 DP
+                  Unnest: lists[ from|depth=1,  to|depth=1,  places|depth=1, 1 DP|depth=1] structs[]
+                    Projection:  block,  col,  from,  to,  places, 1 DP
+                      Projection:  block,  col, get_field( runs, Utf8("lo")) AS  from, get_field( runs, Utf8("hi")) AS  to, take_places((<subquery>), get_field( runs, Utf8("other"))) AS  places, take_places(1 DP, get_field( runs, Utf8("place"))) AS 1 DP
+                        Subquery:
+                          Projection: materialized_1.x_of
+                            TableScan: materialized_1
+                        Projection: mt.b.strip AS  block, mt.b.col AS  col, intersect(mt.b.genome lo, mt.b.genome hi, (<subquery>), (<subquery>)) AS  runs, mt.b.DP AS 1 DP
+                          Subquery:
+                            Projection: materialized_1.genome lo
+                              TableScan: materialized_1
+                          Subquery:
+                            Projection: materialized_1.genome hi
+                              TableScan: materialized_1
+                          TableScan: mt.b projection=[strip, col, genome lo, genome hi, DP]
+
+ScalarSubqueryExec: subqueries=3
+  SortPreservingMergeExec: [exon@0 ASC NULLS LAST]
+    BufferExec: capacity=1073741824
+      ProjectionExec: expr=[exon@3 as exon, __common_expr_1@0 as sum_dp, __common_expr_2@1 as deep, zip_map(__common_expr_1@0, (x0) -> CAST(x0@2147483652 AS Float64) / __common_expr_3@2) as mean_dp, zip_map(__common_expr_2@1, (x0) -> CAST(x0@2147483652 AS Float64) / __common_expr_3@2) as part_deep]
+        ProjectionExec: expr=[CASE WHEN __common_expr_4@0 THEN unshared(1 sum_dp@4) ELSE [0, 0, 0] END as __common_expr_1, CASE WHEN __common_expr_4@0 THEN unshared(1 deep@5) ELSE [0, 0, 0] END as __common_expr_2, CAST(CAST(end@3 - start@2 AS Int64) AS Float64) as __common_expr_3, exon@1 as exon]
+          ProjectionExec: expr=[1 exon@5 IS NOT NULL as __common_expr_4, exon@0 as exon, start@1 as start, end@2 as end, 1 sum_dp@3 as 1 sum_dp, 1 deep@4 as 1 deep]
+            SortMergeJoinExec: join_type=Left, on=[(exon@0, 1 exon@2)]
+              SortExec: expr=[exon@0 ASC], preserve_partitioning=[true]
+                RepartitionExec: partitioning=Hash([exon@0], 2), input_partitions=2
+                  DataSourceExec: file_groups={2 groups: [[some where/X/exon/part-00000.parquet:0..1358], [some where/X/exon/part-00001.parquet:0..1358]]}, projection=[exon, start, end], output_ordering=[exon@0 ASC NULLS LAST], file_type=parquet
+              SortExec: expr=[1 exon@2 ASC], preserve_partitioning=[true]
+                ProjectionExec: expr=[CAST(array_resize(sum_dp@1, 3, 0) AS ListView(Int64)) as 1 sum_dp, CAST(array_resize(deep@2, 3, 0) AS ListView(Int64)) as 1 deep, exon@0 as 1 exon]
+                  AggregateExec: mode=FinalPartitioned, gby=[exon@0 as exon], aggr=[each(sum)(sum_dp) as sum_dp, each(sum)(deep) as deep]
+                    RepartitionExec: partitioning=Hash([exon@0], 2), input_partitions=2
+                      AggregateExec: mode=Partial, gby=[exon@0 as exon], aggr=[each(sum)(sum_dp) as sum_dp, each(sum)(deep) as deep]
+                        ProjectionExec: expr=[exon@1 as exon, sum_dp@2 as sum_dp, deep@3 as deep]
+                          AggregateExec: mode=SinglePartitioned, gby=[ block@1 as strip,  places@3 as exon], aggr=[at(sum)( col, 3, 1 DP, __common_expr_5) as sum_dp, at(count)( col, 3, CASE WHEN 1 DP >= 3 THEN __common_expr_5 ELSE NULL END) as deep], group_clustering_mode=Partial([0])
+                            ProjectionExec: expr=[CAST( to@3 -  from@2 AS UInt64) as __common_expr_5,  block@0 as  block,  col@1 as  col,  places@4 as  places, 1 DP@5 as 1 DP]
+                              UnnestExec
+                                ProjectionExec: expr=[ block@0 as  block,  col@1 as  col, get_field( runs@2, lo) as  from, get_field( runs@2, hi) as  to, take_places(scalar_subquery(<pending>), get_field( runs@2, other)) as  places, take_places(1 DP@3, get_field( runs@2, place)) as 1 DP]
+                                  ProjectionExec: expr=[strip@0 as  block, col@1 as  col, intersect(genome lo@2, genome hi@3, scalar_subquery(<pending>), scalar_subquery(<pending>)) as  runs, DP@4 as 1 DP]
+                                    PackExec: strip, col
+                                      RangesExec: 2 of strip
+                                        DataSourceExec: file_groups={2 groups: [[some where/mt/B/part-00000.parquet], [some where/mt/B/part-00001.parquet, some where/mt/B/part-00002.parquet]]}, projection=[strip, col, genome lo, genome hi, DP], output_ordering=[strip@0 ASC NULLS LAST, col@1 ASC NULLS LAST, genome lo@2 ASC NULLS LAST], output_partitioning=UnknownPartitioning(2), file_type=parquet
+  DataSourceExec: partitions=1, partition_sizes=[1]
+  DataSourceExec: partitions=1, partition_sizes=[1]
+  DataSourceExec: partitions=1, partition_sizes=[1]

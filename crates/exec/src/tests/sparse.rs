@@ -3,9 +3,10 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
+use arrow::array::{Int32Array, RecordBatch};
 use datafusion::object_store::memory::InMemory;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
-use hail_core::frames::{Action, FrameKind, SourceId};
+use hail_core::frames::{Action, Frame, FrameKind, SourceId};
 use hail_core::model::{ModelFrame, OnError, eval};
 use hail_core::schedule::ScheduleError;
 use hail_core::testing::frames::{dataset, same};
@@ -16,26 +17,51 @@ use proptest::prelude::*;
 
 use super::distributed::{FATES, SCRATCH, Workers, left_in};
 use super::source::prints_its_stored_plans;
-use super::stored::{block_on, engine_on};
+use super::stored::{block_on, engine_on, new_table};
 use super::strips::{Case, case};
 use crate::engine::{Engine, EngineError, PlanError};
 use crate::lower::LowerError;
+use crate::storage::NewDataset;
+
+const INTERVALS: &str = "memory:///some where/X";
 
 /// A program over a case that is stored.
 async fn parsed(case: &Case, engine: &Engine, program: &str) -> Action {
+    parsed_with(case, engine, program, |_| {}).await
+}
+
+/// The same with other intervals in the store.
+async fn parsed_with(
+    case: &Case,
+    engine: &Engine,
+    program: &str,
+    change: impl Fn(&mut NewDataset),
+) -> Action {
     let stored = case.store(engine).await.unwrap();
-    let frames = ["rows", "cols", "V", "B"].map(|name| stored.frame(name).unwrap());
-    let FrameKind::Read { source, .. } = frames[0].kind() else {
-        unreachable!("it is stored")
+    let mut frames = ["rows", "cols", "V", "B"]
+        .map(|name| stored.frame(name).unwrap())
+        .to_vec();
+    if let Some(intervals) = case.dataset.intervals() {
+        let mut new = new_table(&case.dataset, "X", intervals, 2);
+        change(&mut new);
+        engine.write(INTERVALS, &new).await.unwrap();
+        let stored = engine.open(INTERVALS).await.unwrap();
+        frames.push(stored.frame("rows").unwrap());
+    }
+    let name = |frame: Option<&Frame>| match frame.map(Frame::kind) {
+        Some(FrameKind::Read { source, name }) => {
+            format!("`{}`@`{}`.{name}", source.path, source.version)
+        }
+        _ => String::new(),
     };
-    let path = format!("`{}`@`{}`", source.path, source.version);
-    let names = ["rows", "cols", "V", "B"].map(|name| format!("{path}.{name}"));
+    let names = [0, 1, 2, 3, 4].map(|i| name(frames.get(i)));
     let text = sparse::over(&case.dataset, program, names.each_ref().map(String::as_str));
     Action::parse(&text, &frames).unwrap_or_else(|error| panic!("{error}\n{text}"))
 }
 
 fn expected(case: &Case, action: &Action) -> ModelFrame {
-    let read = |_: &SourceId, frame: &Name| match &**frame {
+    let read = |source: &SourceId, frame: &Name| match &**frame {
+        _ if source.path.ends_with("/X/") => case.data("X"),
         "rows" => case.data("R"),
         "cols" => case.data("C"),
         frame => case.data(frame),
@@ -43,11 +69,9 @@ fn expected(case: &Case, action: &Action) -> ModelFrame {
     eval(action, &read, OnError::Raise).unwrap()
 }
 
-/// In one process or on workers that can be lost.
 #[test]
 fn a_program_on_sparse_entries_gives_what_the_model_says() {
-    let (ran, not_built, on_workers) = (Cell::new(0), Cell::new(0), Cell::new(0));
-    let cases = generated(1700, |choices| {
+    gives_what_the_model_says(400, |choices| {
         let case = case(choices).with_alleles(choices);
         let program = match choices.one_in(6) {
             true => sparse::SAMPLE_QC.to_owned(),
@@ -55,7 +79,26 @@ fn a_program_on_sparse_entries_gives_what_the_model_says() {
         };
         (case, program)
     });
-    let config = ProptestConfig::with_cases(400);
+}
+
+#[test]
+fn a_program_on_intervals_gives_what_the_model_says() {
+    gives_what_the_model_says(300, |choices| {
+        let mut case = case(choices);
+        (case.dataset, _) = case.dataset.with_intervals(choices);
+        let program = match choices.one_in(6) {
+            true => sparse::INTERVAL_COVERAGE.to_owned(),
+            false => sparse::coverage(choices),
+        };
+        (case, program)
+    });
+}
+
+/// In one process or on workers that can be lost.
+fn gives_what_the_model_says(count: u32, made: fn(&mut Choices) -> (Case, String)) {
+    let (ran, not_built, on_workers) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let cases = generated(1700, made);
+    let config = ProptestConfig::with_cases(count);
     proptest!(config, |(
         (case, program) in cases,
         partitions in 1..5_usize,
@@ -112,6 +155,55 @@ fn sample_qc_lowers_to_these_plans() {
     let logical = lowered.action.plan.display_indent();
     let found = format!("{logical}\n\n{}", physical.indent(false));
     assert_eq!(found, include_str!("plans/sample_qc.txt"), "{found}");
+}
+
+#[test]
+fn interval_coverage_lowers_to_these_plans() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
+    let (dataset, _) = dataset.with_intervals(choices);
+    let case = Case::in_threes(dataset, calls, blocks);
+    let engine = engine_on(&Arc::new(InMemory::new()), 2, 2);
+    let (lowered, plans) = block_on(async {
+        let action = parsed(&case, &engine, sparse::INTERVAL_COVERAGE).await;
+        let lowered = engine.lower(&action).await.unwrap();
+        let plans = engine.physical_plans(&lowered).await.unwrap();
+        (lowered, plans)
+    });
+    let steps = lowered.materialized.iter().map(|(step, _)| step);
+    let logical = steps.chain([&lowered.action]);
+    let logical = logical.map(|step| format!("{}\n\n", step.plan.display_indent()));
+    let physical = DisplayableExecutionPlan::new(plans.last().unwrap().as_ref());
+    let found = logical.collect::<String>() + &physical.indent(false).to_string();
+    assert_eq!(
+        found,
+        include_str!("plans/interval_coverage.txt"),
+        "{found}"
+    );
+}
+
+#[test]
+fn intervals_that_overlap_are_an_error() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
+    let (dataset, _) = dataset.with_intervals(choices);
+    let case = Case::in_threes(dataset, calls, blocks);
+    let overlapping = |new: &mut NewDataset| {
+        for rows in new.files.values_mut().flatten() {
+            let schema = rows.schema();
+            let mut columns = rows.columns().to_vec();
+            let ends = vec![100; rows.num_rows()];
+            columns[schema.index_of("end").unwrap()] = Arc::new(Int32Array::from(ends));
+            *rows = RecordBatch::try_new(schema, columns).unwrap();
+        }
+    };
+    let error = block_on(async {
+        let engine = engine_on(&Arc::new(InMemory::new()), 2, 2);
+        let program = sparse::INTERVAL_COVERAGE;
+        let action = parsed_with(&case, &engine, program, overlapping).await;
+        engine.collect(&action).await.unwrap_err().to_string()
+    });
+    assert!(error.contains(", 100) overlap"), "{error}");
 }
 
 /// An entry that is not stored can count, if the weight is true for its row.

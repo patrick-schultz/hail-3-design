@@ -35,6 +35,10 @@ name = "sweep"
 path = "../../benchmarks/dense_calls/sweep.rs"
 
 [[example]]
+name = "coverage"
+path = "../../benchmarks/coverage/coverage.rs"
+
+[[example]]
 name = "product"
 path = "../../benchmarks/matrix_product/product.rs"
 

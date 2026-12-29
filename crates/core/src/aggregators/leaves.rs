@@ -77,6 +77,12 @@ pub(super) fn count(args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
 /// The sum of the values that are not `NA`: an int64 for integers and a float64 for floats.
 pub(super) fn sum(args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
     let [ty] = args else { return None };
+    // Adding 0 to an integer changes nothing. To a float it does: -0.0 + 0.0 is 0.0.
+    let no_change = match ty {
+        HailType::Int32 => Some(Value::Int32(0)),
+        HailType::Int64 => Some(Value::Int64(0)),
+        _ => None,
+    };
     let leaf = |result: HailType, scalars, zero: Value, state| Leaf {
         signature: AggSignature {
             args: args.to_vec(),
@@ -84,7 +90,7 @@ pub(super) fn sum(args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
             result,
         },
         scalars,
-        skips: vec![Value::NA],
+        skips: [Value::NA].into_iter().chain(no_change).collect(),
         empty: zero,
         state,
     };

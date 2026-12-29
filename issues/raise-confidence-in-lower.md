@@ -61,9 +61,7 @@ A question for the passes before `lower`:
 The left join after an aggregate, the flag for a missing row, and padding a result that no row reached are on `docs/modules/lower.html#missing-rows`.
 Only the first two were run, on single columns.
 
-1. **Lists under the left join.**
-   `issues/sparse-entries-in-the-prototype.md` runs it, as the end of Canary 2 (a).
-2. **Order through the left join.**
+1. **Order through the left join.**
    Check that a left join from a sorted frame keeps its order and adds no exchange when both sides have the same split points.
 
 ## Found while writing the statistical methods

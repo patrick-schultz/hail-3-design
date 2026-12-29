@@ -100,19 +100,20 @@ fn key(frame: &Frame) -> Vec<Name> {
     }
 }
 
-/// A frame of the dataset, as a table in this many files.
+/// A frame of the dataset, as a table in this many files. Its frame is called `rows`.
 pub fn new_table(dataset: &Dataset, stored: &str, table: &Frame, files: usize) -> NewDataset {
-    let rows = columns(dataset, stored, table, "row", None);
+    let (top, _) = table.only_role().unwrap();
+    let rows = columns(dataset, stored, table, top, None);
     let frame = StoredFrame {
-        top: "row".into(),
+        top: top.clone(),
         nested: None,
         fields: fields(table),
     };
     NewDataset {
         frames: [("rows".into(), frame)].into(),
-        keys: [("row".into(), key(table))].into(),
+        keys: [(top.clone(), key(table))].into(),
         col_key: vec![],
-        files: [("row".into(), split(&rows, files))].into(),
+        files: [(top.clone(), split(&rows, files))].into(),
         strips: None,
     }
 }

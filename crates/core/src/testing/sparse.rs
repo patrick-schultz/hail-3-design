@@ -30,6 +30,89 @@ F3 = C + {
 collect F3
 ";
 
+/// `hl.vds.interval_coverage`, with an output of each kind.
+pub const INTERVAL_COVERAGE: &str = "\
+Genome [genome] {locus} = points(genome)
+X [exon] = read {X} {start, end}
+G [genome] {+ x_of: ->? exon (ord)} = lookup(Genome.{locus} in X, contains)
+B [genome, col] = read {B} {DP}
+F [exon, col] = {
+  sum_dp[G.x_of[p], c] <- sum(B.DP[p, c])  weight bp(p)
+  deep[G.x_of[p], c] <- count()  where B.DP[p, c] >= 3  weight bp(p)
+}
+F1 = F + {
+  mean_dp[x, c] = F.sum_dp[x, c] / to_int64(X.end[x] - X.start[x])
+  part_deep[x, c] = F.deep[x, c] / to_int64(X.end[x] - X.start[x])
+}
+collect F1
+";
+
+/// What a program over intervals can compute, as in [`LINES`].
+const COVERAGE: [(&str, &str, &str, &[&str]); 12] = [
+    ("K [exon]", "size", "[x] = X.end[x] - X.start[x]", &[]),
+    ("K [exon]", "next", "[x] = X.end[x] + 1", &[]),
+    (
+        "F [exon, col]",
+        "bases",
+        "[G.x_of[p], c] <- count()  where B.covered[p, c]  weight bp(p)",
+        &[],
+    ),
+    (
+        "F [exon, col]",
+        "deep",
+        "[G.x_of[p], c] <- count()  where B.DP[p, c] >= 2  weight bp(p)",
+        &[],
+    ),
+    (
+        "F [exon, col]",
+        "depth",
+        "[G.x_of[p], c] <- sum(B.DP[p, c])  weight bp(p)",
+        &[],
+    ),
+    (
+        "F1 [exon, col]",
+        "low",
+        "[G.x_of[p], c] <- sum(B.MIN_DP[p, c])  where B.DP[p, c] > B.MIN_DP[p, c]  weight bp(p)",
+        &[],
+    ),
+    (
+        "H [exon, col]",
+        "mean",
+        "[x, c] = F.depth[x, c] / to_int64(K.size[x])",
+        &["size", "depth"],
+    ),
+    (
+        "H [exon, col]",
+        "part",
+        "[x, c] = F.bases[x, c] / to_int64(X.end[x] - X.start[x])",
+        &["bases"],
+    ),
+    (
+        "H [exon, col]",
+        "none",
+        "[x, c] = F.deep[x, c] == 0i64",
+        &["deep"],
+    ),
+    (
+        "H1 [exon, col]",
+        "all",
+        "[x, c] = F.depth[x, c] + F1.low[x, c]",
+        &["depth", "low"],
+    ),
+    (
+        "H1 [exon, col]",
+        "later",
+        "[x, c] = H.mean[x, c] + to_float64(K.next[x])",
+        &["mean", "next"],
+    ),
+    (
+        "H1 [exon, col]",
+        "either",
+        "[x, c] = H.none[x, c] | (F1.low[x, c] > 0i64)",
+        &["none", "low"],
+    ),
+];
+
 /// What a program can compute: the frame, the field, how, and what it reads that is computed. The frames are in
 /// this order, and so are the fields of each.
 const LINES: [(&str, &str, &str, &[&str]); 31] = [
@@ -177,14 +260,69 @@ B [genome, col] = read {B} {MIN_DP, DP, covered}
 pub fn program(choices: &mut Choices) -> String {
     let has_calls = !choices.one_in(6);
     let is_of_cols = !has_calls || !choices.one_in(4);
-    let mut text = READS.to_owned();
+    let is_of_calls = |header: &str, line: &str| header.contains("row") || line.contains("V.");
+    let lines = LINES.iter().copied();
+    let lines = lines.filter(|(header, _, line, _)| has_calls || !is_of_calls(header, line));
+    let (lines, known) = some_lines(choices, lines);
+    let text = READS.to_owned() + &lines;
+
+    let (over, var, stored) = match is_of_cols {
+        true => ("[col]", "c", [("C", "s"), ("C", "w")]),
+        false => ("[row]", "r", [("R", "gene"), ("R", "AF")]),
+    };
+    let own = known
+        .iter()
+        .filter(|(header, _)| header.ends_with(over) && !header.contains(','));
+    let own = own.map(|(header, name)| (header.split(' ').next().unwrap_or_default(), *name));
+    returning(choices, text, over, var, stored.into_iter().chain(own))
+}
+
+/// A program that reduces the reference data to intervals of the genome, for each column.
+pub fn coverage(choices: &mut Choices) -> String {
+    let (lines, known) = some_lines(choices, COVERAGE.iter().copied());
+    let text = "\
+Genome [genome] {locus} = points(genome)
+X [exon] = read {X} {start, end, name}
+G [genome] {+ x_of: ->? exon (ord)} = lookup(Genome.{locus} in X, contains)
+B [genome, col] = read {B} {MIN_DP, DP, covered}
+";
+    let own = known.iter().filter(|(header, _)| header.contains(','));
+    if own.clone().next().is_none() {
+        return INTERVAL_COVERAGE.to_owned();
+    }
+    let own = own.map(|(header, name)| (header.split(' ').next().unwrap_or_default(), *name));
+    let text = returning(
+        choices,
+        text.to_owned() + &lines,
+        "[exon, col]",
+        "x, c",
+        own,
+    );
+    // The table has no column.
+    match choices.one_in(3) {
+        true => text.replace("}\ncollect", "  name[x, c] = X.name[x]\n}\ncollect"),
+        false => text,
+    }
+}
+
+type Line = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+
+/// Some of these lines, each after what it reads, as text, and the frame and the name of each.
+fn some_lines(
+    choices: &mut Choices,
+    lines: impl Iterator<Item = Line>,
+) -> (String, Vec<(&'static str, &'static str)>) {
+    let mut text = String::new();
     let mut known: Vec<(&str, &str)> = Vec::new();
     let mut frame = "";
-    for (header, name, line, reads) in LINES {
+    for (header, name, line, reads) in lines {
         let is_there = |read: &&str| known.iter().any(|(_, other)| other == read);
-        let is_of_calls = header.contains("row") || line.contains("V.");
-        let can_be = (has_calls || !is_of_calls) && reads.iter().all(is_there);
-        if !can_be || choices.one_in(3) {
+        if !reads.iter().all(is_there) || choices.one_in(3) {
             continue;
         }
         if frame != header {
@@ -196,16 +334,18 @@ pub fn program(choices: &mut Choices) -> String {
         known.push((header, name));
     }
     text += if frame.is_empty() { "" } else { "}\n" };
+    (text, known)
+}
 
-    let (over, var, stored) = match is_of_cols {
-        true => ("[col]", "c", [("C", "s"), ("C", "w")]),
-        false => ("[row]", "r", [("R", "gene"), ("R", "AF")]),
-    };
-    let own = known
-        .iter()
-        .filter(|(header, _)| header.ends_with(over) && !header.contains(','));
-    let own = own.map(|(header, name)| (header.split(' ').next().unwrap_or_default(), *name));
-    let fields: Vec<(&str, &str)> = stored.into_iter().chain(own).collect();
+/// The program with a last frame that has some of these fields.
+fn returning<'a>(
+    choices: &mut Choices,
+    mut text: String,
+    over: &str,
+    var: &str,
+    fields: impl Iterator<Item = (&'a str, &'a str)>,
+) -> String {
+    let fields: Vec<(&str, &str)> = fields.collect();
     let mut wanted: Vec<&(&str, &str)> = fields.iter().filter(|_| choices.one_in(2)).collect();
     if wanted.is_empty() {
         wanted.extend(fields.last());
@@ -217,11 +357,11 @@ pub fn program(choices: &mut Choices) -> String {
     text + "}\ncollect Z\n"
 }
 
-/// A program with its dimensions, and with what the dataset calls its rows, its columns, its calls and its
-/// reference data.
-pub fn over(dataset: &Dataset, program: &str, names: [&str; 4]) -> String {
+/// A program with its dimensions, and with what the dataset calls its rows, its columns, its calls, its
+/// reference data and its intervals.
+pub fn over(dataset: &Dataset, program: &str, names: [&str; 5]) -> String {
     let mut program = program.to_owned();
-    for (name, stored) in ["{R}", "{C}", "{V}", "{B}"].into_iter().zip(names) {
+    for (name, stored) in ["{R}", "{C}", "{V}", "{B}", "{X}"].into_iter().zip(names) {
         program = program.replace(name, stored);
     }
     // A dimension that nothing is over is an error.
@@ -229,9 +369,13 @@ pub fn over(dataset: &Dataset, program: &str, names: [&str; 4]) -> String {
         true => format!("  row : {}\n", key(dataset)),
         false => String::new(),
     };
+    let exons = match program.contains("[exon") {
+        true => "  exon : key(start, end)\n",
+        false => "",
+    };
     let Domain { contig, length } = contig();
     format!(
-        "dims:\n{rows}  col : unkeyed\n  genome : continuous({contig}, 1..{length})\n\n{program}"
+        "dims:\n{rows}  col : unkeyed\n  genome : continuous({contig}, 1..{length})\n{exons}\n{program}"
     )
 }
 

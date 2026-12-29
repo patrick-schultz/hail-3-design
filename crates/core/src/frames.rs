@@ -9,10 +9,11 @@
 //! Unscheduled frames are here, and scheduled ones in the child `scheduled`. An [`Action`] prints as text
 //! that [`Action::parse`] reads back, and a [`ScheduledAction`] as text that [`ScheduledAction::parse`] does.
 //!
-//! Not built yet: scans; Join, Unnest, Concat and Range; a Lookup of a key that repeats, of a prefix
-//! of a key, or of an interval; a Group of a frame over several dimensions; a statement or a constructor
-//! over the points of a continuous dimension, but to read it through an index field or to reduce it; a measure
-//! other than base pairs, or next to another number; asking whether an index field is `NA`; sorting in descending order, or by fields that do not become the key.
+//! Not built yet: scans; Join, Unnest, Concat and Range; a Lookup of a key that repeats, or of a prefix
+//! of a key; a Group of a frame over several dimensions; a statement or a constructor over the points of a
+//! continuous dimension, but to read it through an index field, or to reduce or group it; a measure other than
+//! base pairs, or next to another number; asking whether an index field is `NA`; sorting in descending order, or
+//! by fields that do not become the key.
 
 mod cells;
 mod grids;
@@ -283,6 +284,9 @@ pub enum Match {
     Equal,
     /// The group that has these values, `NA` included. There is always one.
     Group,
+    /// The interval that contains the value. The key is where each starts, which is in it, and where it ends,
+    /// which is not. No two overlap, which a run checks.
+    Contains,
 }
 
 /// The name a dimension constructor's expressions have for the frame it is given.
@@ -361,6 +365,15 @@ pub enum FrameError {
     NoKey(String),
     #[error("{0} repeats keys, and a lookup in such a frame is not built yet")]
     RepeatedKey(String),
+    #[error(
+        "what contains a value has a key of two fields of its type, where it starts and ends, and not {} for {}",
+        types(key),
+        types(found)
+    )]
+    NotIntervals {
+        key: Vec<HailType>,
+        found: Vec<HailType>,
+    },
     #[error("{} cannot be looked up in a key of {}", types(found), types(key))]
     WrongKey {
         key: Vec<HailType>,
@@ -471,12 +484,17 @@ impl Frame {
     ///
     /// If the dimension is discrete.
     pub fn points(dimension: &Dimension) -> Result<Frame, FrameError> {
+        Frame::points_as(dimension.label(), dimension)
+    }
+
+    /// The same, under another role.
+    fn points_as(role: &Name, dimension: &Dimension) -> Result<Frame, FrameError> {
         assert!(dimension.domain().is_some(), "a continuous dimension");
         let fields = LOCUS.iter().map(|name| {
             let ty = FieldType::Value(HailType::Int32);
             (name.clone(), ty)
         });
-        let roles = [(dimension.label().clone(), dimension.clone())];
+        let roles = [(role.clone(), dimension.clone())];
         Frame::new(roles.into(), fields.collect(), FrameKind::Points)
     }
 
@@ -650,6 +668,19 @@ impl Frame {
         self.lookup_matching(at, into, index, Match::Equal)
     }
 
+    /// This frame, with an index field called `index` to the interval of `into` that contains the value of the
+    /// field `at`. It is `NA` where none does, or the value is `NA`. This can be the frame that has the points of a
+    /// continuous dimension.
+    pub fn lookup_containing(
+        &self,
+        at: &Name,
+        into: &Frame,
+        index: &str,
+    ) -> Result<Frame, FrameError> {
+        into.unique_key()?;
+        self.lookup_matching(std::slice::from_ref(at), into, index, Match::Contains)
+    }
+
     fn lookup_matching(
         &self,
         at: &[Name],
@@ -670,7 +701,9 @@ impl Frame {
         );
         let to = IndexType {
             into: into.only_role()?.1.clone(),
-            one_to_one: is_unique && key.iter().all(|name| asked.contains(&Some(name.clone()))),
+            one_to_one: matches != Match::Contains
+                && is_unique
+                && key.iter().all(|name| asked.contains(&Some(name.clone()))),
             onto: matches == Match::Group,
             keeps_order: asked.len() <= key.len()
                 && asked
@@ -711,7 +744,11 @@ impl Frame {
         self.only_role()?;
         let found = self.key_types(at)?;
         let key = into.key_types(into.key_names())?;
-        if found != key {
+        if matches == Match::Contains {
+            if found.len() != 1 || key != [found[0].clone(), found[0].clone()] {
+                return Err(FrameError::NotIntervals { key, found });
+            }
+        } else if found != key {
             return Err(FrameError::WrongKey { key, found });
         }
         let mut fields = self.0.fields.clone();

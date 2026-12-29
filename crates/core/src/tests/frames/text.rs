@@ -47,6 +47,7 @@ proptest! {
 /// The stored frames, with calls and reference blocks.
 fn all_stored() -> Vec<Frame> {
     let (dataset, ..) = stored().with_variants(&mut Choices::new(vec![]));
+    let (dataset, _) = dataset.with_intervals(&mut Choices::new(vec![]));
     dataset.stored()
 }
 
@@ -139,8 +140,26 @@ C2 = C1.{w} + {
 F1 [col, of: col1] = { x[c, c1] = F.x[c] * C2.w[c1] }
 collect F1
 ";
+    let of_intervals = "\
+dims:
+  row    : key(rid)
+  genome : continuous(chr1, 1..6)
+  exon   : key(start, end)
+
+R [row] = read mt@1.R {rid}
+X [exon] = read exons@1.X {start, end}
+R1 [row] {+ at: ->? exon (ord)} = lookup(R.{rid} in X, contains)
+Genome [genome] {locus} = points(genome)
+Genome1 [genome] {+ x_of: ->? exon (ord)} = lookup(Genome.{locus} in X, contains)
+F [exon] = {
+  n[R1.at[r]] <- count()
+  n[Genome1.x_of[p]] <- count()  weight bp(p)
+}
+collect F
+";
     let texts = [
         dense,
+        of_intervals,
         &one_output_each,
         in_order,
         of_pairs,

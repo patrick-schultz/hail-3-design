@@ -743,12 +743,15 @@ impl<'a> Parser<'a, Built> {
                 let into = self.known_frame()?.1.frame;
                 let mut matches = Match::Equal;
                 if self.text.eat(",") {
-                    if !self.text.eat_word("group") {
-                        return self
-                            .text
-                            .error("a lookup is by equal keys, or in a `group`");
-                    }
-                    matches = Match::Group;
+                    matches = if self.text.eat_word("group") {
+                        Match::Group
+                    } else if self.text.eat_word("contains") {
+                        Match::Contains
+                    } else {
+                        return self.text.error(
+                            "a lookup is by equal keys, in a `group`, or in what `contains` the value",
+                        );
+                    };
                 }
                 self.text.expect(")")?;
                 let index = self.added(&left)?;
@@ -760,6 +763,10 @@ impl<'a> Parser<'a, Built> {
                             .error("this is not a lookup in the groups of the same dimension");
                     }
                     Match::Group => given.lookup_matching(&at, &into, &index, Match::Group),
+                    Match::Contains => match &at[..] {
+                        [at] => given.lookup_containing(at, &into, &index),
+                        _ => return left.at.error("an interval contains one value"),
+                    },
                 };
                 self.add_with_index(&left, frame.map_err(of)?)
             }

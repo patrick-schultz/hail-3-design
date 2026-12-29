@@ -69,7 +69,7 @@ impl IntervalMerge {
     <ul>
       <li><strong>Reference runs are not sorted by start.</strong>
       They are sorted within each sample, so one sweep over a file does not work, and clip mode as specified does not serve them.
-      When the intervals are few, a binary search in a materialized list replaces the join (<a href="../topics/walkthroughs.html#canary-2-coverage">Canary 2</a>).
+      When the intervals are a small frame, going through their list next to the runs of each sample <a href="lower.html#runs-that-meet">replaces the join</a>.
       For many intervals, the fix local to this module is an equality prefix: restart the sweep of the right side at each new sample.</li>
     </ul>
 

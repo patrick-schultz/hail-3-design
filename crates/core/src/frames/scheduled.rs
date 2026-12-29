@@ -124,6 +124,9 @@ pub enum ScheduledKind {
     /// The number of each block of a grid, which is its coordinate. So a statement that has the block reads
     /// it from there, and nothing is joined.
     Blocks(Grid),
+    /// The points of a continuous dimension, which are their own key. Nothing lists them, so a statement reads
+    /// this only to say what it looks up.
+    Points,
     Statement(ScheduledStatement),
 }
 
@@ -284,8 +287,9 @@ pub enum Target {
     /// combination of values that comes up, with `NA` as a value like any other. The names are those that
     /// the fields of the key have in the result.
     Group(Vec<(Name, FieldRef)>),
-    /// To the coordinate that an index field holds. No two are the same, so nothing is combined. This is the
-    /// only way out of a block: the index field is that of its grid.
+    /// To the coordinate that an index field holds, and nowhere where that is `NA`. If no two are the same,
+    /// nothing is combined, and this is the only way out of a block: the index field is that of its grid.
+    /// Otherwise the row of a coordinate that none holds is missing.
     Through(FieldRef),
 }
 
@@ -346,6 +350,9 @@ pub enum ScheduledBody<E = TypedExpr> {
     Point(FieldRef, Dimension),
     /// The output is an index field, to where a key has some values.
     Lookup(Lookup),
+    /// The output is an index field, to the interval that contains a value. The key is where each starts and where
+    /// it ends.
+    Interval(Lookup),
 }
 
 /// Where the unique key of a dimension has the values of some fields. It is `NA` if there is no such
@@ -372,7 +379,10 @@ impl<E> ScheduledBody<E> {
         match self {
             ScheduledBody::Term(term) => std::slice::from_ref(term),
             ScheduledBody::Branches(terms) => terms,
-            ScheduledBody::Index(_) | ScheduledBody::Point(..) | ScheduledBody::Lookup(_) => &[],
+            ScheduledBody::Index(_)
+            | ScheduledBody::Point(..)
+            | ScheduledBody::Lookup(_)
+            | ScheduledBody::Interval(_) => &[],
         }
     }
 }
@@ -787,6 +797,36 @@ impl Scheduled {
         Scheduled::new(vec![top], fields.collect(), Ragged::new(), None, kind)
     }
 
+    /// The points of a continuous dimension.
+    ///
+    /// # Panics
+    ///
+    /// If the dimension is discrete.
+    pub fn points(dimension: &Dimension) -> Result<Scheduled, FrameError> {
+        let points = Frame::points(dimension)?;
+        let fields = points.fields().map(|(name, ty)| ScheduledField {
+            name: name.clone(),
+            ty: ty.clone(),
+            nested: vec![],
+            stored: Stored::Coordinate,
+            into: None,
+            meaning: points.clone(),
+        });
+        let top = TopLevel {
+            role: dimension.label().clone(),
+            dimension: dimension.clone(),
+            coord: Coord::Run,
+        };
+        let fields = fields.collect();
+        Scheduled::new(
+            vec![top],
+            fields,
+            Ragged::new(),
+            None,
+            ScheduledKind::Points,
+        )
+    }
+
     /// The relation a statement computes.
     pub fn statement(statement: ScheduledStatement<Expr>) -> Result<Scheduled, FrameError> {
         let Variables { coords, within } = Variables::new(&statement)?;
@@ -794,13 +834,15 @@ impl Scheduled {
         let mut ragged = ragged(&statement, &within)?;
         let erased = Erased::new(&statement, &within)?;
         fields.extend(erased.groups.iter().flat_map(Grouped::key));
-        // Outputs with the same nested variables are fields of one unscheduled frame. A Lookup is one
-        // by itself, and so is a point.
+        // Outputs with the same nested variables are fields of one unscheduled frame. An index field that is
+        // looked for is one by itself.
         let mut made: Vec<(&[(Name, Name)], Frame)> = Vec::new();
         for output in &statement.outputs {
             let known = made.iter().find(|(nested, _)| *nested == output.nested);
             let meaning = if let ScheduledBody::Lookup(lookup) = &output.body {
                 erased.lookup(&statement, output, lookup)?
+            } else if let ScheduledBody::Interval(lookup) = &output.body {
+                erased.interval(&statement, output, lookup)?
             } else if let ScheduledBody::Point(locus, genome) = &output.body {
                 erased.point(&statement, output, locus, genome)?
             } else if let Some((_, frame)) = known {
@@ -809,7 +851,9 @@ impl Scheduled {
                 let same = |other: &&ScheduledOutput<Expr>| {
                     let is_alone = matches!(
                         other.body,
-                        ScheduledBody::Lookup(_) | ScheduledBody::Point(..)
+                        ScheduledBody::Lookup(_)
+                            | ScheduledBody::Point(..)
+                            | ScheduledBody::Interval(_)
                     );
                     other.nested == output.nested && !is_alone
                 };
@@ -877,7 +921,7 @@ impl Scheduled {
             depend(&mut ragged, role, others.clone())?;
         }
         let statement = in_order(erased.typed(statement)?)?;
-        let missing = missing(&statement)?;
+        let missing = missing(&statement, &coords)?;
         let kind = ScheduledKind::Statement(statement);
         Ok(Scheduled::new(top, fields, ragged, rows, kind)?.with_missing(missing))
     }
@@ -1159,7 +1203,7 @@ impl Scheduled {
                     Places::At { frame, .. } => Some(frame),
                 })
                 .collect(),
-            ScheduledKind::Strips(_) | ScheduledKind::Blocks(_) => vec![],
+            ScheduledKind::Strips(_) | ScheduledKind::Blocks(_) | ScheduledKind::Points => vec![],
             ScheduledKind::Filter { of, .. }
             | ScheduledKind::Sort { of, .. }
             | ScheduledKind::Tiles(Tiles { of, .. }) => vec![of],
@@ -1449,8 +1493,10 @@ impl Variables {
                     ScheduledSubscript::Var(var) => {
                         // What the statement means does not tell places from what they are places of, and
                         // can have no variable for the block.
+                        // Those of a continuous dimension are its points, so what is over all of them is read there too.
                         let over = statement.dimension(var)?;
-                        if over != dimension {
+                        let is_point = dimension.domain().is_some() && over.flat() == dimension;
+                        if over != dimension && !is_point {
                             return Err(wrong(var.to_string(), over));
                         }
                         if !blocks.is_empty() {
@@ -1584,7 +1630,7 @@ fn held(
             statement.field(index).ok()?.into.clone()
         }
         // The key is in lists.
-        ScheduledBody::Lookup(_) => Some(Coord::Position),
+        ScheduledBody::Lookup(_) | ScheduledBody::Interval(_) => Some(Coord::Position),
     }
 }
 
@@ -1595,20 +1641,34 @@ fn aggregator_of(output: &ScheduledOutput) -> Option<Arc<dyn Aggregator>> {
 }
 
 /// What a statement has nothing for, by what its inputs do not have.
-fn missing(statement: &ScheduledStatement) -> Result<Missing, FrameError> {
+fn missing(
+    statement: &ScheduledStatement,
+    coords: &BTreeMap<Name, Coord>,
+) -> Result<Missing, FrameError> {
     let base = statement.extends.as_ref();
     let base_frame = base.map(|base| Ok::<_, FrameError>(&statement.input(base)?.frame));
     let base_frame = base_frame.transpose()?;
     // A Lookup reads `NA` where it finds nothing, and the rows that a weight leaves out are read only behind
     // an `if`, which `lower` checks.
     let is_told = |input: &ScheduledInput| input.lookup().is_none() && !input.frame.0.leaves_out;
+    // Nothing is sent from where the index field that says where to is `NA`.
+    let is_target = |input: &ScheduledInput| {
+        let mut top = statement.top.iter();
+        top.any(|(_, target)| match target {
+            Target::Through(field) if field.input == input.name => {
+                input.frame.fill(&field.field) == Some(&Value::NA)
+            }
+            _ => false,
+        })
+    };
     let operand = |input: &ScheduledInput| {
         let missing = &input.frame.0.missing;
         let has_lists = missing
             .sparse
             .keys()
             .any(|role| input.at.contains_key(role));
-        (is_told(input) && (missing.rows || has_lists)).then(|| missing.fills.clone())
+        let is_operand = is_told(input) && !is_target(input);
+        (is_operand && (missing.rows || has_lists)).then(|| missing.fills.clone())
     };
     let aggregators: Vec<_> = statement.outputs.iter().map(aggregator_of).collect();
     let branches = statement
@@ -1682,6 +1742,16 @@ fn missing(statement: &ScheduledStatement) -> Result<Missing, FrameError> {
             }
         }
     }
+    // What is looked up at the points of a continuous dimension has a run for each interval that it finds.
+    let mut runs: BTreeSet<&Name> = BTreeSet::new();
+    for output in &statement.outputs {
+        if let (ScheduledBody::Interval(_), [(role, var)]) = (&output.body, &output.nested[..])
+            && coords.get(var) == Some(&Coord::Run)
+        {
+            runs.insert(&output.name);
+            sparse.insert(role.clone(), Coord::Run);
+        }
+    }
     // Whether an input that has nothing somewhere has no row for it, and not only a place that is in no list.
     let has_no_row = |input: &ScheduledInput| {
         let missing = &input.frame.0.missing;
@@ -1692,8 +1762,11 @@ fn missing(statement: &ScheduledStatement) -> Result<Missing, FrameError> {
         };
         is_told(input) && (missing.rows || top.any(is_listed))
     };
+    let is_through = |(_, target): &(Name, Target)| matches!(target, Target::Through(_));
+    let combines = aggregators.iter().any(Option::is_some);
     let rows = match (base_frame, &found) {
         (Some(base), _) => base.0.missing.rows,
+        _ if combines && statement.top.iter().any(is_through) => true,
         // There is one row, whatever was reduced.
         _ if statement.top.is_empty() => false,
         (None, Some((_, decision))) if decision.rows == Rows::Some => {
@@ -1708,6 +1781,10 @@ fn missing(statement: &ScheduledStatement) -> Result<Missing, FrameError> {
     for output in &statement.outputs {
         let mut nested = output.nested.iter();
         if !rows && !nested.any(|(role, _)| sparse.contains_key(role)) {
+            continue;
+        }
+        if runs.contains(&output.name) {
+            fills.insert(output.name.clone(), Value::NA);
             continue;
         }
         let no_fill = || FrameError::NoFill(output.name.clone());
@@ -1977,13 +2054,39 @@ impl Erased {
         output: &ScheduledOutput<Expr>,
         lookup: &Lookup,
     ) -> Result<Frame, FrameError> {
-        let into = held_key(statement, lookup, |input, held| {
-            let ([], [(role, over)]) = (input.frame.top(), &held.nested[..]) else {
-                return None;
-            };
-            (!input.at.contains_key(role)).then_some((role, over))
-        })?;
-        self.located(statement, output, &lookup.at, &into)
+        let into = key_in_lists(statement, lookup)?;
+        let (asking, names) = self.asking(statement, output, &lookup.at)?;
+        asking.lookup(&names, &into, &output.name)
+    }
+
+    /// The unscheduled Lookup that an output means, in what contains a value.
+    fn interval(
+        &self,
+        statement: &ScheduledStatement<Expr>,
+        output: &ScheduledOutput<Expr>,
+        lookup: &Lookup,
+    ) -> Result<Frame, FrameError> {
+        let into = key_in_lists(statement, lookup)?;
+        let [at] = &lookup.at[..] else {
+            return Err(FrameError::WrongNumberOfValues);
+        };
+        let input = statement.input(&at.input)?;
+        let (asking, name) = match (&input.frame.kind(), &output.nested[..]) {
+            // The points themselves, since nothing else is over each of them.
+            (ScheduledKind::Points, [(role, var)]) if statement.top.is_empty() => {
+                let points = &input.frame.top()[0];
+                if input.var(&points.role) != Some(var) {
+                    return Err(FrameError::VariableNotRead(var.clone()));
+                }
+                let asking = Frame::points_as(role, &points.dimension)?;
+                (asking, at.field.clone())
+            }
+            _ => {
+                let (asking, mut names) = self.asking(statement, output, &lookup.at)?;
+                (asking, names.remove(0))
+            }
+        };
+        asking.lookup_containing(&name, &into, &output.name)
     }
 
     /// The unscheduled Lookup that an output means, in the points of a continuous dimension.
@@ -1998,17 +2101,17 @@ impl Erased {
             return Err(FrameError::NoKey(genome.label().to_string()));
         }
         let points = Frame::points(genome)?;
-        self.located(statement, output, std::slice::from_ref(locus), &points)
+        let (asking, names) = self.asking(statement, output, std::slice::from_ref(locus))?;
+        asking.lookup(&names, &points, &output.name)
     }
 
-    /// Where the key of a frame has the values of some fields, at the variables of an output.
-    fn located(
+    /// The frame that has the values of some fields at the variables of an output, and what it calls them.
+    fn asking(
         &self,
         statement: &ScheduledStatement<Expr>,
         output: &ScheduledOutput<Expr>,
         at: &[FieldRef],
-        into: &Frame,
-    ) -> Result<Frame, FrameError> {
+    ) -> Result<(Frame, Vec<Name>), FrameError> {
         let names = names_asked(at.len(), &output.name);
         let asked = at.iter().zip(&names).map(|(field, name)| ScheduledOutput {
             name: name.clone(),
@@ -2018,7 +2121,7 @@ impl Erased {
         });
         let asked: Vec<_> = asked.collect();
         let asking = self.frame(statement, &asked.iter().collect::<Vec<_>>())?;
-        asking.lookup(&names, into, &output.name)
+        Ok((asking, names))
     }
 
     /// The unscheduled frame that some outputs with the same nested variables mean.
@@ -2144,7 +2247,9 @@ impl Erased {
                     ScheduledBody::Index(Subscript::Through(field)) => {
                         Body::Index(Subscript::Through(self.rename_index(field)?))
                     }
-                    ScheduledBody::Lookup(_) | ScheduledBody::Point(..) => {
+                    ScheduledBody::Lookup(_)
+                    | ScheduledBody::Point(..)
+                    | ScheduledBody::Interval(_) => {
                         unreachable!("it is a frame by itself")
                     }
                 })
@@ -2201,6 +2306,7 @@ impl Erased {
                     ScheduledBody::Point(locus, genome) => ScheduledBody::Point(locus, genome),
                     ScheduledBody::Index(subscript) => ScheduledBody::Index(subscript),
                     ScheduledBody::Lookup(lookup) => ScheduledBody::Lookup(lookup),
+                    ScheduledBody::Interval(lookup) => ScheduledBody::Interval(lookup),
                 };
                 Ok(ScheduledOutput {
                     name: output.name,
@@ -2244,6 +2350,19 @@ fn names_asked(count: usize, index: &Name) -> Vec<Name> {
 
 fn copy_of(field: FieldRef) -> Body<Expr> {
     Body::Term(Term::value(Expr::Field(field)))
+}
+
+/// The same for the key of a small frame, which is held in lists.
+fn key_in_lists(
+    statement: &ScheduledStatement<Expr>,
+    lookup: &Lookup,
+) -> Result<Frame, FrameError> {
+    held_key(statement, lookup, |input, held| {
+        let ([], [(role, over)]) = (input.frame.top(), &held.nested[..]) else {
+            return None;
+        };
+        (!input.at.contains_key(role)).then_some((role, over))
+    })
 }
 
 /// The unscheduled frame that has the key of a Lookup, each field under its name in the key, whatever

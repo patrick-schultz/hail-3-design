@@ -218,6 +218,29 @@ F2 = γ[s; over(count)(weight = zip_map(if GQ &gt;= 20 then hi − lo, GQ, lo, h
       So a line cannot read a list with an element for each point, or make one.</li>
     </ul>
 
+    <h4 id="runs-that-meet">Runs that meet other runs</h4>
+    <p>
+      A Lookup of <a href="frames.html#lookup-and-join">what contains a point</a>, at every point of the genome, is a list of runs too: one for each interval.
+      The intervals are a small frame, so that list is a value.
+      What the reference data gives to each interval is this:
+    </p>
+    <pre><code>G [] = { x_of[][sparse p : run]: -&gt;? exon (ord) = lookup(Genome.locus[p] in (X.start, X.end), contains)  fill NA }
+F [strip, exon] = { dp[strip, G.x_of[][p]][s] &lt;- sum(Ref.DP[strip, s][p])  weight bp(p)  fill 0i64 }
+
+G = π[p.lo, p.hi, x_of = runs_of(start, end)](X)
+M = Unnest(π[strip, s, bp = met.hi − met.lo, x = G.x_of[met.other], DP = DP[met.place]](
+      π[strip, s, DP, met = intersect(p.lo, p.hi, G.p.lo, G.p.hi)](Ref)))
+F = γ[strip, x; at(sum)(s, DP) weighted by bp](M)</code></pre>
+    <ul>
+      <li><strong><code>intersect</code> goes through both lists once.</strong>
+      It gives a run for each two that have a point in common, and where each of the two is in its list.
+      The fields are then read at those places.</li>
+      <li><strong><code>exon</code> is a column of <code>F</code>, and was in a list of <code>Ref</code>,</strong> so there is an <code>Unnest</code>.
+      It keeps the order of the strips and the partitions <em>(checked in 56.0.0: unnest.rs:100)</em>.</li>
+      <li><strong><code>s</code> was a column, and is in a list of <code>F</code>,</strong> so its place goes into the aggregate: <a href="aggregators.html#interface"><code>at</code></a> updates one element of a list.</li>
+      <li><strong><code>runs_of</code> leaves out an interval with no point,</strong> and raises an error if two intervals overlap.</li>
+    </ul>
+
     <h3 id="missing-rows">Missing rows</h3>
     <p>
       After an outer join three things look alike, because all are null: a value that is <code>NA</code>, a row that is not there, and an index field that is <code>NA</code>.
@@ -418,7 +441,8 @@ collect F1</code></pre>
           <tr>
             <td>Lookup or Join by “interval contains point”</td>
             <td>Our <code>OrderedIntervalJoin</code> logical node (<a href="interval_merge.html"><code>interval_merge</code></a>).
-            Into a small frame, a <code>π</code> that searches the value, and for a Join an <code>Unnest</code> of the matches</td>
+            Into a small frame, a <code>π</code> that searches the value, and for a Join an <code>Unnest</code> of the matches.
+            At every point of a continuous dimension, <a href="#runs-that-meet">a list of runs</a></td>
           </tr>
           <tr>
             <td>Unnest</td>
@@ -513,15 +537,14 @@ collect F1</code></pre>
     <ul>
       <li><strong>This is the module the frame IR bets on, and it is not all built.</strong>
       One general statement moves work from a list of node kinds into this module’s dispatch on form.
-      Everything built so far is one of ten plans, chosen by the marks and the brackets of the statement: four that follow <a href="#from-brackets">the brackets</a>, a group by a key, tiles from several branches, rows taken out of a strip, <a href="#sparse-lists">lists added to those of a strip</a>, a product in boxes, and a choice between two reads.
+      Everything built so far is one of twelve plans, chosen by the marks and the brackets of the statement: four that follow <a href="#from-brackets">the brackets</a>, a group by a key, the runs of some intervals and <a href="#runs-that-meet">what other runs give to them</a>, tiles from several branches, rows taken out of a strip, <a href="#sparse-lists">lists added to those of a strip</a>, a product in boxes, and a choice between two reads.
       They give what the model gives on generated scheduled actions.
       Each plan followed from its statement and the layouts of its inputs, with three exceptions:
       padding needs the length of a packed dimension, which comes from the frame that packed it;
       which side of a gather the loop goes over depends on <code>sparse</code>, which is written where the list is defined and not where it is read;
       and a frame with two readers is computed for each, which the text does not say.
       Every join in the plans was a Lookup, an index field in a subscript, or two inputs read at the same variable <em>(run on generated actions)</em>.
-      Still a bet are a reduction with <code>for every</code>, and a list on the side of a join that may be missing.
-      <a href="../../issues/sparse-entries-in-the-prototype.md">Two lists of runs that meet</a>, those of a sample and some intervals, have not run, and the rest is in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
+      Still a bet is a reduction with <code>for every</code>, and the rest is in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
       <li><strong>Matrix products strain the dispatch most.</strong>
       A product in boxes and the mirrored half of a symmetric one are about a fifth of this module, and most of our own operators exist for them.
@@ -553,11 +576,11 @@ collect F1</code></pre>
       The work on <a href="https://github.com/apache/datafusion/issues/5492">decorrelating all subqueries</a> plans to turn subqueries in expressions into joins, and does not say whether these are included.
       If they are, the entries lose their order and are sorted again.
       The fallback is to run the small frame first and let <code>engine</code> put its result into the plan as a constant.</li>
-      <li><strong>Missing rows were tried on single columns only.</strong>
+      <li><strong>Missing rows with <code>for every</code> were tried on single columns only.</strong>
       On 150 small random tables, 56.0.0 gave the same results for the aggregate, left join and flag as for a correlated subquery and a direct count <em>(run)</em>.
       It lowers the subquery the same way.
       Padding a result that no row reached works on lists <em>(run)</em>.
-      Lists on the side that may be missing were not tried.</li>
+      Without <code>for every</code>, lists on the side that may be missing read as lists of their fill <em>(run on generated programs)</em>.</li>
     </ul>
 
     <h2 id="decisions">Decisions</h2>
@@ -631,6 +654,23 @@ collect F1</code></pre>
       <p>
         <strong>Would reverse it.</strong>
         A group-join operator, <a href="df_ext.html#group-join">ours</a> or DataFusion’s.
+      </p>
+    </div>
+
+    <div class="decision" id="row-for-each-overlap">
+      <div class="decision-title">There is a row for each run and interval that meet</div>
+      <p>
+        What the reference data gives to some intervals is an <code>Unnest</code> of where they meet, and an ordinary aggregate.
+        The rows cost <a href="../topics/walkthroughs.html#coverage-against-loops">three to eight times what a loop without them does</a>, which is seconds for the exons of a genome.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        An aggregator of our own that takes the lists of a sample and adds them to a tile, of the intervals of a strip by the samples.
+        It would be a second plan for the same statement, and hold what the aggregate holds now.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A pipeline on real data where these rows are most of the time.
       </p>
     </div>
 

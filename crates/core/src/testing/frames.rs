@@ -111,6 +111,8 @@ pub struct Dataset {
     pub sites: Frame,
     /// The calls and the reference blocks, if there are some.
     variants: Vec<Frame>,
+    /// Intervals of the genome that do not overlap, if there are some.
+    intervals: Option<Frame>,
     data: BTreeMap<Name, ModelFrame>,
 }
 
@@ -129,7 +131,10 @@ impl Dataset {
             &self.table,
             &self.sites,
         ];
-        let frames = frames.into_iter().chain(&self.variants);
+        let frames = frames
+            .into_iter()
+            .chain(&self.variants)
+            .chain(&self.intervals);
         frames.cloned().collect()
     }
 
@@ -148,10 +153,14 @@ impl Dataset {
 impl Metadata for Dataset {
     fn coordinates(&self, dimension: &Dimension) -> usize {
         let frames = [("E", &self.entries), ("T", &self.table), ("S", &self.sites)];
-        let mut roles = frames.into_iter().flat_map(|(name, frame)| {
-            let roles = frame.roles().iter();
-            roles.map(move |(role, dimension)| (name, role, dimension))
-        });
+        let intervals = self.intervals.iter().map(|frame| ("X", frame));
+        let mut roles = frames
+            .into_iter()
+            .chain(intervals)
+            .flat_map(|(name, frame)| {
+                let roles = frame.roles().iter();
+                roles.map(move |(role, dimension)| (name, role, dimension))
+            });
         let role = roles.find(|(.., other)| *other == dimension);
         let (frame, role, _) = role.expect("a dimension of the dataset");
         self.data[frame].extents[role]
@@ -162,7 +171,8 @@ impl Metadata for Dataset {
     }
 
     fn listing(&self, dimension: &Dimension) -> Frame {
-        let mut frames = [&self.rows, &self.cols, &self.table, &self.sites].into_iter();
+        let frames = [&self.rows, &self.cols, &self.table, &self.sites].into_iter();
+        let mut frames = frames.chain(&self.intervals);
         let frame = frames.find(|frame| frame.roles().values().eq([dimension]));
         frame.expect("a dimension of the dataset").clone()
     }
@@ -329,6 +339,7 @@ pub fn dataset(choices: &mut Choices) -> Dataset {
         table,
         sites,
         variants: vec![],
+        intervals: None,
         data,
     }
 }
@@ -342,6 +353,61 @@ pub(super) fn contig() -> Domain {
 }
 
 impl Dataset {
+    /// The frame `X`, if there is one.
+    pub fn intervals(&self) -> Option<&Frame> {
+        self.intervals.as_ref()
+    }
+
+    /// Intervals of the contig that do not overlap, called `X`. Some have no point, and one can have no ends.
+    pub fn with_intervals(mut self, choices: &mut Choices) -> (Dataset, Frame) {
+        let source = SourceId {
+            path: "exons".into(),
+            version: "1".into(),
+        };
+        let (mut keys, mut at) = (vec![], 1);
+        while at <= contig().length && !choices.one_in(5) {
+            let mut upto = |bound| i32::try_from(choices.below(bound)).expect("small");
+            let start = at + upto(2);
+            let end = (start + upto(4)).min(contig().length + 1);
+            if keys.last() != Some(&[Value::Int32(start), Value::Int32(end)]) && start <= end {
+                keys.push([Value::Int32(start), Value::Int32(end)]);
+            }
+            at = end.max(at + 1);
+        }
+        if choices.one_in(4) {
+            keys.push([Value::NA, Value::NA]);
+        }
+        let of_key = |i: usize| ModelField::Values(keys.iter().map(|key| key[i].clone()).collect());
+        let kind = DimensionKind::Discrete {
+            key: Key::Fields(vec!["start".into(), "end".into()]),
+            ties: false,
+        };
+        let names = keys
+            .iter()
+            .map(|_| values::exact_value(choices, &HailType::Str));
+        let fields = [
+            ("start".into(), of_key(0)),
+            ("end".into(), of_key(1)),
+            ("name".into(), ModelField::Values(names.collect())),
+        ];
+        let data = ModelFrame {
+            extents: [("exon".into(), keys.len())].into(),
+            fields: fields.into(),
+        };
+        self.data.insert("X".into(), data);
+        let roles = [("exon".into(), Dimension::read(&source, "exon", kind))];
+        let types = [
+            ("start", HailType::Int32),
+            ("end", HailType::Int32),
+            ("name", HailType::Str),
+        ];
+        let types = types.map(|(name, ty)| (name.into(), ty));
+        let frame = Frame::read(&source, "X", roles.into(), types.into());
+        let frame = frame.expect("the fields have different names");
+        self.intervals = Some(frame.clone());
+        (self, frame)
+    }
+
     /// Calls at some of the entries, called `V`, and blocks of reference data for each column, called
     /// `B`. The first field of the row key is the locus.
     pub fn with_variants(mut self, choices: &mut Choices) -> (Dataset, Frame, Frame) {

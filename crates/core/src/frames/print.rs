@@ -90,6 +90,13 @@ fn are_members(frame: &Frame, groups: &Frame) -> bool {
     into == groups && of == grouped && at == by
 }
 
+/// What the points of a dimension with this label are called.
+pub(super) fn capitalized(label: &str) -> Name {
+    let mut chars = label.chars();
+    let first = chars.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(chars).collect::<String>().into()
+}
+
 /// How a dimension's coordinates are told apart, as after `row :`.
 pub(super) fn signature(kind: &DimensionKind) -> String {
     match kind {
@@ -549,9 +556,7 @@ impl<'a> Names<'a> {
                     let label = self
                         .dimension(frame.roles().values().next().expect("it has one"))
                         .label;
-                    let mut chars = label.chars();
-                    let first = chars.next().into_iter().flat_map(char::to_uppercase);
-                    first.chain(chars).collect::<String>().into()
+                    capitalized(label)
                 }
                 FrameKind::Group { .. } => "G".into(),
                 FrameKind::Blocks { .. } => "B".into(),
@@ -700,6 +705,7 @@ impl<'a> Names<'a> {
                 let group = match matches {
                     Match::Equal => "",
                     Match::Group => ", group",
+                    Match::Contains => ", contains",
                 };
                 writeln!(
                     f,

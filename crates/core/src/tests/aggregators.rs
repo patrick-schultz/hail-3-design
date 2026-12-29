@@ -11,7 +11,7 @@ use arrow::datatypes::{DataType, Field};
 use proptest::prelude::*;
 
 use crate::aggregators::{
-    AggError, Aggregator, Groups, Scalars, WeightType, each, over, registry, resolve, scatter,
+    AggError, Aggregator, Groups, Scalars, WeightType, at, each, over, registry, resolve, scatter,
     tile_of_dot, tile_of_first,
 };
 use crate::testing::{Choices, generated, values};
@@ -527,6 +527,61 @@ proptest! {
             Value::Array((0..longest).map(at).collect())
         };
         prop_assert_eq!(state.finish(), vec![of_group(0), of_group(1)]);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    #[test]
+    fn a_value_at_a_place_is_a_scatter_of_a_list_of_one(
+        (case, places, groups, split) in generated(200, |c| {
+            let mut case = case(c);
+            case.stack = &[];
+            case.rows = (0..c.below(6)).map(|_| row(c, &case, 0)).collect();
+            // How many places there are, and one of them.
+            let place = |c: &mut Choices| {
+                let count = 1 + c.below(4);
+                [c.below(count), count]
+            };
+            let places: Vec<[usize; 2]> = case.rows.iter().map(|_| place(c)).collect();
+            let groups: Vec<usize> = case.rows.iter().map(|_| c.below(2)).collect();
+            let split = c.below(case.rows.len() + 1);
+            (case, places, groups, split)
+        })
+    ) {
+        let results = [at, scatter].map(|combine| {
+            let aggregator = combine(Arc::clone(&case.leaf));
+            let is_list = aggregator.signature().args[0] != HailType::Int64;
+            let send = |state: &mut State, range: std::ops::Range<usize>| {
+                let one = |value: Value| if is_list { Value::Array(vec![value]) } else { value };
+                let number = |of: usize| Value::Int64(i64::try_from(of).unwrap());
+                let rows = &case.rows[range.clone()];
+                let places = &places[range.clone()];
+                let sent: Vec<Value> = places.iter().map(|[at, _]| one(number(*at))).collect();
+                let counts: Vec<Value> = places.iter().map(|[_, count]| number(*count)).collect();
+                let types = &aggregator.signature().args;
+                let mut args = vec![to_arrow(&types[0], &sent), to_arrow(&types[1], &counts)];
+                for (i, ty) in types[2..].iter().enumerate() {
+                    let column: Vec<_> = rows.iter().map(|row| one(row.args[i].clone())).collect();
+                    args.push(to_arrow(ty, &column));
+                }
+                let weights = case.weight.map(|ty| {
+                    let column = rows.iter().map(|row| one(row.weight.clone().unwrap()));
+                    weights_to_arrow(ty, usize::from(is_list), &column.collect::<Vec<_>>())
+                });
+                let groups = Groups::Explicit(&groups[range]);
+                state.state.update(&args, groups, weights.as_ref(), 2).unwrap();
+            };
+            let mut state = State::new(Arc::clone(&aggregator), 2);
+            send(&mut state, 0..split);
+            let mut other = State::new(Arc::clone(&aggregator), 2);
+            send(&mut other, split..case.rows.len());
+            let sent = other.state.partial(2);
+            state.state.merge(&sent, Groups::Explicit(&[0, 1]), 2).unwrap();
+            state.finish()
+        });
+        prop_assert_eq!(&results[0], &results[1]);
     }
 }
 

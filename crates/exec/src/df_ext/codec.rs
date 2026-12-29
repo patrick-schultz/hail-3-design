@@ -252,6 +252,10 @@ fn by_name(name: &str, args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
         // The places, and how many there are, come before what is sent there.
         return by_name(inner, &elements(args.get(2..)?)?).map(scatter);
     }
+    let at = name.strip_prefix("at(");
+    if let Some(inner) = at.and_then(|name| name.strip_suffix(')')) {
+        return by_name(inner, args.get(2..)?).map(hail_core::aggregators::at);
+    }
     let combinators = [("over(", over as fn(_) -> _), ("each(", each)];
     for (combinator, combine) in combinators {
         let inner = name.strip_prefix(combinator);

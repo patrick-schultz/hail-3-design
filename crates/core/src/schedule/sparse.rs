@@ -19,12 +19,18 @@
 //! C1 = C + { y[c] = F.y[c] else fill, z[c] = G.z[c] else fill }
 //! ```
 //!
-//! Not built yet: filters, sorts, groups and lookups; reference data but to reduce it to the columns; an entry computed from a field of its
-//! row or its column; a reduction of rows, or of columns, alone; returning entries; and a reduction to one
-//! value.
+//! What is reduced from the reference data to intervals of the genome is over those and the columns, which is in
+//! the child `intervals`.
+//!
+//! Not built yet: filters, sorts and groups; lookups, but of the points of the genome in intervals; reference
+//! data but to reduce it; an entry computed from a field of its row or its column; a reduction of rows, or of
+//! columns, alone; returning entries; and a reduction to one value.
+
+mod intervals;
 
 use std::collections::HashMap;
 
+use self::intervals::Intervals;
 use super::{
     Field, Limits, Metadata, ROWS, Result, copy, in_order, in_strips, is_read, line, not_built,
     whole,
@@ -50,6 +56,8 @@ pub(super) struct Entries {
     /// With the rows, or the genome.
     calls: Option<(Frame, Dimension)>,
     blocks: Option<(Frame, Dimension)>,
+    /// What the points of the genome are looked up in.
+    intervals: Option<Intervals>,
 }
 
 /// The entries that an action reads where they are, and not to make dense ones of them.
@@ -86,6 +94,7 @@ pub(super) fn entries(action: &Action, metadata: &dyn Metadata) -> Option<Entrie
         col: col.clone(),
         calls: calls.map(|(frame, row, _)| (frame, row)),
         blocks: blocks.map(|(frame, genome, _)| (frame, genome)),
+        intervals: frames.iter().find_map(|frame| Intervals::of(frame)),
     })
 }
 
@@ -97,6 +106,10 @@ enum Over {
     Entries,
     /// The genome and the columns.
     Blocks,
+    /// Intervals of the genome.
+    Intervals,
+    /// Those and the columns.
+    Groups,
 }
 
 /// A field that is computed, with what it reads.
@@ -176,6 +189,14 @@ impl<'a> Sparse<'a> {
         let is_along =
             |of: &Option<(Frame, Dimension)>| of.as_ref().is_some_and(|(_, over)| is_over(over));
         let (rows, cols) = (is_along(&self.entries.calls), is_over(&self.entries.col));
+        let intervals = self.entries.intervals.as_ref();
+        if intervals.is_some_and(|intervals| is_over(&intervals.over)) {
+            match (cols, frame.roles().len()) {
+                (false, 1) => return Ok(Over::Intervals),
+                (true, 2) => return Ok(Over::Groups),
+                _ => {}
+            }
+        }
         match (rows, cols, frame.roles().len()) {
             (true, true, 2) => Ok(Over::Entries),
             (true, false, 1) => Ok(Over::Rows),
@@ -201,7 +222,7 @@ impl<'a> Sparse<'a> {
                 let one = match self.over(&field.0)? {
                     Over::Entries => &self.entries.calls,
                     Over::Blocks => &self.entries.blocks,
-                    Over::Rows | Over::Cols => &None,
+                    Over::Rows | Over::Cols | Over::Intervals | Over::Groups => &None,
                 };
                 if one.as_ref().is_some_and(|(frame, _)| *frame != field.0) {
                     return not_built(&field.0, "two frames of entries that stay sparse");
@@ -235,18 +256,28 @@ impl<'a> Sparse<'a> {
         let [branch] = &statement.branches[..] else {
             return not_built(frame, "several branches next to entries that stay sparse");
         };
-        let is_plain = branch.to.values().all(|at| matches!(at, Subscript::Var(_)));
-        if !is_plain {
+        let own = self.over(frame)?;
+        let is_reduced = statement.outputs.iter().any(|(_, by)| by.is_some());
+        let is_group = |at: &Subscript| match &self.entries.intervals {
+            Some(intervals) => own == Over::Groups && intervals.is_at(statement, at),
+            None => false,
+        };
+        let is_plain = |at: &Subscript| matches!(at, Subscript::Var(_)) || is_group(at);
+        if !branch.to.values().all(is_plain) {
             return not_built(
                 frame,
                 "writing through an index field, of entries that stay sparse",
             );
         }
-        let own = self.over(frame)?;
-        let is_reduced = !branch.clauses.is_empty();
         let mut over: Vec<&Dimension> = branch.vars.iter().map(|(_, over)| over).collect();
         let along = [&self.entries.calls, &self.entries.blocks];
         let along = along.into_iter().flatten().map(|(_, along)| along);
+        let along = along.chain(
+            self.entries
+                .intervals
+                .iter()
+                .map(|intervals| &intervals.over),
+        );
         let known: Vec<&Dimension> = along.chain([&self.entries.col]).collect();
         over.retain(|over| !known.contains(over));
         if !over.is_empty() || branch.vars.len() > 2 {
@@ -285,10 +316,15 @@ impl<'a> Sparse<'a> {
                 (Over::Rows, false, Over::Rows)
                 | (Over::Cols, false, Over::Cols)
                 | (Over::Entries, false, Over::Entries)
-                | (_, true, Over::Entries | Over::Rows)
-                | (Over::Cols, true, Over::Blocks) => None,
+                | (Over::Rows | Over::Cols, true, Over::Entries | Over::Rows)
+                | (Over::Intervals, false, Over::Intervals)
+                | (Over::Groups, false, Over::Groups | Over::Intervals)
+                | (Over::Cols | Over::Groups, true, Over::Blocks) => None,
                 (_, _, Over::Blocks) => Some("this of reference data that stays in runs"),
                 (_, true, Over::Cols) => Some("a reduction that reads a field of the columns"),
+                (Over::Groups | Over::Intervals, ..) | (_, _, Over::Groups | Over::Intervals) => {
+                    Some("this next to what is reduced to intervals")
+                }
                 _ => Some("an entry computed from a field of its row or its column"),
             };
             if let Some(form) = form {
@@ -304,9 +340,14 @@ impl<'a> Sparse<'a> {
         })
     }
 
-    fn result(&self) -> Result<Scheduled> {
+    /// The fields of the result.
+    fn wanted(&self) -> Vec<Field> {
         let names = self.result.fields().map(|(name, _)| name);
-        let fields: Vec<Field> = names.map(|name| whole(self.result, name)).collect();
+        names.map(|name| whole(self.result, name)).collect()
+    }
+
+    fn result(&self) -> Result<Scheduled> {
+        let fields = self.wanted();
         if fields.is_empty() {
             return not_built(self.result, "returning a frame with no fields");
         }
@@ -316,12 +357,17 @@ impl<'a> Sparse<'a> {
             let own = stored.iter().filter(|field| over_of(field) == over);
             own.cloned().collect::<Vec<Field>>()
         });
-        let (mut entries, mut rows, mut cols) = (vec![], vec![], vec![]);
+        let of_table = stored
+            .iter()
+            .filter(|field| over_of(field) == Over::Intervals);
+        let of_table: Vec<Field> = of_table.cloned().collect();
+        let (mut entries, mut rows, mut cols, mut groups) = (vec![], vec![], vec![], vec![]);
         for one in computed {
             match over_of(&one.of) {
                 Over::Entries => entries.push(one),
                 Over::Rows => rows.push(one),
                 Over::Cols => cols.push(one),
+                Over::Intervals | Over::Groups => groups.push(one),
                 Over::Blocks => unreachable!("nothing is computed at each point"),
             }
         }
@@ -332,7 +378,7 @@ impl<'a> Sparse<'a> {
             .map(|(frame, _)| self.entries(frame, of_entries, entries));
         let entries = calls.transpose()?;
         let blocks = match &self.entries.blocks {
-            Some((frame, _)) if cols.iter().any(|one| self.is_of_blocks(one)) => {
+            Some((frame, _)) if cols.iter().chain(&groups).any(|one| self.is_of_blocks(one)) => {
                 Some(self.entries(frame, of_blocks, vec![])?)
             }
             _ => None,
@@ -351,6 +397,11 @@ impl<'a> Sparse<'a> {
             }
         };
         match self.over(self.result)? {
+            Over::Intervals => not_built(self.result, "returning the intervals alone"),
+            Over::Groups => match &blocks {
+                Some(blocks) => self.only(self.groups(of_table, groups, blocks)?, &fields),
+                None => not_built(self.result, "intervals that nothing is reduced to"),
+            },
             Over::Entries | Over::Blocks => {
                 not_built(self.result, "returning entries that stay sparse")
             }
@@ -777,26 +828,40 @@ impl<'a> Sparse<'a> {
         })?)
     }
 
-    /// The columns with these fields and no others, called as they are in the result.
+    /// The rows with these fields and no others, called as they are in the result.
     fn only(&self, cols: Relation, fields: &[Field]) -> Result<Scheduled> {
         let names: Vec<&Name> = self.result.fields().map(|(name, _)| name).collect();
         let known = cols.frame.fields().iter().map(|field| &field.name);
         let own = fields.iter().map(|field| &cols.names[field]);
-        if known.eq(names.iter().copied()) && own.eq(names.iter().copied()) {
+        // Each field is over all that the result is, also one that is a copy of a field of the rows.
+        let var = &cols.frame.top()[0];
+        let others = self.result.roles().iter();
+        let others = others.filter(|(_, over)| **over != var.dimension);
+        let along: Vec<(Name, Name)> = others
+            .map(|(role, _)| (role.clone(), role.clone()))
+            .collect();
+        let mut nested = cols.frame.fields().iter();
+        let is_whole = nested.all(|field| field.nested.len() == along.len());
+        if is_whole && known.eq(names.iter().copied()) && own.eq(names.iter().copied()) {
             return Ok(cols.frame);
         }
         let outputs = names.into_iter().zip(fields);
         let outputs = outputs.map(|(name, field)| ScheduledOutput {
             name: name.clone(),
-            nested: vec![],
+            nested: along.clone(),
             aggregator: None,
             body: copy(field, FieldRef::new(ROWS, &cols.names[field])),
         });
-        let var = &cols.frame.top()[0];
+        let vars = along
+            .iter()
+            .map(|(role, _)| (role.clone(), self.result.roles()[role].clone()));
+        let vars = [(var.role.clone(), var.dimension.clone())]
+            .into_iter()
+            .chain(vars);
         Ok(Scheduled::statement(ScheduledStatement {
             extends: None,
-            vars: vec![(var.role.clone(), var.dimension.clone())],
-            inputs: vec![input(ROWS, &cols.frame, vec![])],
+            vars: vars.collect(),
+            inputs: vec![input(ROWS, &cols.frame, along.clone())],
             top: vec![(var.role.clone(), Target::Var(var.role.clone()))],
             outputs: outputs.collect(),
         })?)

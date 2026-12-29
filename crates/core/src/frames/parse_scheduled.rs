@@ -144,7 +144,13 @@ struct Line<'a> {
 impl<'a> Draft<'a> {
     fn var(&mut self, name: &Name, over: Option<&Dimension>) {
         match self.vars.iter_mut().find(|(var, _)| var == name) {
-            Some((_, known)) => *known = known.clone().or_else(|| over.cloned()),
+            // One over the places in blocks can be read where all the points are, and not the other way.
+            Some((_, known)) => {
+                let is_place = |known: &Dimension| over.is_some_and(|over| over.flat() == known);
+                if known.as_ref().is_none_or(is_place) {
+                    *known = over.cloned();
+                }
+            }
             None => self.vars.push((name.clone(), over.cloned())),
         }
     }
@@ -460,17 +466,16 @@ impl<'a> Text<'a> {
                 self.shared.text = after;
                 self.read(&left)?
             }
-            "filter" | "sort" | "numbers" if after.eat("(") => {
+            "filter" | "sort" | "numbers" | "points" if after.eat("(") => {
                 self.shared.text = after;
                 match word {
                     "filter" => self.filter(&left)?,
                     "sort" => self.sort(&left)?,
+                    "points" => self.points(&left)?,
                     _ => self.numbers(&left)?,
                 }
             }
-            "group" | "lookup" | "points" | "join" | "unnest" | "concat" | "range"
-                if after.next_is("(") =>
-            {
+            "group" | "lookup" | "join" | "unnest" | "concat" | "range" if after.next_is("(") => {
                 let problem = format!("{word} is a line of a scheduled frame, or is not built yet");
                 return self.shared.text.error(problem);
             }
@@ -623,6 +628,26 @@ impl<'a> Text<'a> {
             }
         }
         Ok(frame)
+    }
+
+    /// `Genome [genome] {locus} = points(genome)`
+    fn points(&mut self, left: &Left<'a>) -> Result<Scheduled> {
+        let at = self.shared.text;
+        let id = self.shared.text.name()?;
+        self.shared.text.expect(")")?;
+        let genome = self.shared.dimension(at, &id)?.dimension.clone();
+        if genome.domain().is_none() || genome.grid().is_some() {
+            return at.error(format!("{id} is not continuous"));
+        }
+        let frame = Scheduled::points(&genome).map_err(|error| wrong(left, &error))?;
+        let key = &frame.fields()[0].name;
+        match (left.top.as_deref(), &left.index) {
+            (Some([slot]), Some((name, None))) if slot.id == id && name == key => Ok(frame),
+            _ => {
+                let problem = format!("this is {} [{id}] {{{key}}}", left.name);
+                left.at.error(problem)
+            }
+        }
     }
 
     /// `B [cb] {i} = numbers(cb)`
@@ -1708,8 +1733,16 @@ impl<'a> Text<'a> {
         if is_tuple {
             self.shared.text.expect(")")?;
         }
+        let lookup = Lookup { at, key };
+        let body = match self.shared.text.eat(",") {
+            true => {
+                self.word("contains")?;
+                ScheduledBody::Interval(lookup)
+            }
+            false => ScheduledBody::Lookup(lookup),
+        };
         self.shared.text.expect(")")?;
-        Ok(ScheduledBody::Lookup(Lookup { at, key }))
+        Ok(body)
     }
 
     fn clauses(&mut self, draft: &mut Draft<'a>, line: &mut Line<'a>) -> Result<()> {

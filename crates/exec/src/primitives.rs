@@ -118,16 +118,13 @@ impl Scope {
             None => (vec![], None),
         };
         let [lo, hi] = [0, 1].map(|end| element(lists.len() + end, point));
-        let length = cast(hi - lo, WeightType::Natural.arrow());
         lists.extend(ends.iter().cloned());
-        let none = lit(ScalarValue::UInt64(None));
-        Some(zip_map(
-            lists,
-            match condition {
-                Some(condition) => if_else(condition, length, none),
-                None => length,
-            },
-        ))
+        Some(zip_map(lists, base_pairs([lo, hi], condition)))
+    }
+
+    /// The same where each row is one run.
+    pub fn weight_of_run(&self, term: &Term, ends: [DfExpr; 2]) -> DfExpr {
+        base_pairs(ends, term.weight.as_ref().map(|weight| self.value(weight)))
     }
 
     /// The values of an expression over two nested variables, as a tile. It reads tiles over them, and values
@@ -199,6 +196,15 @@ impl Scope {
             Some(var) => self.list(expr, var),
             None => self.value(expr),
         }
+    }
+}
+
+/// How long a run is, where the condition holds.
+fn base_pairs([lo, hi]: [DfExpr; 2], condition: Option<DfExpr>) -> DfExpr {
+    let length = cast(hi - lo, WeightType::Natural.arrow());
+    match condition {
+        Some(condition) => if_else(condition, length, lit(ScalarValue::UInt64(None))),
+        None => length,
     }
 }
 

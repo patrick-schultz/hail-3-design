@@ -8,6 +8,7 @@
 
 mod call;
 pub mod lists;
+pub mod runs;
 
 use std::sync::{Arc, LazyLock};
 
@@ -382,6 +383,8 @@ pub fn udfs() -> Vec<Arc<ScalarUDF>> {
             lists::unshared_udf(),
             lists::tile_or_udf(),
             lists::transposed_udf(),
+            runs::runs_of_udf(),
+            runs::intersect_udf(),
         ])
         .collect()
 }

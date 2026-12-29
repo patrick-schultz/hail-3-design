@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use arrow::array::{RecordBatch, UInt64Array};
+use arrow::array::{AsArray, RecordBatch, UInt64Array};
 use arrow::compute::take;
 use arrow::datatypes::{DataType, Field, Schema};
 use datafusion_expr::{Expr as DfExpr, cast, col};
@@ -14,6 +14,7 @@ use serde_json::Value as Json;
 use crate::functions::lists::{
     places_of, search, searchsorted, shared, take_place, take_places, transposed, unshared,
 };
+use crate::functions::runs::{intersect, runs_of};
 use crate::functions::{ScalarFunction, evaluate, literal, registry, resolve};
 use crate::testing::{Choices, generated, values};
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
@@ -350,6 +351,134 @@ proptest! {
             prop_assert_eq!(from_arrow(&ty, found.as_ref()), expected);
         }
     }
+}
+
+/// Runs of the first points that do not overlap, as where they start and where they end.
+fn some_runs(choices: &mut Choices) -> Vec<(i32, i32)> {
+    let mut at = 0;
+    let runs = (0..choices.below(5)).map(|_| {
+        let mut upto = |bound| i32::try_from(choices.below(bound)).unwrap();
+        let start = at + upto(3);
+        at = start + 1 + upto(4);
+        (start, at)
+    });
+    runs.collect()
+}
+
+fn ends_of(runs: &[Vec<(i32, i32)>]) -> [Vec<Value>; 2] {
+    [|run: &(i32, i32)| run.0, |run: &(i32, i32)| run.1].map(|end| {
+        let list = |runs: &Vec<_>| Value::Array(runs.iter().map(end).map(Value::Int32).collect());
+        runs.iter().map(list).collect()
+    })
+}
+
+/// The runs on each row that a function of runs gives, each with its places.
+fn runs_in(array: &dyn arrow::array::Array) -> Vec<Vec<Vec<Value>>> {
+    let lists = array.as_struct().columns().iter().enumerate();
+    let lists = lists.map(|(i, list)| {
+        let ty = if i < 2 {
+            HailType::Int32
+        } else {
+            HailType::Int64
+        };
+        from_arrow(&HailType::array(ty), list.as_ref())
+    });
+    let lists: Vec<Vec<Value>> = lists.collect();
+    let of_row = |row: usize| {
+        let lists = lists.iter().map(|list| match &list[row] {
+            Value::Array(list) => list.clone(),
+            other => panic!("{other:?} is no list"),
+        });
+        let lists: Vec<Vec<Value>> = lists.collect();
+        let of_run = |i: usize| lists.iter().map(|list| list[i].clone()).collect();
+        (0..lists[0].len()).map(of_run).collect()
+    };
+    (0..array.len()).map(of_row).collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    /// The other runs are on each row, or one list for every row.
+    #[test]
+    fn runs_meet_where_they_have_a_point_in_common(
+        (runs, others, before) in generated(300, |c| {
+            let runs: Vec<_> = (0..1 + c.below(4)).map(|_| some_runs(c)).collect();
+            let others: Vec<_> = runs.iter().map(|_| some_runs(c)).collect();
+            (runs, others, c.below(3))
+        })
+    ) {
+        let ty = HailType::array(HailType::Int32);
+        let ([los, his], [other_los, other_his]) = (ends_of(&runs), ends_of(&others));
+        let batch = [&los, &his, &other_los, &other_his].map(|column| (&ty, &column[..]));
+        let batch = batch_after(before, &batch);
+        let on_each = [col("c2"), col("c3")];
+        let one = [&other_los, &other_his].map(|ends| literal(&ty, &ends[0]));
+        let first = vec![others[0].clone(); others.len()];
+        for (args, others) in [(on_each, &others), (one, &first)] {
+            let found = evaluate(&intersect([col("c0"), col("c1")], args), &batch).unwrap();
+            let expected: Vec<Vec<Vec<Value>>> = runs.iter().zip(others).map(|(runs, others)| {
+                let pairs = runs.iter().enumerate().flat_map(|(i, run)| {
+                    others.iter().enumerate().map(move |(j, other)| (i, run, j, other))
+                });
+                let met = pairs.filter_map(|(i, run, j, other)| {
+                    let points: Vec<i32> =
+                        (run.0..run.1).filter(|point| (other.0..other.1).contains(point)).collect();
+                    let [i, j] = [i, j].map(|place| Value::Int64(i64::try_from(place).unwrap()));
+                    Some(vec![Value::Int32(*points.first()?), Value::Int32(points.last()? + 1), i, j])
+                });
+                met.collect()
+            }).collect();
+            prop_assert_eq!(runs_in(found.as_ref()), expected);
+        }
+    }
+
+    /// Those with no point, or with no end, are left out.
+    #[test]
+    fn intervals_that_have_a_point_are_runs(
+        (runs, empty, before) in generated(300, |c| {
+            let runs: Vec<_> = (0..1 + c.below(4)).map(|_| some_runs(c)).collect();
+            let empty: Vec<Vec<bool>> =
+                runs.iter().map(|runs| runs.iter().map(|_| c.one_in(4)).collect()).collect();
+            (runs, empty, c.below(3))
+        })
+    ) {
+        let ty = HailType::array(HailType::Int32);
+        let given: Vec<Vec<(i32, i32)>> = runs.iter().zip(&empty).map(|(runs, empty)| {
+            let run = |((lo, hi), is_empty): (&(i32, i32), &bool)| (*lo, if *is_empty { *lo } else { *hi });
+            runs.iter().zip(empty).map(run).collect()
+        }).collect();
+        let ends = ends_of(&given).map(|lists| lists.into_iter().map(|list| match list {
+            Value::Array(mut list) => {
+                list.push(Value::NA);
+                Value::Array(list)
+            }
+            other => other,
+        }).collect::<Vec<_>>());
+        let batch = batch_after(before, &ends.each_ref().map(|column| (&ty, &column[..])));
+        let found = evaluate(&runs_of(col("c0"), col("c1")), &batch).unwrap();
+        let expected: Vec<Vec<Vec<Value>>> = given.iter().map(|runs| {
+            let runs = runs.iter().enumerate().filter(|(_, (lo, hi))| lo < hi);
+            let runs = runs.map(|(i, (lo, hi))| {
+                vec![Value::Int32(*lo), Value::Int32(*hi), Value::Int64(i64::try_from(i).unwrap())]
+            });
+            runs.collect()
+        }).collect();
+        prop_assert_eq!(runs_in(found.as_ref()), expected);
+    }
+}
+
+#[test]
+fn intervals_that_overlap_are_an_error() {
+    let ty = HailType::array(HailType::Int32);
+    let [los, his] = ends_of(&[vec![(1, 4), (4, 9), (8, 12)]]);
+    let batch = batch_after(0, &[(&ty, &los), (&ty, &his)]);
+    let error = evaluate(&runs_of(col("c0"), col("c1")), &batch).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.ends_with("the intervals [4, 9) and [8, 12) overlap"),
+        "{error}"
+    );
 }
 
 proptest! {

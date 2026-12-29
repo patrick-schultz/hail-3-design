@@ -27,7 +27,7 @@ use arrow::array::ArrayRef;
 use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::DataType;
 
-pub use combinators::{each, over, scatter};
+pub use combinators::{at, each, over, scatter};
 pub use dot::tile_of_dot;
 pub use tile::tile_of_first;
 

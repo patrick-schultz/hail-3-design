@@ -4,14 +4,9 @@ Decides: `docs/modules/primitives.html#ten-primitives`
 
 ## The problem
 
-The prototype runs `sample_qc` on the calls and the reference blocks of a VDS that stay sparse (`docs/modules/lower.html#sparse-lists`).
-An index field at the runs is still an error, and so is anything else over the genome but a reduction to the columns.
-So these parts of the design have not run (`docs/modules/lower.html#risks`):
-
-- an index field from the loci of a run into intervals, and what is reduced through it;
-- lists on the side of a join that may be missing (`docs/modules/lower.html#missing-rows`).
-
-Nor has anything over sparse data been timed or compared with Hail 2 as a whole.
+The prototype runs `sample_qc` and `interval_coverage` on the calls and the reference blocks of a VDS that stay sparse (`docs/modules/lower.html#sparse-lists`).
+They give what the model gives, on generated data.
+Neither was compared with Hail 2 as a whole, and `sample_qc` was not timed.
 
 ## The pipelines
 
@@ -70,34 +65,7 @@ So this also shows what a second order inside a strip costs.
 `S` is an input of the union, so every variant has a count, also one that nobody has a call at.
 `LA` holds places in `alleles`, as in Hail 2, until `issues/alleles-as-a-dimension.md`.
 
-**`hl.vds.interval_coverage`,** which is Canary 2 (a) (`docs/topics/walkthroughs.html#canary-2-coverage`):
-
-```
-G [genome] {+ x_of: ->? exon (ord)} = lookup(Genome.{locus} in X, contains)
-F [exon, sample] = { sum_dp[G.x_of[p], s] <- sum(Ref.DP[p, s])  weight bp(p) }
-F1 [exon, sample] = { mean_dp[x, s] = F.sum_dp[x, s] / X.size[x] }
-```
-
-```
-@materialize
-G [] = { x_of[][sparse p : run]: ->? exon (ord) = lookup(Genome.locus[p] in X.interval, contains)  fill NA }
-Ref [strip, sample] = read vds.Ref {DP[sparse p : run] fill NA}
-F [strip, exon] = {
-  sum_dp[strip, G.x_of[][(strip, p)]][s] <- sum(Ref.DP[strip, s][p])  weight bp(p)  fill 0i64
-}
-F1 [exon] = { sum_dp[x][s] <- sum(F.sum_dp[strip, x][s])  fill 0i64 }
-F2 = X + { mean_dp[x][s] = (F1.sum_dp[x][s] else 0i64) / X.size[x] }
-```
-
-```
-F   = γ[strip, x; each(sum)(s, DP, bp)](Unnest(intersect(Ref, G)))    -- a row for each block and exon that meet
-F1  = γ[x; each(sum)](F)
-F2  = X ⟕[x] F1
-```
-
-Its result has a row for each interval, also for one that no reference block reaches.
-It aligns two lists of runs, those of a sample and the exons.
-A tile of exons by samples, as for dense calls, would need no row for each overlap, but an aggregator of its own.
+**`hl.vds.interval_coverage`** is Canary 2 (a) (`docs/topics/walkthroughs.html#canary-2-coverage`), with its schedule, its plan, and its time against a plain loop.
 
 `C` and `X` have every row, so neither pipeline needs `for every`, which stays untested.
 
@@ -107,16 +75,14 @@ Two things in them are worth keeping: the allele counts of a strip are one list,
 
 ## Steps
 
-1. Build `interval_coverage`.
-   Record each place where the plan did not follow from the printed statement.
-2. Compare the results with Hail 2's, and the time with Hail 2 and with a plain loop.
+1. Compare the results with Hail 2's, and the time with Hail 2, and for `sample_qc` with a plain loop.
    Watch `take_places` on lists of lists, such as `F.ac`: it copies the inner list for every call.
-3. Bring the pages below up to date.
-4. Say whether the plans went through the ten primitives, or `lower` chose them from the brackets.
+2. Bring the pages below up to date.
+3. Say whether the plans went through the ten primitives, or `lower` chose them from the brackets.
 
 ## Pages that still have a row for each call and block
 
-- `docs/topics/walkthroughs.html#canary-2-coverage` and `docs/topics/walkthroughs.html#canary-2-standardize`: the reads of `vds.V` and `vds.Ref`, what follows from them, and the plans.
+- `docs/topics/walkthroughs.html#canary-2-standardize`: the reads of `vds.V` and `vds.Ref`, what follows from them, and the plans.
 - `docs/modules/aggregators.html#entry-aggregates-on-any-layout`: the columns for `V` and `Ref`.
 - `docs/modules/primitives.html#the-layout-interface-ten-primitives`: a column for nested runs, and which columns are still in use.
 - `docs/topics/optimizations.html#opt-8`: the row count as an estimate of sparsity, which now has to come from the statistics of the files.

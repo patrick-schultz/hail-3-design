@@ -1170,7 +1170,7 @@ fn a_scheduled_pipeline_on_dense_calls_means_the_same() {
 }
 
 fn sparse_action(dataset: &Dataset, program: &str) -> Action {
-    let names = ["mt@1.R", "mt@1.C", "mt@1.V", "mt@1.B"];
+    let names = ["mt@1.R", "mt@1.C", "mt@1.V", "mt@1.B", "exons@1.X"];
     let text = sparse::over(dataset, program, names);
     let action = Action::parse(&text, &dataset.stored());
     restrict(&action.unwrap_or_else(|error| panic!("{error}\n{text}"))).unwrap()
@@ -1218,6 +1218,130 @@ C2 [col] = C1.{s, deep, n_het, n_singleton, n_transition}[c]
 collect C2
 ";
     assert_eq!(scheduled.to_string(), expected);
+}
+
+#[test]
+fn blocks_are_reduced_to_intervals_strip_by_strip() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, _) = dataset(choices)
+        .with_variants(choices)
+        .0
+        .with_intervals(choices);
+    let action = sparse_action(&dataset, sparse::INTERVAL_COVERAGE);
+    let scheduled = schedule(&action, &dataset, Limits::default()).unwrap();
+    let expected = "\
+dims:
+  exon   : key(start, end)
+  genome : continuous(chr1, 1..6)
+  col    : unkeyed
+grids:
+  genome = (strip, p) by mt@1.strips
+
+X [exon] = read exons@1.X {start, end}[exon]
+Genome [genome] {locus} = points(genome)
+X1 [exon] = read exons@1.X {start, end}[exon]
+@materialize
+X2 [][exon] = X1.{start, end}[e]
+@materialize
+F [] = {
+  x_of[][sparse p : run]: ->? exon (ord) = lookup(Genome.locus[p] in (X2.start, X2.end), contains)  fill NA
+}
+B [strip, col] = read mt@1.B {DP[sparse p : run] fill NA}  cut by strip at [1, 2]
+F1 [strip, exon] = {
+  sum_dp[strip, F.x_of[][p]][c] <- sum(B.DP[strip, c][p])  weight bp(p)  fill 0i64
+  deep[strip, F.x_of[][p]][c] <- count()  where B.DP[strip, c][p] >= 3  weight bp(p)  fill 0i64
+}
+F2 [exon] = {
+  sum_dp[e][c] <- sum(F1.sum_dp[strip, e][c])  fill 0i64
+  deep[e][c] <- sum(F1.deep[strip, e][c])  fill 0i64
+}
+X3 = X + {
+  sum_dp[e][c] = (F2.sum_dp[e][c] else 0i64)
+  deep[e][c] = (F2.deep[e][c] else 0i64)
+  mean_dp[e][c] = (F2.sum_dp[e][c] else 0i64) / to_int64(X.end[e] - X.start[e])
+  part_deep[e][c] = (F2.deep[e][c] else 0i64) / to_int64(X.end[e] - X.start[e])
+}
+X4 [exon][col] = X3.{sum_dp, deep, mean_dp, part_deep}[e][c]
+collect X4
+";
+    assert_eq!(scheduled.to_string(), expected);
+}
+
+#[test]
+fn a_form_of_intervals_that_is_not_built_is_an_error_that_names_it() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, _) = dataset(choices)
+        .with_variants(choices)
+        .0
+        .with_intervals(choices);
+    let over_blocks = |lines: &str| {
+        format!(
+            "\
+Genome [genome] {{locus}} = points(genome)
+X [exon] = read {{X}} {{start, end, name}}
+G [genome] {{+ x_of: ->? exon (ord)}} = lookup(Genome.{{locus}} in X, contains)
+B [genome, col] = read {{B}} {{DP}}
+{lines}
+collect F
+"
+        )
+    };
+    let programs = [
+        (
+            over_blocks("F [exon, col] = { m[G.x_of[p], c] <- mean(B.DP[p, c])  weight bp(p) }"),
+            "the results of this aggregator, which cannot be added up",
+        ),
+        (
+            over_blocks("F [exon] = { m[G.x_of[p]] <- sum(B.DP[p, c])  weight bp(p) }"),
+            "writing through an index field, of entries that stay sparse",
+        ),
+        (
+            "\
+R [row] = read {R} {rid}
+X [exon] = read {X} {start, end}
+Genome [genome] {locus} = points(genome)
+R1 [row] {+ at: ->? exon (ord)} = lookup(R.{rid} in X, contains)
+V [row, col] = read {V} {DP}
+F [exon, col] = { n[R1.at[r], c] <- sum(V.DP[r, c]) }
+collect F
+"
+            .into(),
+            "entries that stay sparse next to a frame over something else",
+        ),
+    ];
+    for (program, expected) in programs {
+        let action = sparse_action(&dataset, &program);
+        let error = schedule(&action, &dataset, Limits::default()).unwrap_err();
+        let ScheduleError::NotBuilt { form, .. } = error else {
+            panic!("{error}\n{program}")
+        };
+        assert_eq!(form, expected, "{program}");
+    }
+    let action = sparse_action(&dataset, sparse::INTERVAL_COVERAGE);
+    let limits = Limits {
+        max_small: 0,
+        ..Limits::default()
+    };
+    let error = schedule(&action, &dataset, limits).unwrap_err();
+    let form = "what contains a point, in a table that is not small is not built yet";
+    assert!(error.to_string().ends_with(form), "{error}");
+}
+
+#[test]
+fn a_scheduled_program_on_intervals_means_the_same() {
+    let share = Share::default();
+    let programs = generated(1200, |c| {
+        let (dataset, _) = dataset(c).with_variants(c).0.with_intervals(c);
+        let program = sparse::coverage(c);
+        (dataset, program)
+    });
+    let config = ProptestConfig::with_cases(300);
+    proptest!(config, |((dataset, program) in programs, partitions in 1..5_usize)| {
+        let action = sparse_action(&dataset, &program);
+        let limits = Limits { partitions, ..Limits::default() };
+        share.count(check_within(&action, &dataset, limits)?);
+    });
+    share.assert_above(90);
 }
 
 #[test]

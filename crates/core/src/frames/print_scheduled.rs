@@ -12,8 +12,8 @@ use std::fmt::{self, Formatter, from_fn};
 
 use super::parse::BASE_PAIRS;
 use super::print::{
-    DIMENSION_WORDS, FRAME_WORDS, LINE, arrow, block, is_ordered, letter, numbered, signature,
-    source,
+    DIMENSION_WORDS, FRAME_WORDS, LINE, arrow, block, capitalized, is_ordered, letter, numbered,
+    signature, source,
 };
 use super::reads::{Listing, Reads, Vars, varies};
 use super::scheduled::boxes;
@@ -337,6 +337,7 @@ impl<'a> Names<'a> {
                 },
                 ScheduledKind::Strips(read) => stored(&read.frame),
                 ScheduledKind::Blocks(_) => "B".into(),
+                ScheduledKind::Points => capitalized(frame.top()[0].dimension.label()),
                 ScheduledKind::Filter { of, .. }
                 | ScheduledKind::Sort { of, .. }
                 | ScheduledKind::Tiles(Tiles { of, .. }) => letters[of].clone(),
@@ -457,6 +458,10 @@ impl<'a> Names<'a> {
             ScheduledKind::Blocks(grid) => {
                 let (blocks, number) = (self.id(grid.blocks()), &frame.fields()[0].name);
                 write!(f, " [{blocks}] {{{}}} = numbers({blocks})", Written(number))?;
+            }
+            ScheduledKind::Points => {
+                let (genome, key) = (self.id(&frame.top()[0].dimension), &frame.fields()[0].name);
+                write!(f, " [{genome}] {{{}}} = points({genome})", Written(key))?;
             }
             ScheduledKind::Statement(statement) => {
                 WrittenStatement::new(self, frame, statement).write(f)?;
@@ -899,13 +904,20 @@ impl<'a> WrittenStatement<'a> {
             ScheduledBody::Index(Subscript::Through(read)) => {
                 return format!("{left} = {}{kept}", self.read(read));
             }
-            ScheduledBody::Lookup(Lookup { at, key }) => {
+            body @ (ScheduledBody::Lookup(Lookup { at, key })
+            | ScheduledBody::Interval(Lookup { at, key })) => {
                 let at = tuple(at.iter().map(|read| self.read(read)).collect());
                 let key = key.iter().map(|key| {
                     let input = self.statement.input(&key.input).expect("it was found");
                     format!("{}.{}", self.names.frame(&input.frame), Written(&key.field))
                 });
-                return format!("{left} = lookup({at} in {}){kept}", tuple(key.collect()));
+                let matches = match body {
+                    ScheduledBody::Interval(_) => ", contains",
+                    _ => "",
+                };
+                let key = tuple(key.collect());
+                let fill = self.frame.fill(&output.name).map_or("", |_| "  fill NA");
+                return format!("{left} = lookup({at} in {key}{matches}){kept}{fill}");
             }
             ScheduledBody::Point(locus, genome) => {
                 let genome = self.names.id(genome);

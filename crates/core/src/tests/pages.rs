@@ -31,7 +31,8 @@ fn keyed(names: &[&str]) -> DimensionKind {
 impl Example {
     fn new() -> Example {
         use HailType::{Bool, Call, Float64, Int32, Str};
-        let [data, vds, genes, sites] = ["data", "vds", "genes", "sites"].map(|path| SourceId {
+        let paths = ["data", "vds", "genes", "sites", "exons"];
+        let [data, vds, genes, sites, exons] = paths.map(|path| SourceId {
             path: path.into(),
             version: "1".into(),
         });
@@ -45,6 +46,7 @@ impl Example {
         let col = Dimension::read(&data, "col", unkeyed.clone());
         let gene = Dimension::read(&genes, "gene", keyed(&["name"]));
         let site = Dimension::read(&sites, "site", keyed(&["locus"]));
+        let exon = Dimension::read(&exons, "exon", keyed(&["start", "end"]));
         let variant = Dimension::read(&vds, "variant", variants);
         let sample = Dimension::read(&vds, "sample", unkeyed);
         let genome = Dimension::continuous(
@@ -95,6 +97,12 @@ impl Example {
                 "S",
                 vec![&site],
                 vec![("locus", Int32), ("depth", Int32), ("alt", Str)],
+            ),
+            (
+                &exons,
+                "T",
+                vec![&exon],
+                vec![("start", Int32), ("end", Int32), ("size", Int32)],
             ),
             (&vds, "R", vec![&variant], of_rows()),
             (&vds, "C", vec![&sample], of_cols()),

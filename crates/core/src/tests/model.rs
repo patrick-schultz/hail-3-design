@@ -7,13 +7,13 @@ use proptest::prelude::*;
 
 use crate::expr::Expr;
 use crate::frames::{
-    Action, BLOCK, Body, Dimension, FieldType, Frame, FrameError, Grid, Statement,
+    Action, BLOCK, Body, Dimension, FieldType, Frame, FrameError, Grid, SourceId, Statement,
 };
 use crate::model::{ModelError, ModelField, ModelFrame, OnError, eval, eval_in_blocks};
 use crate::testing::frames::{
     Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
 };
-use crate::testing::generated;
+use crate::testing::{Choices, generated};
 use crate::types::{HailType, Name, Value};
 
 fn index(statement: Statement<Expr>) -> Frame {
@@ -886,4 +886,45 @@ fn a_reduction_through_block_of_has_a_value_for_every_block() {
     assert_eq!(sums_of(&[1]), expected(&[1, 2], &[0.5, 3.0]));
     let with_empty = expected(&[0, 2, 0, 1, 0], &[0.0, 1.5, 0.0, 2.0, 0.0]);
     assert_eq!(sums_of(&[0, 2, 2, 3]), with_empty);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    #[test]
+    fn a_value_is_in_the_interval_that_starts_before_it_and_ends_after(
+        (dataset, intervals) in generated(300, |c| dataset(c).with_intervals(c))
+    ) {
+        let found = dataset.rows.lookup_containing(&"rid".into(), &intervals, "at").unwrap();
+        let found = evaluate(&dataset, &found);
+        let intervals = evaluate(&dataset, &intervals);
+        let (starts, ends) = (values(&intervals, "start"), values(&intervals, "end"));
+        let expected = values(&found, "rid").iter().map(|rid| {
+            let Value::Int32(rid) = rid else { return None };
+            starts.iter().zip(&ends).position(|interval| match interval {
+                (Value::Int32(start), Value::Int32(end)) => (start..end).contains(&rid),
+                _ => false,
+            })
+        }).collect::<Vec<_>>();
+        prop_assert_eq!(&found.fields["at"], &ModelField::Index(expected));
+    }
+}
+
+#[test]
+fn intervals_that_overlap_are_an_error() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, intervals) = dataset(choices).with_intervals(choices);
+    let found = dataset
+        .rows
+        .lookup_containing(&"rid".into(), &intervals, "at")
+        .unwrap();
+    let read = |source: &SourceId, frame: &Name| {
+        let mut data = dataset.read(source, frame);
+        if let Some(ModelField::Values(ends)) = data.fields.get_mut("end") {
+            ends.fill(Value::Int32(100));
+        }
+        data
+    };
+    let error = eval(&Action::Collect(found), &read, OnError::Raise).unwrap_err();
+    assert!(matches!(error, ModelError::Overlap(_)), "{error}");
 }

@@ -256,7 +256,7 @@ impl<E> Branch<E> {
         }
         for (var, over) in &self.vars {
             // What is kept has a value for each point, and what is reduced says what they weigh.
-            if over.domain().is_some() && !self.is_reduced(var) {
+            if over.domain().is_some() && !self.is_combined(var)? {
                 return Err(FrameError::AtEachPoint(over.label().clone()));
             }
             let read = self.inputs.iter().any(|input| {
@@ -275,6 +275,20 @@ impl<E> Branch<E> {
             }
         }
         Ok(())
+    }
+
+    /// Whether a variable is reduced, or only says which group a value goes to.
+    fn is_combined(&self, var: &Name) -> Result<bool, FrameError> {
+        for subscript in self.to.values() {
+            let tells_apart = match subscript {
+                Subscript::Var(_) => true,
+                Subscript::Through(field) => self.index_type(field)?.one_to_one,
+            };
+            if tells_apart && self.varies(subscript, &mut vec![])?.contains(var) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether two combinations of the variables can write to one cell.
@@ -450,7 +464,7 @@ fn check_points<'a>(
     let measured = term.measure.as_ref().map(Measure::var);
     if let Some(var) = measured {
         let over = branch.dimension(&Subscript::Var(var.clone()))?;
-        if over.domain().is_none() || !branch.is_reduced(var) {
+        if over.domain().is_none() || !branch.is_combined(var)? {
             return Err(FrameError::NotMeasured(var.clone()));
         }
     }

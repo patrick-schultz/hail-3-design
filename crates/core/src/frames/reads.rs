@@ -45,7 +45,9 @@ pub(super) fn fields_read(statement: &ScheduledStatement) -> Vec<&FieldRef> {
                 ScheduledBody::Index(Subscript::Var(_)) => {}
                 ScheduledBody::Index(Subscript::Through(field)) => fields.push(field),
                 ScheduledBody::Point(field, _) => fields.push(field),
-                ScheduledBody::Lookup(lookup) => fields.extend(lookup.at.iter().chain(&lookup.key)),
+                ScheduledBody::Lookup(lookup) | ScheduledBody::Interval(lookup) => {
+                    fields.extend(lookup.at.iter().chain(&lookup.key));
+                }
                 body => {
                     if let Some(term) = body.terms().get(branch) {
                         of_term(term, &mut fields);

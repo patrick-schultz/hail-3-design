@@ -639,6 +639,12 @@ F [variant, sample] = {
       So whatever a Lookup has to be joined with is one of its inputs.
     </p>
     <p>
+      An interval is <a href="#intervals-are-two-fields">two fields of the key</a>, which are where it starts and where it ends.
+      The start is in it and the end is not, and one with an <code>NA</code> end contains nothing.
+      A Lookup of what contains a value finds at most one, so it is an error if two of the intervals overlap.
+      A Join would give every match, and allow that.
+    </p>
+    <p>
       Because Lookup matches a key and never one of its ties, repeated keys need no rule about which match wins.
       A field gathered from a dimension with ties still spans the ties, so its value per asking coordinate is the fiber of matches.
       A Group by the key could replace this rule (<a href="#lookup-into-unique-keys">open</a>).
@@ -830,6 +836,24 @@ F [variant, sample] = {
       <p>
         <strong>Would reverse it.</strong>
         Operations on rows becoming awkward to state because every one must mention both keys and ties.
+      </p>
+    </div>
+
+    <div class="decision" id="intervals-are-two-fields">
+      <div class="decision-title">An interval is two fields of a key, and a Lookup allows no overlap</div>
+      <p>
+        <code>lookup(R.{locus} in X, contains)</code> takes a frame whose key is a start and an end, which is not in the interval.
+        A table of Hail&nbsp;2 that is keyed by an interval gets those two fields in the <code>hail2</code> layer.
+        An overlap is found when the plan runs, since a Lookup could only give one of the matches.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        An interval type, with ends that can be open or closed.
+        Every rule about intervals would then have four cases, for what a shift by one position already says.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Intervals over a type where the next value cannot be named, such as a float, that have to keep an end that is in them.
       </p>
     </div>
 

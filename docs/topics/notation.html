@@ -456,6 +456,29 @@ V [strip, sample] = read vds.V {
 F [sample] = { dp[s] &lt;- mean(V.DP[strip, s][v])  where V.present[strip, s][v]  fill nan }
 collect F</code></pre>
 
+    <p id="scheduled-intervals">
+      <code>points(genome)</code> is written as in a statement, and nothing lists its rows.
+      A Lookup of what contains each point is a list of runs, and <code>p</code> is then the point itself, also where the genome is split into strips:
+    </p>
+    <pre class="scheduled"><code>dims:
+  genome : continuous(chr1, 1..248956422)
+  exon   : key(start, end)
+  sample : unkeyed
+grids:
+  genome = (strip, p) by vds.strips
+
+X [exon] = read exons.T {start, end}[exon]
+@materialize
+X1 [][exon] = X.{start, end}[x]
+Genome [genome] {locus} = points(genome)
+@materialize
+G [] = {
+  x_of[][sparse p : run]: -&gt;? exon (ord) = lookup(Genome.locus[p] in (X1.start, X1.end), contains)  fill NA
+}
+Ref [strip, sample] = read vds.Ref {DP[sparse p : run] fill NA}  cut by strip at [1]
+F [strip, exon] = { dp[strip, G.x_of[][p]][s] &lt;- sum(Ref.DP[strip, s][p])  weight bp(p)  fill 0i64 }
+collect F</code></pre>
+
     <h3 id="missing-rows">Rows that may be missing</h3>
     <p>
       Three marks say <a href="../modules/schedule.html#missing-rows">which rows a relation has</a>:

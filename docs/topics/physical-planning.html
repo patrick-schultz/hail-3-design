@@ -293,7 +293,7 @@ joined on k:   (1, 10, 100), (1, 10, 200), (1, 20, 100), (1, 20, 200)      # dec
 
     <h2 id="remaining-physical-pieces">The remaining physical pieces</h2>
     <ul>
-      <li><strong><code>OrderedIntervalJoinExec</code>:</strong> a streaming sweep over two inputs sorted by start coordinate, supporting <code>Clip</code> (for <code>filter_intervals</code> on a run level and <code>interval_coverage</code>) and <code>FirstMatch</code> / <code>AllMatches</code> modes (for <code>ht[mt.locus]</code>, indexing a run level at discrete sites, and LD band joins).
+      <li><strong><code>OrderedIntervalJoinExec</code>:</strong> a streaming sweep over two inputs sorted by start coordinate, supporting <code>Clip</code> (for <code>filter_intervals</code> on a run level, and <code>interval_coverage</code> with a table of intervals that is <a href="../modules/lower.html#runs-that-meet">not small</a>) and <code>FirstMatch</code> / <code>AllMatches</code> modes (for <code>ht[mt.locus]</code>, indexing a run level at discrete sites, and LD band joins).
       Planned directly from our custom <code>OrderedIntervalJoin</code> logical node.
       A <code>Split</code> mode, which cuts two run groups at each other’s boundaries so they can be combined point-wise, is not built; no existing Hail operation needs it.</li>
       <li><strong>Ordered join selection:</strong> choosing sort-merge join from input orderings (<a href="../modules/df_ext.html#ranges-of-a-key"><code>df_ext</code></a>), plus an ordered full outer join (already listed in sandbox <code>#318</code>).</li>

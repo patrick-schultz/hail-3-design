@@ -61,6 +61,23 @@ pub fn scatter(inner: Arc<dyn Aggregator>) -> Arc<dyn Aggregator> {
     })
 }
 
+/// One result of `inner` for each place of a list, where each row is for one of them: the first argument is its
+/// place, the second is how many places there are, and the others are those of `inner`. It is a [`scatter`] of lists
+/// with one element.
+pub fn at(inner: Arc<dyn Aggregator>) -> Arc<dyn Aggregator> {
+    let args = [HailType::Int64, HailType::Int64].into_iter();
+    let signature = AggSignature {
+        args: args.chain(inner.signature().args.clone()).collect(),
+        state: lists(&inner.signature().state),
+        result: HailType::array(inner.signature().result.clone()),
+    };
+    Arc::new(At {
+        each: each(Arc::clone(&inner)),
+        inner,
+        signature,
+    })
+}
+
 impl From<FlatError> for AggError {
     fn from(error: FlatError) -> AggError {
         match error {
@@ -387,6 +404,76 @@ impl GroupedState for ScatterState {
             weights.as_ref(),
             num_groups,
         )
+    }
+
+    fn merge(
+        &mut self,
+        states: &[ArrayRef],
+        groups: Groups,
+        num_groups: usize,
+    ) -> Result<(), AggError> {
+        self.0.merge(states, groups, num_groups)
+    }
+
+    fn partial(&mut self, num_groups: usize) -> Vec<ArrayRef> {
+        self.0.partial(num_groups)
+    }
+
+    fn finish(&mut self, num_groups: usize) -> ArrayRef {
+        self.0.finish(num_groups)
+    }
+}
+
+#[derive(Debug)]
+struct At {
+    inner: Arc<dyn Aggregator>,
+    /// The same without places, whose state this has.
+    each: Arc<dyn Aggregator>,
+    signature: AggSignature,
+}
+
+impl Aggregator for At {
+    fn signature(&self) -> &AggSignature {
+        &self.signature
+    }
+
+    fn properties(&self) -> AggProperties {
+        self.each.properties()
+    }
+
+    fn state(&self) -> Box<dyn GroupedState> {
+        Box::new(AtState(EachState::new(&self.inner)))
+    }
+
+    fn empty(&self) -> Value {
+        self.each.empty()
+    }
+}
+
+struct AtState(EachState);
+
+impl GroupedState for AtState {
+    fn update(
+        &mut self,
+        args: &[ArrayRef],
+        groups: Groups,
+        weights: Option<&ArrayRef>,
+        num_groups: usize,
+    ) -> Result<(), AggError> {
+        let numbers = |i: usize| args[i].as_primitive::<Int64Type>().values().iter();
+        let counts = numbers(1).map(|count| usize::try_from(*count).unwrap_or(0));
+        let counts: Vec<usize> = counts.collect();
+        let mut at = self.0.grow(&counts, groups, num_groups)?;
+        for ((at, place), count) in at.iter_mut().zip(numbers(0)).zip(counts) {
+            let inside = usize::try_from(*place).ok().filter(|place| *place < count);
+            *at += inside.ok_or(AggError::OutOfRange {
+                place: *place,
+                length: count as i64,
+            })?;
+        }
+        let num_groups = self.0.lengths.len() * self.0.stride;
+        let groups = Groups::Explicit(&at);
+        self.0.state.update(&args[2..], groups, weights, num_groups)
     }
 
     fn merge(

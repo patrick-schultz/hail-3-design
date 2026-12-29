@@ -58,6 +58,8 @@ pub enum ModelError {
     /// The data given for a source is not what the action says it reads.
     #[error("the data of {frame} is wrong: {problem}")]
     BadSource { frame: Name, problem: String },
+    #[error("the intervals from {} and from {} overlap", .0.0, .0.1)]
+    Overlap(Box<(Value, Value)>),
 }
 
 /// Where each block but the first starts, for a dimension, the blocks it is cut into, and the number of
@@ -124,6 +126,29 @@ fn points(frame: &Frame) -> ModelFrame {
     }
 }
 
+/// Whether an interval, which is where it starts and where it ends, contains a value.
+fn contains(interval: &[Value], value: &Value) -> bool {
+    let [start, end] = interval else {
+        unreachable!("the type checker found two fields")
+    };
+    let has_ends = *start != Value::NA && *end != Value::NA;
+    has_ends && start.sort_order(value).is_le() && value.sort_order(end).is_lt()
+}
+
+/// Intervals in the order of where they start. One that contains nothing overlaps no other.
+fn check_disjoint(intervals: &[Vec<Value>]) -> Result<(), ModelError> {
+    let intervals = intervals.iter().filter(|key| contains(key, &key[0]));
+    let intervals: Vec<_> = intervals.collect();
+    let overlap = |pair: &&[&Vec<Value>]| contains(pair[0], &pair[1][0]);
+    match intervals.windows(2).find(overlap) {
+        Some(pair) => Err(ModelError::Overlap(Box::new((
+            pair[0][0].clone(),
+            pair[1][0].clone(),
+        )))),
+        None => Ok(()),
+    }
+}
+
 struct Evaluator<'a> {
     source: &'a dyn Fn(&SourceId, &Name) -> ModelFrame,
     split: Split<'a>,
@@ -160,7 +185,7 @@ impl Evaluator<'_> {
                 into,
                 index,
                 matches,
-            } => Ok(self.lookup(of, at, into, index, *matches)),
+            } => self.lookup(of, at, into, index, *matches),
             FrameKind::Blocks { of } => {
                 let (role, blocks) = frame.only_role().expect("it is over the blocks");
                 let count = self.starts(of, blocks).len() + 1;
@@ -305,24 +330,30 @@ impl Evaluator<'_> {
         into: &Frame,
         index: &Name,
         matches: Match,
-    ) -> ModelFrame {
+    ) -> Result<ModelFrame, ModelError> {
         let mut found = self.frames[of].clone();
         let table = &self.frames[into];
         let keys: Vec<Vec<Value>> = (0..table.cells())
             .map(|place| table.values(into.key_names(), place))
             .collect();
+        if matches == Match::Contains {
+            check_disjoint(&keys)?;
+        }
         let find = |place: usize| {
             let values = found.values(at, place);
-            if matches == Match::Equal && values.contains(&Value::NA) {
+            if matches != Match::Group && values.contains(&Value::NA) {
                 return None;
             }
-            keys.iter().position(|key| *key == values)
+            keys.iter().position(|key| match matches {
+                Match::Equal | Match::Group => *key == values,
+                Match::Contains => contains(key, &values[0]),
+            })
         };
         let places = (0..found.cells()).map(find).collect();
         found
             .fields
             .insert(index.clone(), ModelField::Index(places));
-        found
+        Ok(found)
     }
 
     fn statement(&self, frame: &Frame, statement: &Statement) -> Result<ModelFrame, ModelError> {

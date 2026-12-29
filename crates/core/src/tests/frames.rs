@@ -478,6 +478,7 @@ fn a_continuous_dimension_is_read_through_an_index_field_only() {
 /// The one frame of a program over the reference data of a dataset, or why it is wrong.
 fn over_blocks(frame: &str) -> Result<(), String> {
     let (dataset, ..) = stored().with_variants(&mut Choices::new(vec![]));
+    let (dataset, _) = dataset.with_intervals(&mut Choices::new(vec![]));
     let program = format!(
         "\
 Genome [genome] {{locus}} = points(genome)
@@ -488,10 +489,52 @@ B [genome, col] = read {{B}} {{MIN_DP, DP}}
 collect F
 "
     );
-    let names = ["mt@1.R", "mt@1.C", "mt@1.V", "mt@1.B"];
+    let names = ["mt@1.R", "mt@1.C", "mt@1.V", "mt@1.B", "exons@1.X"];
     let text = sparse::over(&dataset, &program, names);
     let action = Action::parse(&text, &dataset.stored());
     action.map(|_| ()).map_err(|error| error.to_string())
+}
+
+#[test]
+fn what_contains_a_value_is_an_interval_of_its_type() {
+    let of = |lookup: &str, line: &str| {
+        over_blocks(&format!(
+            "R [row] = read {{R}} {{rid, gene}}
+X [exon] = read {{X}} {{start, end, name}}
+{lookup}
+F [exon] = {{ {line} }}"
+        ))
+    };
+    let points = "G [genome] {+ x_of: ->? exon (ord)} = lookup(Genome.{locus} in X, contains)";
+    let bases = "n[G.x_of[p]] <- sum(B.DP[p, c])";
+    let good = [
+        (points, format!("{bases}  weight bp(p)")),
+        (
+            "G [row] {+ x_of: ->? exon (ord)} = lookup(R.{rid} in X, contains)",
+            "n[G.x_of[r]] <- sum(V.DP[r, c])".into(),
+        ),
+    ];
+    for (lookup, line) in good {
+        assert_eq!(of(lookup, &line), Ok(()), "{lookup}");
+    }
+    let needs = "genome is continuous, so what reduces it needs a measure of its stretches, as in `weight bp(p)`";
+    let bad = [
+        (points, bases, needs),
+        (
+            "G [genome] {+ x_of: ->? row} = lookup(Genome.{locus} in R, contains)",
+            "n[x] = X.end[x]",
+            "a key of two fields of its type, where it starts and ends, and not (int32) for (int32)",
+        ),
+        (
+            "G [exon] {+ x_of: ->? exon} = lookup(X.{name} in X, contains)",
+            "n[x] = X.end[x]",
+            "a key of two fields of its type, where it starts and ends, and not (int32, int32) for (str)",
+        ),
+    ];
+    for (lookup, line, error) in bad {
+        let found = of(lookup, line).unwrap_err();
+        assert!(found.ends_with(error), "{found}");
+    }
 }
 
 #[test]

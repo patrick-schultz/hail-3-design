@@ -254,13 +254,13 @@ fn returned(values: ArrayRef, is_constant: bool) -> Result<ColumnarValue> {
 }
 
 /// Lists on the rows, or one list for all of them, which is not copied.
-struct Lists {
+pub(super) struct Lists {
     lists: ArrayRef,
     is_one: bool,
 }
 
 impl Lists {
-    fn new(arg: &ColumnarValue) -> Result<Lists> {
+    pub(super) fn new(arg: &ColumnarValue) -> Result<Lists> {
         Ok(match arg {
             ColumnarValue::Scalar(list) => Lists {
                 lists: list.to_array()?,
@@ -273,7 +273,7 @@ impl Lists {
         })
     }
 
-    fn elements(&self) -> &ArrayRef {
+    pub(super) fn elements(&self) -> &ArrayRef {
         match self.lists.as_list_view_opt::<i32>() {
             Some(views) => views.values(),
             None => self.lists.as_list::<i32>().values(),
@@ -281,7 +281,7 @@ impl Lists {
     }
 
     /// Where the list of a row starts in the elements, and its length. `None` if it is `NA`.
-    fn places(&self) -> impl Fn(usize) -> Option<(usize, usize)> + '_ {
+    pub(super) fn places(&self) -> impl Fn(usize) -> Option<(usize, usize)> + '_ {
         let (starts, lengths) = match self.lists.as_list_view_opt::<i32>() {
             Some(views) => (&views.offsets()[..], Some(&views.sizes()[..])),
             None => (self.lists.as_list::<i32>().value_offsets(), None),
