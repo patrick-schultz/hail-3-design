@@ -149,7 +149,10 @@ fn outputs<const N: usize>(
             &name,
             nested,
             Some(aggregator),
-            Body::Term(Term { args, weight }),
+            Body::Term(Term {
+                weight,
+                ..Term::of(args)
+            }),
         )
     };
     (0..count).map(one).collect()

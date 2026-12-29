@@ -18,15 +18,17 @@
 //! An `if` between two reads of one frame, by the order of two blocks, sends each row of the frame to where it
 //! is read. That is an [`Expand`], which runs the frame once.
 //!
-//! Two relations that are read at the same variables are joined by them. If a list has only some places, the loop
-//! goes over those, and the other lists are read where they are in the index field that it is read through. What
-//! is reduced to a list of a strip is an ordered union with the frame that has the strip's lists.
+//! Two relations that are read at the same variables are joined by them. If a list has only some places, the
+//! loop goes over those, and the other lists are read where they are in the index field that it is read
+//! through. If they are runs, the measure of each is its weight. What is reduced to a list of a strip is an
+//! ordered union with the frame that has the strip's lists.
 //!
 //! A form that is not built is an error that names the frame. Not built yet: other joins, and those where a
-//! list can be missing; runs that stay in lists, but for tiles; lists with only some places next to others, or
-//! where rows of the strip were filtered; a reduction that keeps every row of a top-level variable; two nested variables, but for a `dot` and a map of its results; giving
-//! the scan the places of a gather. That is a projection after it, which DataFusion moves into a
-//! Parquet scan but still runs on whole lists.
+//! list can be missing; runs that stay in lists, but for tiles and to reduce them; lists with only some places
+//! next to others, or where rows of the strip were filtered; a reduction that keeps every row of a top-level
+//! variable; two nested variables, but for a `dot` and a map of its results; giving the scan the places of a
+//! gather. That is a projection after it, which DataFusion moves into a Parquet scan but still runs on whole
+//! lists.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -46,7 +48,7 @@ use hail_core::expr::{FieldRef, TypedExpr, TypedKind};
 use hail_core::frames::{
     Dimension, FieldType, FrameError, Lookup, Places, ReadPart, ReadStrips, Scheduled,
     ScheduledAction, ScheduledBody, ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput,
-    ScheduledStatement, ScheduledSubscript, Subscript, THIS, Target, Tiles,
+    ScheduledStatement, ScheduledSubscript, Subscript, THIS, Target, Term, Tiles,
 };
 use hail_core::functions::lists::{
     element, places_of, search, searchsorted, shared, take_place, take_places, transposed,
@@ -590,10 +592,10 @@ struct Aligned<'l> {
 
 struct Sparse<'l> {
     var: &'l Name,
-    /// The role that has the lists, in the inputs that are the relation.
-    role: &'l Name,
-    /// Where a dense list along the variable has the value for each place.
-    places: DfExpr,
+    /// The columns that have the places in the lists, or the ends of the runs, with the type of each.
+    columns: Vec<(Name, HailType)>,
+    /// Where a list of every place has the value for each of these. Nothing lists the points of runs.
+    places: Option<DfExpr>,
 }
 
 /// The column that has [`Sparse::places`], if they had to be looked for.
@@ -614,6 +616,9 @@ impl<'l> Lines<'l, '_> {
 
     fn plan(&self) -> Result<LogicalPlan, LowerError> {
         if let Some(sizes) = self.frame.boxes() {
+            if self.is_measured() {
+                return Err(self.not_built("boxes of what has a measure"));
+            }
             return self.in_boxes(sizes);
         }
         let inputs = || self.statement.inputs.iter();
@@ -622,6 +627,9 @@ impl<'l> Lines<'l, '_> {
         }
         let mut outputs = self.statement.outputs.iter();
         if outputs.any(|output| matches!(output.body, ScheduledBody::Branches(_))) {
+            if self.is_measured() {
+                return Err(self.not_built("several branches with a measure"));
+            }
             return self.tiled();
         }
         let (rows, plan) = self.aligned()?;
@@ -811,7 +819,7 @@ impl<'l> Lines<'l, '_> {
         plan: LogicalPlan,
     ) -> Result<LogicalPlan, LowerError> {
         const TWO: &str = "reading two sets of lists that have only some places";
-        let mut found: Option<(&ScheduledInput, &Name, &ScheduledSubscript)> = None;
+        let mut found: Option<(&ScheduledInput, &Name, Coord, &ScheduledSubscript)> = None;
         for input in &self.statement.inputs {
             if input.lookup().is_some() || input.frame.is_value() {
                 check_every_row(&input.frame)?;
@@ -822,20 +830,18 @@ impl<'l> Lines<'l, '_> {
                 let Some((role, at)) = input.at.get_key_value(role) else {
                     continue;
                 };
-                if *coord != Coord::Flat {
-                    return Err(self.not_built("reading runs that have only some places"));
-                }
                 let is_joined = rows.joined.iter().any(|other| other.name == input.name);
-                let is_other = found.is_some_and(|(_, _, other)| other != at);
+                let is_other = found.as_ref().is_some_and(|(_, _, _, other)| *other != at);
                 if is_joined || is_other {
                     return Err(self.not_built(TWO));
                 }
-                found = Some((input, role, at));
+                found = Some((input, role, coord.clone(), at));
             }
         }
-        let Some((_, role, at)) = found else {
+        let Some((_, role, coord, at)) = found else {
             return Ok(plan);
         };
+        let of_role = coord.columns(role);
         let through = match at {
             ScheduledSubscript::Var(var) => {
                 if rows.from.iter().any(|(_, column)| *column == var) {
@@ -843,12 +849,15 @@ impl<'l> Lines<'l, '_> {
                 }
                 rows.sparse = Some(Sparse {
                     var,
-                    role,
-                    places: column(role),
+                    columns: of_role,
+                    places: (coord == Coord::Flat).then(|| column(role)),
                 });
                 return Ok(plan);
             }
-            ScheduledSubscript::Through(at) => at,
+            ScheduledSubscript::Through(at) if coord == Coord::Flat => at,
+            ScheduledSubscript::Through(_) => {
+                return Err(self.not_built("reading runs at the places of an index field"));
+            }
             ScheduledSubscript::Lookup(_) => return Err(self.not_built("a join")),
         };
         // `x[s][at[s][v]]`, where `v` goes over the places of the strip. Only those that are in the lists of `x`
@@ -881,8 +890,8 @@ impl<'l> Lines<'l, '_> {
         columns.push((FOUND.into(), places_of(at, column(role))));
         rows.sparse = Some(Sparse {
             var,
-            role,
-            places: column(FOUND),
+            columns: of_role,
+            places: Some(column(FOUND)),
         });
         Ok(project(plan, columns)?)
     }
@@ -1191,8 +1200,13 @@ impl<'l> Lines<'l, '_> {
     fn scope(&self, rows: &Aligned) -> Result<Scope, LowerError> {
         let mut scope = Scope::default();
         if let Some(sparse) = &rows.sparse {
-            let list = column(sparse.role);
-            scope.lengths.insert(sparse.var.clone(), length(list));
+            let var = || sparse.var.clone();
+            let (list, _) = &sparse.columns[0];
+            scope.lengths.insert(var(), length(column(list)));
+            if let [(lo, point), (hi, _)] = &sparse.columns[..] {
+                let ends = [lo, hi].map(|end| column(end));
+                scope.runs.insert(var(), (ends, point.arrow()));
+            }
         }
         for input in &self.statement.inputs {
             for field in input.frame.fields() {
@@ -1264,8 +1278,10 @@ impl<'l> Lines<'l, '_> {
                 return Ok(Some(Read { expr, over }));
             }
             if matches!(subscript, Some(ScheduledSubscript::Var(var)) if var == sparse.var) {
+                let places = sparse.places.clone();
+                let places = places.ok_or_else(|| self.not_built("a list along runs"))?;
                 return Ok(Some(Read {
-                    expr: take_places(expr, sparse.places.clone()),
+                    expr: take_places(expr, places),
                     over: Some(sparse.var.clone()),
                 }));
             }
@@ -1424,7 +1440,7 @@ impl<'l> Lines<'l, '_> {
             (Some(var), None) => Ok(Nested::Kept(var)),
             (Some(_), Some(_)) => {
                 let is_plain = output.aggregator.as_deref() == Some("dot")
-                    && matches!(&output.body, ScheduledBody::Term(term) if term.weight.is_none());
+                    && matches!(&output.body, ScheduledBody::Term(term) if term.weight.is_none() && term.measure.is_none());
                 let ([(_, row), (_, col)], None, true) =
                     (&output.nested[..], inside.next(), is_plain)
                 else {
@@ -1477,13 +1493,24 @@ impl<'l> Lines<'l, '_> {
             return Ok(None);
         };
         let nested = self.nested(output, rows)?;
-        Ok(Some(Call::new(
-            name,
-            &term.args,
-            term.weight.as_ref(),
-            nested,
-            scope,
-        )))
+        self.measured(term, scope)?;
+        Ok(Some(Call::new(name, term, nested, scope)))
+    }
+
+    /// A measure is that of the runs that are read.
+    fn measured(&self, term: &Term, scope: &Scope) -> Result<(), LowerError> {
+        let measure = term.measure.as_ref();
+        if measure.is_some_and(|measure| !scope.runs.contains_key(measure.var())) {
+            return Err(self.not_built("a measure of what is not read in runs"));
+        }
+        Ok(())
+    }
+
+    /// Whether an output has a measure, which most plans have no place for.
+    fn is_measured(&self) -> bool {
+        let terms = self.statement.outputs.iter();
+        let mut terms = terms.flat_map(|output| output.body.terms());
+        terms.any(|term| term.measure.is_some())
     }
 
     fn coordinates(&self, from: &[(&Name, &Name)]) -> Vec<(Name, DfExpr)> {
@@ -1511,8 +1538,9 @@ impl<'l> Lines<'l, '_> {
     ) -> Result<LogicalPlan, LowerError> {
         let mut columns = self.coordinates(&rows.from);
         if let Some(sparse) = &rows.sparse {
-            let mut own = self.frame.layout().places().into_iter();
-            columns.extend(own.next().map(|(name, _)| (name, column(sparse.role))));
+            let own = self.frame.layout().places().into_iter();
+            let own = own.zip(&sparse.columns);
+            columns.extend(own.map(|((name, _), (old, _))| (name, column(old))));
         }
         if let Some(base) = &self.statement.extends {
             let kept = self.statement.input(base)?.frame.fields().iter();
@@ -1615,9 +1643,8 @@ impl<'l> Lines<'l, '_> {
     ) -> Result<LogicalPlan, LowerError> {
         // The lengths of lists that are in the rows are not known once the rows are gone.
         let outside = Scope {
-            reads: scope.reads.clone(),
-            tiles: scope.tiles.clone(),
             lengths: self.known_lengths(),
+            ..scope.clone()
         };
         let mut columns = self.coordinates(&rows.from);
         let keys = columns.iter().cloned();
@@ -1645,14 +1672,10 @@ impl<'l> Lines<'l, '_> {
                 let ScheduledBody::Term(term) = &output.body else {
                     unreachable!("the type checker allows no aggregate of coordinates")
                 };
-                let weight = term.weight.as_ref();
-                let mut inside = Scope {
-                    reads: scope.reads.clone(),
-                    tiles: scope.tiles.clone(),
-                    lengths: scope.lengths.clone(),
-                };
+                self.measured(term, scope)?;
+                let mut inside = scope.clone();
                 inside.lengths.extend(outside.lengths.clone());
-                let call = Call::new(call, &term.args, weight, nested, &inside);
+                let call = Call::new(call, term, nested, &inside);
                 let (aggregate, finish) = call.over_rows();
                 aggregates.push(aggregate.alias(name.as_ref()));
                 columns.push((name.clone(), finish(column(&name))));
@@ -1779,6 +1802,8 @@ impl<'l> Lines<'l, '_> {
         let sparse = rows.sparse.as_ref();
         let sparse =
             sparse.ok_or_else(|| self.not_built("adding aggregates of more rows to a frame"))?;
+        let places = sparse.places.clone();
+        let places = places.ok_or_else(|| self.not_built("a list of aggregates along runs"))?;
         let scope = self.scope(rows)?;
         let lists = base.frame.fields();
         // The list that the places are in says how many there are.
@@ -1788,7 +1813,7 @@ impl<'l> Lines<'l, '_> {
 
         let mut sent_columns = vec![
             (Name::from(BLOCK), column(from)),
-            (PLACES.into(), sparse.places.clone()),
+            (PLACES.into(), places),
             (LENGTH.into(), column(&self.found(base, &LENGTH.into()))),
         ];
         let no_places = literal(&HailType::array(COORDINATE), &Value::Array(vec![]));

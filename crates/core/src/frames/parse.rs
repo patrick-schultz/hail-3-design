@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use super::print::{DIMENSION_WORDS, facts, needs_order, signature};
 use super::{
     Action, Body, Branch, Cell, Clause, Dimension, DimensionKind, Domain, FieldType, Frame,
-    FrameError, FrameKind, IndexType, Input, Key, Match, Place, SourceId, Statement, Subscript,
-    THIS, Term,
+    FrameError, FrameKind, IndexType, Input, Key, Match, Measure, Place, SourceId, Statement,
+    Subscript, THIS, Term,
 };
 use crate::expr::{Expr, FieldRef, parse as parse_expr};
 use crate::text::{Cursor, ParseError, in_identifier};
@@ -101,6 +101,20 @@ struct Draft<'a> {
     values: Vec<Body<Expr>>,
     /// The variables that a line has after `over`.
     over: Vec<(Cursor<'a>, Vec<Name>)>,
+}
+
+/// What the measure of base pairs is called.
+pub(super) const BASE_PAIRS: &str = "bp";
+
+/// `weight bp(p)`, or `None` if it is another weight.
+pub(super) fn measure(text: &mut Cursor<'_>) -> Result<Option<Measure>> {
+    text.eat_word("weight");
+    if !text.eat_word(BASE_PAIRS) || !text.eat("(") {
+        return Ok(None);
+    }
+    let var = text.name()?;
+    text.expect(")")?;
+    Ok(Some(Measure::BasePairs(var)))
 }
 
 /// A name without the digits at its end.
@@ -923,10 +937,7 @@ impl<'a> Parser<'a, Built> {
                 };
                 draft.values.push(match base.frame.field(&field) {
                     Some(FieldType::Index(_)) => Body::Index(Subscript::Through(read)),
-                    _ => Body::Term(Term {
-                        args: vec![Expr::Field(read)],
-                        weight: None,
-                    }),
+                    _ => Body::Term(Term::value(Expr::Field(read))),
                 });
                 draft.names.push(field.clone());
                 outputs.push((field, None));
@@ -1019,10 +1030,7 @@ impl<'a> Parser<'a, Built> {
             }
             let draft = branches.last_mut().expect("there is one");
             draft.to = Some(self.subscripts(draft, header)?);
-            let nothing = Body::Term(Term {
-                args: vec![],
-                weight: None,
-            });
+            let nothing = Body::Term(Term::of(vec![]));
             return self.clauses(draft, nothing).map(|_| ());
         }
         let name = self.text.name()?;
@@ -1062,7 +1070,7 @@ impl<'a> Parser<'a, Built> {
                 args.push(self.expr(draft)?);
             }
             aggregator = Some(function);
-            Body::Term(Term { args, weight: None })
+            Body::Term(Term::of(args))
         } else {
             self.text.expect("=")?;
             if self.text.word() == "scan" {
@@ -1070,10 +1078,7 @@ impl<'a> Parser<'a, Built> {
             }
             match &arrow {
                 Some(_) => Body::Index(self.subscript(draft, None)?),
-                None => Body::Term(Term {
-                    args: vec![self.expr(draft)?],
-                    weight: None,
-                }),
+                None => Body::Term(Term::value(self.expr(draft)?)),
             }
         };
         if let Some(arrow) = arrow {
@@ -1126,6 +1131,14 @@ impl<'a> Parser<'a, Built> {
                     }
                     if word == "over" {
                         draft.over.push((at, names));
+                    }
+                }
+                "weight" if measure(&mut self.text.clone())?.is_some() => {
+                    let found = measure(&mut self.text)?;
+                    match &mut value {
+                        Body::Term(term) if term.measure.is_none() => term.measure = found,
+                        Body::Term(_) => return at.error("a line has one measure"),
+                        Body::Index(_) => return at.error("a coordinate has no weight"),
                     }
                 }
                 "where" | "weight" => {

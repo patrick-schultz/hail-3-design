@@ -88,16 +88,14 @@ fn uses(inputs: &[Input], subscript: &Subscript, var: &str) -> bool {
 
 /// A value for an output, with no weight.
 pub fn term(args: impl Into<Vec<Expr>>) -> Body<Expr> {
-    Body::Term(Term {
-        args: args.into(),
-        weight: None,
-    })
+    Body::Term(Term::of(args.into()))
 }
 
 pub fn weighted(args: impl Into<Vec<Expr>>, weight: Expr) -> Body<Expr> {
     Body::Term(Term {
         args: args.into(),
         weight: Some(weight),
+        measure: None,
     })
 }
 
@@ -336,7 +334,7 @@ pub fn dataset(choices: &mut Choices) -> Dataset {
 }
 
 /// The contig that generated reference data is along. Some rows are outside it, or have no locus.
-fn contig() -> Domain {
+pub(super) fn contig() -> Domain {
     Domain {
         contig: "chr1".into(),
         length: 6,
@@ -1032,7 +1030,10 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
         };
         let weight = (combines && choices.below(2) == 1).then(|| arg(choices, &HailType::Bool));
         outputs.push((Name::from(format!("x{i}")), aggregator));
-        terms.push(Body::Term(Term { args, weight }));
+        terms.push(Body::Term(Term {
+            weight,
+            ..Term::of(args)
+        }));
     }
     // An index field of an input, or a variable's own coordinates.
     if clauses.is_empty() && !collides && choices.one_in(3) {

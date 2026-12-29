@@ -939,7 +939,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       For the product above it found the best of all boxes of its volume, at each of the three input sizes.
       The default limits are not chosen, and need the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>
       <li><strong>Dense entries and entries that stay sparse each have a schedule of their own.</strong>
-      The prototype takes one or the other for a whole action, by whether a statement reads the stored calls where they are, and an action that needs both is an error.
+      The prototype takes one or the other for a whole action, by whether a statement reads the stored calls or reference blocks where they are, and an action that needs both is an error.
       The two differ in what holds the rows: a relation with a row each, or lists for each strip.
       Joining them means choosing that per frame.</li>
       <li><strong>Blocks in the two brackets were run for the strips of a VDS and for products only.</strong>

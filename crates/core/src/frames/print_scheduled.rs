@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Formatter, from_fn};
 
+use super::parse::BASE_PAIRS;
 use super::print::{
     DIMENSION_WORDS, FRAME_WORDS, LINE, arrow, block, is_ordered, letter, numbered, signature,
     source,
@@ -17,8 +18,8 @@ use super::print::{
 use super::reads::{Listing, Reads, Vars, varies};
 use super::scheduled::boxes;
 use super::{
-    Cuts, Dimension, FieldType, FrameKind, Lookup, Places, ReadPart, ReadStrips, Scheduled,
-    ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledOutput,
+    Cuts, Dimension, FieldType, FrameKind, Lookup, Measure, Places, ReadPart, ReadStrips,
+    Scheduled, ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledOutput,
     ScheduledStatement, ScheduledSubscript, SourceId, Subscript, Target, Term, Tiles, TopLevel,
 };
 use crate::expr::{FieldRef, TypedExpr, TypedKind, write_literal};
@@ -177,7 +178,11 @@ impl<'a> Copied<'a> {
         }
         let copied = |output: &'a ScheduledOutput| {
             let field = match &output.body {
-                ScheduledBody::Term(Term { args, weight: None }) => match args.first()?.kind() {
+                ScheduledBody::Term(Term {
+                    args,
+                    weight: None,
+                    measure: None,
+                }) => match args.first()?.kind() {
                     TypedKind::Field(field) => field,
                     _ => return None,
                 },
@@ -937,6 +942,10 @@ impl<'a> WrittenStatement<'a> {
             };
             format!("  {word} {}", self.expr(weight))
         });
+        let measure = term
+            .measure
+            .as_ref()
+            .map(|Measure::BasePairs(var)| format!("  weight {BASE_PAIRS}({})", self.vars[var]));
         let fill = self.frame.fill(&output.name).map(|value| {
             let field = self.frame.field(&output.name).expect("it was found");
             format!(
@@ -944,7 +953,7 @@ impl<'a> WrittenStatement<'a> {
                 fill(field.value_type().expect("it was combined"), value)
             )
         });
-        let [weight, fill] = [weight, fill].map(Option::unwrap_or_default);
-        format!("{left} {value}{over}{kept}{weight}{fill}")
+        let [weight, measure, fill] = [weight, measure, fill].map(Option::unwrap_or_default);
+        format!("{left} {value}{over}{kept}{weight}{measure}{fill}")
     }
 }

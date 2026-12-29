@@ -530,8 +530,8 @@ fn a_place_in_a_strip_is_not_the_number_of_a_row() {
         let mut of_calls = read_at("V", &calls, [("strip", "st"), ("col", "c")]);
         of_calls.at.insert("row".into(), row);
         let sent = |name: &str| Term {
-            args: vec![Expr::field("V", name)],
             weight: Some(Expr::field("V", "present")),
+            ..Term::value(Expr::field("V", name))
         };
         let first = |name: &str, field: &str, count: usize| {
             let body = ScheduledBody::Branches(vec![sent(field); count]);
@@ -1031,12 +1031,12 @@ fn from_strips(choices: &mut Choices, dataset: &Dataset) -> ScheduledAction {
             let vars = ["st", "cb", "r", "c"];
             let known = Expr::apply("is_defined", [Expr::field("G", "y")]);
             let count = Body::Term(Term {
-                args: vec![],
                 weight: Some(known.clone()),
+                ..Term::of(vec![])
             });
             let y = Body::Term(Term {
-                args: vec![Expr::field("G", "y")],
                 weight: Some(known),
+                ..Term::value(Expr::field("G", "y"))
             });
             let col = [("col", "c")];
             let new = vec![

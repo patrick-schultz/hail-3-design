@@ -71,7 +71,7 @@ pub struct Branch {
     pub vars: Vec&lt;(Var, Dimension)&gt;, // index variables, local to the branch, and the dimension each ranges over
     pub inputs: Vec&lt;Input&gt;,          // a frame, with a subscript for each role it fixes
     pub clauses: Vec&lt;(Var, Clause)&gt;, // in order; a variable with no clause stays in the output
-    pub values: Vec&lt;(Body, Option&lt;Weight&gt;)&gt;,        // for each output, a body and a weight
+    pub values: Vec&lt;(Body, Option&lt;Weight&gt;)&gt;,        // for each output, a body and a weight: a condition, a number, or a measure
     pub to: BTreeMap&lt;Name, Subscript&gt;,              // where in the output a value goes
 }
 pub enum Body { Expr(TypedExpr), Index(Subscript) }   // Index: the output is an index field

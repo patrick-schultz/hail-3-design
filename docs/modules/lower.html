@@ -204,6 +204,20 @@ C1 = π[…, if F1.s is not null then n_singleton else 0](C ⟕[s] F1)</code></p
       <li><strong>Each call of a strip is read next to the same row of <code>S</code>,</strong> so its lists are shared and not copied to each sample.</li>
     </ul>
 
+    <p id="sparse-runs">
+      The reference blocks of a sample in a strip are a sparse list too, of runs with the columns <code>lo</code> and <code>hi</code>.
+      A reduction of them has a <a href="../glossary.html#measure">measure</a>:
+    </p>
+    <pre><code>F2 [sample] = { gq_20[s] &lt;- count()  where Ref.GQ[strip, s][p] &gt;= 20  weight bp(p)  fill 0i64 }
+
+F2 = γ[s; over(count)(weight = zip_map(if GQ &gt;= 20 then hi − lo, GQ, lo, hi))](Ref)</code></pre>
+    <ul>
+      <li><strong>The condition and the measure are one weight:</strong> the length of the run where the condition holds, and null elsewhere.
+      Base pairs are natural numbers, so an aggregator that rejects negative weights accepts them.</li>
+      <li><strong>Nothing lists the points of a run.</strong>
+      So a line cannot read a list with an element for each point, or make one.</li>
+    </ul>
+
     <h3 id="missing-rows">Missing rows</h3>
     <p>
       After an outer join three things look alike, because all are null: a value that is <code>NA</code>, a row that is not there, and an index field that is <code>NA</code>.
@@ -507,7 +521,7 @@ collect F1</code></pre>
       and a frame with two readers is computed for each, which the text does not say.
       Every join in the plans was a Lookup, an index field in a subscript, or two inputs read at the same variable <em>(run on generated actions)</em>.
       Still a bet are a reduction with <code>for every</code>, and a list on the side of a join that may be missing.
-      <a href="../../issues/sparse-entries-in-the-prototype.md">Reference data that stays sparse</a> has not run, and the rest is in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
+      <a href="../../issues/sparse-entries-in-the-prototype.md">Two lists of runs that meet</a>, those of a sample and some intervals, have not run, and the rest is in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
       <li><strong>Matrix products strain the dispatch most.</strong>
       A product in boxes and the mirrored half of a symmetric one are about a fifth of this module, and most of our own operators exist for them.

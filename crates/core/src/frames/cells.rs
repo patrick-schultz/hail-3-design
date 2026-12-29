@@ -376,6 +376,7 @@ pub(crate) fn rebuild(statement: &Statement, by: &Rewrite) -> Result<Frame, Fram
                 Body::Term(term) => Body::Term(Term {
                     args: term.args.iter().map(|arg| arg.rename(&read)).collect(),
                     weight: term.weight.as_ref().map(|weight| weight.rename(&read)),
+                    measure: term.measure.clone(),
                 }),
                 Body::Index(at) => {
                     Body::Index(draft.subscript(&(by.place)(&Place::of(branch, at))))
@@ -470,12 +471,7 @@ pub(crate) fn rebuild_made(frame: &Frame, moves: bool, by: &Rewrite) -> Result<F
     if is_whole && keeps_names && reads.iter().all(|field| source(field).0 == from) {
         return remade(&new, &|field| source(field).1);
     }
-    let copy = |field: &Name| {
-        Body::Term(Term {
-            args: vec![Expr::field(THIS, field)],
-            weight: None,
-        })
-    };
+    let copy = |field: &Name| Body::Term(Term::value(Expr::field(THIS, field)));
     let to: BTreeMap<_, _> = [(role.clone(), Subscript::Var(role.clone()))].into();
     let fields = Frame::index(Statement {
         branches: vec![Branch {

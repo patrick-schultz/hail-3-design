@@ -9,9 +9,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Formatter, from_fn};
 
+use super::parse::BASE_PAIRS;
 use super::{
     Action, Body, Branch, Cell, Dimension, DimensionKind, FieldType, Frame, FrameKind, IndexType,
-    Input, Key, Match, SourceId, Statement, Subscript, Term,
+    Input, Key, Match, Measure, SourceId, Statement, Subscript, Term,
 };
 use crate::aggregators;
 use crate::expr::{FieldRef, TypedExpr, TypedKind};
@@ -955,7 +956,12 @@ impl<'a> WrittenBranch<'a> {
             };
             format!("  {word} {}", self.expr(weight))
         });
-        format!("{left} {value}{over}{}", weight.unwrap_or_default())
+        let measure = term
+            .measure
+            .as_ref()
+            .map(|Measure::BasePairs(var)| format!("  weight {BASE_PAIRS}({})", self.vars[var]));
+        let [weight, measure] = [weight, measure].map(Option::unwrap_or_default);
+        format!("{left} {value}{over}{weight}{measure}")
     }
 
     /// Which variables a line reduces, if its value does not say so, and the frames that list the

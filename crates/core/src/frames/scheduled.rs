@@ -1364,10 +1364,7 @@ fn gather(
         };
         outputs.push((field.name.clone(), None));
         values.push(match &field.ty {
-            FieldType::Value(_) => Body::Term(Term {
-                args: vec![Expr::Field(field.field_ref(&input))],
-                weight: None,
-            }),
+            FieldType::Value(_) => Body::Term(Term::value(Expr::Field(field.field_ref(&input)))),
             FieldType::Index(_) => Body::Index(Subscript::Through(field.field_ref(&input))),
         });
     }
@@ -2017,10 +2014,7 @@ impl Erased {
             name: name.clone(),
             nested: output.nested.clone(),
             aggregator: None,
-            body: ScheduledBody::Term(Term {
-                args: vec![Expr::Field(field.clone())],
-                weight: None,
-            }),
+            body: ScheduledBody::Term(Term::value(Expr::Field(field.clone()))),
         });
         let asked: Vec<_> = asked.collect();
         let asking = self.frame(statement, &asked.iter().collect::<Vec<_>>())?;
@@ -2132,6 +2126,7 @@ impl Erased {
                     Some(weight) => Some(weight.replace(&read)?),
                     None => None,
                 },
+                measure: term.measure.clone(),
             }))
         };
         let count = outputs.iter().map(|output| output.body.branches()).max();
@@ -2190,6 +2185,7 @@ impl Erased {
             Ok(Term {
                 args: args.collect::<Result<_, _>>()?,
                 weight: weight.transpose()?,
+                measure: term.measure.clone(),
             })
         };
         let outputs = statement
@@ -2247,10 +2243,7 @@ fn names_asked(count: usize, index: &Name) -> Vec<Name> {
 }
 
 fn copy_of(field: FieldRef) -> Body<Expr> {
-    Body::Term(Term {
-        args: vec![Expr::Field(field)],
-        weight: None,
-    })
+    Body::Term(Term::value(Expr::Field(field)))
 }
 
 /// The unscheduled frame that has the key of a Lookup, each field under its name in the key, whatever

@@ -1170,7 +1170,7 @@ fn a_scheduled_pipeline_on_dense_calls_means_the_same() {
 }
 
 fn sparse_action(dataset: &Dataset, program: &str) -> Action {
-    let names = ["mt@1.R", "mt@1.C", "mt@1.V"];
+    let names = ["mt@1.R", "mt@1.C", "mt@1.V", "mt@1.B"];
     let text = sparse::over(dataset, program, names);
     let action = Action::parse(&text, &dataset.stored());
     restrict(&action.unwrap_or_else(|error| panic!("{error}\n{text}"))).unwrap()
@@ -1187,10 +1187,12 @@ fn entries_that_stay_sparse_have_a_pass_for_the_rows_and_one_for_the_columns() {
     let scheduled = schedule(&action, &dataset, Limits::default()).unwrap();
     let expected = "\
 dims:
-  col : unkeyed
-  row : key(rid)
+  col    : unkeyed
+  row    : key(rid)
+  genome : continuous(chr1, 1..6)
 grids:
-  row = (strip, r) by mt@1.strips
+  row    = (strip, r) by mt@1.strips
+  genome = (strip, p) by mt@1.strips
 
 C [col] = read mt@1.C {s}[col]
 V [strip, col] = read mt@1.V {LGT[sparse r : row] fill NA, LA[sparse r : row] fill NA, DP[sparse r : row] fill NA}  cut by strip at [1, 2]
@@ -1204,13 +1206,16 @@ F [col] = {
   n_singleton[c] <- sum(n_singletons(V1.GT[strip, c][R2.at[strip][r]], R2.ac[strip][r]))  fill 0i64
   n_transition[c] <- sum(n_of_kind(V1.GT[strip, c][R2.at[strip][r]], R2.kinds[strip][r], 'ti'))  fill 0i64
 }
+B [strip, col] = read mt@1.B {DP[sparse p : run] fill NA}  cut by strip at [1, 2]
+F1 [col] = { deep[c] <- count()  where B.DP[strip, c][p] >= 3  weight bp(p)  fill 0i64 }
 C1 = C + {
-  deep[c] = (F.deep[c] else 0i64)
   n_het[c] = (F.n_het[c] else 0i64)
   n_singleton[c] = (F.n_singleton[c] else 0i64)
   n_transition[c] = (F.n_transition[c] else 0i64)
+  deep[c] = (F.deep[c] else 0i64) + (F1.deep[c] else 0i64)
 }
-collect C1
+C2 [col] = C1.{s, deep, n_het, n_singleton, n_transition}[c]
+collect C2
 ";
     assert_eq!(scheduled.to_string(), expected);
 }

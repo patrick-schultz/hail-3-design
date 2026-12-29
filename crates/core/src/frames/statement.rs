@@ -69,6 +69,51 @@ pub enum Body<E = TypedExpr> {
 pub struct Term<E = TypedExpr> {
     pub args: Vec<E>,
     pub weight: Option<E>,
+    /// It scales the weight. A variable over the points of a continuous dimension is reduced by one, since
+    /// nothing lists them.
+    pub measure: Option<Measure>,
+}
+
+/// What a stretch of a continuous dimension weighs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Measure {
+    /// `bp(p)`: the number of base pairs, which are the points themselves.
+    BasePairs(Name),
+}
+
+impl Measure {
+    /// The variable that it measures.
+    pub fn var(&self) -> &Name {
+        let Measure::BasePairs(var) = self;
+        var
+    }
+
+    /// The same measure of another variable.
+    #[must_use]
+    pub fn of(&self, var: &Name) -> Measure {
+        let Measure::BasePairs(_) = self;
+        Measure::BasePairs(var.clone())
+    }
+
+    pub fn weight_type(&self) -> WeightType {
+        let Measure::BasePairs(_) = self;
+        WeightType::Natural
+    }
+}
+
+impl<E> Term<E> {
+    /// What an aggregator with these arguments gets, with no weight.
+    pub fn of(args: Vec<E>) -> Term<E> {
+        Term {
+            args,
+            weight: None,
+            measure: None,
+        }
+    }
+
+    pub fn value(value: E) -> Term<E> {
+        Term::of(vec![value])
+    }
 }
 
 impl Body {
@@ -210,7 +255,8 @@ impl<E> Branch<E> {
             written.extend(self.varies(subscript, &mut vec![])?);
         }
         for (var, over) in &self.vars {
-            if over.domain().is_some() {
+            // What is kept has a value for each point, and what is reduced says what they weigh.
+            if over.domain().is_some() && !self.is_reduced(var) {
                 return Err(FrameError::AtEachPoint(over.label().clone()));
             }
             let read = self.inputs.iter().any(|input| {
@@ -350,6 +396,7 @@ fn check_term(
     };
     let args = term.args.iter().map(typed).collect::<Result<Vec<_>, _>>()?;
     let weight = term.weight.as_ref().map(typed).transpose()?;
+    check_points(branch, term, args.iter().chain(&weight))?;
     let (output, aggregator) = output;
     let ty = if let Some(name) = aggregator {
         let types: Vec<HailType> = args.iter().map(|arg| arg.ty().clone()).collect();
@@ -364,10 +411,19 @@ fn check_term(
             if !aggregator.properties().scalars.accepts(ty) {
                 return Err(AggError::WeightNotAccepted(ty.arrow()).into());
             }
+            if term.measure.is_some() && ty != WeightType::Bool {
+                return Err(FrameError::TwoWeights(output.clone()));
+            }
+        }
+        if let Some(measure) = &term.measure {
+            let ty = measure.weight_type();
+            if !aggregator.properties().scalars.accepts(ty) {
+                return Err(AggError::WeightNotAccepted(ty.arrow()).into());
+            }
         }
         aggregator.signature().result.clone()
     } else {
-        let ([value], None) = (args.as_slice(), &weight) else {
+        let ([value], None, None) = (args.as_slice(), &weight, &term.measure) else {
             return Err(FrameError::NotOneValue(output.clone()));
         };
         if branch.can_collide()? {
@@ -375,7 +431,45 @@ fn check_term(
         }
         value.ty().clone()
     };
-    Ok((Term { args, weight }, ty))
+    let measure = term.measure.clone();
+    let term = Term {
+        args,
+        weight,
+        measure,
+    };
+    Ok((term, ty))
+}
+
+/// Whether what is sent for each point of a continuous dimension is the same all along a stretch, and says
+/// what a stretch weighs.
+fn check_points<'a>(
+    branch: &Branch<Expr>,
+    term: &Term<Expr>,
+    exprs: impl Iterator<Item = &'a TypedExpr>,
+) -> Result<(), FrameError> {
+    let measured = term.measure.as_ref().map(Measure::var);
+    if let Some(var) = measured {
+        let over = branch.dimension(&Subscript::Var(var.clone()))?;
+        if over.domain().is_none() || !branch.is_reduced(var) {
+            return Err(FrameError::NotMeasured(var.clone()));
+        }
+    }
+    for (var, over) in &branch.vars {
+        if over.domain().is_some() && measured != Some(var) {
+            return Err(FrameError::NeedsMeasure(over.label().clone()));
+        }
+    }
+    for field in exprs.flat_map(TypedExpr::fields_read) {
+        let input = branch.input(&field.input)?;
+        let is_point = |at: &Subscript| {
+            let over = branch.dimension(at);
+            matches!(at, Subscript::Var(_)) && over.is_ok_and(|over| over.domain().is_some())
+        };
+        if input.at.values().any(is_point) && input.frame.key_names().contains(&field.field) {
+            return Err(FrameError::DiffersAtEachPoint(field));
+        }
+    }
+    Ok(())
 }
 
 fn index_field_read(branch: &Branch<Expr>, expr: &Expr) -> Option<FieldRef> {

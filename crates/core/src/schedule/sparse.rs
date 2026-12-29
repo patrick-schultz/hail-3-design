@@ -6,15 +6,20 @@
 //! - The entries of each strip and column. They are computed again for each pass that needs them.
 //! - The columns. What is reduced from the entries of a column is one relation, which is joined to these.
 //!
+//! The reference data has a relation of its own, with the runs of each strip and column. What is reduced from
+//! it is one more that is joined to the columns.
+//!
 //! ```text
 //! S [strip][r]                            the rows
 //! V [strip, c][sparse r]                  the entries
 //! S1 = S + { x[strip][r] <- … }           a pass over V next to S
 //! F [c] = { y[c] <- … }                   another, next to S1
-//! C1 = C + { y[c] = F.y[c] else fill }
+//! B [strip, c][sparse p : run]            the reference data
+//! G [c] = { z[c] <- …  weight bp(p) }     a pass over B
+//! C1 = C + { y[c] = F.y[c] else fill, z[c] = G.z[c] else fill }
 //! ```
 //!
-//! Not built yet: filters, sorts, groups and lookups; reference data; an entry computed from a field of its
+//! Not built yet: filters, sorts, groups and lookups; reference data but to reduce it to the columns; an entry computed from a field of its
 //! row or its column; a reduction of rows, or of columns, alone; returning entries; and a reduction to one
 //! value.
 
@@ -36,41 +41,51 @@ use crate::types::{Name, unused_name};
 
 /// What a statement calls the entries.
 const ENTRIES: &str = "V";
-/// What a statement over the columns calls what was reduced from the entries.
-const REDUCED: &str = "R";
+/// What a statement over the columns calls what was reduced from the entries, and from the reference data.
+const REDUCED: [&str; 2] = ["R", "B"];
 
 /// Entries that are stored in strips.
 pub(super) struct Entries {
-    frame: Frame,
-    row: Dimension,
     col: Dimension,
+    /// With the rows, or the genome.
+    calls: Option<(Frame, Dimension)>,
+    blocks: Option<(Frame, Dimension)>,
 }
 
 /// The entries that an action reads where they are, and not to make dense ones of them.
 pub(super) fn entries(action: &Action, metadata: &dyn Metadata) -> Option<Entries> {
     let frames = action.frames();
-    let mut computed = frames.iter().filter_map(|frame| match frame.kind() {
-        FrameKind::Index(statement) if statement.branches.len() == 1 => Some(statement),
-        _ => None,
+    let is_stored = |frame: &Frame| {
+        let is_read = matches!(frame.kind(), FrameKind::Read { .. }) && frame.roles().len() == 2;
+        is_read && metadata.strips(frame).is_some()
+    };
+    let is_plain = frames.iter().any(|frame| match frame.kind() {
+        FrameKind::Index(statement) => match &statement.branches[..] {
+            [branch] => branch.inputs.iter().any(|input| is_stored(&input.frame)),
+            _ => false,
+        },
+        _ => false,
     });
-    computed.find_map(|statement| {
-        let mut inputs = statement.branches[0].inputs.iter();
-        inputs.find_map(|input| {
-            let frame = &input.frame;
-            if !matches!(frame.kind(), FrameKind::Read { .. }) || frame.roles().len() != 2 {
-                return None;
-            }
+    if !is_plain {
+        return None;
+    }
+    let of = |wanted: Coord| {
+        let mut stored = frames.iter().filter(|frame| is_stored(frame));
+        stored.find_map(|&frame| {
             let (layout, _) = metadata.strips(frame)?;
-            let nested = layout.fields.iter().flat_map(|field| &field.nested);
-            let mut sparse = nested.filter(|(_, level)| *level == Level::Sparse(Coord::Flat));
-            let (row, _) = sparse.next()?;
+            let mut nested = layout.fields.iter().flat_map(|field| &field.nested);
+            let (along, _) = nested.find(|(_, level)| *level == Level::Sparse(wanted.clone()))?;
             let (col, _) = layout.top.get(1)?;
-            Some(Entries {
-                row: frame.roles()[row].clone(),
-                col: frame.roles()[col].clone(),
-                frame: frame.clone(),
-            })
+            let roles = frame.roles();
+            Some((frame.clone(), roles[along].clone(), roles[col].clone()))
         })
+    };
+    let [calls, blocks] = [Coord::Flat, Coord::Run].map(of);
+    let (_, _, col) = calls.as_ref().or(blocks.as_ref())?;
+    Some(Entries {
+        col: col.clone(),
+        calls: calls.map(|(frame, row, _)| (frame, row)),
+        blocks: blocks.map(|(frame, genome, _)| (frame, genome)),
     })
 }
 
@@ -80,6 +95,8 @@ enum Over {
     Rows,
     Cols,
     Entries,
+    /// The genome and the columns.
+    Blocks,
 }
 
 /// A field that is computed, with what it reads.
@@ -115,6 +132,7 @@ impl Computed<'_> {
             body: ScheduledBody::Term(Term {
                 args: term.args.iter().map(renamed).collect(),
                 weight: term.weight.as_ref().map(renamed),
+                measure: term.measure.clone(),
             }),
         }
     }
@@ -154,12 +172,15 @@ pub(super) fn schedule(
 
 impl<'a> Sparse<'a> {
     fn over(&self, frame: &Frame) -> Result<Over> {
-        let is_over = |over| frame.roles().values().any(|dimension| dimension == over);
-        let (rows, cols) = (is_over(&self.entries.row), is_over(&self.entries.col));
+        let is_over = |over: &Dimension| frame.roles().values().any(|dimension| dimension == over);
+        let is_along =
+            |of: &Option<(Frame, Dimension)>| of.as_ref().is_some_and(|(_, over)| is_over(over));
+        let (rows, cols) = (is_along(&self.entries.calls), is_over(&self.entries.col));
         match (rows, cols, frame.roles().len()) {
             (true, true, 2) => Ok(Over::Entries),
             (true, false, 1) => Ok(Over::Rows),
             (false, true, 1) => Ok(Over::Cols),
+            (false, true, 2) if is_along(&self.entries.blocks) => Ok(Over::Blocks),
             _ => not_built(
                 frame,
                 "entries that stay sparse next to a frame over something else",
@@ -177,7 +198,12 @@ impl<'a> Sparse<'a> {
                 continue;
             }
             if is_read(&field) {
-                if self.over(&field.0)? == Over::Entries && field.0 != self.entries.frame {
+                let one = match self.over(&field.0)? {
+                    Over::Entries => &self.entries.calls,
+                    Over::Blocks => &self.entries.blocks,
+                    Over::Rows | Over::Cols => &None,
+                };
+                if one.as_ref().is_some_and(|(frame, _)| *frame != field.0) {
                     return not_built(&field.0, "two frames of entries that stay sparse");
                 }
                 stored.push(field);
@@ -219,7 +245,10 @@ impl<'a> Sparse<'a> {
         let own = self.over(frame)?;
         let is_reduced = !branch.clauses.is_empty();
         let mut over: Vec<&Dimension> = branch.vars.iter().map(|(_, over)| over).collect();
-        over.retain(|over| **over != self.entries.row && **over != self.entries.col);
+        let along = [&self.entries.calls, &self.entries.blocks];
+        let along = along.into_iter().flatten().map(|(_, along)| along);
+        let known: Vec<&Dimension> = along.chain([&self.entries.col]).collect();
+        over.retain(|over| !known.contains(over));
         if !over.is_empty() || branch.vars.len() > 2 {
             return not_built(
                 frame,
@@ -256,7 +285,9 @@ impl<'a> Sparse<'a> {
                 (Over::Rows, false, Over::Rows)
                 | (Over::Cols, false, Over::Cols)
                 | (Over::Entries, false, Over::Entries)
-                | (_, true, Over::Entries | Over::Rows) => None,
+                | (_, true, Over::Entries | Over::Rows)
+                | (Over::Cols, true, Over::Blocks) => None,
+                (_, _, Over::Blocks) => Some("this of reference data that stays in runs"),
                 (_, true, Over::Cols) => Some("a reduction that reads a field of the columns"),
                 _ => Some("an entry computed from a field of its row or its column"),
             };
@@ -281,7 +312,7 @@ impl<'a> Sparse<'a> {
         }
         let (stored, computed) = self.needed(fields.clone())?;
         let over_of = |field: &Field| self.over(&field.0).expect("it was looked at above");
-        let stored_of = [Over::Entries, Over::Rows, Over::Cols].map(|over| {
+        let stored_of = [Over::Entries, Over::Blocks, Over::Rows, Over::Cols].map(|over| {
             let own = stored.iter().filter(|field| over_of(field) == over);
             own.cloned().collect::<Vec<Field>>()
         });
@@ -291,10 +322,21 @@ impl<'a> Sparse<'a> {
                 Over::Entries => entries.push(one),
                 Over::Rows => rows.push(one),
                 Over::Cols => cols.push(one),
+                Over::Blocks => unreachable!("nothing is computed at each point"),
             }
         }
-        let [of_entries, of_rows, of_cols] = stored_of;
-        let entries = self.entries(of_entries, entries)?;
+        let [of_entries, of_blocks, of_rows, of_cols] = stored_of;
+        let calls = &self.entries.calls;
+        let calls = calls
+            .as_ref()
+            .map(|(frame, _)| self.entries(frame, of_entries, entries));
+        let entries = calls.transpose()?;
+        let blocks = match &self.entries.blocks {
+            Some((frame, _)) if cols.iter().any(|one| self.is_of_blocks(one)) => {
+                Some(self.entries(frame, of_blocks, vec![])?)
+            }
+            _ => None,
+        };
         // What is read of the rows once they have all that they get.
         let later = cols.iter().flat_map(|one| one.reads.values());
         let later = later
@@ -303,24 +345,48 @@ impl<'a> Sparse<'a> {
         let later: Vec<&Field> = later.collect();
         let rows = match later.is_empty() {
             true => None,
-            false => Some(self.rows(of_rows, rows, &later, &entries)?),
+            false => {
+                let entries = entries.as_ref().expect("something is over the rows");
+                Some(self.rows(of_rows, rows, &later, entries)?)
+            }
         };
         match self.over(self.result)? {
-            Over::Entries => not_built(self.result, "returning entries that stay sparse"),
+            Over::Entries | Over::Blocks => {
+                not_built(self.result, "returning entries that stay sparse")
+            }
             Over::Rows => self.open(&rows.expect("they are needed"), &fields),
             Over::Cols => {
-                let cols = self.cols(of_cols, cols, &fields, &entries, rows.as_ref())?;
+                let cols = self.cols(
+                    of_cols,
+                    cols,
+                    &fields,
+                    [entries.as_ref(), blocks.as_ref()],
+                    rows.as_ref(),
+                )?;
                 self.only(cols, &fields)
             }
         }
     }
 
+    /// Whether a line goes over the reference data, and not over the calls.
+    fn is_of_blocks(&self, one: &Computed) -> bool {
+        let mut vars = one.statement.branches[0].vars.iter();
+        let blocks = self.entries.blocks.as_ref();
+        blocks.is_some_and(|(_, genome)| vars.any(|(_, over)| over == genome))
+    }
+
     /// The entries of each strip and column, with those that are computed from them.
-    fn entries(&self, mut stored: Vec<Field>, computed: Vec<Computed>) -> Result<Relation> {
-        let frame = &self.entries.frame;
+    fn entries(
+        &self,
+        frame: &Frame,
+        mut stored: Vec<Field>,
+        computed: Vec<Computed>,
+    ) -> Result<Relation> {
         if stored.is_empty() {
             // Something has to say where there are some.
-            let (first, _) = frame.fields().next().expect("entries have a field");
+            let Some((first, _)) = frame.fields().next() else {
+                return not_built(frame, "counting entries, whether or not one is stored");
+            };
             stored.push((frame.clone(), first.clone()));
         }
         let mut fields: Vec<Name> = stored.iter().map(|(_, name)| name.clone()).collect();
@@ -345,7 +411,14 @@ impl<'a> Sparse<'a> {
     ) -> Result<Relation> {
         let frame = match stored.first() {
             Some((frame, _)) => frame.clone(),
-            None => self.metadata.listing(&self.entries.row),
+            None => {
+                let (_, row) = self
+                    .entries
+                    .calls
+                    .as_ref()
+                    .expect("something is over the rows");
+                self.metadata.listing(row)
+            }
         };
         if stored.iter().any(|(other, _)| *other != frame) {
             return not_built(
@@ -425,7 +498,7 @@ impl<'a> Sparse<'a> {
         stored: Vec<Field>,
         computed: Vec<Computed>,
         result: &[Field],
-        entries: &Relation,
+        entries: [Option<&Relation>; 2],
         rows: Option<&Relation>,
     ) -> Result<Relation> {
         let frame = match stored.first() {
@@ -460,32 +533,26 @@ impl<'a> Sparse<'a> {
             return self.grow(read, maps, &[], None);
         }
 
-        let mut known: Vec<Name> = vec![];
-        let mut reduced = HashMap::new();
-        let col = entries.frame.top()[1].clone();
-        let mut pass = self.pass(entries, rows)?;
-        for one in &reductions {
-            let taken: Vec<&Name> = known.iter().chain([&col.role]).collect();
-            let name = unused_name(&taken, &one.of.1);
-            let at = |field: &Field| match entries.names.get(field) {
-                Some(name) => FieldRef::new(ENTRIES, name),
-                None => FieldRef::new(ROWS, &rows.expect("they are needed").names[field]),
-            };
-            pass.outputs.push(one.line(name.clone(), vec![], &at));
-            reduced.insert(one.of.clone(), name.clone());
-            known.push(name);
+        let is_of_blocks = |one: &&Computed| self.is_of_blocks(one);
+        let (of_blocks, of_calls): (Vec<_>, Vec<_>) = reductions.iter().partition(is_of_blocks);
+        let mut reduced: Vec<(&str, Relation)> = Vec::new();
+        for (i, own) in [of_calls, of_blocks].into_iter().enumerate() {
+            if !own.is_empty() {
+                let entries = entries[i].expect("the lines go over them");
+                let rows = rows.filter(|_| i == 0);
+                reduced.push((REDUCED[i], self.reduced(&own, entries, rows)?));
+            }
         }
-        pass.top = vec![(col.role.clone(), Target::Var(col.role))];
-        let reduced = Relation {
-            frame: Scheduled::statement(pass)?,
-            names: reduced,
+        let was_reduced = |field: &Field| {
+            let mut reduced = reduced.iter();
+            reduced.find_map(|(name, of)| Some(FieldRef::new(name, of.names.get(field)?)))
         };
 
         // What was reduced is joined to the columns once, by the statement that reads it first. It takes what
         // is read after it too.
         let is_first = |one: &Computed| {
             let mut reads = one.reads.values();
-            reads.all(|field| reduced.names.contains_key(field) || read.names.contains_key(field))
+            reads.all(|field| was_reduced(field).is_some() || read.names.contains_key(field))
         };
         let (first, maps): (Vec<_>, Vec<_>) = maps.into_iter().partition(is_first);
         let var = read.frame.top()[0].clone();
@@ -508,7 +575,7 @@ impl<'a> Sparse<'a> {
                 name: name.clone(),
                 nested: vec![],
                 aggregator: None,
-                body: copy(&one.of, FieldRef::new(REDUCED, &reduced.names[&one.of])),
+                body: copy(&one.of, was_reduced(&one.of).expect("it was")),
             });
             names.insert(one.of.clone(), name);
         }
@@ -516,19 +583,18 @@ impl<'a> Sparse<'a> {
             let name = next(&outputs, &one.of.1);
             let at = |field: &Field| match read.names.get(field) {
                 Some(name) => FieldRef::new(ROWS, name),
-                None => FieldRef::new(REDUCED, &reduced.names[field]),
+                None => was_reduced(field).expect("it was, or it is stored"),
             };
             outputs.push(one.line(name.clone(), vec![], &at));
             names.insert(one.of.clone(), name);
         }
         let here = ScheduledSubscript::Var(var.role.clone());
-        let role = reduced.frame.top()[0].role.clone();
         let mut inputs = vec![input(ROWS, &read.frame, vec![])];
-        inputs.push(ScheduledInput {
-            name: REDUCED.into(),
-            frame: reduced.frame,
-            at: [(role, here)].into(),
-        });
+        inputs.extend(reduced.iter().map(|(name, of)| ScheduledInput {
+            name: (*name).into(),
+            frame: of.frame.clone(),
+            at: [(of.frame.top()[0].role.clone(), here.clone())].into(),
+        }));
         let frame = Scheduled::statement(ScheduledStatement {
             extends: Some(ROWS.into()),
             vars: vec![(var.role.clone(), var.dimension)],
@@ -537,6 +603,40 @@ impl<'a> Sparse<'a> {
             outputs,
         })?;
         self.grow(Relation { frame, names }, maps, &[], None)
+    }
+
+    /// What some lines reduce the entries to, for each column.
+    fn reduced(
+        &self,
+        lines: &[&Computed],
+        entries: &Relation,
+        rows: Option<&Relation>,
+    ) -> Result<Relation> {
+        let mut known: Vec<Name> = vec![];
+        let mut names = HashMap::new();
+        let col = entries.frame.top()[1].clone();
+        let mut pass = self.pass(entries, rows)?;
+        let (along, _) = pass.vars[1].clone();
+        for one in lines {
+            let taken: Vec<&Name> = known.iter().chain([&col.role]).collect();
+            let name = unused_name(&taken, &one.of.1);
+            let at = |field: &Field| match entries.names.get(field) {
+                Some(name) => FieldRef::new(ENTRIES, name),
+                None => FieldRef::new(ROWS, &rows.expect("they are needed").names[field]),
+            };
+            let mut line = one.line(name.clone(), vec![], &at);
+            if let ScheduledBody::Term(term) = &mut line.body {
+                term.measure = term.measure.as_ref().map(|measure| measure.of(&along));
+            }
+            pass.outputs.push(line);
+            names.insert(one.of.clone(), name.clone());
+            known.push(name);
+        }
+        pass.top = vec![(col.role.clone(), Target::Var(col.role))];
+        Ok(Relation {
+            frame: Scheduled::statement(pass)?,
+            names,
+        })
     }
 
     /// A relation with what is computed from it, and what is reduced to it from the entries. All that can be

@@ -25,7 +25,7 @@
       If full-width rows do as well at a million samples, the fallback is to keep only those.</li>
       <li><strong>The frame IR may not lower as mechanically as it reads.</strong>
       One general statement replaces a list of node kinds, and <a href="../modules/lower.html#risks"><code>lower</code></a> dispatches on its form.
-      This holds for everything that is built; data that stays sparse, and joins other than a Lookup, are not.
+      This holds for everything that is built, with <a href="../modules/lower.html#risks">three exceptions</a>; matching intervals, and a reduction with <code>for every</code>, are not.
       If the dispatch grows past what a person can follow, the change is not local: it touches <code>frames</code>, <code>schedule</code>, <code>lower</code>, <code>model</code> and <code>hail2</code>.
       The fallback is fewer, more specific nodes, down to the whole-dataset design kept at the tag <code>whole-dataset-nodes</code> (<a href="../modules/frames.html#frames-first">frames first</a>).
       The next test is the issue <a href="../../issues/sparse-entries-in-the-prototype.md">run pipelines on entries that stay sparse</a>.</li>

@@ -29,7 +29,7 @@ async fn parsed(case: &Case, engine: &Engine, program: &str) -> Action {
         unreachable!("it is stored")
     };
     let path = format!("`{}`@`{}`", source.path, source.version);
-    let names = ["rows", "cols", "V"].map(|name| format!("{path}.{name}"));
+    let names = ["rows", "cols", "V", "B"].map(|name| format!("{path}.{name}"));
     let text = sparse::over(&case.dataset, program, names.each_ref().map(String::as_str));
     Action::parse(&text, &frames).unwrap_or_else(|error| panic!("{error}\n{text}"))
 }
@@ -97,7 +97,7 @@ fn a_program_on_sparse_entries_gives_what_the_model_says() {
 
 /// The logical plan of `sample_qc`, and the physical one of two partitions.
 #[test]
-fn sample_qc_of_the_calls_lowers_to_these_plans() {
+fn sample_qc_lowers_to_these_plans() {
     let choices = &mut Choices::new(vec![4, 3]);
     let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
     let case = Case::in_threes(dataset, calls, blocks).with_alleles(choices);
@@ -120,17 +120,39 @@ fn what_counts_where_there_is_no_entry_is_an_error() {
     let choices = &mut Choices::new(vec![4, 3]);
     let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
     let case = Case::in_threes(dataset, calls, blocks).with_alleles(choices);
-    let engine = engine_on(&Arc::new(InMemory::new()), 2, 2);
-    let program = "\
+    let programs = [
+        (
+            "\
 R [row] = read {R} {AF}
 V [row, col] = read {V} {DP}
 F [col] = { n[c] <- count()  where (V.DP[r, c] > 1) | (R.AF[r] > 0.25) }
 collect F
-";
-    let error = block_on(async {
-        let action = parsed(&case, &engine, program).await;
-        engine.lower(&action).await.unwrap_err().to_string()
-    });
-    let form = "reading what is not stored, where nothing lists it is not built yet";
-    assert!(error.ends_with(form), "{error}");
+",
+            "reading what is not stored, where nothing lists it is not built yet",
+        ),
+        (
+            "\
+V [row, col] = read {V} {DP}
+F [col] = { n[c] <- count()  over r in V[r, c] }
+collect F
+",
+            "counting entries, whether or not one is stored is not built yet",
+        ),
+        (
+            "\
+B [genome, col] = read {B} {DP}
+F [col] = { n[c] <- count()  over p in B[p, c]  weight bp(p) }
+collect F
+",
+            "counting entries, whether or not one is stored is not built yet",
+        ),
+    ];
+    for (program, form) in programs {
+        let engine = engine_on(&Arc::new(InMemory::new()), 2, 2);
+        let error = block_on(async {
+            let action = parsed(&case, &engine, program).await;
+            engine.lower(&action).await.unwrap_err().to_string()
+        });
+        assert!(error.ends_with(form), "{error}");
+    }
 }

@@ -259,7 +259,7 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
     <h2 id="built">What is built</h2>
     <p>
       The prototype takes one thin pipeline through every module, and grows from there.
-      What runs so far is for dense data, for dense calls made from sparse data, and for a relatedness matrix of either:
+      What runs so far is for dense data, for dense calls made from sparse data, for a relatedness matrix of either, and for statistics of each sample or variant on sparse data:
     </p>
     <ul>
       <li><strong>What a frame means:</strong> <code>types</code>, <code>layout</code>, <code>functions</code>, <code>aggregators</code>, <code>expr</code>, <code>frames</code>, <code>model</code> and the generators, in <code>crates/core</code>.</li>
@@ -270,7 +270,7 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
       They also make <a href="walkthroughs.html#canary-2-standardize">dense calls from a VDS</a>, strip by strip, for the same annotations and filters.
       A relatedness matrix is one <a href="matrix-products.html#small-products">small product</a> if a task can hold all of it, and otherwise <a href="matrix-products.html#example">a product in blocks</a>.</li>
       <li><strong>Scheduled frames as plans:</strong> <code>df_ext</code>, <code>primitives</code>, <code>lower</code> and <code>engine</code>, in <code>crates/exec</code>.
-      The joins they run are a lookup in a large table, and calls and runs with the rows of their strip.</li>
+      The joins they run are a lookup in a large table, calls and runs with the rows of their strip, and columns with what was reduced for each.</li>
       <li><strong>Several processes:</strong> <code>distributed</code>, in <code>crates/exec</code>.
       It cuts a plan into stages, exchanges rows between them, and runs their tasks again when a worker is lost.</li>
       <li><strong>The two ends:</strong> <code>storage</code> in <code>crates/exec</code>, <code>bridge</code> in <code>crates/py</code>, and the package in <code>python/hail</code>.

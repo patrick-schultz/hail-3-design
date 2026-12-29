@@ -11,8 +11,8 @@
 //!
 //! Not built yet: scans; Join, Unnest, Concat and Range; a Lookup of a key that repeats, of a prefix
 //! of a key, or of an interval; a Group of a frame over several dimensions; a statement or a constructor
-//! over the points of a continuous dimension, which so far is only read through an index field; asking
-//! whether an index field is `NA`; sorting in descending order, or by fields that do not become the key.
+//! over the points of a continuous dimension, but to read it through an index field or to reduce it; a measure
+//! other than base pairs, or next to another number; asking whether an index field is `NA`; sorting in descending order, or by fields that do not become the key.
 
 mod cells;
 mod grids;
@@ -37,7 +37,7 @@ pub use scheduled::{
     ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement,
     ScheduledSubscript, Target, Tiles, TopLevel,
 };
-pub use statement::{Body, Branch, Clause, Input, Statement, Subscript, Term};
+pub use statement::{Body, Branch, Clause, Input, Measure, Statement, Subscript, Term};
 
 use crate::aggregators::AggError;
 use crate::expr::{Env, Expr, FieldRef, TypeError, TypedExpr, check};
@@ -404,6 +404,18 @@ pub enum FrameError {
     HoldsAKey(Name),
     #[error("{0} is continuous, and doing something at each of its points is not built yet")]
     AtEachPoint(Name),
+    #[error(
+        "{0} is continuous, so what reduces it needs a measure of its stretches, as in `weight bp(p)`"
+    )]
+    NeedsMeasure(Name),
+    #[error(
+        "only a variable that is reduced over a continuous dimension has a measure, and not {0}"
+    )]
+    NotMeasured(Name),
+    #[error("{0} differs at each point of a stretch, and only a lookup can read it")]
+    DiffersAtEachPoint(FieldRef),
+    #[error("{0} has a number and a measure as its weight, which is not built yet")]
+    TwoWeights(Name),
     #[error("{0} is two nested dimensions of one relation")]
     TwoDimensions(Name),
     #[error("{0} is over the places in a block, and the frame does not have the block outside it")]

@@ -4,15 +4,14 @@ Decides: `docs/modules/primitives.html#ten-primitives`
 
 ## The problem
 
-The prototype runs programs over the calls of a VDS that stay sparse (`docs/modules/lower.html#sparse-lists`).
-Over the reference data it only makes dense calls, and any other statement is an error.
+The prototype runs `sample_qc` on the calls and the reference blocks of a VDS that stay sparse (`docs/modules/lower.html#sparse-lists`).
+An index field at the runs is still an error, and so is anything else over the genome but a reduction to the columns.
 So these parts of the design have not run (`docs/modules/lower.html#risks`):
 
-- a weight that is the length of a run, together with a condition;
 - an index field from the loci of a run into intervals, and what is reduced through it;
 - lists on the side of a join that may be missing (`docs/modules/lower.html#missing-rows`).
 
-Nor has anything over sparse calls been timed or compared with Hail 2 as a whole.
+Nor has anything over sparse data been timed or compared with Hail 2 as a whole.
 
 ## The pipelines
 
@@ -108,7 +107,7 @@ Two things in them are worth keeping: the allele counts of a strip are one list,
 
 ## Steps
 
-1. Add the reference data to `sample_qc`, whose calls are built, then build `interval_coverage`.
+1. Build `interval_coverage`.
    Record each place where the plan did not follow from the printed statement.
 2. Compare the results with Hail 2's, and the time with Hail 2 and with a plain loop.
    Watch `take_places` on lists of lists, such as `F.ac`: it copies the inner list for every call.

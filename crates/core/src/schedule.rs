@@ -934,7 +934,10 @@ impl<'a> Scheduler<'a> {
         let mut lines = statement.outputs.iter().zip(&branch.values);
         let is_built = lines.all(|((_, aggregator), body)| match (aggregator, body) {
             (None, _) => !reduces,
-            (Some(name), Body::Term(term)) => reduces && **name == *"dot" && term.weight.is_none(),
+            (Some(name), Body::Term(term)) => {
+                let is_plain = term.weight.is_none() && term.measure.is_none();
+                reduces && **name == *"dot" && is_plain
+            }
             _ => false,
         });
         if is_built {
@@ -1190,7 +1193,7 @@ impl<'a> Scheduler<'a> {
         let (Body::Term(term), None) = line(form.lines?, output) else {
             return None;
         };
-        let ([value], None) = (&term.args[..], &term.weight) else {
+        let ([value], None, None) = (&term.args[..], &term.weight, &term.measure) else {
             return None;
         };
         let TypedKind::Field(field) = value.kind() else {
@@ -1553,6 +1556,7 @@ impl<'a> Scheduler<'a> {
                 Term {
                     args: term.args.iter().map(renamed).collect(),
                     weight: term.weight.as_ref().map(renamed),
+                    measure: term.measure.clone(),
                 }
             });
             let known = packed.fields().iter().map(|field| &field.name);
@@ -1572,10 +1576,7 @@ impl<'a> Scheduler<'a> {
             name: tile.name.clone(),
             nested: vec![(col.clone(), col.clone())],
             aggregator: None,
-            body: ScheduledBody::Term(Term {
-                args: vec![Expr::field(ROWS, &tile.name)],
-                weight: None,
-            }),
+            body: ScheduledBody::Term(Term::value(Expr::field(ROWS, &tile.name))),
         });
         let mut opened: Vec<_> = copies.collect();
         let tiles = Scheduled::statement(ScheduledStatement {
@@ -1751,6 +1752,7 @@ impl<'a> Scheduler<'a> {
                         let term = Term {
                             args: term.args.iter().map(renamed).collect(),
                             weight: term.weight.as_ref().map(renamed),
+                            measure: term.measure.clone(),
                         };
                         (ScheduledBody::Term(term), aggregator.cloned())
                     }
@@ -2118,10 +2120,11 @@ impl<'a> Scheduler<'a> {
                     .map(|(role, _)| (role.clone(), role.clone()))
                     .collect(),
                 aggregator: None,
-                body: ScheduledBody::Term(Term {
-                    args: vec![Expr::if_else(is_there.clone(), there, mirrored)],
-                    weight: None,
-                }),
+                body: ScheduledBody::Term(Term::value(Expr::if_else(
+                    is_there.clone(),
+                    there,
+                    mirrored,
+                ))),
             }
         });
         let vars = half.top().iter();
@@ -2171,10 +2174,7 @@ impl<'a> Scheduler<'a> {
                 name: name.clone(),
                 nested: vec![(col.clone(), col.clone())],
                 aggregator: None,
-                body: ScheduledBody::Term(Term {
-                    args: vec![entry],
-                    weight: None,
-                }),
+                body: ScheduledBody::Term(Term::value(entry)),
             });
         let outputs = outputs.collect();
         let entries = inputs.statement(None, vec![(row.clone(), Target::Var(row))], outputs)?;
@@ -2308,10 +2308,7 @@ impl<'a> Scheduler<'a> {
                 name: name.clone(),
                 nested: Scheduler::nested(statement, vars, vars),
                 aggregator: None,
-                body: ScheduledBody::Term(Term {
-                    args: vec![value],
-                    weight: None,
-                }),
+                body: ScheduledBody::Term(Term::value(value)),
             });
         }
         let Some((_, square)) = squares.first() else {
@@ -2563,10 +2560,7 @@ impl<'a> Scheduler<'a> {
                     _ => vec![],
                 },
                 aggregator: None,
-                body: ScheduledBody::Term(Term {
-                    args: vec![Expr::Field(read)],
-                    weight: None,
-                }),
+                body: ScheduledBody::Term(Term::value(Expr::Field(read))),
             });
         }
         let top = match (&row, &col, &inputs.row, &inputs.col) {
@@ -2630,7 +2624,7 @@ fn dot(name: &Name, nested: &[(Name, Name)], args: Vec<Expr>) -> ScheduledOutput
         name: name.clone(),
         nested: nested.to_vec(),
         aggregator: Some("dot".into()),
-        body: ScheduledBody::Term(Term { args, weight: None }),
+        body: ScheduledBody::Term(Term::of(args)),
     }
 }
 
@@ -2703,10 +2697,7 @@ fn in_order(frame: &Frame, fields: &mut [Name]) {
 fn copy((frame, name): &Field, from: FieldRef) -> ScheduledBody<Expr> {
     match frame.field(name) {
         Some(FieldType::Index(_)) => ScheduledBody::Index(Subscript::Through(from)),
-        _ => ScheduledBody::Term(Term {
-            args: vec![Expr::Field(from)],
-            weight: None,
-        }),
+        _ => ScheduledBody::Term(Term::value(Expr::Field(from))),
     }
 }
 

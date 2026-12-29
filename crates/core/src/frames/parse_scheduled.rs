@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use super::parse::{Arrow, Parser, is_source};
+use super::parse::{Arrow, Parser, is_source, measure};
 use super::print::{is_ordered, signature};
 use super::print_scheduled::{Encoding, SPARSE, STRIPS, encoding, encoding_of, is_repeated};
 use super::{
@@ -1324,10 +1324,7 @@ impl<'a> Text<'a> {
             let read = FieldRef::new(&input, &field);
             let body = match of.field(&field).map(|field| &field.ty) {
                 Some(FieldType::Index(_)) => ScheduledBody::Index(Subscript::Through(read)),
-                _ => ScheduledBody::Term(Term {
-                    args: vec![Expr::Field(read)],
-                    weight: None,
-                }),
+                _ => ScheduledBody::Term(Term::value(Expr::Field(read))),
             };
             draft.outputs.push(Line {
                 at,
@@ -1549,10 +1546,7 @@ impl<'a> Text<'a> {
                 sparse: None,
                 is_named: true,
                 aggregator: None,
-                body: ScheduledBody::Term(Term {
-                    args: vec![],
-                    weight: None,
-                }),
+                body: ScheduledBody::Term(Term::of(vec![])),
                 arrow: None,
                 fill: None,
                 over: vec![],
@@ -1638,15 +1632,12 @@ impl<'a> Text<'a> {
                 }
                 args.push(self.expr(draft)?);
             }
-            line.body = ScheduledBody::Term(Term { args, weight: None });
+            line.body = ScheduledBody::Term(Term::of(args));
         } else {
             self.shared.text.expect("=")?;
             line.body = match &line.arrow {
                 Some(_) => self.coordinate(draft)?,
-                None => ScheduledBody::Term(Term {
-                    args: vec![self.expr(draft)?],
-                    weight: None,
-                }),
+                None => ScheduledBody::Term(Term::value(self.expr(draft)?)),
             };
         }
         self.clauses(draft, &mut line)?;
@@ -1745,6 +1736,16 @@ impl<'a> Text<'a> {
                     }
                     if word == "over" {
                         line.over = names;
+                    }
+                }
+                "weight" if measure(&mut self.shared.text.clone())?.is_some() => {
+                    let found = measure(&mut self.shared.text)?;
+                    match &mut line.body {
+                        ScheduledBody::Term(term) if term.measure.is_none() => {
+                            term.measure = found;
+                        }
+                        ScheduledBody::Term(_) => return at.error("a line has one measure"),
+                        _ => return at.error("a coordinate has no weight"),
                     }
                 }
                 "where" | "weight" => {

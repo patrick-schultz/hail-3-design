@@ -16,7 +16,7 @@ use crate::frames::{
 use crate::testing::frames::{
     Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
 };
-use crate::testing::{Choices, generated};
+use crate::testing::{Choices, generated, sparse};
 use crate::types::{HailType, Name, Value};
 
 fn stored() -> Dataset {
@@ -473,6 +473,78 @@ fn a_continuous_dimension_is_read_through_an_index_field_only() {
     assert_eq!(looked_up.unwrap_err(), each_point());
     let by_text = dataset.rows.lookup(&["gene".into()], &points, "at");
     assert!(matches!(by_text, Err(FrameError::WrongKey { .. })));
+}
+
+/// The one frame of a program over the reference data of a dataset, or why it is wrong.
+fn over_blocks(frame: &str) -> Result<(), String> {
+    let (dataset, ..) = stored().with_variants(&mut Choices::new(vec![]));
+    let program = format!(
+        "\
+Genome [genome] {{locus}} = points(genome)
+C [col] = read {{C}} {{w}}
+V [row, col] = read {{V}} {{DP}}
+B [genome, col] = read {{B}} {{MIN_DP, DP}}
+{frame}
+collect F
+"
+    );
+    let names = ["mt@1.R", "mt@1.C", "mt@1.V", "mt@1.B"];
+    let text = sparse::over(&dataset, &program, names);
+    let action = Action::parse(&text, &dataset.stored());
+    action.map(|_| ()).map_err(|error| error.to_string())
+}
+
+#[test]
+fn what_reduces_a_continuous_dimension_names_a_measure() {
+    let good = [
+        "F [col] = { n[c] <- count()  where B.DP[p, c] > 1  weight bp(p) }",
+        "F [col] = { n[c] <- sum(B.DP[p, c] - B.MIN_DP[p, c])  weight bp(p) }",
+        // Each point of the genome counts, whether or not something covers it.
+        "F [col] = { n[c] <- count()  over p in B[p, c]  weight bp(p) }",
+    ];
+    for frame in good {
+        assert_eq!(over_blocks(frame), Ok(()), "{frame}");
+    }
+    let needs = "genome is continuous, so what reduces it needs a measure";
+    let bad = [
+        ("F [col] = { n[c] <- count()  where B.DP[p, c] > 1 }", needs),
+        (
+            "F [col] = {\n  n[c] <- sum(B.DP[p, c])  weight bp(p)\n  m[c] <- sum(B.DP[p, c])\n}",
+            needs,
+        ),
+        (
+            "F [col] = { n[c] <- sum(V.DP[r, c])  weight bp(r) }",
+            "only a variable that is reduced over a continuous dimension has a measure, and not r",
+        ),
+        (
+            "F [col] = { n[c] <- sum(B.DP[p, c])  weight bp(c) }",
+            "only a variable that is reduced over a continuous dimension has a measure, and not c",
+        ),
+        (
+            "F [col] = { n[c] <- sum(B.DP[p, c])  weight bp(q) }",
+            "no index variable is called q",
+        ),
+        (
+            "F [col] = { n[c] <- sum(B.DP[p, c])  where Genome.locus[p] > 3  weight bp(p) }",
+            "Genome.locus differs at each point of a stretch",
+        ),
+        (
+            "F [col] = { n[c] <- mean(B.DP[p, c])  weight C.w[c]  weight bp(p) }",
+            "n has a number and a measure as its weight",
+        ),
+        (
+            "F [col] = { n[c] <- sum(B.DP[p, c])  weight bp(p)  weight bp(p) }",
+            "a line has one measure",
+        ),
+        (
+            "F [genome, col] = { n[p, c] = B.DP[p, c] + 1 }",
+            "genome is continuous, and doing something at each of its points",
+        ),
+    ];
+    for (frame, expected) in bad {
+        let found = over_blocks(frame).unwrap_err();
+        assert!(found.contains(expected), "{frame}\n{found}");
+    }
 }
 
 proptest! {

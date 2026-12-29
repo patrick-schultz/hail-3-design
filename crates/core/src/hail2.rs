@@ -423,8 +423,8 @@ impl VariantDataset {
         let names: Vec<&Name> = names.filter(is_shown(PRESENT)).collect();
         let first = |value, flag| {
             Body::Term(Term {
-                args: vec![value],
                 weight: Some(flag),
+                ..Term::value(value)
             })
         };
         let yes = || expr::Expr::Literal(HailType::Bool, Value::Bool(true));
@@ -953,8 +953,8 @@ impl MatrixTable {
                 (exists, filter) => exists.or(filter),
             };
             let body = Body::Term(Term {
-                args: aggregation.args.clone(),
                 weight,
+                ..Term::of(aggregation.args.clone())
             });
             (result(i).field, Some(aggregation.aggregator.clone()), body)
         });
@@ -1208,10 +1208,7 @@ impl Axis {
 type Output = (Name, Option<Name>, Body<expr::Expr>);
 
 fn term<const N: usize>(args: [expr::Expr; N]) -> Body<expr::Expr> {
-    Body::Term(Term {
-        args: args.into(),
-        weight: None,
-    })
+    Body::Term(Term::of(args.into()))
 }
 
 fn copy(input: &str, field: &Name) -> Output {

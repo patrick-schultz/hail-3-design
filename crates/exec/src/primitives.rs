@@ -7,13 +7,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field};
-use datafusion::common::{Column, NullHandling, Result, UnnestOptions};
+use datafusion::common::{Column, NullHandling, Result, ScalarValue, UnnestOptions};
 use datafusion::functions_aggregate::expr_fn::array_agg;
 use datafusion::functions_nested::expr_fn::{array_length, array_repeat, array_resize, range};
 use datafusion::logical_expr::{Expr as DfExpr, ExprFunctionExt, LogicalPlan, LogicalPlanBuilder};
 use datafusion::logical_expr::{SortExpr, cast, lit};
 use hail_core::aggregators::{self, Aggregator, WeightType};
 use hail_core::expr::{FieldRef, TypedExpr, translate};
+use hail_core::frames::{Measure, Term};
 use hail_core::functions::lists::{element, tile_or, unshared, zip_map};
 use hail_core::functions::{if_else, literal};
 use hail_core::layout::COORDINATE;
@@ -47,13 +48,16 @@ pub struct Read {
 }
 
 /// What the expressions of a statement can read.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Scope {
     pub reads: BTreeMap<FieldRef, Read>,
     /// The fields that are read as tiles: lists over one variable of lists over another.
     pub tiles: BTreeMap<FieldRef, (DfExpr, [Name; 2])>,
     /// The length of the lists over each nested variable.
     pub lengths: BTreeMap<Name, DfExpr>,
+    /// For each variable over the points of a continuous dimension, the lists of where its runs start and end,
+    /// and the type of a point.
+    pub runs: BTreeMap<Name, ([DfExpr; 2], DataType)>,
 }
 
 impl Scope {
@@ -68,6 +72,18 @@ impl Scope {
 
     /// The values of an expression along a nested variable, as a list.
     pub fn list(&self, expr: &TypedExpr, var: &Name) -> DfExpr {
+        let (mut lists, value) = self.along_lists(expr, var);
+        if lists.is_empty() {
+            return array_repeat(value, self.length(var));
+        }
+        if let hail_core::expr::TypedKind::Field(_) = expr.kind() {
+            return lists.remove(0);
+        }
+        zip_map(lists, value)
+    }
+
+    /// The lists that an expression reads along a variable, and its value given an element of each.
+    fn along_lists(&self, expr: &TypedExpr, var: &Name) -> (Vec<DfExpr>, DfExpr) {
         let types = types_read(expr);
         let mut lists: Vec<(FieldRef, DfExpr)> = Vec::new();
         for (field, _) in &types {
@@ -76,20 +92,42 @@ impl Scope {
                 lists.push((field.clone(), read.expr.clone()));
             }
         }
-        if lists.is_empty() {
-            return array_repeat(self.value(expr), self.length(var));
-        }
-        if let hail_core::expr::TypedKind::Field(_) = expr.kind() {
-            return lists.remove(0).1;
-        }
-        let body = translate(
+        let value = translate(
             expr,
             &|field| match lists.iter().position(|(list, _)| list == field) {
                 Some(i) => element(i, &type_of(&types, field)),
                 None => self.reads[field].expr.clone(),
             },
         );
-        zip_map(lists.into_iter().map(|(_, list)| list).collect(), body)
+        (lists.into_iter().map(|(_, list)| list).collect(), value)
+    }
+
+    /// The weight of what a term sends, along a nested variable if there is one. A run weighs what its measure
+    /// says, where the condition holds.
+    fn weight(&self, term: &Term, var: Option<&Name>) -> Option<DfExpr> {
+        let weight = term.weight.as_ref();
+        let Some(Measure::BasePairs(measured)) = &term.measure else {
+            return weight.map(|weight| self.along(weight, var));
+        };
+        let (ends, point) = &self.runs[measured];
+        let (mut lists, condition) = match weight {
+            Some(weight) => {
+                let (lists, condition) = self.along_lists(weight, measured);
+                (lists, Some(condition))
+            }
+            None => (vec![], None),
+        };
+        let [lo, hi] = [0, 1].map(|end| element(lists.len() + end, point));
+        let length = cast(hi - lo, WeightType::Natural.arrow());
+        lists.extend(ends.iter().cloned());
+        let none = lit(ScalarValue::UInt64(None));
+        Some(zip_map(
+            lists,
+            match condition {
+                Some(condition) => if_else(condition, length, none),
+                None => length,
+            },
+        ))
     }
 
     /// The values of an expression over two nested variables, as a tile. It reads tiles over them, and values
@@ -210,13 +248,9 @@ pub struct Call {
 }
 
 impl Call {
-    pub fn new(
-        name: &str,
-        args: &[TypedExpr],
-        weight: Option<&TypedExpr>,
-        nested: Nested,
-        scope: &Scope,
-    ) -> Call {
+    pub fn new(name: &str, term: &Term, nested: Nested, scope: &Scope) -> Call {
+        let args = &term.args;
+        let is_weighted = term.weight.is_some() || term.measure.is_some();
         let types: Vec<HailType> = args.iter().map(|arg| arg.ty().clone()).collect();
         let leaf = aggregators::resolve(name, &types).expect("the type checker found it");
         let empty = |vars: &[&Name]| {
@@ -225,10 +259,7 @@ impl Call {
         };
         let var = match nested {
             Nested::Tile(vars) => {
-                assert!(
-                    name == "dot" && weight.is_none(),
-                    "a tile is of a plain dot"
-                );
+                assert!(name == "dot" && !is_weighted, "a tile is of a plain dot");
                 let args = args.iter().zip(vars);
                 return Call {
                     name: TILE_OF_DOT.into(),
@@ -242,7 +273,7 @@ impl Call {
             Nested::Reduced(var) | Nested::Kept(var) => Some(var),
         };
         // Nothing varies along the variable, so all of its places are one update.
-        if let (Nested::Reduced(var), [], None) = (nested, args, weight)
+        if let (Nested::Reduced(var), [], false) = (nested, &args[..], is_weighted)
             && leaf.properties().scalars.accepts(WeightType::Natural)
         {
             let count = cast(scope.length(var), WeightType::Natural.arrow());
@@ -255,8 +286,8 @@ impl Call {
             };
         }
         let mut columns: Vec<DfExpr> = args.iter().map(|arg| scope.along(arg, var)).collect();
-        match (weight, var) {
-            (Some(weight), _) => columns.push(scope.along(weight, var)),
+        match (scope.weight(term, var), var) {
+            (Some(weight), _) => columns.push(weight),
             // Something has to say how many rows or places there are.
             (None, Some(var)) if args.is_empty() => {
                 columns.push(array_repeat(lit(true), scope.length(var)));

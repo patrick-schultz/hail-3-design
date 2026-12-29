@@ -15,7 +15,7 @@ The parts that have not run and are most likely to change the design are sparse 
 In order. Each step adds as few new parts as it can, so that a failure points at one of them.
 
 1. **Entries that stay sparse:** `issues/sparse-entries-in-the-prototype.md`.
-   The prototype reads a VDS only to make dense calls. This runs `hl.vds.sample_qc` and `hl.vds.interval_coverage`.
+   The prototype runs `hl.vds.sample_qc`. What is left is `hl.vds.interval_coverage`, and to compare both with Hail 2.
    - Would change the design: `lower` not following from the statement and the layouts of its inputs (`docs/modules/lower.html#risks`).
 2. **Alleles as a dimension:** `issues/alleles-as-a-dimension.md`.
    This is the first ragged dimension that is not the places in a block.

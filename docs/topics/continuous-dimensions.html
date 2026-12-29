@@ -36,6 +36,7 @@
       Making a new field equal to <code>locus</code> is a type error.</li>
       <li><strong>A reduction over a continuous variable names a <a href="../glossary.html#measure">measure</a>.</strong>
       There is nothing to count, so the statement says what a stretch of the dimension weighs: base pairs, or centimorgans from a genetic map.
+      In base pairs each point weighs one, so the reduction means what it would if the points were listed.
       The measure is the aggregator’s weight, and the aggregator must accept its type (<a href="../modules/aggregators.html#design-detail">scalars</a>): <code>count</code> takes base pairs but not centimorgans.</li>
       <li><strong>Reading it at the coordinates of a discrete dimension is a gather.</strong>
       The discrete dimension has an <a href="../modules/frames.html#index-fields">index field</a> whose values are points of the continuous one, and a subscript goes through it.</li>
@@ -190,7 +191,8 @@ R2 [variant1] {+ up: -&gt; variant (1:1, ord)} = filter(R1, is_defined(at))</cod
       <code>to_dense_mt</code>, <code>interval_coverage</code>, <code>sample_qc</code> and the filters are sketched above.
       <code>to_merged_sparse_mt</code>, <code>segment_reference_blocks</code>, <code>vds.reference_data</code> and anything else that exposes where runs start are not: they need the runs as coordinates, which rule&nbsp;4 forbids without a canonical cut.</li>
       <li><strong>The typing rules are not written out.</strong>
-      Which statement forms accept a continuous variable, that pieces for one sample never overlap, and which functions of the key are piecewise constant, are stated here in prose only.</li>
+      <code>frames</code> checks a reduction: it needs a measure, and cannot read the key.
+      Which other forms accept a continuous variable, that pieces for one sample never overlap, and which functions of the key are piecewise constant, are stated here in prose only.</li>
       <li><strong>Filtering is worked through on paper.</strong>
       The arithmetic of the shifted stretches, the base counts and the Lookup into <code>genome1</code> was compared with a count base by base on 100,000 small random genomes, in Python.
       No plan was built.</li>
