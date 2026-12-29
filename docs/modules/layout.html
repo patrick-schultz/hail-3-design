@@ -50,7 +50,7 @@ pub struct StoredField {
 }
 pub enum Rows   { Every, Some }
 pub enum Coord  { Position, Kept, Key, Flat, Run }  // a number; the same with gaps; the key itself, a column for each field; for a place in a block, its number in the dimension that is cut; or `lo` and `hi`
-pub enum Level  { Dense, Sparse(Coord) }  // `[c]`: a value at every place; `[sparse c]`: only at some
+pub enum Level  { Dense, Sparse(Coord), Numbered(Coord) }  // `[c]`: a value at every place; `[sparse c]`: only at some; `[v : variant]`: at every place, with the number of each
 pub enum Stored { Column, Constant(Value), Coordinate, InKey }   // no column of its own if it is the same on every row, or is the row’s coordinate or a field of it
 pub struct DatasetType { pub dimensions: Vec&lt;StoredDimension&gt;, pub frames: Vec&lt;(Name, Layout)&gt; }
 pub struct StoredDimension { pub name: Name, pub key: Vec&lt;Name&gt;, pub continuous: bool, pub strips: Option&lt;Name&gt; }   // the blocks it is cut into, which dimensions can share
@@ -62,7 +62,7 @@ pub enum BoxOrder { Blocked, FullWidth }
 
 impl Layout {
     pub fn sparse(&amp;self) -&gt; Vec&lt;(&amp;Name, &amp;Coord)&gt;;   // the nested variables that have only some places
-    pub fn places(&amp;self) -&gt; Vec&lt;(Name, HailType)&gt;;     // the columns that have those places, as lists
+    pub fn places(&amp;self) -&gt; Vec&lt;(Name, HailType)&gt;;     // the columns that list the coordinates of nested variables
     pub fn unnested(&amp;self) -&gt; Layout;                  // the same with a row for each place, as a file can hold it
 }
 pub fn validate(layout: &amp;Layout) -&gt; Result&lt;(), LayoutError&gt;;
@@ -104,11 +104,13 @@ pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the fram
       <li><strong>A Group uses the key.</strong>
       The gene is the coordinate of a relation with a row for each gene, and the field <code>gene</code> takes no further column.
       So a row says which group it belongs to with what it holds already, and numbering the groups is not a step.</li>
-      <li><strong>Packing into lists numbers the places again, from 0,</strong> because a place in a list is all the coordinate that a list has.</li>
+      <li><strong>Packing into lists numbers the places again, from 0,</strong> because a place in a list is all the coordinate that a list has.
+      The exception is the places in a block, next.</li>
       <li><strong>A place in a block is a coordinate of its own dimension,</strong> and is stored in one of two ways.
-      In a list it counts from 0 in each block.
-      In a column it can also be the number it has in the dimension that is cut, <code>Flat</code>, as the row of a stored call is.
-      Then the index field out of the block is the coordinate itself, and takes no column.</li>
+      By itself it counts from 0 in each block.
+      It can also be the number it has in the dimension that is cut, <code>Flat</code>, as the row of a stored call is.
+      Lists that are packed from such rows keep the numbers, in one more list that they share: <code>S [strip][v : variant]</code>.
+      So the calls of a strip can be read next to its rows, and <code>x[(strip, v)]</code> says which row each place is.</li>
     </ul>
     <p>
       An index field stores whatever the dimension it points into uses.
@@ -235,6 +237,12 @@ runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 
             <td><code>[st, cb, j]</code></td>
             <td><code>[sparse v : variant]</code></td>
             <td><code>NA</code></td>
+          </tr>
+          <tr>
+            <td>The rows of a strip, next to its calls</td>
+            <td><code>[strip]</code></td>
+            <td><code>[v : variant]</code></td>
+            <td>None are missing</td>
           </tr>
           <tr>
             <td>Reference data <code>Ref</code></td>

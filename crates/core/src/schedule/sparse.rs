@@ -442,7 +442,7 @@ impl<'a> Sparse<'a> {
         }
         let mut fields: Vec<Name> = stored.iter().map(|(_, name)| name.clone()).collect();
         in_order(frame, &mut fields);
-        let read = in_strips(self.metadata, self.limits, self.result, frame, fields, None)?;
+        let read = in_strips(self.metadata, self.limits, self.result, frame, fields)?;
         let names = stored.into_iter().map(|field| (field.clone(), field.1));
         let relation = Relation {
             frame: read,
@@ -455,7 +455,7 @@ impl<'a> Sparse<'a> {
     /// The rows of each strip as lists, with those that are computed from them or from the entries.
     fn rows(
         &self,
-        stored: Vec<Field>,
+        mut stored: Vec<Field>,
         computed: Vec<Computed>,
         later: &[&Field],
         entries: &Relation,
@@ -477,40 +477,34 @@ impl<'a> Sparse<'a> {
                 "two frames of rows next to entries that stay sparse",
             );
         }
-        let mut fields: Vec<Name> = stored.iter().map(|(_, name)| name.clone()).collect();
-        in_order(&frame, &mut fields);
-        let (layout, _) = super::strips(self.metadata, self.result, &frame)?;
-        let taken = fields.iter().chain(layout.top.iter().map(|(role, _)| role));
-        let at = unused_name(&taken.collect::<Vec<_>>(), "at");
-        let index = Some(at.clone());
-        let sites = in_strips(
-            self.metadata,
-            self.limits,
-            self.result,
-            &frame,
-            fields,
-            index,
-        )?;
-        let [strip, row] = [0, 1].map(|i| sites.top()[i].clone());
-
         // What is computed from the stored fields alone is computed as they are read. Then the lists have only
         // what is needed later.
         let is_stored = |one: &Computed| !one.is_reduced && one.reads.values().all(is_read);
         let (first, rest): (Vec<_>, Vec<_>) = computed.into_iter().partition(is_stored);
+        let mut listed = None;
+        if stored.is_empty() && first.is_empty() {
+            // Something has to list the rows.
+            let field = frame
+                .fields()
+                .next()
+                .map(|(name, _)| (frame.clone(), name.clone()));
+            listed.clone_from(&field);
+            stored.extend(field);
+        }
         let is_carried = |field: &&Field| {
             let mut reads = rest.iter().flat_map(|one| one.reads.values());
-            later.contains(field) || reads.any(|read| read == *field)
+            later.contains(field)
+                || reads.any(|read| read == *field)
+                || listed.as_ref() == Some(field)
         };
+        let mut fields: Vec<Name> = stored.iter().map(|(_, name)| name.clone()).collect();
+        in_order(&frame, &mut fields);
+        let sites = in_strips(self.metadata, self.limits, self.result, &frame, fields)?;
+        let [strip, row] = [0, 1].map(|i| sites.top()[i].clone());
         let along = vec![(row.role.clone(), row.role.clone())];
         let here = |field: &Field| FieldRef::new(ROWS, &field.1);
-        let own = Subscript::Through(FieldRef::new(ROWS, &at));
         let mut names = HashMap::new();
-        let mut outputs = vec![ScheduledOutput {
-            name: at.clone(),
-            nested: along.clone(),
-            aggregator: None,
-            body: ScheduledBody::Index(own),
-        }];
+        let mut outputs = Vec::new();
         for field in stored.iter().filter(is_carried) {
             names.insert(field.clone(), field.1.clone());
             outputs.push(ScheduledOutput {
@@ -535,12 +529,7 @@ impl<'a> Sparse<'a> {
             top: vec![(strip.role.clone(), Target::Var(strip.role))],
             outputs,
         })?;
-        self.grow(
-            Relation { frame, names },
-            rest,
-            &along,
-            Some((entries, &at)),
-        )
+        self.grow(Relation { frame, names }, rest, &along, Some(entries))
     }
 
     /// The columns, with those that are computed from them or from the entries.
@@ -666,7 +655,9 @@ impl<'a> Sparse<'a> {
         let mut known: Vec<Name> = vec![];
         let mut names = HashMap::new();
         let col = entries.frame.top()[1].clone();
-        let mut pass = self.pass(entries, rows)?;
+        let mut reads = lines.iter().flat_map(|one| one.reads.values());
+        let is_on_rows = reads.any(|field| !entries.names.contains_key(field));
+        let mut pass = self.pass(entries, rows.filter(|_| is_on_rows))?;
         let (along, _) = pass.vars[1].clone();
         for one in lines {
             let taken: Vec<&Name> = known.iter().chain([&col.role]).collect();
@@ -697,10 +688,10 @@ impl<'a> Sparse<'a> {
         mut relation: Relation,
         mut pending: Vec<Computed>,
         along: &[(Name, Name)],
-        entries: Option<(&Relation, &Name)>,
+        entries: Option<&Relation>,
     ) -> Result<Relation> {
         while !pending.is_empty() {
-            let of_entries = entries.map(|(entries, _)| &entries.names);
+            let of_entries = entries.map(|entries| &entries.names);
             let is_ready = |one: &Computed| {
                 one.reads.values().all(|field| {
                     let is_known = |names: &HashMap<Field, Name>| names.contains_key(field);
@@ -713,7 +704,7 @@ impl<'a> Sparse<'a> {
             let (now, later): (Vec<_>, Vec<_>) = pending.into_iter().partition(is_now);
             assert!(!now.is_empty(), "nothing is computed from itself");
             let mut statement = match entries {
-                Some((entries, _)) if !has_map => self.pass(entries, Some(&relation))?,
+                Some(entries) if !has_map => self.pass(entries, Some(&relation))?,
                 _ => {
                     let frame = &relation.frame;
                     let top = frame.top().iter();
@@ -767,18 +758,15 @@ impl<'a> Sparse<'a> {
         let (along, stored) = nested(&entries.frame);
         let var = |name: &Name| ScheduledSubscript::Var(name.clone());
         let mut inputs = Vec::new();
-        let (row, at) = match rows {
-            None => ((along.clone(), stored), var(&along)),
+        let row = match rows {
+            None => (along.clone(), stored),
             Some(rows) => {
-                let index = rows.frame.fields().iter();
-                let mut index = index.filter(|field| field.value_type().is_none());
-                let index = &index.next().expect("the rows have one").name;
                 let (role, over) = nested(&rows.frame);
                 inputs.push(input(ROWS, &rows.frame, vec![(role.clone(), role.clone())]));
-                let through = ScheduledSubscript::Through(FieldRef::new(ROWS, index));
-                ((role, over), through)
+                (role, over)
             }
         };
+        let at = var(&row.0);
         // Both call the strip the same, as their dataset does.
         let top = [&strip, &col].map(|top| (top.role.clone(), var(&top.role)));
         inputs.push(ScheduledInput {
@@ -802,11 +790,6 @@ impl<'a> Sparse<'a> {
         let frame = &rows.frame;
         let (role, over) = nested(frame);
         let strip = &frame.top()[0];
-        let mut index = frame
-            .fields()
-            .iter()
-            .filter(|field| field.value_type().is_none());
-        let index = &index.next().expect("the rows have one").name;
         let names = self.result.fields().map(|(name, _)| name);
         let outputs = names.zip(fields).map(|(name, field)| ScheduledOutput {
             name: name.clone(),
@@ -815,7 +798,10 @@ impl<'a> Sparse<'a> {
             body: copy(field, FieldRef::new(ROWS, &rows.names[field])),
         });
         let (own, _) = self.result.only_role()?;
-        let through = Target::Through(FieldRef::new(ROWS, index));
+        let out = Target::Flat {
+            block: strip.role.clone(),
+            place: role.clone(),
+        };
         Ok(Scheduled::statement(ScheduledStatement {
             extends: None,
             vars: vec![
@@ -823,7 +809,7 @@ impl<'a> Sparse<'a> {
                 (role.clone(), over),
             ],
             inputs: vec![input(ROWS, frame, vec![(role.clone(), role)])],
-            top: vec![(own.clone(), through)],
+            top: vec![(own.clone(), out)],
             outputs: outputs.collect(),
         })?)
     }

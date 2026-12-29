@@ -142,6 +142,21 @@ fn a_sparse_frame_has_lists_of_calls_or_runs_and_can_have_a_row_for_each() {
         assert_eq!(columns(&layout.unnested()), with(&DataType::clone));
     }
 
+    // `R1 [strip][row : flat] {AF}`: the same columns as calls that are stored, with a value at every place.
+    let mut rows = layout(&["strip"], vec![field("AF", HailType::Float64, &[])]);
+    rows.fields[0].nested = vec![("row".into(), Level::Numbered(Coord::Flat))];
+    let list = |ty: DataType| DataType::new_list(ty, true);
+    let own = [
+        ("strip", DataType::Int64),
+        ("row", list(DataType::Int64)),
+        ("AF", list(DataType::Float64)),
+    ];
+    assert_eq!(columns(&rows), own.map(|(name, ty)| (name.to_string(), ty)));
+    assert!(rows.sparse().is_empty());
+    rows.fields[0].fill = Some(Value::NA);
+    let every = LayoutError::UnusedFill("AF".into());
+    assert_eq!(validate(&rows), Err(every));
+
     let mut turned = runs.unnested();
     turned.top.swap(1, 2);
     assert_eq!(

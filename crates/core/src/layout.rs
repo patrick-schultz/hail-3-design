@@ -96,6 +96,19 @@ pub enum Level {
     /// A value at some of them, which are stored in lists of their own, in order. The fields of a frame have
     /// values at the same ones, so they share those lists.
     Sparse(Coord),
+    /// A value at every place, with a list of the coordinates that the places have, which the fields share too.
+    /// The rows of a strip are in lists like this, next to entries that are [`Level::Sparse`].
+    Numbered(Coord),
+}
+
+impl Level {
+    /// How the coordinates are stored that are in a list next to those of the fields.
+    pub fn listed(&self) -> Option<&Coord> {
+        match self {
+            Level::Dense => None,
+            Level::Sparse(coord) | Level::Numbered(coord) => Some(coord),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,24 +131,31 @@ impl Layout {
 
     /// The nested variables that have only some of their places, each once, and how those are stored.
     pub fn sparse(&self) -> Vec<(&Name, &Coord)> {
-        let mut sparse: Vec<(&Name, &Coord)> = Vec::new();
-        for (role, level) in self.fields.iter().flat_map(|field| &field.nested) {
-            if let Level::Sparse(coord) = level
-                && sparse.iter().all(|(other, _)| *other != role)
-            {
-                sparse.push((role, coord));
-            }
-        }
-        sparse
+        let mut listed = self.listed();
+        listed.retain(|(_, level)| matches!(level, Level::Sparse(_)));
+        let coords = listed.into_iter();
+        coords
+            .filter_map(|(role, level)| Some((role, level.listed()?)))
+            .collect()
     }
 
-    /// The columns that come after the coordinates, which are lists of the places that a sparse variable has.
-    /// The type is that of a place.
+    /// The nested variables whose coordinates are in lists of their own, each once.
+    pub fn listed(&self) -> Vec<(&Name, &Level)> {
+        let mut listed: Vec<(&Name, &Level)> = Vec::new();
+        for (role, level) in self.fields.iter().flat_map(|field| &field.nested) {
+            if level.listed().is_some() && listed.iter().all(|(other, _)| *other != role) {
+                listed.push((role, level));
+            }
+        }
+        listed
+    }
+
+    /// The columns that come after the coordinates, which are lists of the coordinates that the places of nested
+    /// variables have. The type is that of one of them.
     pub fn places(&self) -> Vec<(Name, HailType)> {
-        let sparse = self.sparse().into_iter();
-        sparse
-            .flat_map(|(role, coord)| coord.columns(role))
-            .collect()
+        let listed = self.listed().into_iter();
+        let listed = listed.filter_map(|(role, level)| Some(level.listed()?.columns(role)));
+        listed.flatten().collect()
     }
 
     /// The same frame with a row for each place in the lists of a sparse variable.
@@ -146,7 +166,9 @@ impl Layout {
         let sparse: Vec<(Name, Coord)> = sparse.collect();
         let mut fields = self.fields.clone();
         for field in &mut fields {
-            field.nested.retain(|(_, level)| *level == Level::Dense);
+            field
+                .nested
+                .retain(|(_, level)| !matches!(level, Level::Sparse(_)));
         }
         Layout {
             rows: match sparse.is_empty() {
@@ -196,9 +218,9 @@ pub fn index_values(into: &Dimension) -> HailType {
 
 pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
     let mut columns = BTreeSet::new();
-    let sparse = layout.sparse();
+    let listed = layout.listed();
     let names = layout.top.iter().map(|(name, _)| name);
-    let names = names.chain(sparse.iter().map(|(name, _)| *name));
+    let names = names.chain(listed.iter().map(|(name, _)| *name));
     for name in names.chain(layout.fields.iter().map(|field| &field.name)) {
         if !columns.insert(name) {
             return Err(LayoutError::RepeatedName(name.clone()));
@@ -220,14 +242,16 @@ pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
         }
         let mut is_whole = layout.rows == Rows::Every;
         for (role, level) in &field.nested {
-            let known = sparse.iter().find(|(name, _)| *name == role);
+            let known = listed.iter().find(|(name, _)| *name == role);
             match (level, known) {
                 (Level::Dense, None) => {}
                 (Level::Sparse(_), _) if field.nested.len() > 1 => {
                     let (role, field) = (role.clone(), field.name.clone());
                     return Err(LayoutError::SparseNotAlone(role, field));
                 }
-                (Level::Sparse(coord), Some((_, known))) if coord == *known => is_whole = false,
+                (level, Some((_, known))) if level == *known => {
+                    is_whole &= !matches!(level, Level::Sparse(_));
+                }
                 _ => return Err(LayoutError::TwoLevels(role.clone())),
             }
         }
@@ -253,7 +277,7 @@ pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
     Ok(())
 }
 
-/// The relation of a frame with this layout: the coordinates, the places of a sparse variable, and the fields.
+/// The relation of a frame with this layout: the coordinates, the lists of those that places have, and the fields.
 /// It does not hold the fills, or whether rows can be missing.
 pub fn schema(layout: &Layout) -> Schema {
     let coordinates = layout.top.iter().flat_map(|(role, coord)| {

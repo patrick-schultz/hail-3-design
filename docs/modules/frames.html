@@ -108,9 +108,9 @@ pub struct StoredFrame { pub frame: Frame, pub counts: BTreeMap&lt;Name, usize&g
       <li>The meaning of a frame is what <a href="model.html"><code>model</code></a> evaluates it to.</li>
       <li><strong>The frame IR holds no concept a field graph would lack.</strong>
       Every node can be restated as statements about single fields over the same dimensions, index fields and weights (<a href="#the-field-graph">the field graph</a>).</li>
-      <li><strong>A person can look at a frame and know how it will lower.</strong>
-      This is a rule for whoever changes the IR, not a property a test can check.
-      Its exact form is on <a href="lower.html#contract"><code>lower</code></a>: lowering is a function of the scheduled IR alone.</li>
+      <li><strong>How a scheduled frame is lowered can be told from the frame and the headers of those it reads.</strong>
+      This is a rule for whoever changes the IR.
+      Its exact form is on <a href="lower.html#function-of-the-ir-alone"><code>lower</code></a>.</li>
     </ul>
 
     <h2 id="suite">Suite</h2>
@@ -290,7 +290,8 @@ block of     0  0  0  1  1        # an index field from the rows to their strips
       <li><strong>In a frame,</strong> the roles that a ragged role depends on are there too, outside it in the order of storage.</li>
       <li><strong>In a statement,</strong> a variable over places is in the same block in every input that reads it.</li>
       <li><strong>In an output,</strong> a role over places comes with its block.
-      The way out of a block is to write through an index field into the flat dimension, as in <code>x[S.at[st][r]] = …</code>.</li>
+      The way out of a block is to write to the pair, as in <code>x[(st, r)] = …</code>, which is one coordinate of the dimension that is cut.
+      The lists then have to hold <a href="layout.html#coordinates">the numbers of their places</a>.</li>
     </ul>
 
     <h3 id="same-dimension">When two dimensions are the same</h3>

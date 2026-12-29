@@ -448,8 +448,8 @@ grids:
 # X1 is as in (a).  All three reads of the VDS are cut into the same boxes
 R [strip, v : variant] = read vds.R {locus}  cut by strip at [8, 16]
 R1 = R + { x[strip, v]: -&gt;? exon (ord) = lookup(R.locus[strip, v] in (X1.start, X1.end), contains) }
-R2 [strip, v1 : kept] {+ up = coord, to = coord} = filter(R1, is_defined(x))
-S [strip][v1] = R2.{up, to}[strip, v1] + {
+R2 [strip, v1 : kept] {+ up = coord} = filter(R1, is_defined(x))
+S [strip][v1 : kept] = R2.{up}[strip, v1] + {
   at[strip][v1]: -&gt;? genome (ord) = point(R2.locus[strip, v1] in genome)
 }
 
@@ -466,7 +466,7 @@ T = S + {
 }
 
 # out of the strips, and then as in Canary 1
-F [variant1 : kept] = { g[T.to[strip][v1]][s] = T.g[strip][v1, s] }
+F [variant1 : kept] = { g[(strip, v1)][s] = T.g[strip][v1, s] }
 F1 = F + {
   n[v1] &lt;- count()  where is_defined(F.g[v1][s])
   total[v1] &lt;- sum(F.g[v1][s])
@@ -485,7 +485,7 @@ M [st] = {
   mean[st][v2] = F4.mean[(st, v2)]
   len[st][v2] = F4.len[(st, v2)]
 }</code></pre>
-<pre><code>-- up and to are both v, the number before the filter
+<pre><code>-- up is v, the number before the filter, and so is the number that S keeps of v1
 S   = γ[strip; v, at = array_agg(… ORDER BY v)](σ[in_intervals(locus, X1)](R))
 -- from = to: writes nothing
 A   = π[strip, from, to = searchsorted(shared(S.v), v | v + 1), s, g = n_alt(LGT)](V ⋈[strip] S)

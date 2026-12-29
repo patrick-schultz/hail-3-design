@@ -38,15 +38,15 @@ F3 = C + { gq_20[s] = F1.gq_20[s] + F2.gq_20[s], n_het[s] = F1.n_het[s] }
 Scheduled, with `variant = (strip, v)` and `genome = (strip, p)`:
 
 ```
-R [strip, v : variant] {+ at = coord} = read vds.R {alleles}
-S [strip][v] = R.{at}[strip, v] + { kinds[strip][v] = allele_kinds(R.alleles[strip, v]) }
+R [strip, v : variant] = read vds.R {alleles}
+S [strip] = { kinds[strip][v : variant] = allele_kinds(R.alleles[strip, v]) }
 V [strip, sample] = read vds.V {LGT[sparse v : variant] fill NA, LA[…] fill NA, GQ[…] fill NA}
 @recompute
 V1 = V + { GT[strip, s][sparse v : variant] = lgt_to_gt(V.LGT[strip, s][v], V.LA[strip, s][v])  fill NA }
-F = S + { ac[strip][v] <- allele_counts(V1.GT[strip, s][S.at[strip][v]]) }
+F = S + { ac[strip][v] <- allele_counts(V1.GT[strip, s][v]) }
 F1 [sample] = {
-  gq_20[s] <- count()  where V1.GQ[strip, s][F.at[strip][v]] >= 20  fill 0i64
-  n_singleton[s] <- sum(n_singletons(V1.GT[strip, s][F.at[strip][v]], F.ac[strip][v]))  fill 0i64
+  gq_20[s] <- count()  where V1.GQ[strip, s][v] >= 20  fill 0i64
+  n_singleton[s] <- sum(n_singletons(V1.GT[strip, s][v], F.ac[strip][v]))  fill 0i64
 }
 Ref [strip, sample] = read vds.Ref {GQ[sparse p : run] fill NA}
 F2 [sample] = { gq_20[s] <- count()  where Ref.GQ[strip, s][p] >= 20  weight bp(p)  fill 0i64 }
@@ -54,7 +54,7 @@ F3 = C + { gq_20[s] = (F1.gq_20[s] else 0i64) + (F2.gq_20[s] else 0i64) }
 ```
 
 ```
-F   = γ[strip; first(at), first(kinds), scatter(allele_counts)(place, count, GT)](OrderedUnion[strip](S, V1 ⋈[strip] S))
+F   = γ[strip; first(v), first(kinds), scatter(allele_counts)(place, count, GT)](OrderedUnion[strip](S, V1 ⋈[strip] S))
 F1  = γ[s; over(count), over(sum), …](V1 ⋈[strip] F)
 F2  = γ[s; over(count) weighted by hi − lo](Ref)
 F3  = C ⟕[s] F1 ⟕[s] F2

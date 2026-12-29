@@ -1449,13 +1449,14 @@ impl<'a> Scheduler<'a> {
         }
         let mut names: Vec<Name> = fields.into_iter().map(|(_, name)| name).collect();
         in_order(rows, &mut names);
-        let (layout, _) = strips(self.metadata, frame, rows)?;
-        let taken = names.iter().chain(layout.top.iter().map(|(role, _)| role));
-        let at = unused_name(&taken.collect::<Vec<_>>(), "at");
-        let in_strips = |stored: &Frame, fields: Vec<Name>, index: Option<Name>| {
-            in_strips(self.metadata, self.limits, frame, stored, fields, index)
+        if names.is_empty() {
+            // One field is enough to list them.
+            names.extend(rows.fields().next().map(|(name, _)| name.clone()));
+        }
+        let in_strips = |stored: &Frame, fields: Vec<Name>| {
+            in_strips(self.metadata, self.limits, frame, stored, fields)
         };
-        let sites = in_strips(rows, names.clone(), Some(at.clone()))?;
+        let sites = in_strips(rows, names.clone())?;
         let [strip, row] = [0, 1].map(|i| sites.top()[i].clone());
         let var = |name: &Name| ScheduledSubscript::Var(name.clone());
 
@@ -1473,11 +1474,9 @@ impl<'a> Scheduler<'a> {
             let taken = taken.chain([&strip.role, &row.role]);
             unused_name(&taken.collect::<Vec<_>>(), name)
         };
-        let own = ScheduledBody::Index(Subscript::Through(FieldRef::new(ROWS, &at)));
-        lists.push(list(&at, own));
-        let mut places: Vec<(Option<(Field, Dimension)>, Name)> = vec![(None, at.clone())];
+        let mut places: Vec<((Field, Dimension), Name)> = Vec::new();
         for (locus, genome) in loci {
-            let known = Some((locus.clone(), genome.clone()));
+            let known = (locus.clone(), genome.clone());
             if places.iter().all(|(other, _)| *other != known) {
                 let name = unused_in(&lists, &format!("at_{}", locus.1));
                 let body = ScheduledBody::Point(FieldRef::new(ROWS, &locus.1), genome);
@@ -1524,11 +1523,16 @@ impl<'a> Scheduler<'a> {
             }
             in_order(&branch.frame, &mut fields);
             fields.dedup();
-            let stored = in_strips(&branch.frame, fields, None)?;
-            let mut places = places.iter();
-            let place = places.find(|(locus, _)| *locus == branch.locus);
-            let (_, place) = place.expect("every branch has one");
-            let through = ScheduledSubscript::Through(FieldRef::new(ROWS, place));
+            let stored = in_strips(&branch.frame, fields)?;
+            // The reference blocks are read at the points of the rows, and the calls at the rows themselves.
+            let at_row = match &branch.locus {
+                Some(locus) => {
+                    let place = places.iter().find(|(known, _)| known == locus);
+                    let (_, place) = place.expect("each has one");
+                    ScheduledSubscript::Through(FieldRef::new(ROWS, place))
+                }
+                None => var(&row.role),
+            };
             let along = stored
                 .fields()
                 .iter()
@@ -1539,7 +1543,7 @@ impl<'a> Scheduler<'a> {
             let at = vec![
                 (&of_strip.role, var(&strip.role)),
                 (&of_col.role, var(&col)),
-                (along, through),
+                (along, at_row),
             ];
             inputs.push(input(&format!("V{}", i + 1), &stored, at));
         }
@@ -1603,7 +1607,11 @@ impl<'a> Scheduler<'a> {
             names_of.insert(field.into(), name);
         }
         let every = here.into_iter().chain([(&col, var(&col))]);
-        let top = vec![(row.role.clone(), Target::Through(FieldRef::new(ROWS, &at)))];
+        let out = Target::Flat {
+            block: strip.role.clone(),
+            place: row.role.clone(),
+        };
+        let top = vec![(row.role.clone(), out)];
         let frame = Scheduled::statement(ScheduledStatement {
             inputs: vec![input(ROWS, &tiles, every.collect())],
             outputs: opened,
@@ -2582,22 +2590,19 @@ fn strips(metadata: &dyn Metadata, of: &Frame, stored: &Frame) -> Result<(Layout
     }
 }
 
-/// Some fields of a frame that is stored in strips, and `index`, its index field out of them. A partition
-/// has whole strips, and about as many as another.
+/// Some fields of a frame that is stored in strips. A partition has whole strips, and about as many as another.
 fn in_strips(
     metadata: &dyn Metadata,
     limits: Limits,
     of: &Frame,
     stored: &Frame,
     fields: Vec<Name>,
-    index: Option<Name>,
 ) -> Result<Scheduled> {
     let (layout, strips) = strips(metadata, of, stored)?;
     let partitions = limits.partitions.clamp(1, strips.max(1));
     Ok(Scheduled::strips(ReadStrips {
         frame: stored.clone(),
         fields,
-        index,
         layout,
         counts: stored_frame(metadata, stored).counts,
         cuts: (1..partitions).map(|i| i * strips / partitions).collect(),

@@ -7,27 +7,27 @@ Sort: mt.col.col ASC NULLS LAST
           Projection: deep AS 1 deep, n_het AS 1 n_het, n_singleton AS 1 n_singleton, n_transition AS 1 n_transition, col AS 1 col
             Projection: col, deep, n_het, n_singleton, n_transition
               Aggregate: groupBy=[[mt.v.col AS col]], aggr=[[over(count)(zip_map(mt.v.DP, (x0) -> x0 >= Int32(3))) AS deep, over(count)(zip_map(GT, (x0) -> is_het(x0))) AS n_het, over(sum)(zip_map(GT, take_places(1 ac,  found), (x0, x1) -> n_singletons(x0, x1))) AS n_singleton, over(sum)(zip_map(GT, take_places(1 kinds,  found), (x0, x1) -> n_of_kind(x0, x1, Utf8("ti")))) AS n_transition]]
-                Projection: mt.v.strip, mt.v.col, mt.v.row, mt.v.LGT, mt.v.LA, mt.v.DP, GT, 1 at, 1 kinds, 1 ac, 1  rows, 1 strip, places_of(1 at, mt.v.row) AS  found
+                Projection: mt.v.strip, mt.v.col, mt.v.row, mt.v.LGT, mt.v.LA, mt.v.DP, GT, 1 kinds, 1 ac, 1 row, 1  rows, 1 strip, places_of(1 row, mt.v.row) AS  found
                   Inner Join: mt.v.strip = 1 strip
                     Projection: mt.v.strip, mt.v.col, mt.v.row, mt.v.LGT, mt.v.LA, mt.v.DP, zip_map(mt.v.LGT, mt.v.LA, (x0, x1) -> lgt_to_gt(x0, x1)) AS GT
                       TableScan: mt.v projection=[strip, col, row, LGT, LA, DP]
-                    Projection: CAST(at AS ListView(Int64)) AS 1 at, CAST(kinds AS ListView(List(Utf8))) AS 1 kinds, CAST(ac AS ListView(List(Int64))) AS 1 ac, CAST(array_length(at) AS Int64) AS 1  rows, strip AS 1 strip
-                      Projection:  block AS strip, list 0 AS at, list 1 AS kinds, scattered 0 AS ac
+                    Projection: CAST(kinds AS ListView(List(Utf8))) AS 1 kinds, CAST(ac AS ListView(List(Int64))) AS 1 ac, CAST(row AS ListView(Int64)) AS 1 row, CAST(array_length(row) AS Int64) AS 1  rows, strip AS 1 strip
+                      Projection:  block AS strip, list 0 AS row, list 1 AS kinds, scattered 0 AS ac
                         Aggregate: groupBy=[[ block]], aggr=[[first_value( list 0) AS list 0, first_value( list 1) AS list 1, scatter(allele_counts)( places,  rows,  value 0 0) AS scattered 0]]
                           OrderedUnion:  block
-                            Projection: strip AS  block, List([]) AS  places, CAST(array_length(at) AS Int64) AS  rows, at AS  list 0, kinds AS  list 1, List([]) AS  value 0 0
-                              Projection: strip, CASE WHEN at IS NULL THEN List([]) ELSE at END AS at, CASE WHEN kinds IS NULL THEN List([]) ELSE kinds END AS kinds
-                                Aggregate: groupBy=[[mt.rows.strip AS strip]], aggr=[[array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS at, array_agg(allele_kinds(mt.rows.alleles)) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS kinds]]
+                            Projection: strip AS  block, List([]) AS  places, CAST(array_length(row) AS Int64) AS  rows, row AS  list 0, kinds AS  list 1, List([]) AS  value 0 0
+                              Projection: strip, CASE WHEN row IS NULL THEN List([]) ELSE row END AS row, CASE WHEN kinds IS NULL THEN List([]) ELSE kinds END AS kinds
+                                Aggregate: groupBy=[[mt.rows.strip AS strip]], aggr=[[array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS row, array_agg(allele_kinds(mt.rows.alleles)) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS kinds]]
                                   TableScan: mt.rows projection=[strip, row, alleles]
                             Projection:  block,  places,  rows, List() AS  list 0, List() AS  list 1,  value 0 0
                               Projection: mt.v.strip AS  block,  found AS  places, 0  rows AS  rows, GT AS  value 0 0
-                                Projection: mt.v.strip, mt.v.col, mt.v.row, mt.v.LGT, mt.v.LA, mt.v.DP, GT, 0 at, 0 kinds, 0  rows, 0 strip, places_of(0 at, mt.v.row) AS  found
+                                Projection: mt.v.strip, mt.v.col, mt.v.row, mt.v.LGT, mt.v.LA, mt.v.DP, GT, 0 kinds, 0 row, 0  rows, 0 strip, places_of(0 row, mt.v.row) AS  found
                                   Inner Join: mt.v.strip = 0 strip
                                     Projection: mt.v.strip, mt.v.col, mt.v.row, mt.v.LGT, mt.v.LA, mt.v.DP, zip_map(mt.v.LGT, mt.v.LA, (x0, x1) -> lgt_to_gt(x0, x1)) AS GT
                                       TableScan: mt.v projection=[strip, col, row, LGT, LA, DP]
-                                    Projection: CAST(at AS ListView(Int64)) AS 0 at, CAST(kinds AS ListView(List(Utf8))) AS 0 kinds, CAST(array_length(at) AS Int64) AS 0  rows, strip AS 0 strip
-                                      Projection: strip, CASE WHEN at IS NULL THEN List([]) ELSE at END AS at, CASE WHEN kinds IS NULL THEN List([]) ELSE kinds END AS kinds
-                                        Aggregate: groupBy=[[mt.rows.strip AS strip]], aggr=[[array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS at, array_agg(allele_kinds(mt.rows.alleles)) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS kinds]]
+                                    Projection: CAST(kinds AS ListView(List(Utf8))) AS 0 kinds, CAST(row AS ListView(Int64)) AS 0 row, CAST(array_length(row) AS Int64) AS 0  rows, strip AS 0 strip
+                                      Projection: strip, CASE WHEN row IS NULL THEN List([]) ELSE row END AS row, CASE WHEN kinds IS NULL THEN List([]) ELSE kinds END AS kinds
+                                        Aggregate: groupBy=[[mt.rows.strip AS strip]], aggr=[[array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS row, array_agg(allele_kinds(mt.rows.alleles)) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] AS kinds]]
                                           TableScan: mt.rows projection=[strip, row, alleles]
         Projection: deep AS 2 deep, col AS 2 col
           Projection: col, deep
@@ -48,29 +48,29 @@ SortPreservingMergeExec: [col@0 ASC NULLS LAST]
                 AggregateExec: mode=FinalPartitioned, gby=[col@0 as col], aggr=[over(count)(zip_map(mt.v.DP, (x0) -> x0 >= Int32(3))) as deep, over(count)(zip_map(GT, (x0) -> is_het(x0))) as n_het, over(sum)(zip_map(GT, take_places(1 ac,  found), (x0, x1) -> n_singletons(x0, x1))) as n_singleton, over(sum)(zip_map(GT, take_places(1 kinds,  found), (x0, x1) -> n_of_kind(x0, x1, Utf8("ti")))) as n_transition]
                   RepartitionExec: partitioning=Hash([col@0], 2), input_partitions=2
                     AggregateExec: mode=Partial, gby=[col@0 as col], aggr=[over(count)(zip_map(mt.v.DP, (x0) -> x0 >= Int32(3))) as deep, over(count)(zip_map(GT, (x0) -> is_het(x0))) as n_het, over(sum)(zip_map(GT, take_places(1 ac,  found), (x0, x1) -> n_singletons(x0, x1))) as n_singleton, over(sum)(zip_map(GT, take_places(1 kinds,  found), (x0, x1) -> n_of_kind(x0, x1, Utf8("ti")))) as n_transition]
-                      ProjectionExec: expr=[col@0 as col, DP@1 as DP, GT@2 as GT, 1 kinds@3 as 1 kinds, 1 ac@4 as 1 ac, places_of(1 at@5, row@6) as  found]
-                        SortMergeJoinExec: join_type=Inner, on=[(strip@0, 1 strip@3)], projection=[col@1, DP@3, GT@4, 1 kinds@6, 1 ac@7, 1 at@5, row@2]
+                      ProjectionExec: expr=[col@0 as col, DP@1 as DP, GT@2 as GT, 1 kinds@3 as 1 kinds, 1 ac@4 as 1 ac, places_of(1 row@5, row@6) as  found]
+                        SortMergeJoinExec: join_type=Inner, on=[(strip@0, 1 strip@3)], projection=[col@1, DP@3, GT@4, 1 kinds@5, 1 ac@6, 1 row@7, row@2]
                           ProjectionExec: expr=[strip@0 as strip, col@1 as col, row@2 as row, DP@5 as DP, zip_map(LGT@3, LA@4, (x0, x1) -> lgt_to_gt(x0@2147483654, x1@2147483655)) as GT]
                             PackExec: strip, col
                               RangesExec: 2 of strip
                                 DataSourceExec: file_groups={2 groups: [[some where/mt/V/part-00000.parquet], [some where/mt/V/part-00001.parquet, some where/mt/V/part-00002.parquet]]}, projection=[strip, col, row, LGT, LA, DP], output_ordering=[strip@0 ASC NULLS LAST, col@1 ASC NULLS LAST, row@2 ASC NULLS LAST], output_partitioning=UnknownPartitioning(2), file_type=parquet
-                          ProjectionExec: expr=[CAST(list 0@1 AS ListView(Int64)) as 1 at, CAST(list 1@2 AS ListView(List(Utf8))) as 1 kinds, CAST(scattered 0@3 AS ListView(List(Int64))) as 1 ac,  block@0 as 1 strip]
+                          ProjectionExec: expr=[CAST(list 1@2 AS ListView(List(Utf8))) as 1 kinds, CAST(scattered 0@3 AS ListView(List(Int64))) as 1 ac, CAST(list 0@1 AS ListView(Int64)) as 1 row,  block@0 as 1 strip]
                             AggregateExec: mode=SinglePartitioned, gby=[ block@0 as  block], aggr=[first_value( list 0) as list 0, first_value( list 1) as list 1, scatter(allele_counts)( places,  rows,  value 0 0) as scattered 0], group_clustering_mode=Full
                               OrderedUnionExec:  block@0 ASC NULLS LAST
-                                ProjectionExec: expr=[strip@0 as  block, [] as  places, CAST(array_length(at@1) AS Int64) as  rows, at@1 as  list 0, kinds@2 as  list 1, [] as  value 0 0]
-                                  ProjectionExec: expr=[strip@0 as strip, CASE WHEN at@1 IS NULL THEN [] ELSE at@1 END as at, CASE WHEN kinds@2 IS NULL THEN [] ELSE kinds@2 END as kinds]
-                                    AggregateExec: mode=SinglePartitioned, gby=[strip@0 as strip], aggr=[array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as at, array_agg(allele_kinds(mt.rows.alleles)) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as kinds], group_clustering_mode=Full
+                                ProjectionExec: expr=[strip@0 as  block, [] as  places, CAST(array_length(row@1) AS Int64) as  rows, row@1 as  list 0, kinds@2 as  list 1, [] as  value 0 0]
+                                  ProjectionExec: expr=[strip@0 as strip, CASE WHEN row@1 IS NULL THEN [] ELSE row@1 END as row, CASE WHEN kinds@2 IS NULL THEN [] ELSE kinds@2 END as kinds]
+                                    AggregateExec: mode=SinglePartitioned, gby=[strip@0 as strip], aggr=[array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as row, array_agg(allele_kinds(mt.rows.alleles)) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as kinds], group_clustering_mode=Full
                                       RangesExec: 2 of strip
                                         DataSourceExec: file_groups={2 groups: [[some where/mt/row/part-00000.parquet], [some where/mt/row/part-00001.parquet, some where/mt/row/part-00002.parquet]]}, projection=[strip, row, alleles], output_ordering=[strip@0 ASC NULLS LAST, row@1 ASC NULLS LAST], output_partitioning=UnknownPartitioning(2), file_type=parquet
-                                ProjectionExec: expr=[strip@0 as  block, places_of(0 at@1, row@2) as  places, 0  rows@3 as  rows,  as  list 0,  as  list 1, GT@4 as  value 0 0]
-                                  SortMergeJoinExec: join_type=Inner, on=[(strip@0, 0 strip@2)], projection=[strip@0, 0 at@3, row@1, 0  rows@4, GT@2]
+                                ProjectionExec: expr=[strip@0 as  block, places_of(0 row@1, row@2) as  places, 0  rows@3 as  rows,  as  list 0,  as  list 1, GT@4 as  value 0 0]
+                                  SortMergeJoinExec: join_type=Inner, on=[(strip@0, 0 strip@2)], projection=[strip@0, 0 row@3, row@1, 0  rows@4, GT@2]
                                     ProjectionExec: expr=[strip@0 as strip, row@1 as row, zip_map(LGT@2, LA@3, (x0, x1) -> lgt_to_gt(x0@2147483652, x1@2147483653)) as GT]
                                       PackExec: strip, col
                                         RangesExec: 2 of strip
                                           DataSourceExec: file_groups={2 groups: [[some where/mt/V/part-00000.parquet], [some where/mt/V/part-00001.parquet, some where/mt/V/part-00002.parquet]]}, projection=[strip, row, LGT, LA, col], output_ordering=[strip@0 ASC NULLS LAST, col@4 ASC NULLS LAST, row@1 ASC NULLS LAST], output_partitioning=UnknownPartitioning(2), file_type=parquet
-                                    ProjectionExec: expr=[CAST(at@1 AS ListView(Int64)) as 0 at, CAST(array_length(at@1) AS Int64) as 0  rows, strip@0 as 0 strip]
-                                      ProjectionExec: expr=[strip@0 as strip, CASE WHEN at@1 IS NULL THEN [] ELSE at@1 END as at]
-                                        AggregateExec: mode=SinglePartitioned, gby=[strip@0 as strip], aggr=[array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as at], group_clustering_mode=Full
+                                    ProjectionExec: expr=[CAST(row@1 AS ListView(Int64)) as 0 row, CAST(array_length(row@1) AS Int64) as 0  rows, strip@0 as 0 strip]
+                                      ProjectionExec: expr=[strip@0 as strip, CASE WHEN row@1 IS NULL THEN [] ELSE row@1 END as row]
+                                        AggregateExec: mode=SinglePartitioned, gby=[strip@0 as strip], aggr=[array_agg(mt.rows.row) ORDER BY [mt.rows.strip ASC NULLS LAST, mt.rows.row ASC NULLS LAST] as row], group_clustering_mode=Full
                                           RangesExec: 2 of strip
                                             DataSourceExec: file_groups={2 groups: [[some where/mt/row/part-00000.parquet], [some where/mt/row/part-00001.parquet, some where/mt/row/part-00002.parquet]]}, projection=[strip, row], output_ordering=[strip@0 ASC NULLS LAST, row@1 ASC NULLS LAST], output_partitioning=UnknownPartitioning(2), file_type=parquet
           ProjectionExec: expr=[deep@1 as 2 deep, col@0 as 2 col]

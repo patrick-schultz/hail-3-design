@@ -55,7 +55,8 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       <li>Executing the lowered plan gives what <code>model::eval</code> gives for the scheduled action, for every layout of the inputs.</li>
       <li><strong>The plan is a deterministic function of the scheduled IR alone.</strong>
       <code>lower</code> reads no statistics, no catalog and no property of an input that is not written on its read node.
-      Layouts on read nodes are part of the IR.</li>
+      Layouts on read nodes are part of the IR.
+      What it makes of one statement depends only on <a href="#function-of-the-ir-alone">that statement and the headers of the frames it reads</a>.</li>
       <li>A scheduled action that <code>lower</code> has no plan for is an error that names the statement, never a silently slower plan.</li>
     </ul>
     <p>
@@ -186,18 +187,21 @@ C2 = Unnest(S1)</code></pre>
       The calls of a sample in a strip are <a href="layout.html#levels">a sparse list</a>, and the rows of the strip are lists with every place.
       This is <code>sample_qc</code>, with one output of each kind:
     </p>
-    <pre><code>F = S + { ac[strip][v] &lt;- allele_counts(V.GT[strip, s][S.at[strip][v]]) }
-F1 [sample] = { n_singleton[s] &lt;- sum(n_singletons(V.GT[strip, s][F.at[strip][v]], F.ac[strip][v]))  fill 0i64 }
+    <pre><code>S [strip][v : variant] = R.{alleles}[strip, v]
+F = S + { ac[strip][v] &lt;- allele_counts(V.GT[strip, s][v]) }
+F1 [sample] = { n_singleton[s] &lt;- sum(n_singletons(V.GT[strip, s][v], F.ac[strip][v]))  fill 0i64 }
 C1 = C + { n_singleton[s] = (F1.n_singleton[s] else 0i64) }
 
-F  = γ[strip; first(at), ac = scatter(allele_counts)(places_of(at, V.v), len(at), GT)](OrderedUnion[strip](S, V ⋈[strip] S))
-F1 = γ[s; over(sum)(zip_map(n_singletons, GT, take_places(ac, places_of(at, V.v))))](V ⋈[strip] F)
+S  = γ[strip; v = array_agg(v ORDER BY v), alleles = array_agg(alleles ORDER BY v)](R)
+F  = γ[strip; first(v), first(alleles), ac = scatter(allele_counts)(places_of(S.v, V.v), len(S.v), GT)](OrderedUnion[strip](S, V ⋈[strip] S))
+F1 = γ[s; over(sum)(zip_map(n_singletons, GT, take_places(ac, places_of(F.v, V.v))))](V ⋈[strip] F)
 C1 = π[…, if F1.s is not null then n_singleton else 0](C ⟕[s] F1)</code></pre>
     <ul>
       <li><strong>The loop goes over the places in the sparse list.</strong>
-      <code>V.GT[strip, s][S.at[strip][v]]</code> reads as a gather at every <code>v</code>.
-      Without <code>else</code>, a <code>v</code> with no call changes nothing, so the plan starts from the calls and looks for the place of each in <code>S.at</code>.
-      Other lists are read at that place.</li>
+      Without <code>else</code>, a <code>v</code> with no call changes nothing, so the plan starts from the calls.</li>
+      <li><strong>The headers say where the other lists are read.</strong>
+      <code>S</code> has <code>[v : variant]</code>, the numbers of its rows, and <code>V</code> has the same numbers for its calls.
+      So the plan looks for the number of each call in that list, and reads the other lists at the place it finds.</li>
       <li><strong>Where no row of the strip was filtered, that search is a subtraction.</strong></li>
       <li><strong>What is added to the lists of <code>S</code> is a <code>γ</code> over a union with <code>S</code>,</strong> as <a href="#forms-and-plans">for tiles</a>.
       So a strip with no calls keeps its row, and a variant with none has an empty result.</li>
@@ -529,8 +533,8 @@ collect F1</code></pre>
       A product in boxes and a choice between two reads by the order of two blocks have no fallback yet, so what does not fit them is an error.
     </p>
     <p>
-      Which plan a shape gets must still be readable from the scheduled statement.
-      That is why <a href="schedule.html#two-brackets">placement is written as brackets</a>: the cheap plans are selected by what is written, not by matching.
+      Which plan a shape gets must still be readable from the scheduled statement and the headers of its inputs.
+      That is why <a href="schedule.html#two-brackets">placement is written as brackets</a>: the cheap plans are selected by what is written there, and not by what other statements do.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
@@ -540,10 +544,11 @@ collect F1</code></pre>
       Everything built so far is one of twelve plans, chosen by the marks and the brackets of the statement: four that follow <a href="#from-brackets">the brackets</a>, a group by a key, the runs of some intervals and <a href="#runs-that-meet">what other runs give to them</a>, tiles from several branches, rows taken out of a strip, <a href="#sparse-lists">lists added to those of a strip</a>, a product in boxes, and a choice between two reads.
       They give what the model gives on generated scheduled actions.
       The two methods on sparse data, <code>sample_qc</code> and <code>interval_coverage</code>, also give <a href="engine.html#sparse-against-hail-2">what Hail&nbsp;2 gives</a>.
-      Each plan followed from its statement and the layouts of its inputs, with three exceptions:
+      Each plan followed from its statement and the headers of its inputs, with three exceptions:
+      the size of a batch comes from the longest list of any frame that a step is made from;
       padding needs the length of a packed dimension, which comes from the frame that packed it;
-      which side of a gather the loop goes over depends on <code>sparse</code>, which is written where the list is defined and not where it is read;
       and a frame with two readers is computed for each, which the text does not say.
+      The issue is <a href="../../issues/make-lower-local.md">leave no choice to <code>lower</code></a>.
       Every join in the plans was a Lookup, an index field in a subscript, or two inputs read at the same variable <em>(run on generated actions)</em>.
       Still a bet is a reduction with <code>for every</code>, and the rest is in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
@@ -611,19 +616,24 @@ collect F1</code></pre>
     </div>
 
     <div class="decision" id="function-of-the-ir-alone">
-      <div class="decision-title">Lowering is a function of the scheduled IR alone</div>
+      <div class="decision-title">Lowering matches local patterns in the scheduled IR, and makes no choices</div>
       <p>
-        The test for the frame IR is that a person can lower a scheduled frame to its plan in their head.
-        Made exact: <code>lower</code> takes the scheduled IR and nothing else, so anything that changes the plan is visible in the IR’s printout.
-        <a href="#same-plan-from-the-text">The suite checks this</a> by lowering what was read back from the text.
+        A choice that needs properties of the whole action, or statistics of the data, is made before <code>lower</code> and written in the scheduled IR.
+        So every choice is made in one place, and the printout shows it: <a href="#same-plan-from-the-text">the suite</a> lowers what was read back from the text.
+      </p>
+      <p>
+        <strong>Local</strong> means the statement, the headers of the frames it reads, and the dimensions and grids they are over.
+        It leaves out how those frames were computed, who else reads them, and how large anything is.
+        If two plans fit one local pattern and the better one depends on the data, that is a choice, and needs a mark.
+        If one of them is always better, it is a rule of <code>lower</code>.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        Let <code>lower</code> read layouts, sizes and a side table of restrictions, and choose a plan.
+        Let <code>lower</code> read sizes and a side table of restrictions, and choose a plan.
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        A decision that needs information available only while building the plan, such as a property DataFusion reports about a subplan.
+        A choice that needs information available only while building the plan, such as a property DataFusion reports about a subplan.
       </p>
     </div>
 

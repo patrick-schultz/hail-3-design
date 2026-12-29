@@ -107,6 +107,8 @@ enum At {
     Through(FieldRef),
     /// The key of the frame, and what it is.
     Lookup(Vec<Name>, Vec<FieldRef>),
+    /// A block and a place in it, which a value can go to.
+    Flat([Name; 2]),
 }
 
 /// The statement that is being read.
@@ -131,6 +133,8 @@ struct Line<'a> {
     nested: Vec<(Option<Name>, Name)>,
     /// How the places of a list are stored, if it has only some of them.
     sparse: Option<(Cursor<'a>, String)>,
+    /// How the places of these variables are numbered, if the line says so.
+    numbered: Vec<(Name, String)>,
     /// Whether the first bracket has the names of its roles.
     is_named: bool,
     aggregator: Option<Name>,
@@ -165,6 +169,7 @@ impl<'a> Draft<'a> {
                 at: at.clone(),
                 key: key.iter().map(|key| FieldRef::new(input, key)).collect(),
             }),
+            At::Flat(_) => unreachable!("only what is written has one"),
         };
         let agrees = |input: &&mut ScheduledInput| {
             let is_same = |(role, at): &(Name, At)| {
@@ -928,10 +933,10 @@ impl<'a> Text<'a> {
             }
             fields.push(name);
         }
-        if let Some((_, Some(arrow))) = &left.index {
-            return arrow
+        if left.index.is_some() {
+            return left
                 .at
-                .error("the number of a row is its coordinate: `= coord`");
+                .error("a read of strips has the fields that are stored");
         }
         let FrameKind::Read { source, .. } = stored.frame.kind() else {
             unreachable!("only a read is stored");
@@ -963,7 +968,6 @@ impl<'a> Text<'a> {
         let read = ReadStrips {
             frame: stored.frame,
             fields,
-            index: left.index.as_ref().map(|(name, _)| name.clone()),
             layout,
             counts: stored.counts,
             cuts,
@@ -1264,12 +1268,53 @@ impl<'a> Text<'a> {
         for line in &lines {
             self.check_missing(&frame, line)?;
         }
+        // How a role is numbered is said once.
+        let mut told: Vec<Name> = Vec::new();
+        for (slot, (role, over)) in left.nested.iter().zip(&nested) {
+            let (Some(role), Some(over)) = (role, over) else {
+                continue;
+            };
+            let numbered = frame.numbered(role);
+            let numbered = numbered.and_then(|coord| encoding_of(coord, over));
+            self.check_slot(&left.name, slot, (role, over), numbered)?;
+            told.push(role.clone());
+        }
+        if let Some((_, _, base)) = &extends {
+            told.extend(base.numbered_roles().cloned());
+        }
+        for line in &lines {
+            self.check_numbered(&frame, line, &told)?;
+        }
         if let Some((at, sizes)) = boxes {
             frame = frame
                 .in_boxes(&sizes)
                 .or_else(|error| at.error(error.to_string()))?;
         }
         Ok(frame)
+    }
+
+    /// How a line says that places are numbered follows from what the statement reads.
+    fn check_numbered(&self, frame: &Scheduled, line: &Line<'a>, told: &[Name]) -> Result<()> {
+        // The variables of the line are those of the header, if it has the brackets.
+        let field = frame.field(&line.name).expect("each line is a field");
+        for ((role, over), (_, var)) in field.nested.iter().zip(&line.nested) {
+            let numbered = frame.numbered(role).filter(|_| !told.contains(role));
+            let id = match numbered.and_then(|coord| encoding_of(coord, over)) {
+                Some(Encoding::Flat(flat)) => self.shared.id_of(flat).map(ToString::to_string),
+                _ => None,
+            };
+            let said = line.numbered.iter().find(|(other, _)| other == var);
+            if said.map(|(_, said)| said) != id.as_ref() {
+                return line.at.error(match id {
+                    Some(id) => format!("the places of {var} are numbered as `{var} : {id}`"),
+                    None if frame.numbered(role).is_some() => {
+                        format!("how {var} is numbered is said before this line")
+                    }
+                    None => format!("the places of {var} are numbered from 0"),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// What a line says of where nothing is stored follows from what the statement reads.
@@ -1356,6 +1401,7 @@ impl<'a> Text<'a> {
                 name: field,
                 nested: inside.clone(),
                 sparse: None,
+                numbered: vec![],
                 is_named: true,
                 aggregator: None,
                 body,
@@ -1431,6 +1477,11 @@ impl<'a> Text<'a> {
                 }
                 false => vec![self.shared.text.name()?],
             };
+            if let ([block, place], false) = (&names[..], self.shared.text.next_is("=")) {
+                let pair = [block, place].map(Name::clone);
+                pair.iter().for_each(|var| draft.var(var, None));
+                return Ok(At::Flat(pair));
+            }
             self.shared.text.expect("=")?;
             return Ok(At::Lookup(names, self.reads(draft)?));
         }
@@ -1536,6 +1587,9 @@ impl<'a> Text<'a> {
         if !is_named && is_repeated(frame, field) {
             return start.error(NEEDS_ROLES);
         }
+        if at.iter().any(|(_, at)| matches!(at, At::Flat(_))) {
+            return start.error("a block and a place in it are read in two brackets");
+        }
         Ok(draft.input(name, frame, at))
     }
 
@@ -1569,6 +1623,7 @@ impl<'a> Text<'a> {
                 name,
                 nested: vec![],
                 sparse: None,
+                numbered: vec![],
                 is_named: true,
                 aggregator: None,
                 body: ScheduledBody::Term(Term::of(vec![])),
@@ -1599,6 +1654,7 @@ impl<'a> Text<'a> {
                 name: "".into(),
                 nested: vec![],
                 sparse: None,
+                numbered: vec![],
                 is_named: true,
                 aggregator: None,
                 body: ScheduledBody::Branches(vec![]),
@@ -1637,8 +1693,14 @@ impl<'a> Text<'a> {
                     }
                     line.sparse = Some((place, encoding));
                 } else if self.shared.text.eat(":") {
-                    role = Some(var);
-                    var = self.shared.text.name()?;
+                    // `r : row`, `role: r` or `role: r : row`
+                    if self.grid_of(&var).is_none() {
+                        role = Some(var);
+                        var = self.shared.text.name()?;
+                    }
+                    if role.is_none() || self.shared.text.eat(":") {
+                        line.numbered.push((var.clone(), self.stored_as()?));
+                    }
                 }
                 draft.var(&var, None);
                 line.nested.push((role, var));
@@ -1704,7 +1766,9 @@ impl<'a> Text<'a> {
             return match self.subscript(draft, None)? {
                 At::Var(var) => Ok(ScheduledBody::Index(Subscript::Var(var))),
                 At::Through(field) => Ok(ScheduledBody::Index(Subscript::Through(field))),
-                At::Lookup(..) => self.shared.text.expected("a coordinate before this"),
+                At::Lookup(..) | At::Flat(_) => {
+                    self.shared.text.expected("a coordinate before this")
+                }
             };
         }
         self.shared.text = after;
@@ -1859,6 +1923,13 @@ impl<'a> Text<'a> {
                 At::Through(field) => {
                     draft.varies(&ScheduledSubscript::Through(field.clone()), &mut kept);
                     Target::Through(field.clone())
+                }
+                At::Flat([block, place]) => {
+                    kept.extend([block, place].map(Name::clone));
+                    Target::Flat {
+                        block: block.clone(),
+                        place: place.clone(),
+                    }
                 }
                 At::Lookup(key, at) => {
                     if key.len() != at.len() {

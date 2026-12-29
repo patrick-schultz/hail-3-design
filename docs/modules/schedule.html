@@ -1168,7 +1168,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
     <div class="decision" id="two-brackets-decision">
       <div class="decision-title">Placement is a second bracket, and no kernel is named</div>
       <p>
-        A scheduled statement has to say which variables are columns and which are inside values, and from that alone a person should know the plan.
+        A scheduled statement has to say which variables are columns and which are inside values, and <code>lower</code> has nothing else to go by.
         With both written as subscripts, a scheduled statement is the unscheduled one with a division between brackets, and packing, unpacking, nested aggregates and tiles need no forms of their own.
       </p>
       <p>

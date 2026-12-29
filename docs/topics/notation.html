@@ -388,6 +388,10 @@ S [] = { n[][c] &lt;- count()  where F.GQ[r][c] &gt;= 20 }          # one row, w
             <td><code>[strip, r : row]</code></td>
             <td>For a place in a block, its number in the whole dimension</td>
           </tr>
+          <tr>
+            <td><code>[strip][r : row]</code></td>
+            <td>The same in a list, next to those of the fields</td>
+          </tr>
         </tbody>
       </table>
     </div>
@@ -417,7 +421,8 @@ F [row_cb: cb, col_cb: cb] = {
 } boxes (cb: 4, cb2: 4, st: 64)
 collect F</code></pre>
     <ul>
-      <li><strong>A pair is one coordinate of the dimension that is cut:</strong> <code>E1.z[(st, r)][(cb, c)]</code>.</li>
+      <li><strong>A pair is one coordinate of the dimension that is cut:</strong> <code>E1.z[(st, r)][(cb, c)]</code>.
+      Written to, as in <code>x[(strip, r)] = S.x[strip][r]</code>, it takes rows out of their blocks.</li>
       <li><strong>The blocks a dataset is stored in</strong> are named after it: <code>row = (strip, r) by vds.strips</code>.
       If its genome is cut into the same strips, that is a second line with the same <code>strip</code>.</li>
       <li><strong>Which block a place is in is not written,</strong> since it <a href="../modules/frames.html#ragged">follows from what a statement reads</a>.</li>
@@ -455,6 +460,26 @@ V [strip, sample] = read vds.V {
 }  cut by strip at [100]
 F [sample] = { dp[s] &lt;- mean(V.DP[strip, s][v])  where V.present[strip, s][v]  fill nan }
 collect F</code></pre>
+    <p id="numbered-lists">
+      The rows of a strip are packed into lists to be read next to its calls.
+      The header says that they are numbered as the calls are, so both are read at <code>v</code>:
+    </p>
+    <pre class="scheduled"><code>dims:
+  variant : key(locus, alleles)
+  sample  : unkeyed
+grids:
+  variant = (strip, v) by vds.strips
+
+R [strip, v : variant] = read vds.R {AF}
+R1 [strip][v : variant] = R.{AF}[strip, v]
+V [strip, sample] = read vds.V {DP[sparse v : variant] fill NA}
+R2 = R1 + { depth[strip][v] &lt;- sum(V.DP[strip, s][v]) }        # one list for each strip
+F [variant] = { depth[(strip, v)] = R2.depth[strip][v] }      # one row for each variant
+collect F</code></pre>
+    <ul>
+      <li><strong>It is said once:</strong> in the header, by the frame that is extended, or on each line of a frame without either.</li>
+      <li><strong>Every other list counts its places from 0,</strong> and says nothing.</li>
+    </ul>
 
     <p id="scheduled-intervals">
       <code>points(genome)</code> is written as in a statement, and nothing lists its rows.
@@ -562,7 +587,7 @@ G [grp : key(gene)] = { dp[gene = F.gene[r]][c] &lt;- mean(F.DP[r][c]) }     # a
     <div class="decision" id="plan-is-in-the-text">
       <div class="decision-title">Everything that changes a plan is in the text, and the text can be read back</div>
       <p>
-        A person should be able to <a href="../index.html#three-principles">lower what they see</a>, so a fact that is left out or only in a comment is a mistake.
+        <code>lower</code> has <a href="../modules/lower.html#function-of-the-ir-alone">only the scheduled IR</a> to go by, so a fact that the text leaves out, or has only in a comment, is a mistake.
         A printout that can be parsed, and then gives <a href="../modules/lower.html#same-plan-from-the-text">the same plan</a>, shows that nothing is left out.
       </p>
       <p>
@@ -573,6 +598,27 @@ G [grp : key(gene)] = { dp[gene = F.gene[r]][c] &lt;- mean(F.DP[r][c]) }     # a
         <strong>Would reverse it.</strong>
         Plans so large that nobody can find in the printout what matters.
         A shorter form beside this one would come first.
+      </p>
+    </div>
+    <div class="decision" id="marks-can-be-erased">
+      <div class="decision-title">A scheduled statement is the unscheduled one, with marks that can be erased</div>
+      <p>
+        The scheduled text has to show how things are laid out, and to stay easy to compare with what it means.
+        So all that it adds are marks: the second bracket, the block of a place, how a coordinate is stored, fills, cuts and tasks.
+        Without them it is an unscheduled action with the same meaning, which differs from the one that was scheduled only where <a href="../modules/schedule.html"><code>schedule</code></a> made a choice, such as reducing by strip and then by exon.
+      </p>
+      <p>
+        A mark may repeat what a header says, if that saves the reader from working it out.
+        The parser rejects one that does not fit.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        An expression that depends on the layout, such as a gather that only turns one numbering of a dimension into another: <code>V.GT[strip, s][S.at[strip][v]]</code>.
+        The plan is the same, but the reader has to find out that it moves nothing.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Two plans to choose between that no mark can tell apart, so that the expressions themselves have to differ.
       </p>
     </div>
     <div class="decision" id="reductions-have-an-arrow">

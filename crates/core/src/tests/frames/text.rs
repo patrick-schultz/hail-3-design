@@ -661,6 +661,82 @@ fn what_cannot_be_read_of_a_scheduled_text_is_an_error_that_says_where() {
     });
 }
 
+const IN_STRIPS: &str = "\
+dims:
+  row : key(rid)
+  col : unkeyed
+grids:
+  row = (strip, r) by mt@1.strips
+
+R [strip, r : row] = read mt@1.R {rid, AF}
+R1 [strip][r : row] = R.{rid}[strip, r] + { low[strip][r] = R.AF[strip, r] < 0.5 }
+V [strip, col] = read mt@1.V {DP[sparse r : row] fill NA}
+R2 = R1 + { n[strip][r] <- count()  where V.DP[strip, c][r] > 3 }
+F [strip] = {
+  n[strip][r : row] = R2.n[strip][r] + 1i64
+  rid[strip][r : row] = R2.rid[strip][r]
+}
+F1 [row] = {
+  n[(strip, r)] = F.n[strip][r]
+  rid[(strip, r)] = F.rid[strip][r]
+}
+collect F1
+";
+
+/// How the lists of the rows are numbered is said once: in the header, by the frame that is extended, or on each
+/// line. It is what the reader could work out, so it has to be right.
+#[test]
+fn a_text_says_once_how_the_places_in_a_strip_are_numbered() {
+    let (dataset, ..) =
+        dataset(&mut Choices::new(vec![4, 3])).with_variants(&mut Choices::new(vec![1, 2, 0, 3]));
+    let stored = dataset.stored_frames();
+    let action = ScheduledAction::parse(IN_STRIPS, &stored);
+    let action = action.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(action.to_string(), IN_STRIPS);
+    let said = "how r is numbered is said before this line";
+    let is = "the places of r are numbered as `r : row`";
+    let cases = [
+        (
+            "R1 [strip][r : row]",
+            "R1 [strip][r]",
+            "line 8, column 12: r is stored as `row`",
+        ),
+        (
+            "low[strip][r]",
+            "low[strip][r : row]",
+            &format!("line 8, column 45: {said}"),
+        ),
+        (
+            "{ n[strip][r]",
+            "{ n[strip][r : row]",
+            &format!("line 10, column 13: {said}"),
+        ),
+        (
+            "n[strip][r : row] = R2",
+            "n[strip][r] = R2",
+            &format!("line 12, column 3: {is}"),
+        ),
+        (
+            "n[strip][r : row] = R2",
+            "n[strip][r : kept] = R2",
+            &format!("line 12, column 3: {is}"),
+        ),
+        (
+            "n[(strip, r)]",
+            "n[(r, strip)]",
+            "line 17, column 6: the lines of a frame write to one row, and this is another",
+        ),
+        (
+            "F.rid[strip][r]",
+            "F.rid[(strip, r)][r]",
+            "line 17, column 26: a block and a place in it are read in two brackets",
+        ),
+    ];
+    check_errors(IN_STRIPS, &cases, |text| {
+        ScheduledAction::parse(text, &stored).map(|_| ())
+    });
+}
+
 /// What extends a frame has its rows, also if the frame has only entries, or nothing.
 #[test]
 fn a_frame_has_rows_without_a_field_that_has_one_value_for_each() {

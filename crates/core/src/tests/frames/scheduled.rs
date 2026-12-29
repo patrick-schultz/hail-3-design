@@ -474,17 +474,11 @@ fn variants() -> (Dataset, Frame, Frame) {
     dataset(&mut Choices::new(vec![4, 3])).with_variants(&mut Choices::new(vec![1, 2, 0, 3]))
 }
 
-fn read_strips(
-    dataset: &Dataset,
-    frame: &Frame,
-    fields: &[&str],
-    index: Option<&str>,
-) -> Result<Scheduled, FrameError> {
+fn read_strips(dataset: &Dataset, frame: &Frame, fields: &[&str]) -> Result<Scheduled, FrameError> {
     let (layout, _) = dataset.strips(frame).unwrap();
     Scheduled::strips(ReadStrips {
         frame: frame.clone(),
         fields: fields.iter().map(|name| (*name).into()).collect(),
-        index: index.map(Name::from),
         layout,
         counts: [("row".into(), 4), ("col".into(), 3)].into(),
         cuts: vec![],
@@ -493,11 +487,9 @@ fn read_strips(
 
 const IN_STRIP: [(&str, &str); 2] = [("strip", "st"), ("row", "r")];
 
-/// `S.{rid, at}[st][r] = R.{rid, at}[st, r]`, where `at` is the index field out of the strips, and `S.own`
-/// holds the places.
+/// `S.rid[st][r] = R.rid[st, r]`, and `S.own` holds the places.
 fn rows_in_lists(dataset: &Dataset) -> Scheduled {
-    let rows = read_strips(dataset, &dataset.rows, &["rid"], Some("at")).unwrap();
-    let at = Body::Index(Subscript::Through(FieldRef::new("R", "at")));
+    let rows = read_strips(dataset, &dataset.rows, &["rid"]).unwrap();
     let own = Body::Index(Subscript::Var("r".into()));
     let row = [("row", "r")];
     let lists = statement(
@@ -507,22 +499,21 @@ fn rows_in_lists(dataset: &Dataset) -> Scheduled {
         [("strip", "st")],
         vec![
             output("rid", row, None, term([Expr::field("R", "rid")])),
-            output("at", row, None, at),
             output("own", row, None, own),
         ],
     );
     Scheduled::statement(lists).unwrap()
 }
 
-/// A list of the rows of a strip has places of its own, which are not the numbers that the calls have.
+/// The lists of the rows of a strip have the numbers of those next to them, which are those that the calls have.
 #[test]
-fn a_place_in_a_strip_is_not_the_number_of_a_row() {
+fn rows_in_lists_keep_the_numbers_that_the_calls_have() {
     let (dataset, calls, _) = variants();
-    let read = |frame: &Frame, fields: &[&str]| read_strips(&dataset, frame, fields, None);
+    let read = |frame: &Frame, fields: &[&str]| read_strips(&dataset, frame, fields);
     let lists = rows_in_lists(&dataset);
     let levels = lists.layout().fields.into_iter().map(|field| field.nested);
     for nested in levels {
-        assert_eq!(nested, vec![("row".into(), Level::Dense)]);
+        assert_eq!(nested, vec![("row".into(), Level::Numbered(Coord::Flat))]);
     }
 
     let calls = read(&calls, &["DP", "present"]).unwrap();
@@ -555,18 +546,15 @@ fn a_place_in_a_strip_is_not_the_number_of_a_row() {
             ],
         })
     };
-    // By the rows' numbers, or by the places if they are stored as those.
+    // Where the rows are, or through an index field that holds the same.
     let through = |at: &str| ScheduledSubscript::Through(FieldRef::new("S", at));
     assert!(tile(through("own"), [2, 2]).is_ok());
-    let made = tile(through("at"), [2, 2]).unwrap();
-    let nested = &made.layout().fields[3].nested;
-    let expected = [("row", Level::Dense), ("col", Level::Dense)];
+    let here = || ScheduledSubscript::Var("r".into());
+    let made = tile(here(), [2, 2]).unwrap();
+    let nested = &made.layout().fields[2].nested;
+    let expected = [("row", Level::Numbered(Coord::Flat)), ("col", Level::Dense)];
     assert_eq!(*nested, expected.map(|(role, level)| (role.into(), level)));
-    assert_eq!(
-        tile(ScheduledSubscript::Var("r".into()), [2, 2]).unwrap_err(),
-        FrameError::TwoNumberings("r".into())
-    );
-    let one_less = tile(through("at"), [2, 1]).unwrap_err();
+    let one_less = tile(here(), [2, 1]).unwrap_err();
     assert_eq!(one_less, FrameError::WrongNumberOfValues);
 
     let missing = read(&dataset.rows, &["DP"]).unwrap_err();
@@ -620,9 +608,9 @@ fn tiles_mean_the_entries_they_hold() {
 #[test]
 fn places_in_a_block_stay_with_the_block() {
     let (dataset, calls, blocks) = variants();
-    let sites = read_strips(&dataset, &dataset.rows, &["rid"], Some("at")).unwrap();
-    let calls = read_strips(&dataset, &calls, &["DP", "present"], None).unwrap();
-    let blocks = read_strips(&dataset, &blocks, &["DP", "covered"], None).unwrap();
+    let sites = read_strips(&dataset, &dataset.rows, &["rid"]).unwrap();
+    let calls = read_strips(&dataset, &calls, &["DP", "present"]).unwrap();
+    let blocks = read_strips(&dataset, &blocks, &["DP", "covered"]).unwrap();
     let lists = rows_in_lists(&dataset);
     let strip = [Name::from("strip")];
     for frame in [&sites, &calls, &lists] {
@@ -708,45 +696,39 @@ fn places_in_a_block_stay_with_the_block() {
     assert_eq!(lists.sort(&[], "up").unwrap_err(), moved);
 }
 
-/// The rows leave the strips by the index field of the grid, and in no other way.
+/// `F.rid[(st, r)] = S.rid[st][r]`: a row for each place in the blocks, if the lists have their numbers.
 #[test]
-fn a_block_is_left_by_writing_through_its_index_field() {
-    let (dataset, calls, _) = variants();
+fn a_block_and_a_place_in_it_are_a_row() {
+    let (dataset, ..) = variants();
     let lists = rows_in_lists(&dataset);
-    let opened = |to: &str| {
-        let rid = term([Expr::field("S", "rid")]);
+    let opened = |to: Target| {
         let inputs = vec![read_at("S", &lists, IN_STRIP)];
-        let mut opened = statement(
-            None,
-            ["st", "r"],
-            inputs,
-            [],
-            vec![output("rid", [], None, rid)],
-        );
-        let to = Target::Through(FieldRef::new("S", to));
+        let rid = output("rid", [], None, term([Expr::field("S", "rid")]));
+        let mut opened = statement(None, ["st", "r"], inputs, [], vec![rid]);
         opened.top.push(("row".into(), to));
         Scheduled::statement(opened)
     };
-    let rows = opened("at").unwrap();
+    let flat = |block: &str, place: &str| Target::Flat {
+        block: block.into(),
+        place: place.into(),
+    };
+    let rows = opened(flat("st", "r")).unwrap();
     assert_eq!(
         dimension(&rows, "row"),
         dimension(&lists, "row").flat().clone()
     );
     assert!(rows.depends_on("row").is_empty());
     assert_eq!(rows.top()[0].coord, Coord::Position);
-    // Places say which row only with the strip.
+    assert_eq!(rows.layout().rows, Rows::Every);
     assert_eq!(
-        opened("own").unwrap_err(),
-        FrameError::NotInItsBlock("row".into())
+        opened(flat("r", "st")).unwrap_err(),
+        FrameError::NotInItsBlock("st".into())
     );
-    let none = TypeError::UnknownField(FieldRef::new("S", "none"));
-    assert_eq!(opened("none").unwrap_err(), none.into());
-
-    // It has a value for each row, and the rows that no call is at are not stored with the calls.
-    let error = |frame, fields: &[&str]| read_strips(&dataset, frame, fields, Some("at"));
+    // Places say which row only with the strip.
+    let own = Target::Through(FieldRef::new("S", "own"));
     assert_eq!(
-        error(&calls, &["DP"]).unwrap_err(),
-        FrameError::NotOneDimension(2)
+        opened(own).unwrap_err(),
+        FrameError::NotInItsBlock("row".into())
     );
 
     let read = |source: &_, frame: &_| dataset.read(source, frame);
@@ -760,6 +742,19 @@ fn a_block_is_left_by_writing_through_its_index_field() {
         &"R".into(),
     );
     assert_eq!(found.fields["rid"], stored.fields["rid"]);
+
+    // The places of a tile are numbered from 0, and nothing says which rows they are.
+    let tiles = entry_tiles(&dataset, [2, 2]);
+    let vars = TILE.map(|(role, var)| (var.into(), dimension(&tiles, role)));
+    let sum = output("y", [], Some("sum"), term([Expr::field("T", "y")]));
+    let made = Scheduled::statement(ScheduledStatement {
+        extends: None,
+        vars: vars.into(),
+        inputs: vec![read_at("T", &tiles, TILE)],
+        top: vec![("row".into(), flat("st", "r"))],
+        outputs: vec![sum],
+    });
+    assert_eq!(made.unwrap_err(), FrameError::NotNumbered("r".into()));
 }
 
 const TILE: [(&str, &str); 4] = [("st", "st"), ("cb", "cb"), ("row", "r"), ("col", "c")];

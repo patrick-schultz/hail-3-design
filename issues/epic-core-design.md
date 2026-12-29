@@ -21,11 +21,15 @@ In order. Each step adds as few new parts as it can, so that a failure points at
    This is the first ragged dimension that is not the places in a block.
    It comes after the sparse entries, so that each step adds one new kind of level, and before storage, because it decides what a VDS stores for `LA`.
    - Would change the design: a call that cannot stay one number, or that is much slower to go through as two alleles.
-3. **A second loop order:** `issues/full-width-or-blocked.md`.
+3. **No choice left in `lower`:** `issues/make-lower-local.md`.
+   `lower` still makes three choices of its own, such as the size of a batch.
+   It comes before the second loop order, which gives `schedule` its first real choice, so that by then every choice has one place.
+   - Would change the design: a choice that cannot be written as a mark on the scheduled frames.
+4. **A second loop order:** `issues/full-width-or-blocked.md`.
    `schedule` has had nothing to choose so far, and this is its first choice.
    It comes before storage because it decides whether dense entries are stored in column blocks.
    - Would change the design: the blocked order not being worth it, which leaves one order (`docs/modules/schedule.html#risks`).
-4. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
+5. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
    This comes last because the steps before it show what the format has to support.
    It is measured on an object store too, where nothing has run yet.
    Then tune the matrix product, whose best box and tile depend on how fast tiles load: the experiments on the shape of its boxes and on the smallest form of its input, in `issues/run-the-first-experiments.md`.

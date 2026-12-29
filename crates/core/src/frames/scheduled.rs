@@ -16,7 +16,7 @@
 //!
 //! Not built yet: `for every`; loop orders; filters, sorts and lookups of blocks; two variables over places in one block; joins
 //! through an index field, but for those to a tile; several branches that are not over the same variables;
-//! writing through an index field, but to a group or out of a block; the elements of an array and the ties
+//! writing through an index field, but to a group; the elements of an array and the ties
 //! of a key as ragged roles.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,6 +45,9 @@ struct Node {
     fields: Vec<ScheduledField>,
     /// For each ragged role, those that its extent depends on.
     ragged: Ragged,
+    /// The nested roles whose lists have every place, with the coordinates of those next to them, and how those
+    /// are stored.
+    numbered: BTreeMap<Name, Coord>,
     kind: ScheduledKind,
     materialized: bool,
     /// How many tasks add up what it reduces, if that is not one for each partition.
@@ -162,9 +165,6 @@ pub struct ReadPart {
 pub struct ReadStrips {
     pub frame: Frame,
     pub fields: Vec<Name>,
-    /// What to call the index field into the dimension that is cut, which only a frame that has every row and
-    /// no other dimension can have. A place is stored as the number that this field holds.
-    pub index: Option<Name>,
     /// How the whole frame is stored. A coordinate that is a [`Coord::Flat`] or a [`Coord::Run`] is in the
     /// strip.
     pub layout: Layout,
@@ -288,15 +288,28 @@ pub enum Target {
     /// the fields of the key have in the result.
     Group(Vec<(Name, FieldRef)>),
     /// To the coordinate that an index field holds, and nowhere where that is `NA`. If no two are the same,
-    /// nothing is combined, and this is the only way out of a block: the index field is that of its grid.
-    /// Otherwise the row of a coordinate that none holds is missing.
+    /// nothing is combined. Otherwise the row of a coordinate that none holds is missing.
     Through(FieldRef),
+    /// Out of a block: to the coordinate that a place in it has in the dimension that is cut. The block and the
+    /// place are that coordinate, so this means what a `Var` does.
+    Flat {
+        block: Name,
+        place: Name,
+    },
 }
 
 impl Target {
     pub fn var(&self) -> Option<&Name> {
         match self {
             Target::Var(var) => Some(var),
+            Target::Group(_) | Target::Through(_) | Target::Flat { .. } => None,
+        }
+    }
+
+    /// The variable whose coordinates the rows have, if there is one.
+    fn along(&self) -> Option<&Name> {
+        match self {
+            Target::Var(var) | Target::Flat { place: var, .. } => Some(var),
             Target::Group(_) | Target::Through(_) => None,
         }
     }
@@ -513,6 +526,7 @@ impl Scheduled {
                 let dimension = match level {
                     Level::Dense => role_of(&read.frame, role)?.clone(),
                     Level::Sparse(coord) => over(role, coord)?,
+                    Level::Numbered(_) => return Err(FrameError::NotStored),
                 };
                 Ok((role.clone(), dimension))
             });
@@ -526,10 +540,7 @@ impl Scheduled {
             })
         };
         let fields = read.fields.iter().map(&mut field);
-        let mut fields = fields.collect::<Result<Vec<_>, FrameError>>()?;
-        if let Some(index) = &read.index {
-            fields.push(own_numbers(&read, index)?);
-        }
+        let fields = fields.collect::<Result<Vec<_>, FrameError>>()?;
         // With lists, the rows are not the coordinates of the frame.
         let rows = sparse.is_empty().then(|| read.frame.clone());
         let sparse = sparse.into_iter();
@@ -828,8 +839,29 @@ impl Scheduled {
     }
 
     /// The relation a statement computes.
-    pub fn statement(statement: ScheduledStatement<Expr>) -> Result<Scheduled, FrameError> {
+    pub fn statement(mut statement: ScheduledStatement<Expr>) -> Result<Scheduled, FrameError> {
+        // Lists that are added to a frame have the places of its own.
+        let own: Vec<(Name, Name)> = added_to(&statement).collect();
+        let base = statement.extends.clone();
+        let mut inputs = statement.inputs.iter_mut();
+        if let Some(input) = inputs.find(|input| Some(&input.name) == base.as_ref()) {
+            for (role, var) in own {
+                let at = input.at.entry(role);
+                at.or_insert(ScheduledSubscript::Var(var));
+            }
+        }
         let Variables { coords, within } = Variables::new(&statement)?;
+        for (_, target) in &statement.top {
+            let Target::Flat { block, place } = target else {
+                continue;
+            };
+            if within.get(place).map(Vec::as_slice) != Some(std::slice::from_ref(block)) {
+                return Err(FrameError::NotInItsBlock(place.clone()));
+            }
+            if coords.get(place) != Some(&Coord::Flat) {
+                return Err(FrameError::NotNumbered(place.clone()));
+            }
+        }
         let mut fields = extended(&statement)?;
         let mut ragged = ragged(&statement, &within)?;
         let erased = Erased::new(&statement, &within)?;
@@ -904,6 +936,14 @@ impl Scheduled {
                             coord: coord.clone(),
                         });
                     }
+                    // It was looked at first.
+                    Target::Flat { place, .. } => {
+                        return Ok(TopLevel {
+                            role: role.clone(),
+                            dimension: statement.dimension(place)?.flat().clone(),
+                            coord: Coord::Position,
+                        });
+                    }
                 };
                 // Not a variable no input is read at, which is an error by now if there is an output.
                 let coord = coords.get(var).cloned();
@@ -922,8 +962,13 @@ impl Scheduled {
         }
         let statement = in_order(erased.typed(statement)?)?;
         let missing = missing(&statement, &coords)?;
+        let numbered = numbered(&statement, &coords, &missing);
         let kind = ScheduledKind::Statement(statement);
-        Ok(Scheduled::new(top, fields, ragged, rows, kind)?.with_missing(missing))
+        let made = Scheduled::new(top, fields, ragged, rows, kind)?.with_missing(missing);
+        Ok(Scheduled(Arc::new(Node {
+            numbered,
+            ..Node::clone(&made.0)
+        })))
     }
 
     fn with_missing(self, missing: Missing) -> Scheduled {
@@ -1063,6 +1108,7 @@ impl Scheduled {
             top,
             fields,
             ragged,
+            numbered: BTreeMap::new(),
             kind,
             materialized: false,
             tasks: None,
@@ -1143,6 +1189,21 @@ impl Scheduled {
         self.0.missing.sparse.get(role)
     }
 
+    /// How the coordinates are stored that a nested role has next to its lists, if those have every place.
+    pub fn numbered(&self, role: &Name) -> Option<&Coord> {
+        self.0.numbered.get(role)
+    }
+
+    pub(super) fn numbered_roles(&self) -> impl Iterator<Item = &Name> {
+        self.0.numbered.keys()
+    }
+
+    fn level(&self, role: &Name) -> Level {
+        let sparse = self.sparse(role).cloned().map(Level::Sparse);
+        let numbered = || self.numbered(role).cloned().map(Level::Numbered);
+        sparse.or_else(numbered).unwrap_or(Level::Dense)
+    }
+
     /// What a field reads as where nothing is stored, or `None` if something always is.
     pub fn fill(&self, field: &Name) -> Option<&Value> {
         self.0.missing.fills.get(field)
@@ -1177,10 +1238,7 @@ impl Scheduled {
             nested: field
                 .nested
                 .iter()
-                .map(|(role, _)| {
-                    let coord = self.sparse(role).cloned();
-                    (role.clone(), coord.map_or(Level::Dense, Level::Sparse))
-                })
+                .map(|(role, _)| (role.clone(), self.level(role)))
                 .collect(),
             fill: self.fill(&field.name).cloned(),
             stored: field.stored.clone(),
@@ -1228,37 +1286,6 @@ fn role_of<'a>(frame: &'a Frame, role: &str) -> Result<&'a Dimension, FrameError
             input: THIS.into(),
             role: role.into(),
         })
-}
-
-/// The index field of a read of strips: each row, in the dimension that is cut.
-fn own_numbers(read: &ReadStrips, index: &Name) -> Result<ScheduledField, FrameError> {
-    let (role, dimension) = read.frame.only_role()?;
-    if read.layout.rows != Rows::Every {
-        return Err(FrameError::NoRows);
-    }
-    let here = || Subscript::Var(role.clone());
-    let meaning = Frame::index(Statement {
-        branches: vec![Branch {
-            vars: vec![(role.clone(), dimension.clone())],
-            inputs: vec![Input {
-                name: THIS.into(),
-                frame: read.frame.clone(),
-                at: [(role.clone(), here())].into(),
-            }],
-            clauses: vec![],
-            values: vec![Body::Index(here())],
-            to: [(role.clone(), here())].into(),
-        }],
-        outputs: vec![(index.clone(), None)],
-    })?;
-    Ok(ScheduledField {
-        name: index.clone(),
-        ty: meaning.field(index).expect("it is the output").clone(),
-        nested: vec![],
-        stored: Stored::Coordinate,
-        into: Some(Coord::Position),
-        meaning,
-    })
 }
 
 fn read_part(top: &[TopLevel], part: &ReadPart) -> Result<Vec<ScheduledField>, FrameError> {
@@ -1554,8 +1581,8 @@ impl ScheduledInput {
             input: self.name.clone(),
             role: role.clone(),
         })?;
-        // A list counts from 0, in its block if it has the places of one, unless they are stored next to it.
-        let coord = self.frame.sparse(role).cloned();
+        // A list counts from 0, in its block if it has the places of one, unless its coordinates are next to it.
+        let coord = self.frame.level(role).listed().cloned();
         Ok((dimension, coord.unwrap_or(Coord::Position)))
     }
 }
@@ -1755,7 +1782,10 @@ fn missing(
     // Whether an input that has nothing somewhere has no row for it, and not only a place that is in no list.
     let has_no_row = |input: &ScheduledInput| {
         let missing = &input.frame.0.missing;
-        let mut top = statement.top.iter().filter_map(|(_, target)| target.var());
+        let mut top = statement
+            .top
+            .iter()
+            .filter_map(|(_, target)| target.along());
         let is_listed = |var| {
             let mut roles = missing.sparse.keys();
             roles.any(|role| input.var(role) == Some(var))
@@ -1805,6 +1835,38 @@ fn missing(
         fills,
         optional,
     })
+}
+
+/// The roles that number the lists of the frame that a statement extends and that its lines write along too,
+/// with the variable. So the frame is read there.
+pub(super) fn added_to<E>(statement: &ScheduledStatement<E>) -> impl Iterator<Item = (Name, Name)> {
+    let base = statement.extends.as_ref();
+    let base = base.and_then(|base| statement.input(base).ok());
+    let nested = statement.outputs.iter().flat_map(|output| &output.nested);
+    let nested = nested
+        .filter(move |(role, _)| base.is_some_and(|base| base.frame.numbered(role).is_some()));
+    nested.cloned()
+}
+
+/// The nested roles whose places have other numbers than those in the lists: places in a block, read where they
+/// have the numbers of the dimension that is cut. They keep those, so that lists that have only some of the
+/// places can be read next to them, and so that they can be rows again.
+fn numbered(
+    statement: &ScheduledStatement,
+    coords: &BTreeMap<Name, Coord>,
+    missing: &Missing,
+) -> BTreeMap<Name, Coord> {
+    let base = statement.extends.iter();
+    let base = base.filter_map(|base| statement.input(base).ok());
+    let mut numbered: BTreeMap<_, _> = base
+        .flat_map(|base| base.frame.0.numbered.clone())
+        .collect();
+    for (role, var) in statement.outputs.iter().flat_map(|output| &output.nested) {
+        if coords.get(var) == Some(&Coord::Flat) && !missing.sparse.contains_key(role) {
+            numbered.insert(role.clone(), Coord::Flat);
+        }
+    }
+    numbered
 }
 
 /// The fields of the input a statement extends.
@@ -2132,7 +2194,7 @@ impl Erased {
     ) -> Result<Frame, FrameError> {
         let mut to = BTreeMap::new();
         let vars = statement.top.iter();
-        let vars = vars.filter_map(|(role, target)| Some((role, target.var()?)));
+        let vars = vars.filter_map(|(role, target)| Some((role, target.along()?)));
         let nested = outputs[0].nested.iter().map(|(role, var)| (role, var));
         let vars = vars.chain(nested);
         let written: BTreeSet<&Name> = vars.clone().map(|(_, var)| var).collect();

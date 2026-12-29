@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use super::scheduled::added_to;
 use super::{
     FrameError, ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement,
     ScheduledSubscript, Subscript, Target, Term,
@@ -30,7 +31,7 @@ pub(super) fn fields_read(statement: &ScheduledStatement) -> Vec<&FieldRef> {
     let mut fields = Vec::new();
     for (_, target) in &statement.top {
         match target {
-            Target::Var(_) => {}
+            Target::Var(_) | Target::Flat { .. } => {}
             Target::Through(field) => fields.push(field),
             Target::Group(key) => fields.extend(key.iter().map(|(_, field)| field)),
         }
@@ -74,6 +75,12 @@ impl<'a> Reads<'a> {
         let mut reads = Reads::default();
         if let Some(base) = &statement.extends {
             reads.add(statement, base, None);
+            // The lines that add to its lists are written at the places of those.
+            let base = statement.input(base).expect("the type checker found it");
+            for (role, _) in added_to(statement) {
+                let (role, _) = base.at.get_key_value(&role).expect("it is read there");
+                reads.roles.insert((&base.name, role));
+            }
         }
         for field in fields_read(statement) {
             reads.add(statement, &field.input, Some(&field.field));
@@ -183,6 +190,7 @@ impl<'a> Vars<'a> {
                 Target::Var(var) => {
                     kept.insert(var);
                 }
+                Target::Flat { block, place } => kept.extend([block, place]),
                 Target::Through(field) => kept.extend(of(field)),
                 Target::Group(key) => key.iter().for_each(|(_, field)| kept.extend(of(field))),
             }

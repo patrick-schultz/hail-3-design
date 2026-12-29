@@ -19,9 +19,9 @@
 //! is read. That is an [`Expand`], which runs the frame once.
 //!
 //! Two relations that are read at the same variables are joined by them. If a list has only some places, the
-//! loop goes over those, and the other lists are read where they are in the index field that it is read
-//! through. If they are runs, the measure of each is its weight. What is reduced to a list of a strip is an
-//! ordered union with the frame that has the strip's lists.
+//! loop goes over those, and the lists that have every place are read where the numbers next to them say. If
+//! they are runs, the measure of each is its weight. What is reduced to a list of a strip is an ordered union
+//! with the frame that has the strip's lists.
 //!
 //! The runs of some intervals are a value. Runs that send something to those that they meet are opened, so that
 //! there is a row for each two that meet, and an aggregate follows.
@@ -60,7 +60,7 @@ use hail_core::functions::lists::{
 use hail_core::functions::runs::{RUNS_OF, intersect, part, runs_of};
 use hail_core::functions::{if_else, literal};
 use hail_core::layout::{
-    COORDINATE, Coord, Layout, Rows, Stored, index_values, key_column, schema,
+    COORDINATE, Coord, Layout, Level, Rows, Stored, index_values, key_column, schema,
 };
 use hail_core::types::{HailType, Name, Value};
 
@@ -491,6 +491,29 @@ const PLACES: &str = " places";
 /// What a function of runs gives.
 const RUNS: &str = " runs";
 
+const NOT_NUMBERED: &str = "adding to lists that do not number their places";
+
+/// The column of an input that lists the coordinates of the places of a variable.
+fn numbers_in(input: &ScheduledInput, var: &Name) -> Option<Name> {
+    let layout = input.frame.layout();
+    let mut listed = layout.listed().into_iter();
+    let (role, _) = listed.find(|(role, level)| {
+        matches!(level, Level::Numbered(_)) && input.var(role) == Some(var)
+    })?;
+    Some(role.clone())
+}
+
+/// The columns of a frame that are lists or on its rows, and not its coordinates.
+fn lists_of(frame: &Scheduled) -> Vec<Name> {
+    let layout = frame.layout();
+    let places = layout.places().into_iter().map(|(name, _)| name);
+    let fields = layout.fields.iter();
+    let fields = fields.filter(|field| field.stored == Stored::Column);
+    places
+        .chain(fields.map(|field| field.name.clone()))
+        .collect()
+}
+
 /// List `i` of the rows that the tiles are added to.
 fn carried(i: usize) -> Name {
     format!(" list {i}").into()
@@ -670,9 +693,9 @@ impl<'l> Lines<'l, '_> {
                 .iter()
                 .try_for_each(|input| check_every_row(&input.frame))
         };
-        if let [(role, Target::Through(at))] = &self.statement.top[..] {
+        if let [(role, Target::Flat { place, .. })] = &self.statement.top[..] {
             every_row()?;
-            return self.out_of_blocks(plan, role, at);
+            return self.out_of_blocks(plan, &rows, role, place);
         }
         let scope = self.scope(&rows)?;
 
@@ -799,14 +822,19 @@ impl<'l> Lines<'l, '_> {
                 .fields()
                 .iter()
                 .filter(|field| !field.nested.is_empty());
+            for (role, ty) in input.frame.layout().places() {
+                let list = shared(column(&role), &ty.arrow());
+                columns.push((self.found(input, &role), list));
+            }
             if let Some(list) = lists.next() {
                 if lists.any(|other| other.nested != list.nested) {
                     return Err(self.not_built("a join with lists over two variables"));
                 }
-                columns.push((
-                    self.found(input, &LENGTH.into()),
-                    length(column(&list.name)),
-                ));
+                // The numbers of the places are read anyway, and the list may not be.
+                let mut numbers = list.nested.iter();
+                let numbers = numbers.find(|(role, _)| input.frame.numbered(role).is_some());
+                let list = numbers.map_or(&list.name, |(role, _)| role);
+                columns.push((self.found(input, &LENGTH.into()), length(column(list))));
             }
             let (mut one, mut other) = (vec![], vec![]);
             for (at, (role, var)) in input.frame.top().iter().zip(top) {
@@ -864,59 +892,54 @@ impl<'l> Lines<'l, '_> {
         let Some((_, role, coord, at)) = found else {
             return Ok(plan);
         };
-        let of_role = coord.columns(role);
-        let through = match at {
-            ScheduledSubscript::Var(var) => {
-                if rows.from.iter().any(|(_, column)| *column == var) {
-                    return Err(self.not_built("one place of lists that have only some"));
-                }
-                rows.sparse = Some(Sparse {
-                    var,
-                    columns: of_role,
-                    places: (coord == Coord::Flat).then(|| column(role)),
-                });
-                return Ok(plan);
-            }
-            ScheduledSubscript::Through(at) if coord == Coord::Flat => at,
+        let var = match at {
+            ScheduledSubscript::Var(var) => var,
             ScheduledSubscript::Through(_) => {
-                return Err(self.not_built("reading runs at the places of an index field"));
+                let form = "reading lists that have only some places through an index field";
+                return Err(self.not_built(form));
             }
             ScheduledSubscript::Lookup(_) => return Err(self.not_built("a join")),
         };
-        // `x[s][at[s][v]]`, where `v` goes over the places of the strip. Only those that are in the lists of `x`
-        // matter, so they are looked for in `at`, and not the other way.
-        let input = self.statement.input(&through.input)?;
-        let field = self.statement.field(through)?;
-        let var = match &field.nested[..] {
-            [(role, _)] => input.var(role),
-            _ => None,
-        };
-        let var = var.filter(|var| !rows.from.iter().any(|(_, column)| column == var));
-        let is_joined = rows.joined.iter().any(|other| other.name == input.name);
-        let (Some(var), true) = (var, is_joined && !self.frame.is_optional(&input.name)) else {
-            return Err(
-                self.not_built("reading lists that have only some places through this index field")
-            );
-        };
-        // Otherwise some of the places in the lists are not of `v`.
-        if !matches!(&field.ty, FieldType::Index(ty) if ty.onto) {
-            return Err(self
-                .not_built("reading lists that have only some places where others were filtered"));
+        if rows.from.iter().any(|(_, column)| *column == var) {
+            return Err(self.not_built("one place of lists that have only some"));
         }
-        let at = column(&self.found(input, &through.field));
-        let names = plan
-            .schema()
-            .fields()
-            .iter()
-            .map(|field| Name::from(field.name().as_str()));
-        let mut columns: Vec<_> = names.map(|name| (name.clone(), column(&name))).collect();
-        columns.push((FOUND.into(), places_of(at, column(role))));
+        // Only the places that are in these lists matter, so they are looked for in the numbers of the others, and
+        // not the other way.
+        let (places, plan) = match self.numbered(rows, var) {
+            None => ((coord == Coord::Flat).then(|| column(role)), plan),
+            Some((numbers, _)) => {
+                let names = plan.schema().fields().iter();
+                let names = names.map(|field| Name::from(field.name().as_str()));
+                let mut columns: Vec<_> = names.map(|name| (name.clone(), column(&name))).collect();
+                columns.push((FOUND.into(), places_of(numbers, column(role))));
+                (Some(column(FOUND)), project(plan, columns)?)
+            }
+        };
         rows.sparse = Some(Sparse {
             var,
-            columns: of_role,
-            places: Some(column(FOUND)),
+            columns: coord.columns(role),
+            places,
         });
-        Ok(project(plan, columns)?)
+        Ok(plan)
+    }
+
+    /// The column that lists the coordinates of the places of a variable, if an input has one next to its lists,
+    /// and whether it is shared.
+    fn numbered(&self, rows: &Aligned, var: &Name) -> Option<(DfExpr, bool)> {
+        self.statement.inputs.iter().find_map(|input| {
+            let role = numbers_in(input, var)?;
+            let is_joined = rows.joined.iter().any(|other| other.name == input.name);
+            Some(match is_joined {
+                true => (column(&self.found(input, &role)), true),
+                false => (column(&role), false),
+            })
+        })
+    }
+
+    /// The same as a list to keep or to open.
+    fn numbers(&self, rows: &Aligned, var: &Name) -> Option<DfExpr> {
+        let (list, is_shared) = self.numbered(rows, var)?;
+        Some(if is_shared { unshared(list) } else { list })
     }
 
     /// `if i[a] <= i[b] then H[a, b] else H[b, a]`. Each row of `H` is sent to where it is read:
@@ -1512,6 +1535,11 @@ impl<'l> Lines<'l, '_> {
                     },
                 })
             }
+            // It holds the numbers, and not where in the list they are.
+            Some(ScheduledSubscript::Through(_)) if input.frame.numbered(role).is_some() => {
+                let form = "reading lists that number their places through an index field";
+                return Err(self.not_built(form));
+            }
             Some(ScheduledSubscript::Through(index)) => {
                 let through = self.statement.input(&index.input)?;
                 let places = self.read(rows, through, self.statement.field(index)?)?;
@@ -1633,7 +1661,9 @@ impl<'l> Lines<'l, '_> {
                     None if rows.sparse.as_ref().is_some_and(|sparse| sparse.var == var) => {
                         Err(self.not_built("the coordinates of lists that have only some places"))
                     }
-                    None if along == Some(var) => Ok(places(scope.lengths[var].clone())),
+                    None if along == Some(var) => Ok(self
+                        .numbers(rows, var)
+                        .unwrap_or_else(|| places(scope.lengths[var].clone()))),
                     None => Err(self.not_built("the coordinates of a variable that is reduced")),
                 }
             }
@@ -1755,10 +1785,17 @@ impl<'l> Lines<'l, '_> {
         scope: &Scope,
     ) -> Result<LogicalPlan, LowerError> {
         let mut columns = self.coordinates(&rows.from);
-        if let Some(sparse) = &rows.sparse {
-            let own = self.frame.layout().places().into_iter();
-            let own = own.zip(&sparse.columns);
-            columns.extend(own.map(|((name, _), (old, _))| (name, column(old))));
+        for (role, level) in self.frame.layout().listed() {
+            let of_role = level.listed().into_iter();
+            let of_role = of_role.flat_map(|coord| coord.columns(role));
+            match (level, &rows.sparse) {
+                (Level::Numbered(_), _) => columns.push((role.clone(), self.kept(rows, role)?)),
+                (_, Some(sparse)) => {
+                    let own = of_role.zip(&sparse.columns);
+                    columns.extend(own.map(|((name, _), (old, _))| (name, column(old))));
+                }
+                _ => return Err(self.not_built("lists that have only some places, of nothing")),
+            }
         }
         if let Some(base) = &self.statement.extends {
             let kept = self.statement.input(base)?.frame.fields().iter();
@@ -1789,6 +1826,17 @@ impl<'l> Lines<'l, '_> {
         Ok(project(plan, columns)?)
     }
 
+    /// The numbers of the places that a role of this frame has, which are those of the variable it is written at.
+    fn kept(&self, rows: &Aligned, role: &Name) -> Result<DfExpr, LowerError> {
+        let outputs = self.statement.outputs.iter();
+        let mut nested = outputs.flat_map(|output| &output.nested);
+        let own = nested.find(|(other, _)| other == role).map(|(_, var)| var);
+        let base = self.statement.extends.as_ref();
+        let base = base.and_then(|base| self.statement.input(base).ok()?.var(role));
+        let numbers = own.or(base).and_then(|var| self.numbers(rows, var));
+        numbers.ok_or_else(|| self.not_built("lists that are numbered by no input"))
+    }
+
     /// Unnest: a nested variable becomes top-level.
     fn opened(
         &self,
@@ -1799,7 +1847,9 @@ impl<'l> Lines<'l, '_> {
         var: &Name,
     ) -> Result<LogicalPlan, LowerError> {
         let mut columns = self.coordinates(&rows.from);
-        columns.push((role.clone(), places(scope.lengths[var].clone())));
+        let own = self.numbers(rows, var);
+        let own = own.unwrap_or_else(|| places(scope.lengths[var].clone()));
+        columns.push((role.clone(), own));
         let mut lists = vec![role.clone()];
         for output in &self.statement.outputs {
             if output.aggregator.is_some() || !output.nested.is_empty() {
@@ -1871,6 +1921,7 @@ impl<'l> Lines<'l, '_> {
             *column_of = column(name);
         }
         let mut aggregates = Vec::new();
+        self.pack_numbers(rows, order, &mut aggregates, &mut columns)?;
         for output in &self.statement.outputs {
             let name = output.name.clone();
             let is_kept = |var: &Name| output.nested.iter().any(|(_, nested)| nested == var);
@@ -1927,6 +1978,34 @@ impl<'l> Lines<'l, '_> {
         outputs.all(|output| output.aggregator.is_none() && output.nested.len() == 1)
     }
 
+    /// Lists of the numbers that some rows have, for the roles that keep them.
+    fn pack_numbers(
+        &self,
+        rows: &Aligned,
+        order: &[DfExpr],
+        aggregates: &mut Vec<DfExpr>,
+        columns: &mut Vec<(Name, DfExpr)>,
+    ) -> Result<(), LowerError> {
+        for role in self
+            .frame
+            .layout()
+            .places()
+            .into_iter()
+            .map(|(role, _)| role)
+        {
+            let outputs = self.statement.outputs.iter();
+            let mut nested = outputs.flat_map(|output| &output.nested);
+            let var = nested.find(|(other, _)| *other == role).map(|(_, var)| var);
+            let mut from = rows.from.iter();
+            let from = from.find(|(_, column)| Some(*column) == var);
+            let (from, _) = from.ok_or_else(|| self.not_built("packing lists into lists"))?;
+            let (aggregate, finish) = pack(column(from), &COORDINATE, order.to_vec())?;
+            aggregates.push(aggregate.alias(role.as_ref()));
+            columns.push((role.clone(), finish(column(&role))));
+        }
+        Ok(())
+    }
+
     /// `γ` that makes lists of the rows that agree in the top-level variables that stay.
     fn packed(
         &self,
@@ -1942,6 +2021,7 @@ impl<'l> Lines<'l, '_> {
             *column_of = column(name);
         }
         let mut aggregates = Vec::new();
+        self.pack_numbers(rows, order, &mut aggregates, &mut columns)?;
         for (output, field) in self.statement.outputs.iter().zip(self.frame.fields()) {
             let ty = match &field.ty {
                 FieldType::Value(ty) => ty.clone(),
@@ -1956,13 +2036,14 @@ impl<'l> Lines<'l, '_> {
         Ok(project(plan.build()?, columns)?)
     }
 
-    /// Unnest: the rows that are in lists, one list for each block, are rows again. An index field says
-    /// which.
+    /// Unnest: the rows that are in lists, one list for each block, are rows again. Their numbers are next to the
+    /// lists.
     fn out_of_blocks(
         &self,
         plan: LogicalPlan,
+        rows: &Aligned,
         role: &Name,
-        at: &FieldRef,
+        var: &Name,
     ) -> Result<LogicalPlan, LowerError> {
         let outer = |field: &FieldRef| -> Result<&Name, LowerError> {
             let stored = &self.statement.field(field)?.nested;
@@ -1972,8 +2053,9 @@ impl<'l> Lines<'l, '_> {
             let var = self.statement.input(&field.input)?.var(role);
             var.ok_or_else(|| self.not_built("opening lists at other places"))
         };
-        let var = outer(at)?;
-        let mut columns = vec![(role.clone(), column(&at.field))];
+        let numbers = self.numbers(rows, var);
+        let numbers = numbers.ok_or_else(|| self.not_built("rows that are not in lists"))?;
+        let mut columns = vec![(role.clone(), numbers)];
         for output in &self.statement.outputs {
             let field = match &output.body {
                 ScheduledBody::Index(Subscript::Through(field)) => field,
@@ -2023,11 +2105,10 @@ impl<'l> Lines<'l, '_> {
         let places = sparse.places.clone();
         let places = places.ok_or_else(|| self.not_built("a list of aggregates along runs"))?;
         let scope = self.scope(rows)?;
-        let lists = base.frame.fields();
-        // The list that the places are in says how many there are.
-        let along = |field: &&ScheduledField| matches!(&field.nested[..], [(role, _)] if base.var(role) == Some(sparse.var));
-        let list = lists.iter().find(along);
-        let list = list.ok_or_else(|| self.not_built("a list whose length only the rows know"))?;
+        if lists_of(&base.frame).len() < base.frame.fields().len() {
+            return Err(self.not_built("adding aggregates to a field that is no column"));
+        }
+        let list = numbers_in(base, sparse.var).ok_or_else(|| self.not_built(NOT_NUMBERED))?;
 
         let mut sent_columns = vec![
             (Name::from(BLOCK), column(from)),
@@ -2038,18 +2119,15 @@ impl<'l> Lines<'l, '_> {
         let mut sites = vec![
             (Name::from(BLOCK), column(&top.role)),
             (PLACES.into(), no_places),
-            (LENGTH.into(), length(column(&list.name))),
+            (LENGTH.into(), length(column(&list))),
         ];
         let mut columns = vec![(role.clone(), column(BLOCK))];
         let mut aggregates = Vec::new();
-        for (i, list) in lists.iter().enumerate() {
-            if list.stored != Stored::Column {
-                return Err(self.not_built("adding aggregates to a field that is no column"));
-            }
-            sites.push((carried(i), column(&list.name)));
+        for (i, list) in lists_of(&base.frame).into_iter().enumerate() {
+            sites.push((carried(i), column(&list)));
             let name = Name::from(format!("list {i}"));
             aggregates.push(first_value(column(&carried(i)), vec![]).alias(name.as_ref()));
-            columns.push((list.name.clone(), column(&name)));
+            columns.push((list, column(&name)));
         }
         for (i, output) in self.statement.outputs.iter().enumerate() {
             let (Some(name), ScheduledBody::Term(term), [(_, var)]) =
@@ -2105,7 +2183,6 @@ impl<'l> Lines<'l, '_> {
         };
         let block_var = base.var(&top.role);
         let outputs = &self.statement.outputs;
-        let lists = base.frame.fields();
 
         let mut sites = vec![(Name::from(BLOCK), column(&top.role))];
         let no_places = literal(&HailType::array(COORDINATE), &Value::Array(vec![]));
@@ -2113,11 +2190,11 @@ impl<'l> Lines<'l, '_> {
         sites.push((AT_COL.into(), int(0)));
         let mut columns = vec![(block.clone(), column(BLOCK))];
         let mut aggregates = Vec::new();
-        for (i, list) in lists.iter().enumerate() {
-            sites.push((carried(i), column(&list.name)));
+        for (i, list) in lists_of(&base.frame).into_iter().enumerate() {
+            sites.push((carried(i), column(&list)));
             let name = Name::from(format!("list {i}"));
             aggregates.push(first_value(column(&carried(i)), vec![]).alias(name.as_ref()));
-            columns.push((list.name.clone(), column(&name)));
+            columns.push((list, column(&name)));
         }
         for (i, output) in outputs.iter().enumerate() {
             let is_first = output.aggregator.as_deref() == Some("first");
@@ -2130,16 +2207,8 @@ impl<'l> Lines<'l, '_> {
                 return Err(self.not_built("a tile that is not over two variables"));
             };
             if i == 0 {
-                let over_row = |field: &&ScheduledField| {
-                    let mut nested = field.nested.iter();
-                    nested
-                        .next()
-                        .is_some_and(|(role, _)| base.var(role) == Some(row))
-                };
-                let list = lists.iter().find(over_row);
-                let list =
-                    list.ok_or_else(|| self.not_built("a tile whose rows are not listed"))?;
-                sites.push((LENGTH.into(), length(column(&list.name))));
+                let list = numbers_in(base, row).ok_or_else(|| self.not_built(NOT_NUMBERED))?;
+                sites.push((LENGTH.into(), length(column(&list))));
             }
             let none = literal(&HailType::array(ty.clone()), &Value::Array(vec![]));
             sites.push((sent(i), none));
@@ -2207,30 +2276,31 @@ impl<'l> Lines<'l, '_> {
         ) else {
             return Err(self.not_built("tiles that are not over the same two variables"));
         };
-        let at = match input.at.get(*along) {
-            Some(ScheduledSubscript::Through(at))
-                if at.input == base.name
-                    && input.var(&of_block.role) == block
-                    && input.var(&of_col.role) == Some(col) =>
-            {
-                self.statement.field(at)?
+        if input.var(&of_block.role) != block || input.var(&of_col.role) != Some(col) {
+            return Err(self.not_built("a branch of other strips or columns"));
+        }
+        // The list that the coordinates are looked for in, which is in order.
+        let numbers = numbers_in(base, row).ok_or_else(|| self.not_built(NOT_NUMBERED))?;
+        let (list, ty) = match input.at.get(*along) {
+            Some(ScheduledSubscript::Var(var)) if var == row => (numbers.clone(), COORDINATE),
+            Some(ScheduledSubscript::Through(at)) if at.input == base.name => {
+                let field = self.statement.field(at)?;
+                let is_over_row =
+                    matches!(&field.nested[..], [(role, _)] if base.var(role) == Some(row));
+                let (FieldType::Index(ty), true) = (&field.ty, is_over_row) else {
+                    return Err(self.not_built("a branch that is not read through a list"));
+                };
+                (field.name.clone(), index_values(&ty.into))
             }
             _ => return Err(self.not_built("a branch that is not read through a list")),
-        };
-        let is_over_row = matches!(&at.nested[..], [(role, _)] if base.var(role) == Some(row));
-        let (FieldType::Index(ty), true) = (&at.ty, is_over_row) else {
-            return Err(self.not_built("a branch that is not read through a list"));
         };
 
         let sites = project(
             self.lowering.relations[&base.frame].clone(),
             vec![
                 (LISTED.into(), column(&base.frame.top()[0].role)),
-                (
-                    PLACES.into(),
-                    shared(column(&at.name), &index_values(&ty.into).arrow()),
-                ),
-                (LENGTH.into(), length(column(&at.name))),
+                (PLACES.into(), shared(column(&list), &ty.arrow())),
+                (LENGTH.into(), length(column(&list))),
             ],
         )?;
         // A coordinate is a stretch of one.

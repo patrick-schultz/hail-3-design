@@ -4,7 +4,7 @@
 
 The frame IR replaces about twenty node kinds with one index statement.
 That moves work into `lower`'s dispatch on a statement's form.
-The principle is that a person can lower a scheduled frame to its plan in their head (`docs/modules/lower.html#function-of-the-ir-alone`).
+The principle is that `lower` matches local patterns and makes no choices (`docs/modules/lower.html#function-of-the-ir-alone`).
 The prototype has the dense forms, with lookups in tables and groups of rows, and dense calls from a VDS, and they hold (`docs/modules/lower.html#risks`). The rest is a bet.
 
 ## Steps, cheapest first

@@ -543,9 +543,6 @@ impl<'a> Names<'a> {
         read: &ReadStrips,
     ) -> fmt::Result {
         write!(f, " {}", self.top(frame))?;
-        if let Some(index) = &read.index {
-            write!(f, " {{+ {} = coord}}", Written(index))?;
-        }
         let fields = read.fields.iter().map(|name| {
             let field = frame.field(name).expect("it was found");
             let ty = field.value_type().expect("what is stored are values");
@@ -643,11 +640,13 @@ impl<'a> WrittenStatement<'a> {
                 order.push(var);
             }
         };
-        statement
-            .top
-            .iter()
-            .filter_map(|(_, target)| target.var())
-            .for_each(&mut add);
+        for (_, target) in &statement.top {
+            match target {
+                Target::Var(var) => add(var),
+                Target::Flat { block, place } => [block, place].into_iter().for_each(&mut add),
+                Target::Group(_) | Target::Through(_) => {}
+            }
+        }
         let nested = statement.outputs.iter().flat_map(|output| &output.nested);
         nested.for_each(|(_, var)| add(var));
         for input in &statement.inputs {
@@ -714,7 +713,9 @@ impl<'a> WrittenStatement<'a> {
         {
             let nested = outputs[0].nested.iter().map(|(role, var)| {
                 let over = self.statement.dimension(var).expect("it was found");
-                self.names.role(role, over)
+                let numbered = self.frame.numbered(role);
+                let numbered = numbered.and_then(|coord| encoding_of(coord, over));
+                self.names.stored_as(self.names.role(role, over), numbered)
             });
             let nested = nested_bracket(nested.collect());
             let fields = listed(outputs[..count].iter().map(|output| &output.name));
@@ -733,11 +734,18 @@ impl<'a> WrittenStatement<'a> {
             f.write_str(" + ")?;
         }
         if from == 0 || from < outputs.len() {
+            // How a role is numbered is said once: by the frame that this one extends, or in the header.
+            let base = self.statement.extends.iter();
+            let base = base.map(|base| &self.statement.input(base).expect("it was found").frame);
+            let mut told: Vec<&Name> = base.flat_map(Scheduled::numbered_roles).collect();
+            if from > 0 {
+                told.extend(outputs[0].nested.iter().map(|(role, _)| role));
+            }
             let branches = outputs.iter().map(|output| output.body.branches()).max();
             let branches = (0..branches.unwrap_or(1)).map(|branch| {
                 let lines = outputs[from..].iter();
                 let lines = lines.filter(|output| branch < output.body.branches());
-                let lines = lines.map(|output| self.line(output, branch));
+                let lines = lines.map(|output| self.line(output, branch, &told));
                 match outputs.is_empty() {
                     true => vec![self.place()],
                     false => lines.collect(),
@@ -760,6 +768,9 @@ impl<'a> WrittenStatement<'a> {
             let at = match target {
                 Target::Var(var) => self.vars[var].clone(),
                 Target::Through(index) => self.read(index),
+                Target::Flat { block, place } => {
+                    format!("({}, {})", self.vars[block], self.vars[place])
+                }
                 Target::Group(key) => {
                     let (names, reads): (Vec<_>, Vec<_>) =
                         key.iter().map(|(name, read)| (name, read)).unzip();
@@ -874,15 +885,20 @@ impl<'a> WrittenStatement<'a> {
         format!("  {word} {} in {}", names.join(", "), listing.join(", "))
     }
 
-    /// What one output gets from one branch.
-    fn line(&self, output: &'a ScheduledOutput, branch: usize) -> String {
+    /// What one output gets from one branch. How these roles are numbered is known.
+    fn line(&self, output: &'a ScheduledOutput, branch: usize, told: &[&Name]) -> String {
         // This is where the roles of the second bracket are made, so one that is not the label is named too.
         let is_named = is_repeated(self.frame, Some(&output.name));
         let nested = output.nested.iter().map(|(role, var)| {
             let over = self.statement.dimension(var).expect("it was found");
             let written = subscript(role, &self.vars[var], is_named || role != over.label());
+            let numbered = self.frame.numbered(role);
+            let numbered = numbered.filter(|_| !told.contains(&role));
             match self.frame.sparse(role) {
-                None => written,
+                None => {
+                    let numbered = numbered.and_then(|coord| encoding_of(coord, over));
+                    self.names.stored_as(written, numbered)
+                }
                 Some(coord) => {
                     let written = self.names.stored_as(written, encoding_of(coord, over));
                     format!("{SPARSE} {written}")

@@ -15,10 +15,11 @@ use hail_core::expr::Expr;
 use hail_core::frames::{Action, Frame, FrameKind, ScheduledAction, SourceId};
 use hail_core::hail2::{Axis, COVERED, MatrixTable, PRESENT, VariantDataset};
 use hail_core::layout::{Coord, Layout, Rows, Stored, StoredField};
-use hail_core::model::{ModelField, ModelFrame};
+use hail_core::model::{ModelField, ModelFrame, OnError, eval};
 use hail_core::schedule::{ScheduleError, stored_frame};
 use hail_core::testing::frames::{Dataset, dataset, same};
 use hail_core::testing::hail2::{Method, Named, Reference, annotate, field, keep, pipeline_on};
+use hail_core::testing::sparse::key;
 use hail_core::testing::stored::{denote, denote_sparse, materialize_sparse};
 use hail_core::testing::{Choices, generated};
 use hail_core::types::{HailType, Name, Value, from_arrow};
@@ -395,6 +396,93 @@ V [strip, col] = read {path}@{version}.V {{DP[sparse r : row] fill NA, present[s
             "{error}"
         );
     }
+}
+
+/// Lists of the rows of each strip next to those of the calls, in forms that `schedule` does not write. Each means
+/// the same as the text without its strips.
+#[test]
+fn a_text_on_the_rows_of_each_strip_gives_what_it_means() {
+    let config = ProptestConfig::with_cases(40);
+    proptest!(config, |(case in generated(700, case))| texts_on_rows(&case));
+}
+
+fn texts_on_rows(case: &Case) {
+    let engine = engine(2, 2);
+    let stored = block_on(case.store(&engine)).unwrap();
+    let frames = ["rows", "V"].map(|name| stored.frame(name).unwrap());
+    let FrameKind::Read { source, .. } = frames[0].kind() else {
+        unreachable!("it is stored")
+    };
+    let datasets = [source.clone()].into();
+    let datasets = block_on(Datasets::open(&engine, &datasets)).unwrap();
+    let frames = frames
+        .each_ref()
+        .map(|frame| stored_frame(&datasets, frame));
+    let source = format!("`{}`@`{}`", source.path, source.version);
+    let key = key(&case.dataset);
+    let run = |rest: &str| {
+        // A text has no dimension that nothing is over, and no frame that nothing reads.
+        let (cols, calls) = match rest.contains("V.") {
+            true => (
+                "\n  col : unkeyed",
+                format!("V [strip, col] = read {source}.V {{DP[sparse r : row] fill NA}}\n"),
+            ),
+            false => ("", String::new()),
+        };
+        let text = format!(
+            "dims:
+  row : {key}{cols}
+grids:
+  row = (strip, r) by {source}.strips
+
+R [strip, r : row] = read {source}.rows {{rid, AF}}
+R1 [strip][r : row] = R.{{rid, AF}}[strip, r]
+{calls}{rest}"
+        );
+        let action = ScheduledAction::parse(&text, &frames);
+        let action = action.unwrap_or_else(|error| panic!("{error}\n{text}"));
+        let lowered = lower(&action, &datasets)?;
+        let batches = block_on(engine.run(&lowered)).unwrap();
+        let found = denote(&batches, &lowered.layout).unwrap();
+        let read = |_: &SourceId, frame: &Name| match &**frame {
+            "rows" => case.data("R"),
+            frame => case.data(frame),
+        };
+        let expected = eval(&action.meaning().unwrap(), &read, OnError::Raise).unwrap();
+        same(&expected, &found).unwrap_or_else(|error| panic!("{error}\n{text}"));
+        Ok::<_, LowerError>(())
+    };
+    let works = [
+        // What is reduced from the calls is added to the lists, and more is computed from those.
+        "R2 = R1 + { n[strip][r] <- count()  where V.DP[strip, c][r] > 0 }
+F [strip] = {
+  n[strip][r : row] = R2.n[strip][r] + 1i64
+  rid[strip][r : row] = R2.rid[strip][r]
+}
+F1 [row] = {
+  n[(strip, r)] = F.n[strip][r]
+  rid[(strip, r)] = F.rid[strip][r]
+}
+collect F1",
+        // Out of the lists, but not out of the strips.
+        "R2 [strip, r : row] = { AF[strip, r] = R1.AF[strip][r] }
+R3 [strip][r : row] = R2.{AF}[strip, r]
+F [row] = { AF[(strip, r)] = R3.AF[strip][r] }
+collect F",
+    ];
+    for rest in works {
+        run(rest).unwrap();
+    }
+    let not_built = "R2 [strip][r : row] = R.{AF}[strip, r] + { at[strip][r]: ->? r = r }
+F [strip] = { AF[strip][r : row] = R1.AF[strip][R2.at[strip][r]] }
+F1 [row] = { AF[(strip, r)] = F.AF[strip][r] }
+collect F1";
+    let error = run(not_built).unwrap_err();
+    let form = "reading lists that number their places through an index field";
+    assert!(
+        matches!(error, LowerError::NotBuilt { form: found, .. } if found == form),
+        "{error}"
+    );
 }
 
 /// The plans of the dense calls of `docs/topics/walkthroughs.html#canary-2-standardize`, with an aggregate of

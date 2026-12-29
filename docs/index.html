@@ -180,9 +180,10 @@ F [row1] = { mean_dp[r1] &lt;- mean(E.DP[R1.up[r1], c]) }          # one value f
 
     <h2 id="three-principles">Three principles</h2>
     <ul>
-      <li><strong>A person can lower a scheduled frame to its DataFusion plan in their head.</strong>
-      <code>schedule</code> may be as clever as it needs to be, as long as its output says what it chose.
-      <code>lower</code> then depends on <a href="modules/lower.html#function-of-the-ir-alone">the scheduled IR alone</a>.</li>
+      <li><strong><code>lower</code> makes no choices.</strong>
+      A choice that needs the whole action, or statistics of the data, is made before it and written in the scheduled IR.
+      What is left is <a href="modules/lower.html#function-of-the-ir-alone">matching local patterns</a>.
+      The scheduled IR is still the unscheduled one, with <a href="topics/notation.html#marks-can-be-erased">marks that show the layout and can be erased</a>.</li>
       <li><strong>Our compiler makes no decision DataFusion could have made for us.</strong>
       The exceptions are listed, with their reasons, on <a href="topics/datafusion-delegation.html">what we leave to DataFusion</a>.</li>
       <li><strong>Prefer adapting to the data at run time over complex planning up front.</strong>

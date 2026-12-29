@@ -1119,23 +1119,23 @@ grids:
   row    = (strip, r) by mt@1.strips
   genome = (strip, p) by mt@1.strips
 
-R [strip, r : row] {+ at = coord} = read mt@1.R {rid, AF, gene}  cut by strip at [1, 2]
-R1 [strip][r] = R.{rid, AF, gene, at}[strip, r] + { at_rid[strip][r]: ->? genome (1:1, ord) = point(R.rid[strip, r] in genome) }
+R [strip, r : row] = read mt@1.R {rid, AF, gene}  cut by strip at [1, 2]
+R1 [strip][r : row] = R.{rid, AF, gene}[strip, r] + { at_rid[strip][r]: ->? genome (1:1, ord) = point(R.rid[strip, r] in genome) }
 V [strip, col] = read mt@1.V {DP[sparse r : row] fill NA, present[sparse r : row] = True fill False}  cut by strip at [1, 2]
 B [strip, col] = read mt@1.B {DP[sparse p : run] fill NA, covered[sparse p : run] = True fill False}  cut by strip at [1, 2]
 R2 = R1 + {
-  DP[strip][r, c] <- first(V.DP[strip, c][R1.at[strip][r]])  where V.present[strip, c][R1.at[strip][r]]
-  exists[strip][r, c] <- first(True)  where V.present[strip, c][R1.at[strip][r]]
+  DP[strip][r, c] <- first(V.DP[strip, c][r])  where V.present[strip, c][r]
+  exists[strip][r, c] <- first(True)  where V.present[strip, c][r]
 
   DP[strip][r, c] <- first(B.DP[strip, c][R1.at_rid[strip][r]])  where B.covered[strip, c][R1.at_rid[strip][r]]
   exists[strip][r, c] <- first(True)  where B.covered[strip, c][R1.at_rid[strip][r]]
 }
 F [row] = {
-  DP[R2.at[strip][r]][c] = R2.DP[strip][r, c]
-  exists[R2.at[strip][r]][c] = R2.exists[strip][r, c]
-  rid[R2.at[strip][r]] = R2.rid[strip][r]
-  AF[R2.at[strip][r]] = R2.AF[strip][r]
-  gene[R2.at[strip][r]] = R2.gene[strip][r]
+  DP[(strip, r)][c] = R2.DP[strip][r, c]
+  exists[(strip, r)][c] = R2.exists[strip][r, c]
+  rid[(strip, r)] = R2.rid[strip][r]
+  AF[(strip, r)] = R2.AF[strip][r]
+  gene[(strip, r)] = R2.gene[strip][r]
 }
 F1 = F + { a0[r] <- mean(F.DP[r][c])  where F.exists[r][c] }
 F2 [row1 : kept] {+ up = coord} = filter(F1, a0 > AF)
@@ -1197,22 +1197,22 @@ grids:
 C [col] = read mt@1.C {s}[col]
 V [strip, col] = read mt@1.V {LGT[sparse r : row] fill NA, LA[sparse r : row] fill NA, DP[sparse r : row] fill NA}  cut by strip at [1, 2]
 V1 = V + { GT[strip, c][sparse r : row] = lgt_to_gt(V.LGT[strip, c][r], V.LA[strip, c][r])  fill NA }
-R [strip, r : row] {+ at = coord} = read mt@1.R {alleles}  cut by strip at [1, 2]
-R1 [strip][r] = R.{at}[strip, r] + { kinds[strip][r] = allele_kinds(R.alleles[strip, r]) }
-R2 = R1 + { ac[strip][r] <- allele_counts(V1.GT[strip, c][R1.at[strip][r]]) }
-F [col] = {
-  deep[c] <- count()  where V1.DP[strip, c][R2.at[strip][r]] >= 3  fill 0i64
-  n_het[c] <- count()  where is_het(V1.GT[strip, c][R2.at[strip][r]])  fill 0i64
-  n_singleton[c] <- sum(n_singletons(V1.GT[strip, c][R2.at[strip][r]], R2.ac[strip][r]))  fill 0i64
-  n_transition[c] <- sum(n_of_kind(V1.GT[strip, c][R2.at[strip][r]], R2.kinds[strip][r], 'ti'))  fill 0i64
+R [strip, r : row] = read mt@1.R {alleles}  cut by strip at [1, 2]
+F [strip] = { kinds[strip][r : row] = allele_kinds(R.alleles[strip, r]) }
+F1 = F + { ac[strip][r] <- allele_counts(V1.GT[strip, c][r]) }
+F2 [col] = {
+  deep[c] <- count()  where V1.DP[strip, c][r] >= 3  fill 0i64
+  n_het[c] <- count()  where is_het(V1.GT[strip, c][r])  fill 0i64
+  n_singleton[c] <- sum(n_singletons(V1.GT[strip, c][r], F1.ac[strip][r]))  fill 0i64
+  n_transition[c] <- sum(n_of_kind(V1.GT[strip, c][r], F1.kinds[strip][r], 'ti'))  fill 0i64
 }
 B [strip, col] = read mt@1.B {DP[sparse p : run] fill NA}  cut by strip at [1, 2]
-F1 [col] = { deep[c] <- count()  where B.DP[strip, c][p] >= 3  weight bp(p)  fill 0i64 }
+F3 [col] = { deep[c] <- count()  where B.DP[strip, c][p] >= 3  weight bp(p)  fill 0i64 }
 C1 = C + {
-  n_het[c] = (F.n_het[c] else 0i64)
-  n_singleton[c] = (F.n_singleton[c] else 0i64)
-  n_transition[c] = (F.n_transition[c] else 0i64)
-  deep[c] = (F.deep[c] else 0i64) + (F1.deep[c] else 0i64)
+  n_het[c] = (F2.n_het[c] else 0i64)
+  n_singleton[c] = (F2.n_singleton[c] else 0i64)
+  n_transition[c] = (F2.n_transition[c] else 0i64)
+  deep[c] = (F2.deep[c] else 0i64) + (F3.deep[c] else 0i64)
 }
 C2 [col] = C1.{s, deep, n_het, n_singleton, n_transition}[c]
 collect C2

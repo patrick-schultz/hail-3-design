@@ -411,6 +411,8 @@ pub enum FrameError {
          numbers it from 0"
     )]
     TwoNumberings(Name),
+    #[error("the lists over {0} do not say which coordinates its places have")]
+    NotNumbered(Name),
     #[error(
         "the coordinates of {0} are the key of a group, and a field that holds one is not built yet"
     )]
