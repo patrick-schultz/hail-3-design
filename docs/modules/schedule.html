@@ -117,41 +117,42 @@ pub fn schedule(action: &amp;Action, metadata: &amp;dyn Metadata, limits: &amp;T
     <h3 id="example">An example</h3>
     <p>
       Keep the variants with a high call rate, then take the mean depth of each sample.
-      The dataset is dense, with rows <code>R</code> over variants and entries <code>E</code> over variants and samples:
+      The entries <code>E</code> are dense, over the variants and the samples.
+      This and the other examples are in <a href="../topics/notation.html">the notation</a>, and read the frames that are listed there:
     </p>
-    <pre><code>cr[v]      = mean over s of defined(E.GT[v, s])
-R1         = filter(R + cr, cr &gt; 0.95)                     # over v1, with up_v
-dp[s]      = mean over v1 of E.DP[R1.up_v[v1], s]</code></pre>
+    <pre class="unscheduled"><code>F [row] = { cr[r] &lt;- mean(if is_defined(E.GT[r, c]) then 1.0 else 0.0) }
+F1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(F, cr &gt; 0.95)
+F2 [col] = { dp[c] &lt;- mean(E.DP[F1.up[r1], c]) }</code></pre>
     <p>
       The pass turns it into this:
     </p>
-    <pre><code>loops:  strips (box), v;  nested: s
-F0[v]            = read E.{GT, DP}[v]                      # lists over s
-F1 = F0 + cr[v] += mean(defined(GT[v][s]))
-F2               = filter(F1, cr &gt; 0.95)                   # over v1; DP comes along
-dp[][s]         += mean(F2.DP[v1][s])                      # the only exchange</code></pre>
+    <pre class="scheduled"><code>E [row] = read data.E {GT, DP}[row][col]                     # lists over the samples
+E1 = E + { cr[r] &lt;- mean(if is_defined(E.GT[r][c]) then 1.0 else 0.0) }
+E2 [row1 : kept] {+ up = coord} = filter(E1, cr &gt; 0.95)      # DP comes along
+S [] = { dp[][c] &lt;- mean(E2.DP[r1][c]) }                     # the only exchange</code></pre>
     <p>
       Four choices are now visible, and together they are the <strong>schedule</strong>:
     </p>
     <ul>
       <li><strong>The loop order.</strong>
-      Rows are read at full width, so <code>GT[v]</code> is a list over the samples.</li>
+      Rows are read at full width, so <code>GT[r]</code> is a list over the samples.</li>
       <li><strong>The tasks.</strong>
       A task is a range of strips, across every sample.</li>
       <li><strong>What is a column and what is inside a value.</strong>
-      <code>v</code> is in the <a href="#two-brackets">first bracket</a> and <code>s</code> in the second.</li>
+      <code>r</code> is in the <a href="#two-brackets">first bracket</a> and <code>c</code> in the second.</li>
       <li><strong>What shares a relation.</strong>
-      <code>F0</code> to <code>F2</code> are one frame that grows, so <code>cr</code> meets the entries again with no join.</li>
+      <code>E</code> to <code>E2</code> are one frame that grows, so <code>cr</code> meets the entries again with no join.</li>
     </ul>
     <p>
       With the samples read in blocks, the same statements need an aggregate, a join, and a second read of the entries:
     </p>
-    <pre><code>F[v, cb]         = read E.{GT, DP}[v, cb]                  # two readers: recompute
-cr[v]           += mean(defined(F.GT[v, cb][s]))           else NaN
-R1               = filter(cr, cr &gt; 0.95)
-dp[cb][s]       += mean(F.DP[R1.up_v[v1], cb][s])          for every cb     # two joins</code></pre>
+    <pre><code>@recompute                                                   # it has two readers
+E [row, cb] = read data.E {GT, DP}[row, cb][c]
+F [row] = { cr[r] &lt;- mean(if is_defined(E.GT[r, cb][c]) then 1.0 else 0.0)  fill nan }
+F1 [row1 : kept] {+ up = coord} = filter(F, cr &gt; 0.95)
+F2 [cb] (for every cb) = { dp[cb][c] &lt;- mean(E.DP[F1.up[r1], cb][c]) }     # two joins</code></pre>
     <p>
-      The marks at the end of a line say <a href="#missing-rows">which rows may be missing</a>.
+      <code>fill</code> and <code>for every</code> say <a href="#missing-rows">which rows may be missing</a>.
     </p>
     <p>
       The <a href="../topics/walkthroughs.html">canaries</a> show larger examples, down to their DataFusion plans.
@@ -164,8 +165,10 @@ dp[cb][s]       += mean(F.DP[R1.up_v[v1], cb][s])          for every cb     # tw
       The first holds the <strong>top-level</strong> variables, which are columns of the relation.
       The second holds the <strong>nested</strong> ones, which are positions inside the value on each row:
     </p>
-    <pre><code>K[cb, cb2][c, c2]   += dot(X[st, cb][r, c], X[st, cb2][r, c2])             # a product of tiles: one row per tile
-n[r]{GQ[r][c]}      += count()                                      # a dictionary on each row</code></pre>
+    <pre><code>K [row_cb: cb, col_cb: cb] = {                               # a product: one row for each tile
+  x[row_cb: cb, col_cb: cb2][row: c, col: c2] &lt;- dot(X.z[st, cb][r, c], X.z[st, cb2][r, c2])
+}
+E1 = E + { n[r][map E.GQ[r][c]] &lt;- count() }                 # a dictionary on each row</code></pre>
     <p>
       An empty second bracket is left out.
       A <a href="layout.html#what-a-layout-says">layout</a> is written the same way.
@@ -176,10 +179,10 @@ n[r]{GQ[r][c]}      += count()                                      # a dictiona
       A block whose places were reduced is <a href="model.html#one-model-or-two">a group of the rows</a>.
       The aggregator is always a leaf, and no kernel is named: which one runs <a href="lower.html#from-brackets">follows from the brackets</a>.</li>
       <li><strong>The second bracket of an output is the shape of the aggregator’s state.</strong>
-      So a reader can see what a task holds: <code>dp</code> holds one mean per sample, and <code>K</code> one tile for each output block.</li>
+      So a reader can see what a task holds: <code>dp</code> in the example holds one mean per sample, and <code>K</code> one tile for each output block.</li>
       <li><strong>The outputs of a statement share the first bracket and differ in the second.</strong>
       A <a href="aggregators.html#nests">nested Hail&nbsp;2 aggregation</a> needs this, because it counts the entries of a group while it aggregates over the elements of their arrays.</li>
-      <li><strong><code>{k}</code> is a nested variable whose keys are not known in advance.</strong>
+      <li><strong><code>map</code> is before a nested key that is not known in advance.</strong>
       The value holds only the keys that occur, and any other reads as the aggregator’s empty result.
       A group <a href="#small-frames">gets one of these only if its key differs in each entry</a>.
       Any other nested variable has a value at every place.</li>
@@ -196,20 +199,19 @@ n[r]{GQ[r][c]}      += count()                                      # a dictiona
     <h3 id="missing-rows">Which rows may be missing</h3>
     <p>
       Fields are total, but a relation need not have a row for every coordinate.
-      A scheduled statement says so with two marks:
+      A scheduled statement says so with three marks:
     </p>
-    <pre><code>F2.sum_dp[cb, st, x, j]  += sum(F1.DP[cb, j, p])  weight bp(p)          else 0
-F3.sum_dp[cb, x][j]      += sum(F2.sum_dp[cb, st, x, j])                for every cb, x
-out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
+    <pre><code>F2 [cb, strip, exon, j] = { sum_dp[cb, st, F1.x[cb, j, p], j] &lt;- sum(F1.DP[cb, j, p])  weight bp(p)  fill 0 }
+F3 [cb, exon] (for every cb, exon) = { sum_dp[cb, x][j] &lt;- sum(F2.sum_dp[cb, st, x, j]) }
+F4 = F3 + { mean_dp[cb, x][j] = F3.sum_dp[cb, x][j] / X1.size[][x] }</code></pre>
     <ul>
-      <li><strong><code>else 0</code> after a definition:</strong> rows may be missing, and a missing one reads as 0.
-      It is like the last equation of a function defined by cases.
+      <li><strong><code>fill 0</code> after a definition:</strong> rows may be missing, and a missing one reads as 0.
       Here <code>F2</code> has rows only for the exons that some run meets, and <a href="../topics/matrix-products.html#symmetric-products">half of a symmetric product</a> has rows only for the blocks its weight lets through.</li>
-      <li><strong><code>else</code> on a read,</strong> as in <code>(A[rb, cb] else 0.0) + 1</code>: this input is optional, so the statement also visits coordinates where it has no row.
-      An input without it is required.</li>
-      <li><strong><code>for every cb, x</code>:</strong> the output has exactly one row for each column block and exon.</li>
+      <li><strong><code>else</code> on a read,</strong> as in <code>(A.x[rb, cb][r, c] else 0.0) + 1</code>: this input is optional, so the statement also visits coordinates where it has no row.
+      A read without it is of a required input.</li>
+      <li><strong><code>for every cb, exon</code>:</strong> the output has exactly one row for each column block and exon.</li>
       <li><strong>No mark:</strong> every row is there, because every row of the inputs is.
-      <code>out</code> needs none, since <code>F3</code> brought the exons back.</li>
+      <code>F4</code> needs none, since <code>F3</code> brought the exons back.</li>
     </ul>
     <p>
       What the fills are, and which inputs are optional, is worked out by <a href="combine.html"><code>combine</code></a>.
@@ -219,7 +221,7 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
     <ul>
       <li><strong>On a reduction it makes a group-join.</strong>
       Each coordinate starts with an empty state, the rows that match update it, and each gives one result.
-      A reduction is that already in the unscheduled form; <code>else</code> marks the cheaper one, which skips the groups nothing reached.</li>
+      A reduction is that already in the unscheduled form; <code>fill</code> marks the cheaper one, which skips the groups nothing reached.</li>
       <li><strong>On a map,</strong> the body is evaluated once at each coordinate, and the reads that can have missing rows are optional.</li>
       <li><strong>It is one more input,</strong> the frame that lists the coordinates, so it counts as <a href="lower.html#reading-a-statement-as-a-plan">a join</a>.
       That is the dimension’s own frame, or a cross product for two dimensions.
@@ -310,7 +312,7 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
       No join is needed, because the row a field would be read from is already there.</li>
     </ul>
     <p>
-      <strong><code>F + x</code> is the first rule, written down.</strong>
+      <strong><code>F + {…}</code> is the first rule, written down.</strong>
       The statement names the input it extends, and its result has exactly the rows of <code>F</code>, every field of <code>F</code>, and the new ones.
       Three things follow, and the type checker holds a statement to them:
     </p>
@@ -322,7 +324,7 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
     <p>
       Fields that nothing reads later are carried all the same, and DataFusion prunes their columns.
       Only a frame that leaves its plan lists its fields: one that is materialized, or that goes to a sink.
-      In an unscheduled statement <code>R + cr</code> is short for a statement that copies the fields of <code>R</code>.
+      In an unscheduled statement <code>R + {…}</code> is short for a statement that copies the fields of <code>R</code>.
     </p>
     <p>
       Frames read from one source with the same rows start out as one frame, from one zipped scan.
@@ -338,7 +340,7 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
     <h3 id="tasks-are-boxes">Tasks are boxes</h3>
     <p>
       The work of a statement is a grid with one axis for each of its block variables.
-      For <code>K[c, c2] = dot over r of (X[r, c], X[r, c2])</code> the axes are two column blocks and a strip.
+      For <code>x[row: c, col: c2] &lt;- dot(X.z[r, c], X.z[r, c2])</code> the axes are two column blocks and a strip.
       A task is a <strong><a href="../glossary.html#box">box</a></strong> in that grid: a range of blocks along each axis.
       What a box costs can be read from the subscripts:
     </p>
@@ -639,7 +641,7 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
           <tr>
             <td>Different in each entry</td>
             <td><code>GQ</code></td>
-            <td>Nested, by key: <code>[r]{k}</code></td>
+            <td>Nested, by key: <code>[r][map k]</code></td>
           </tr>
         </tbody>
       </table>
@@ -650,13 +652,14 @@ out.mean_dp[cb, x][j]     = F3.sum_dp[cb, x][j] / X1.size[][x]</code></pre>
       The table becomes lists in the order of its key.
       The Lookup is then an output like any other, which adds its index field to the frame that asks:
     </p>
-    <pre><code>T1.{name, score}[][t]  = T.{name, score}[t]              # materialize
-F1 = F + at[v]         = lookup(F.gene[v], T1.name)      # a search in the list of names, NA if it is not there
-F2 = F1 + score[v]     = T1.score[][F1.at[v]]            # the element at that place</code></pre>
+    <pre class="scheduled"><code>@materialize
+L [][gene] = T.{name, score}[g]
+F1 = F + { at[r]: -&gt;? gene = lookup(F.gene[r] in L.name) }   # a search in the list of names
+F2 = F1 + { score[r] = L.score[][F1.at[r]] }                 # the element at that place</code></pre>
     <ul>
       <li><strong><code>lookup</code> names two things:</strong> the fields asked for, and the lists that hold the key.
       The key has to be unique, and the type checker proves that the lists are the whole key.</li>
-      <li><strong>For columns the same line has nested variables:</strong> <code>P.at[][s] = lookup(C.pop[][s], T1.name)</code>.</li>
+      <li><strong>For columns the same line has nested variables:</strong> <code>at[][c]: -&gt;? gene = lookup(K.pop[][c] in L.name)</code>.</li>
       <li><strong>Any number of statements can read through <code>at</code>.</strong>
       A filter between them carries it along, as it does every field.</li>
     </ul>
@@ -664,12 +667,20 @@ F2 = F1 + score[v]     = T1.score[][F1.at[v]]            # the element at that p
     <h4 id="lookup-in-a-large-frame">A Lookup into a large frame</h4>
     <p>
       The table stays a relation, and the read is where the rows are matched.
-      This is <code>mt.annotate_rows(depth = sites[mt.rid].depth, alt = sites[mt.rid].alt)</code>:
+      This is <code>mt.annotate_rows(depth = sites[mt.locus].depth, alt = sites[mt.locus].alt)</code>:
     </p>
-    <pre><code>F0[v] = read R.{rid, AF}[v], E.{DP}[v][s]              # cut into 3 by rid
-F1[p] = read S.{pos, depth, alt}[p]                    # cut into 3 by pos
-F2    = F0 + depth[v] = F1.depth[F0.rid[v]] else NA    # one join, for both fields
-           + alt[v]   = F1.alt[F0.rid[v]]   else NA</code></pre>
+    <pre class="scheduled"><code>dims:
+  row  : key(locus, alleles)
+  col  : unkeyed
+  site : key(locus)
+
+F [row] = read data.R {locus, AF}[row], data.E {DP}[row][col]  cut by locus at [1000, 5000]
+S [site] = read sites.S {locus, depth, alt}[site]  cut by locus at [1000, 5000]
+F1 = F + {                                                   # one join, for both fields
+  depth[r] = (S.depth[locus = F.locus[r]] else NA)
+  alt[r] = (S.alt[locus = F.locus[r]] else NA)
+}
+collect F1</code></pre>
     <ul>
       <li><strong>An index field holds what identifies a row of its target, in the form the target is held in:</strong> a position for lists, and the key for a relation.
       The rows have the key already, so nothing is added to them.</li>
@@ -677,7 +688,7 @@ F2    = F0 + depth[v] = F1.depth[F0.rid[v]] else NA    # one join, for both fiel
       The first statement that needs a field takes every field that a later one needs, and filters carry them along.
       Two Lookups that ask for the same fields of the same rows count as one, also when a filter is between them.
       A missed case is an extra join, never a wrong answer.</li>
-      <li><strong>Whether a row was found is one more read,</strong> of a constant with <code>else false</code>, in the same join.</li>
+      <li><strong>Whether a row was found is one more read,</strong> of a constant with <code>else False</code>, in the same join.</li>
       <li><strong>Both reads are cut at the same keys,</strong> so that <a href="../topics/physical-planning.html#range-alignment-rule">the join needs no exchange</a>.
       The cuts are keys that files start with, on the side that has the entries, so no entries are read twice.
       If the rows are joined to one table by <code>locus</code> and to another by <code>locus, alleles</code>, all three reads are cut by <code>locus</code>, the part that the keys share.</li>
@@ -700,14 +711,12 @@ F2    = F0 + depth[v] = F1.depth[F0.rid[v]] else NA    # one join, for both fiel
       The groups are a relation, and each row of it is written by its key.
       This is <code>mt.group_rows_by(mt.gene).aggregate(dp = hl.agg.mean(mt.DP))</code>:
     </p>
-    <pre><code>F0[v]                    = read R.gene[v], E.DP[v][s]
-F1.gene[F0.gene[v]]      = F0.gene[v]                 # one aggregate by gene, for both fields
-F1.dp[F0.gene[v]][s]    += mean(F0.DP[v][s])</code></pre>
+    <pre class="scheduled"><code>G [grp : key(gene)] = { dp[gene = F.gene[r]][c] &lt;- mean(F.DP[r][c]) }</code></pre>
     <ul>
       <li><strong>A subscript on the left says which group a row goes to,</strong> as one on the right says which row <a href="#lookup-in-a-large-frame">a Lookup reads</a>.
       Both give the key, so no index field is computed and nothing is joined.</li>
-      <li><strong>The first line lists the groups.</strong>
-      It has no aggregator, because all rows of a group agree on their key.</li>
+      <li><strong>The key is in the header,</strong> since it is the coordinate of the row.
+      It needs no line, because all rows of a group agree on it.</li>
       <li><strong>All reductions by one Group are one statement,</strong> and a pass goes on from its result as from a read.</li>
       <li><strong>Rows that are stored by the group’s key are not moved.</strong>
       Their scan is cut <a href="#cut-between-groups">between groups</a>.
@@ -770,18 +779,20 @@ F1.dp[F0.gene[v]][s]    += mean(F0.DP[v][s])</code></pre>
       <a href="restrict.html#moving-a-gather"><code>restrict</code></a> often leaves a gather directly on a read.
       When the gathered dimension is held in lists, this pass folds it into the read:
     </p>
-    <pre><code>K[][c1]     = C1.{up_c, pop, …}[c1]                      # the kept columns as lists
-F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over c1</code></pre>
+    <pre class="scheduled"><code>C1 [col1 : kept] {+ up = coord} = filter(C, pop == 'EUR')
+@materialize
+K1 [][col1] = C1.{s, pop}[c1] + { up[][c1]: -&gt; col (1:1, ord) = C1.up[c1] }     # the kept columns as lists
+E [row] = read data.E {GT, DP}[row][K1.up[][col1]]                               # lists over col1</code></pre>
     <p>
-      The read returns lists over the new dimension, so nothing after it filters columns again.
+      The read returns lists over <code>col1</code>, so nothing after it filters columns again.
       The positions are those of the stored columns.
-      The scan needs them before it opens, so <code>K</code> is <a href="#several-readers">materialized</a>.
+      The scan needs them before it opens, so <code>K1</code> is <a href="#several-readers">materialized</a>.
       A gather that is not folded is a join and a <code>take</code>.
     </p>
     <p id="packed-dimensions">
       <strong>Once a dimension is packed, everything over it is read from the packed frame.</strong>
-      <code>C1</code> and <code>K</code> are over the same <code>c1</code>, but <a href="layout.html#coordinates">store it differently</a>: <code>C1</code> keeps the old numbers, with gaps, and <code>K</code> counts from 0.
-      So a statement that reads <code>GT[r][c1]</code> takes <code>pop</code> from <code>K.pop[][c1]</code>.
+      <code>C1</code> and <code>K1</code> are both over <code>col1</code>, but <a href="layout.html#coordinates">store it differently</a>: <code>C1</code> keeps the old numbers, with gaps, and <code>K1</code> counts from 0.
+      So a statement that reads <code>GT[r][c1]</code> takes <code>pop</code> from <code>K1.pop[][c1]</code>.
       Taking it from <code>C1.pop[c1]</code> is an error, never a wrong join.
       If a frame too large to be a value has to be packed and joined as well, the packed frame can hold the old numbers as one more field.
     </p>
@@ -804,16 +815,18 @@ F0[r][c1]   = read E.{GT, DP}[r][K.up_c[][c1]]           # lists over c1</code><
       A script may compute a statistic per row, filter the columns, and compute another.
       Both are over the same rows, so they <a href="#what-shares-a-relation">share a relation</a>, and the entries are read once:
     </p>
-    <pre><code>K[][c1]             = C1.up_c[c1]                                     # the kept columns
-F0[r]               = read E.GT[r]                                    # lists over all of c
-F1 = F0 + cr[r]     += mean(defined(F0.GT[r][c]))
-F2 = F1 + cr_eur[r] += mean(defined(F1.GT[r][K.up_c[][c1]]))          # lists over c1, for this read only</code></pre>
+    <pre class="scheduled"><code>C1 [col1 : kept] {+ up = coord} = filter(C, pop == 'EUR')
+@materialize
+K1 [] = { up[][c1]: -&gt; col (1:1, ord) = C1.up[c1] }
+E [row] = read data.E {DP}[row][col]                         # lists over all columns
+E1 = E + { dp[r] &lt;- mean(E.DP[r][c]) }
+E2 = E1 + { dp_eur[r] &lt;- mean(E1.DP[r][K1.up[][c1]]) }       # some of the columns, for this read only</code></pre>
     <ul>
       <li><strong>The gather is written where the field is read,</strong> not as a statement of its own.
       The statement then says what is computed, and not how: gathering first, looping over the positions, or skipping the other columns are <a href="aggregators.html#some-of-the-columns">ways to run it</a>.</li>
       <li><strong>Every filter or sort of the columns names the set it was made from.</strong>
       The entries are read at the nearest set that all the sets in use come from.
-      If every statistic is over <code>c1</code> or a filter of it, the read is folded to <code>c1</code>.</li>
+      If every statistic is over <code>col1</code> or a filter of it, the read is folded to <code>col1</code>.</li>
     </ul>
     <p>
       Two call rates for each row over 48M generated entries, one of them over half the columns, took 0.23&nbsp;s of CPU in one pass, and 0.40&nbsp;s as two queries <em>(run on 56.0.0)</em>.
@@ -829,7 +842,7 @@ F2 = F1 + cr_eur[r] += mean(defined(F1.GT[r][K.up_c[][c1]]))          # lists ov
       Many boxes read the same tile of a product’s input, even when the frame has one reader.
       So the pass has the input stored first, in <a href="../topics/matrix-products.html#what-is-stored">the smallest form it can be computed from</a>.
       The product itself is <a href="aggregators.html#tiles-as-state"><code>dot</code></a>, an ordinary aggregator of two arguments, which the method wrote.
-      A product with few samples <a href="../topics/matrix-products.html#small-products">needs no stored input</a>: one relation over the rows is read at both column variables, <code>K[][c, c2] += dot(X[r][c], X[r][c2])</code>.
+      A product with few samples <a href="../topics/matrix-products.html#small-products">needs no stored input</a>: one relation over the rows is read at both column variables, <code>x[][row: c, col: c2] &lt;- dot(E.z[r][c], E.z[r][c2])</code>.
       The whole path is on <a href="../topics/matrix-products.html">matrix products</a>.
     </p>
 
@@ -839,8 +852,10 @@ F2 = F1 + cr_eur[r] += mean(defined(F1.GT[r][K.up_c[][c1]]))          # lists ov
       So DataFusion cannot tell when an exon is complete, and would hold every exon of the box until the end.
       The pass reduces within each strip first:
     </p>
-    <pre><code>F2[cb, st, x, j]  += sum(DP[cb, j, p])  weight bp(p)        else 0           # finished when the strip ends
-F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # merges exons that cross a strip</code></pre>
+    <pre><code># finished when the strip ends
+F2 [cb, strip, exon, j] = { dp[cb, st, F1.x[cb, j, p], j] &lt;- sum(F1.DP[cb, j, p])  weight bp(p)  fill 0 }
+# merges exons that cross a strip
+F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, st, x, j]) }</code></pre>
     <ul>
       <li><strong>When.</strong>
       The index field that groups the rows <a href="frames.html#facts">keeps order</a>, and the rows are not already sorted by group.
@@ -860,7 +875,7 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
       It needs no sort either, because the groups arrive in order.
       This also holds for groups by the leading key and other fields, though the other fields are then sorted within each range.
     </p>
-    <pre><code>F0[v]                 = read R.{gene, pos}[v], E.DP[v][s]    # cut into 3 by gene</code></pre>
+    <pre><code>F [row] = read data.R {gene, locus}[row], data.E {DP}[row][col]  cut by gene at ['BRCA2', 'TP53']</code></pre>
     <p>
       The cuts are keys that a file starts with and the file before it does not end with.
       A key with few values, such as the chromosome, leaves few of those.
@@ -1058,7 +1073,7 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
     <div class="decision" id="extends-is-named">
       <div class="decision-title">A statement names the frame it extends</div>
       <p>
-        <code>F1 = F0 + cr[v] += …</code> says which rows and which fields the result has, and <code>lower</code> passes the columns of <code>F0</code> along.
+        <code>F1 = F + { cr[r] &lt;- … }</code> says which rows and which fields the result has, and <code>lower</code> passes the columns of <code>F</code> along.
         What is carried and never read costs nothing, because DataFusion prunes it.
       </p>
       <p>
@@ -1128,11 +1143,11 @@ F3[cb, x][j]      += sum(F2[cb, st, x, j])                  for every cb, x  # m
     </div>
 
     <div class="decision" id="missing-rows-decision">
-      <div class="decision-title">Missing rows are written in the statement, with <code>else</code> and <code>for every</code></div>
+      <div class="decision-title">Missing rows are written in the statement, with <code>fill</code>, <code>else</code> and <code>for every</code></div>
       <p>
         An aggregate drops the groups nothing reached, and a join drops the rows without a match.
         Whether that is harmless depends on what the readers do, so it cannot be seen from one statement.
-        The two marks put the answer in the printout, where <a href="lower.html"><code>lower</code></a> and a person can read it.
+        The marks put the answer in the printout, where <a href="lower.html"><code>lower</code></a> and a person can read it.
       </p>
       <p>
         <strong>Alternatives.</strong>

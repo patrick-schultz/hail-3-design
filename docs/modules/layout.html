@@ -111,7 +111,7 @@ pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the fram
     </p>
     <pre><code>col         0  1  2  3  4
 C1[c1]      1  3  4                 # after a filter: kept, with gaps
-K[][c1]     0  1  2                 # packed: up_c is the list [1, 3, 4]</code></pre>
+K[][c1]     0  1  2                 # packed: up is the list [1, 3, 4]</code></pre>
     <p>
       These are ways to store a coordinate, and say nothing about what it is.
       One dimension can be stored in several, and <a href="schedule.html#packed-dimensions"><code>schedule</code> never mixes them</a>.
@@ -119,14 +119,17 @@ K[][c1]     0  1  2                 # packed: up_c is the list [1, 3, 4]</code><
 
     <h3 id="what-a-layout-says">What a layout says</h3>
     <p>
-      A layout is written in the notation of <a href="schedule.html#two-brackets">scheduled statements</a>.
+      A layout is written as <a href="../topics/notation.html#alone">the header of a scheduled frame and its fields</a>.
       These are the frames of three stored datasets:
     </p>
-    <pre><code>E.{GT, DP}[r, cb][c]                                  # dense: lists over the columns of a block
-V.{LGT, LAD}[st, cb, j, v]                 else NA    # one row per stored call
-V.present[st, cb, j, v]       = True       else False # takes no column
-Ref.{DP, GQ}[st, cb, j, p]                 else NA    # one row per run of loci
-A.x[rb, cb][r, c]                          else 0.0   # a block-sparse matrix: one row per stored tile</code></pre>
+    <pre><code># dense: lists over the columns of a block
+E   [row, cb]                    {GT[c], DP[c]}
+# one row per stored call
+V   [strip, cb, j, v : variant]  {LGT fill NA, LAD fill NA, present = True fill False}
+# one row per run of loci
+Ref [strip, cb, j, p : run]      {DP fill NA, GQ fill NA}
+# a block-sparse matrix: one row per stored tile
+A   [rb, cb]                     {x[r, c] fill 0.0}</code></pre>
     <p>
       It says three things:
     </p>
@@ -136,11 +139,11 @@ A.x[rb, cb][r, c]                          else 0.0   # a block-sparse matrix: o
       The second is <strong>nested</strong>: its variables are places inside the value on a row, and our kernels go through them.
       The order in each bracket is the order of storage, outer to inner.</li>
       <li><strong>Which rows may be missing.</strong>
-      With no <code>else</code>, every combination of the top-level coordinates has a row.
+      With no <code>fill</code>, every combination of the top-level coordinates has a row.
       With one, some may be missing.</li>
       <li><strong>What a missing row reads as.</strong>
-      The value after <code>else</code> is the <a href="../glossary.html#fill">fill</a>: <code>NA</code> or a constant.
-      A nested variable in braces, <code>{c}</code>, holds only some places, and the others read as the fill too.</li>
+      The value after <code>fill</code> is the <a href="../glossary.html#fill">fill</a>: <code>NA</code> or a constant.
+      A nested variable after <code>sparse</code>, as in <code>GT[sparse c]</code>, holds only some places, and the others read as the fill too.</li>
     </ul>
     <p>
       How a dimension is cut into blocks is not part of the layout.
@@ -152,7 +155,7 @@ A.x[rb, cb][r, c]                          else 0.0   # a block-sparse matrix: o
       The fields of one frame are columns of one relation, so where a row is missing they are all unstored.
       They need not read the same there:
     </p>
-    <pre><code>F1 = V + m[st, cb, j, v] = is_missing(LAD[st, cb, j, v])      else True      # LAD still reads as NA</code></pre>
+    <pre><code>F = V + { m[st, cb, j, v] = is_missing(V.LAD[st, cb, j, v])  fill True }      # LAD still reads as NA</code></pre>
     <p>
       How a computed field gets its fill is on <a href="combine.html#design-detail"><code>combine</code></a>.
     </p>
@@ -168,15 +171,15 @@ A.x[rb, cb][r, c]                          else 0.0   # a block-sparse matrix: o
     <p>Here is one row of eight genotypes, and one sample’s depth along the genome:</p>
 
 <pre><code>dense,  nested       GT = [0/0, 0/0, 0/1, 0/0, 0/0, 0/0, 1/1, 0/0]
-sparse, nested       idx = [2, 6]    GT = [0/1, 1/1]                              else 0/0
-sparse, top-level    (r, cb, c; GT) = (10, 0, 2; 0/1), (10, 0, 6; 1/1)            else 0/0
+sparse, nested       idx = [2, 6]    GT = [0/1, 1/1]                              fill 0/0
+sparse, top-level    (r, cb, c; GT) = (10, 0, 2; 0/1), (10, 0, 6; 1/1)            fill 0/0
 
-runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 14000; 24)    else NA</code></pre>
+runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 14000; 24)    fill NA</code></pre>
     <ul>
       <li><strong>Top-level, each stored entry is one DataFusion row.</strong>
       Nested, a row holds a whole list.</li>
-      <li><strong>Runs are how a <a href="../topics/continuous-dimensions.html">continuous dimension</a> is stored,</strong> so they need no mark of their own.
-      The variable <code>p</code> over a genome stands for two columns, <code>lo</code> and <code>hi</code>.</li>
+      <li><strong>Runs are how a <a href="../topics/continuous-dimensions.html">continuous dimension</a> is stored,</strong> and a header says so: <code>p : run</code>.
+      The variable <code>p</code> stands for two columns, <code>lo</code> and <code>hi</code>.</li>
       <li><strong>Reference data is stored sample by sample,</strong> because runs are only long along one sample’s genome.
       Dense entries are stored row by row.</li>
       <li><strong>Filtered entries are a Boolean field,</strong> <code>exists</code>, next to the others.
@@ -222,7 +225,7 @@ runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 
           <tr>
             <td>Sparse fibers (new capability)</td>
             <td><code>[r, cb]</code> or <code>[cb, j]</code></td>
-            <td><code>{c}</code> or <code>{r}</code>: an index list and value lists</td>
+            <td><code>[sparse c]</code> or <code>[sparse r]</code>: an index list and value lists</td>
             <td><code>NA</code> or a constant</td>
           </tr>
           <tr>
@@ -253,8 +256,8 @@ genome = (st, p)      the same strips, cut from another dimension
 col    = (cb, c)</code></pre>
     <ul>
       <li><strong>A pair means one coordinate of the dimension that is cut.</strong>
-      So <code>E[r, cb][c]</code> is over the rows and the columns, and <code>c</code> alone is over neither.
-      At full width, in <code>E[r][c]</code>, there is no grid, and <code>c</code> is over the columns.</li>
+      So <code>GT[r, cb][c]</code> is over the rows and the columns, and <code>c</code> alone is over neither.
+      At full width, in <code>GT[r][c]</code>, there is no grid, and <code>c</code> is over the columns.</li>
       <li><strong>The places of a genome are its loci.</strong>
       Nothing is numbered again, and the extent of a strip is a stretch of the genome.</li>
       <li><strong>Work is cut only along top-level variables.</strong>
@@ -278,20 +281,20 @@ col    = (cb, c)</code></pre>
       The type of a stored dataset is its dimensions and its frames, each with a layout.
       Reading it gives one relation per frame:
     </p>
-<pre><code>MatrixTable:   G                                     one row: the globals
-               R.{rid, locus, alleles, …}[r]         which rows exist, sorted by key
-               C.{cb, j, s, pop, …}[c]               which columns exist
-               E.{GT, DP, …}[r, cb][c]
+<pre><code>MatrixTable:   G   []             {…}                              one row: the globals
+               R   [row]          {rid, locus, alleles, …}         which rows exist, sorted by key
+               C   [col]          {cb, j, s, pop, …}               which columns exist
+               E   [row, cb]      {GT[c], DP[c], …}
 
 VDS:           G, C
-               R.{locus, alleles, allele_ids, …}[v]  one row per variant
-               V.{LA, LGT, LAD, …}[st, cb, j, v]     else NA        LA holds allele ids
-               Ref.{DP, GQ, MIN_DP}[st, cb, j, p]    else NA        runs over the genome
+               R   [variant]      {locus, alleles, allele_ids, …}  one row per variant
+               V   [strip, cb, j, v : variant]  {LA fill NA, LGT fill NA, LAD fill NA, …}     LA holds allele ids
+               Ref [strip, cb, j, p : run]      {DP fill NA, GQ fill NA, MIN_DP fill NA}      runs over the genome
 
-BlockMatrix:   A.x[rb, cb][r, c]                     else 0.0
+BlockMatrix:   A   [rb, cb]       {x[r, c] fill 0.0}
 
 Table:         G
-               T.{key…, fields…}[r]</code></pre>
+               T   [row]          {key…, fields…}</code></pre>
     <ul>
       <li><strong>There is no planner type for any of them.</strong>
       A VDS is one dataset whose dimensions include a genome, and a BlockMatrix is one frame.</li>
@@ -553,7 +556,7 @@ Table:         G
     <div class="decision" id="layouts-as-statements">
       <div class="decision-title">A layout is written in the notation of statements, and is not one</div>
       <p>
-        Brackets and <code>else</code> say everything a layout holds, so a person reads one notation.
+        Brackets and <code>fill</code> say everything a layout holds, so a person reads one notation.
         The kernels that read a layout are still <a href="primitives.html">a fixed set</a>, chosen by its form.
       </p>
       <p>

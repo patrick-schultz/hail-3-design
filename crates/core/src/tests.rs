@@ -8,6 +8,7 @@ mod functions;
 mod hail2;
 mod layout;
 mod model;
+mod pages;
 mod restrict;
 mod schedule;
 mod testing;

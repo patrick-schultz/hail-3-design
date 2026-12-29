@@ -125,6 +125,8 @@ The pre-commit hook runs both and blocks the commit on a failure. Enable it once
 `tools/check.py --decisions docs` lists every decision block, and `tools/check.py --open docs` lists only the open ones.
 
 - One sentence per line in prose.
+- An example of frames is in the notation of `docs/topics/notation.html`.
+  Give its `<pre>` the class `unscheduled` or `scheduled`, and `crates/core/src/tests/pages.rs` checks that the parser reads it. Leave the class out only for a form that is not built, or for a sketch.
 - Literal Unicode characters, not entities. The exceptions are `&nbsp;`, `&lt;`, `&gt;` and `&amp;`.
 - One table cell per line.
 - No `<style>` blocks or inline scripts in a page; pages share `docs/assets/style.css` and `docs/assets/doc.js`.

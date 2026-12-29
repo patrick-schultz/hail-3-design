@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Notation · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Notation</h1>
+      <p class="subtitle">
+        How frames are written: on these pages, by an action that is printed, and by a person who writes one for a test.
+        What the forms mean is on <a href="../modules/frames.html"><code>frames</code></a> and <a href="../modules/schedule.html"><code>schedule</code></a>.
+      </p>
+    </header>
+
+    <h2 id="example">An example</h2>
+    <p>
+      Keep the European samples and the common variants, then take the mean depth of each sample.
+      This is the action before it is scheduled:
+    </p>
+    <pre class="unscheduled" id="example-unscheduled"><code>dims:
+  col : unkeyed
+  row : key(locus, alleles)
+
+C [col] = read data@1.C {s, pop}
+C1 [col1] {+ up: -&gt; col (1:1, ord)} = filter(C, pop == 'EUR')
+E [col, row] = read data@1.E {DP}
+R [row] = read data@1.R {AF}
+R1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)
+F [col1] = { dp[c1] &lt;- mean(E.DP[C1.up[c1], R1.up[r1]]) }
+C2 = C1.{s} + { dp[c1] = F.dp[c1] }
+collect C2</code></pre>
+    <ul>
+      <li><strong><code>dims:</code></strong> lists the dimensions that are read.</li>
+      <li><strong>Each line after it makes a frame.</strong>
+      <code>C1 [col1]</code> is a frame over the new dimension <code>col1</code>.
+      It has the fields of <code>C</code> and one more, <code>up</code>, which points into <code>col</code>.</li>
+      <li><strong><code>&lt;-</code> is a reduction,</strong> here over <code>r1</code>, which is not on the left.
+      <code>=</code> is a value for each coordinate.</li>
+    </ul>
+    <p>
+      The same action after it is scheduled:
+    </p>
+    <pre class="scheduled" id="example-scheduled"><code>dims:
+  col : unkeyed
+  row : key(locus, alleles)
+
+C [col] = read data@1.C {s, pop}[col]
+C1 [col1 : kept] {+ up = coord} = filter(C, pop == 'EUR')
+@materialize
+C2 [][col1] = C1.{s}[c1] + { at[][c1]: -&gt; col (1:1, ord) = C1.up[c1] }
+F [row] = read data@1.R {AF}[row], data@1.E {DP}[row][C2.at[][col1]]
+F1 [row1 : kept] {+ up = coord} = filter(F, AF &gt; 0.01)
+@materialize
+F2 [] = { dp[][c1] &lt;- mean(F1.DP[r1][c1]) }
+C3 [col1] = C2.{s}[][c1] + { dp[c1] = F2.dp[][c1] }
+collect C3</code></pre>
+    <ul>
+      <li><strong>Each frame is now one relation, and a field has two brackets.</strong>
+      The first has its columns, and the second the places in a list on each row.
+      <code>DP[r1][c1]</code> is the depth at place <code>c1</code> of the list on row <code>r1</code>.</li>
+      <li><strong>What decides how it runs is written too,</strong> such as <code>@materialize</code>, and that the rows and their entries are read as one relation.</li>
+    </ul>
+
+    <h2 id="rules">Four rules</h2>
+    <ul>
+      <li><strong>Everything that changes a plan is in the text.</strong>
+      A <code>#</code> comment runs to the end of its line and means nothing.</li>
+      <li><strong>The scheduled form only adds to the unscheduled one.</strong>
+      Merge the brackets, and each block with the place in it, drop the marks that <a href="#scheduled">the scheduled form adds</a>, and an unscheduled action with the same meaning is left.</li>
+      <li><strong>Each kind of bracket has one job.</strong>
+      <code>[…]</code> holds dimensions, roles and subscripts.
+      <code>{…}</code> holds fields and the lines that define them.
+      <code>(…)</code> holds arguments, and what is known about an index field.</li>
+      <li><strong>Dimensions have long names, and variables short ones.</strong>
+      A header has dimensions, <code>[row1, col]</code>, and a line has the variables over them, <code>[r1, c]</code>.</li>
+    </ul>
+
+    <h2 id="dimensions">Dimensions and roles</h2>
+    <p>
+      The examples below read these frames:
+    </p>
+    <pre class="unscheduled" id="frames-of-the-examples"><code>dims:
+  row    : key(locus, alleles)
+  col    : unkeyed
+  gene   : key(name)
+  genome : continuous(chr1, 1..248956422)
+
+R [row] = read data.R {locus, alleles, AF, gene}
+C [col] = read data.C {s, pop, cohort, mean_dp}
+E [row, col] = read data.E {GT, AD, DP, GQ}
+T [gene] = read genes.T {name, score}
+Genome [genome] {locus} = points(genome)</code></pre>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>A dimension that is</th>
+            <th>Is written</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Sorted by a unique key</td>
+            <td><code>row : key(locus, alleles)</code></td>
+          </tr>
+          <tr>
+            <td>Sorted by a key that can repeat</td>
+            <td><code>row : key*(gene)</code></td>
+          </tr>
+          <tr>
+            <td>In some order, with no key</td>
+            <td><code>col : unkeyed</code></td>
+          </tr>
+          <tr>
+            <td>The integers from 0</td>
+            <td><code>pheno : range</code></td>
+          </tr>
+          <tr>
+            <td>Continuous, with its domain</td>
+            <td><code>genome : continuous(chr1, 1..248956422)</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>Different dimensions have different names.</strong>
+      Those with one label are numbered: <code>row</code>, <code>row1</code>, <code>row2</code>.
+      A dimension that a constructor makes is in the header of its frame, and not under <code>dims:</code>.
+      A continuous dimension has no number, because <a href="../modules/frames.html#same-dimension">its domain identifies it</a>.</li>
+      <li><strong>A role is written if it is not the dimension’s label,</strong> as in <code>[row: col, col]</code>.
+      The role of <code>[col1]</code> is <code>col</code>, because a filter keeps the label.</li>
+      <li><strong>A frame over no dimension</strong> has the header <code>[]</code>.</li>
+      <li><strong>Subscripts are in the order of the header.</strong>
+      That is also how a variable gets its dimension.
+      The order has no other meaning, because a frame’s dimensions are a set.
+      To swap two variables is an error if the line ties one of them to its dimension elsewhere.
+      Otherwise it only renames them: in <code>first(E.DP[c, r]) over c, r</code>, <code>c</code> is over <code>row</code>.
+      Where a frame has one dimension twice, every subscript <a href="../modules/frames.html#roles-not-positions">names its role</a>, and they can be in any order:</li>
+    </ul>
+    <pre class="unscheduled"><code>K [row: col, col] = { x[row: c, col: c2] &lt;- sum(E.DP[r, c] * E.DP[r, c2]) }
+F [col] = { x[c] &lt;- sum(K.x[col: c, row: c2]) }</code></pre>
+    <p id="alone">
+      A frame alone, as in an error message or a <a href="../modules/layout.html#what-a-layout-says">layout</a>, is a header and fields: <code>[row, col] {GT, DP}</code>.
+      A scheduled one has the second bracket on each field: <code>[row] {AF, GT[col]}</code>.
+    </p>
+
+    <h2 id="index-fields">Index fields</h2>
+    <p>
+      An index field is written with an arrow to the dimension it points into, and with <a href="../modules/frames.html#facts">what is known about it</a>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Mark</th>
+            <th>The index field</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>-&gt;</code></td>
+            <td>Is never <code>NA</code></td>
+          </tr>
+          <tr>
+            <td><code>-&gt;?</code></td>
+            <td>May be <code>NA</code></td>
+          </tr>
+          <tr>
+            <td><code>1:1</code></td>
+            <td>Is one-to-one</td>
+          </tr>
+          <tr>
+            <td><code>onto</code></td>
+            <td>Points to every coordinate</td>
+          </tr>
+          <tr>
+            <td><code>ord</code></td>
+            <td>Keeps order</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      So the <code>up</code> of a filter is <code>up: -&gt; col (1:1, ord)</code>, and one that nothing is known about is <code>at: -&gt;? gene</code>.
+      The facts follow from how the field is made.
+      A text states them for its reader, and one that is missing or wrong is an error.
+    </p>
+    <p id="short-arrows">
+      <strong>The arrow can hold the facts itself.</strong>
+      It starts with <code>&gt;</code> for one-to-one, has <code>=</code> in place of <code>-</code> if it keeps order, and ends in <code>&gt;&gt;</code> if it is onto.
+      A filter then makes <code>&gt;=&gt; col</code>, a sort <code>&gt;-&gt;&gt; col</code> and a group <code>-&gt;&gt; grp</code>.
+    </p>
+
+    <h2 id="constructors">Reads and dimension constructors</h2>
+    <p>
+      What is made is on the left: the new dimension with its key, and the fields.
+      <code>{+ up: …}</code> means the fields of the given frame and one more, and <code>{gene}</code> only that one.
+    </p>
+    <pre class="unscheduled"><code>R1 [row] = read data@1.R {AF, gene}                                     # dataset, version, frame, fields
+R2 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R1, AF &gt; 0.01)
+R3 [row1] {+ at: -&gt;? gene} = lookup(R2.{gene} in T)                     # a key, and a table
+G [grp : key(gene)] {gene}, R4 [row1] {+ to: -&gt; grp (onto)} = group(R3, gene)
+R5 [row1] {+ to: -&gt; grp (onto)} = lookup(R3.{gene} in G, group)         # the same as R4
+R6 [row2 : key*(gene)] {+ up_2: -&gt; row1 (1:1, onto)} = sort(R5, gene)</code></pre>
+    <ul>
+      <li><strong>The key is written where a constructor makes a new one,</strong> as <code>sort</code> and <code>group</code> do.
+      A filter keeps the key it was given.</li>
+      <li><strong>A version can be left out,</strong> and then any one matches.</li>
+      <li><strong><code>group</code></strong> makes the groups, and also the given frame with an index field into them if a second frame is on the left.
+      A <code>lookup</code> with <code>group</code> always finds the group, also of an <code>NA</code>.</li>
+      <li><strong><code>points(genome)</code></strong> is the frame of a continuous dimension.
+      Its field is the key, and nothing is stored for it.</li>
+    </ul>
+    <p>
+      The others are written the same way:
+    </p>
+    <pre><code>J [j : key*(k)] {l: -&gt; left (onto, ord), r: -&gt;? right} = join(L, R, left)   # or inner, right, outer
+U [u : unkeyed] {elem, pos, parent: -&gt; row (ord)} = unnest(R.alleles)
+P [pheno : range] {i} = range(12)
+D [all] {s, pop}, C1a [col] {+ to_d: -&gt; all (1:1, ord)}, C2a [sample] {+ to_d: -&gt; all (1:1, ord)}
+  = concat(C1, C2)
+
+R1 [row] {+ at: -&gt;? interval} = lookup(R.{locus} in X, contains)           # the interval around it
+C3 [col3 : unkeyed] {+ up: -&gt; col (1:1, onto)} = sort(C, mean_dp desc)     # ordered, no new key
+R2 [row] = read data.R {locus, info.AF}                                    # one field of a struct
+Ref [genome, sample] = read vds.Ref {DP} where genome in loci(X)           # only these stretches</code></pre>
+
+    <h2 id="statements">Statements</h2>
+    <p>
+      A frame that is computed is written in one of four ways:
+    </p>
+    <pre class="unscheduled"><code>C1 [col1] {+ up: -&gt; col (1:1, ord)} = filter(C, pop == 'EUR')
+
+E1 [row, col1] = E.{GT, DP}[r, C1.up[c1]]                                 # some fields of one frame
+E2 [row, col1] = { x[r, c1] = to_float64(E1.DP[r, c1]) / C1.mean_dp[c1] }   # new fields
+E3 = E1 + { alt[r, c1] = n_alt_alleles(E1.GT[r, c1]) }                    # all its fields, and new ones
+E4 = E1.{DP} + { gt[r, c1] = E1.GT[r, c1] }                               # some of them, and new ones</code></pre>
+    <p>
+      Each line in the braces defines one field, at the subscripts on its left.
+      A line can use a field from a line above it by its name alone, which stands for two statements, one after the other:
+    </p>
+    <pre><code>F1 = R + {
+  a[r] = R.AF[r] / 2.0
+  b[r] = a[r] + 1.0
+}</code></pre>
+
+    <h3 id="one-or-many"><code>=</code> and <code>&lt;-</code></h3>
+    <p>
+      <code>=</code> means that at most one value reaches each cell.
+      <code>&lt;-</code> means that several can, and an aggregator combines them:
+    </p>
+    <pre class="unscheduled"><code>G [grp : key(cohort)] {cohort}, C1 [col] {+ to: -&gt; grp (onto)} = group(C, cohort)
+C2 [col1 : key*(s)] {+ up: -&gt; col (1:1, onto)} = sort(C, s)
+
+F [row] = { dp[r] &lt;- mean(E.DP[r, c]) }                    # a reduction, over c
+F1 [row, grp] = { dp[r, C1.to[c]] &lt;- mean(E.DP[r, c]) }    # a reduce-by: written through an index field
+F2 [col] = { s[C2.up[c1]] = C2.s[c1] }                     # a scatter: up is 1:1, so nothing is combined
+F3 [col1] = { to[c1]: -&gt; grp (onto) = C1.to[C2.up[c1]] }   # an index field, from two others</code></pre>
+    <p>
+      A scan has <code>=</code>, since each cell gets one value: <code>x[r] = scan sum(R.AF[r]) over r</code>.
+    </p>
+
+    <h3 id="clauses">Clauses</h3>
+    <p>
+      After its value, a line can have these, in this order:
+    </p>
+    <pre class="unscheduled"><code>F [row] = { n[r] &lt;- count()  over c in E[r, c] }
+F1 [] = { x[] &lt;- first(E.DP[r, c])  over r, c }
+F2 [row, col] = { AF[r, c] = R.AF[r]  for c in C }
+F3 [row] = { dp[r] &lt;- mean(E.DP[r, c])  where E.GQ[r, c] &gt;= 20 }
+F4 [row] = { dp[r] &lt;- mean(E.DP[r, c])  weight C.mean_dp[c] }</code></pre>
+    <ul>
+      <li><strong><code>over</code>: the variables that are reduced.</strong>
+      It is needed only in two cases.
+      In <code>F</code> the line reads nothing at <code>c</code>, so it has to say which frame lists the coordinates.
+      In <code>F1</code> the result depends on the order of the variables.</li>
+      <li><strong><code>for</code>: a variable that is kept,</strong> and that the line reads nothing at.</li>
+      <li><strong><code>where</code>: a condition,</strong> and only values for which it holds are counted.</li>
+      <li><strong><code>weight</code>: a number,</strong> or a measure of a <a href="continuous-dimensions.html">continuous dimension</a>, as in <code>weight bp(p)</code>.
+      A line can have both, as in <code>where E.GQ[r, c] &gt;= 20  weight C.mean_dp[c]</code>.</li>
+    </ul>
+
+    <h3 id="branches">Several branches</h3>
+    <p>
+      Lines with the same field on the left are branches of one statement, and the aggregator sees their values in the order of the lines.
+      With several fields, an empty line is between one branch and the next.
+      Here an entry of low quality gets the mean depth of its sample:
+    </p>
+    <pre class="unscheduled"><code>F [row, col] = {
+  dp[r, c] &lt;- first(to_float64(E.DP[r, c]))  where E.GQ[r, c] &gt;= 20
+  is_own[r, c] &lt;- first(True)  where E.GQ[r, c] &gt;= 20
+
+  dp[r, c] &lt;- first(C.mean_dp[c])  for r in R
+  is_own[r, c] &lt;- first(False)  for r, c in R[r], C[c]
+}</code></pre>
+    <p>
+      In the scheduled form a field can have fewer branches than another, and then has no line in the last ones.
+    </p>
+
+    <h3 id="names-and-values">Names, values and frames with no field</h3>
+    <ul>
+      <li><strong>A name in backquotes</strong> can be anything: <code>F.`my field`[r]</code>.
+      They are needed for a name that is not an identifier, or that the notation uses, such as <code>over</code>.</li>
+      <li><strong>A literal has its type where that is not the default.</strong>
+      <code>3</code> is an <code>int32</code> and <code>1.5</code> a <code>float64</code>.
+      Others are <code>3i64</code>, <code>1.5f32</code>, <code>NA: str</code>, <code>'EUR'</code>, <code>True</code> and <code>call(0, 1)</code>.</li>
+      <li><strong>Operators bind as in Python,</strong> and <code>if a then b else c</code> binds least.</li>
+      <li><strong>A frame with no field</strong> is <code>R.{}</code> if it has the coordinates of another frame.
+      Otherwise its line has a place and no value: <code>F [grp, col] = { [G.to[r], c]  for c in E[r, c] }</code>.</li>
+    </ul>
+
+    <h2 id="scheduled">What the scheduled form adds</h2>
+    <p>
+      The examples of this part read these relations:
+    </p>
+    <pre class="scheduled" id="relations-of-the-examples"><code>dims:
+  row  : key(locus, alleles)
+  col  : unkeyed
+  gene : key(name)
+
+F [row] = read data.R {locus, alleles, AF, gene}[row], data.E {GT, DP, GQ}[row][col]
+C [col] = read data.C {s, pop, cohort, mean_dp}[col]
+@materialize
+K [][col] = C.{s, pop, cohort, mean_dp}[c]
+T [gene] = read genes.T {name, score}[gene]
+@materialize
+T1 [][gene] = T.{name, score}[g]</code></pre>
+
+    <h3 id="two-brackets">Two brackets</h3>
+    <p>
+      A header has the columns that the rows of the relation are told apart by.
+      A field has them in its first bracket, and in the second the places inside its value:
+    </p>
+    <pre class="scheduled"><code>F1 = F + {
+  dp[r] &lt;- mean(F.DP[r][c])                           # a number on each row
+  z[r][c] = to_float64(F.DP[r][c]) / K.mean_dp[][c]   # a list on each row
+}
+S [] = { n[][c] &lt;- count()  where F.GQ[r][c] &gt;= 20 }          # one row, with a list</code></pre>
+    <ul>
+      <li><strong>An empty first bracket is written, and an empty second one is not.</strong>
+      <code>K.mean_dp[][c]</code> is in a list on the only row of <code>K</code>.</li>
+      <li><strong>Extending a frame, as <code>F + {…}</code>, adds columns to its rows.</strong>
+      So it takes no join.</li>
+      <li><strong>The order in a bracket is the order of storage,</strong> outer to inner.
+      Where a dimension is there twice, the names in the second bracket on the left say which list is inside the other.</li>
+      <li><strong>A place can be stored sparsely.</strong>
+      <code>x[r][sparse c]</code> has only some places of a list, and <code>n[r][map k]</code> is a dictionary with the keys that occur.</li>
+    </ul>
+
+    <h3 id="coordinates">How a coordinate is stored</h3>
+    <p>
+      By default the coordinate in a column is its number.
+      A header says so <a href="../modules/layout.html#coordinates">if it is something else</a>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Header</th>
+            <th>The column has</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>[row1 : kept]</code></td>
+            <td>The numbers from before a filter, with gaps</td>
+          </tr>
+          <tr>
+            <td><code>[grp : key(gene)]</code></td>
+            <td>The key</td>
+          </tr>
+          <tr>
+            <td><code>[strip, sample, p : run]</code></td>
+            <td>A stretch of a continuous dimension, in two columns, <code>lo</code> and <code>hi</code></td>
+          </tr>
+          <tr>
+            <td><code>[strip, r : row]</code></td>
+            <td>For a place in a block, its number in the whole dimension</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <code>{+ up = coord}</code> is an index field that is the coordinate itself, so it takes no column.
+    </p>
+
+    <h3 id="grids">Blocks</h3>
+    <p>
+      <code>grids:</code> says how dimensions are <a href="../modules/layout.html#grids">cut into blocks</a>, and names the block and the place in it:
+    </p>
+    <pre class="scheduled"><code>dims:
+  row : key(locus, alleles)
+  col : unkeyed
+grids:
+  row = (st, r) by blocks(256 per partition)   # counted as the rows arrive
+  col = (cb, c) by blocks(4096)
+
+E [row] = read data.E {DP}[row][col]
+E1 = E + { z[r][c] = coalesce(to_float64(E.DP[r][c]), 0.0) }
+@materialize
+E2 [st, cb] = { z[st, cb][r, c] = E1.z[(st, r)][(cb, c)] }
+B [cb] {i} = numbers(cb)
+F [row_cb: cb, col_cb: cb] = {
+  x[row_cb: cb, col_cb: cb2][row: c, col: c2] &lt;- dot(E2.z[st, cb][r, c], E2.z[st, cb2][r, c2])
+    where B.i[cb] &lt;= B.i[cb2]  fill 0.0
+} boxes (cb: 4, cb2: 4, st: 64)
+collect F</code></pre>
+    <ul>
+      <li><strong>A pair is one coordinate of the dimension that is cut:</strong> <code>E1.z[(st, r)][(cb, c)]</code>.</li>
+      <li><strong>The blocks a dataset is stored in</strong> are named after it: <code>row = (strip, r) by vds.strips</code>.
+      If its genome is cut into the same strips, that is a second line with the same <code>strip</code>.</li>
+      <li><strong>Which block a place is in is not written,</strong> since it <a href="../modules/frames.html#ragged">follows from what a statement reads</a>.</li>
+      <li><strong><code>numbers(cb)</code></strong> is the frame of the blocks, with their numbers.
+      Nothing is stored for it.
+      Blocks that are counted as the rows arrive have no numbers.</li>
+      <li><strong>A role over blocks</strong> is named after the role over their places: <code>row_cb</code> and <code>row</code>.</li>
+    </ul>
+
+    <h3 id="scheduled-reads">Reads</h3>
+    <p>
+      A scheduled read can take several stored frames that share rows, and has the brackets of each.
+      It also says where the scan is cut into tasks:
+    </p>
+    <pre class="scheduled"><code>C1 [col1 : kept] {+ up = coord} = filter(C, pop == 'EUR')
+@materialize
+K1 [] = { up[][c1]: -&gt; col (1:1, ord) = C1.up[c1] }
+
+F1 [row] = read data.R {AF}[row], data.E {DP}[row][K1.up[][col1]]     # only some columns
+F2 [row] = read data.R {locus, AF}[row]  cut by locus at [1000, 5000]   # three tasks</code></pre>
+    <p>
+      Frames that are stored in strips have one bracket, after the name.
+      What a field reads as where no row is stored is after <code>fill</code>, and a field that is the same on every stored row takes no column:
+    </p>
+    <pre class="scheduled"><code>dims:
+  variant : key(locus, alleles)
+  sample  : unkeyed
+grids:
+  variant = (strip, v) by vds.strips
+
+V [strip, sample, v : variant] = read vds.V {DP fill NA, present = True fill False}  cut by strip at [100]
+F [sample] = { dp[s] &lt;- mean(V.DP[strip, s, v])  where V.present[strip, s, v] }
+collect F</code></pre>
+
+    <h3 id="missing-rows">Rows that may be missing</h3>
+    <p>
+      Three marks say <a href="../modules/schedule.html#missing-rows">which rows a relation has</a>:
+    </p>
+    <pre><code># some rows may be missing, and read as 0
+F2 [cb, exon, j] = { dp[cb, F1.x[cb, j, p], j] &lt;- sum(F1.DP[cb, j, p])  weight bp(p)  fill 0 }
+# a row for each block and exon
+F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, x, j]) }
+# A may have no row here
+F4 = F3 + { y[cb, x][j] = F3.dp[cb, x][j] + (A.y[cb, x][j] else 0) }</code></pre>
+
+    <h3 id="lookups-and-groups">Lookups and groups by key</h3>
+    <p>
+      A subscript <code>key = value</code> finds a row by its key, or makes one for it:
+    </p>
+    <pre class="scheduled"><code>F1 = F + { at[r]: -&gt;? gene = lookup(F.gene[r] in T1.name) }     # a place in the lists of a small table
+F2 = F1 + {
+  small[r] = T1.score[][F1.at[r]]
+  large[r] = (T.score[name = F1.gene[r]] else NA)              # a join with a large one
+}
+G [grp : key(gene)] = { dp[gene = F.gene[r]][c] &lt;- mean(F.DP[r][c]) }     # a row for each gene</code></pre>
+    <ul>
+      <li><strong>Several key fields</strong> are written as tuples: <code>[(locus, alleles) = (F.locus[r], F.alleles[r])]</code>.</li>
+      <li><strong><code>point(R.locus[strip, r] in genome)</code></strong> is the index field to a point of a continuous dimension.
+      Nothing is searched for it.
+      A subscript with that field reads the run that contains the point: <code>Ref.DP[strip, s, R1.at[strip][r]]</code>.</li>
+    </ul>
+
+    <h3 id="marks">Marks on a frame</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Mark</th>
+            <th>Meaning</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>@materialize</code></td>
+            <td rowspan="3">What happens to a frame with <a href="../modules/schedule.html#several-readers">several readers</a>, on the line above it: it is computed once and stored, computed again for each reader, or read by all of them in one pass</td>
+          </tr>
+          <tr>
+            <td><code>@recompute</code></td>
+          </tr>
+          <tr>
+            <td><code>@one_pass</code></td>
+          </tr>
+          <tr>
+            <td><code>cut by locus at [1000, 5000]</code></td>
+            <td>The keys, or the numbers of the strips, at which a scan starts another task</td>
+          </tr>
+          <tr>
+            <td><code>boxes (cb: 4, cb2: 4, st: 64)</code></td>
+            <td>How many blocks along each variable a <a href="../modules/schedule.html#tasks-are-boxes">task</a> has</td>
+          </tr>
+          <tr>
+            <td><code>in 6 tasks</code></td>
+            <td>How many tasks add up the rows of the partitions, for a result that is small enough for each to hold all of it</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="printed-names">What a printed action is called</h2>
+    <p>
+      The printer chooses all names and the order of the frames, from what the action computes alone.
+      So two texts for one action print as the same text:
+    </p>
+    <ul>
+      <li><strong>A frame</strong> has the name of the frame it is made from, with a number: <code>C</code>, <code>C1</code>.
+      A statement over several frames makes an <code>F</code>, and a group a <code>G</code>.</li>
+      <li><strong>A variable</strong> has the first letter of its dimension and the same number: <code>c1</code> is over <code>col1</code>.</li>
+      <li><strong>Frames</strong> are in the order in which their readers mention them.</li>
+    </ul>
+    <p>
+      A person can use any names, and any order in which a frame comes after those it reads.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <div class="decision" id="plan-is-in-the-text">
+      <div class="decision-title">Everything that changes a plan is in the text, and the text can be read back</div>
+      <p>
+        A person should be able to <a href="../index.html#three-principles">lower what they see</a>, so a fact that is left out or only in a comment is a mistake.
+        A printout that can be parsed, and then gives <a href="../modules/lower.html#same-plan-from-the-text">the same plan</a>, shows that nothing is left out.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A printout for people only, which is shorter, and in which a gap is found when someone is misled by it.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Plans so large that nobody can find in the printout what matters.
+        A shorter form beside this one would come first.
+      </p>
+    </div>
+    <div class="decision" id="reductions-have-an-arrow">
+      <div class="decision-title">A line that combines values has <code>&lt;-</code>, and any other has <code>=</code></div>
+      <p>
+        Whether several values can reach one cell decides whether a line is an aggregate, and the subscripts alone do not always show it.
+        <code>x[C2.up[c]] = …</code> is a scatter only because <code>up</code> is one-to-one.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        <code>+=</code>, which reads as addition whatever the aggregator is: <code>x += max(…)</code>.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+  </article>
+</body>
+</html>

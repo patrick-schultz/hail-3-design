@@ -133,6 +133,7 @@ pub struct StoredFrame { pub frame: Frame, pub counts: BTreeMap&lt;Name, usize&g
       <strong>So can a scheduled action.</strong>
       It has to give the same result, and <a href="lower.html#suite">the same plan</a>, which is the part that notices when the text leaves out how a frame is run, such as the keys that a scan is cut at.
       The only things that the text does not have are facts of the stored datasets: how many coordinates a stored list has, and the layout of what is stored in strips.
+      Examples of both forms on the design pages are read by a test too.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
@@ -142,12 +143,14 @@ pub struct StoredFrame { pub frame: Frame, pub counts: BTreeMap&lt;Name, usize&g
       A <strong>dataset</strong> is a set of named <strong>fields</strong>, each of which declares the <strong>dimensions</strong> it spans.
       Rows, columns, entries and globals are not separate concepts: a field’s scope is the set of dimensions it spans.
     </p>
-    <pre><code>dimensions:    row (key: locus, alleles)      col (key: s)
+    <pre><code>dims:
+  row : key(locus, alleles)
+  col : unkeyed
 
-fields:  rsid, qual         span {row}
-         pop, is_case       span {col}
-         GT, DP, LAD        span {row, col}
-         reference_genome   spans {}</code></pre>
+[row]       {rsid, qual}
+[col]       {s, pop, is_case}
+[row, col]  {GT, DP, LAD}
+[]          {reference_genome}</code></pre>
     <p>
       A Table is the one-dimension case.
       A BlockMatrix is one field over two integer dimensions.
@@ -280,14 +283,14 @@ block of     0  0  0  1  1        # an index field from the rows to their strips
     <p>
       Only a scheduled frame is over the places in blocks.
       It records, for each ragged role, the roles that its extent depends on.
-      In <code>K[cb, cb2][c, c2]</code> both nested roles are over the places of one grid, and the record says that <code>c</code> is in <code>cb</code> and <code>c2</code> in <code>cb2</code>.
+      In <code>x[row_cb: cb, col_cb: cb2][row: c, col: c2]</code> both nested roles are over the places of one grid, and the record says that <code>row</code> is in <code>row_cb</code> and <code>col</code> in <code>col_cb</code>.
       Three rules check it:
     </p>
     <ul>
       <li><strong>In a frame,</strong> the roles that a ragged role depends on are there too, outside it in the order of storage.</li>
       <li><strong>In a statement,</strong> a variable over places is in the same block in every input that reads it.</li>
       <li><strong>In an output,</strong> a role over places comes with its block.
-      The way out of a block is to write through an index field into the flat dimension, as in <code>D[S.at[st][r]] = …</code>.</li>
+      The way out of a block is to write through an index field into the flat dimension, as in <code>x[S.at[st][r]] = …</code>.</li>
     </ul>
 
     <h3 id="same-dimension">When two dimensions are the same</h3>
@@ -296,9 +299,10 @@ block of     0  0  0  1  1        # an index field from the rows to their strips
       A statement makes none.
       So everything computed from one filtered table lines up, and two filters of one table do not, even if they are written alike:
     </p>
-    <pre><code>R1 = filter(R, AC &gt; 10)
-x[r1] = f(R1.AF[r1]);   y[r1] = g(R1.AC[r1])      # both over r1, so x and y combine directly
-R2 = filter(R, AC &gt; 10)                           # another dimension: reaching x from r2 takes a Lookup</code></pre>
+    <pre class="unscheduled"><code>R1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)
+X [row1] = { x[r1] = 2.0 * R1.AF[r1] }
+Y [row1] = { y[r1] = X.x[r1] + R1.AF[r1] }                    # also over row1, so x and AF combine directly
+R2 [row2] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)    # another dimension: reaching x from it takes a lookup</code></pre>
     <p>
       Five kinds of dimension are named by something other than a call, and are the same wherever they appear:
     </p>
@@ -353,14 +357,14 @@ R2 = filter(R, AC &gt; 10)                           # another dimension: reachi
     </ul>
     <p>
       An index field is like a foreign key, except that it holds a coordinate and the dimension it points into need not have a key.
-      Its type names both dimensions: <code>up_c</code> below is <code>col1 → col</code>.
+      Its type names both dimensions: <code>up: -&gt; col</code> below is a field over <code>col1</code> that points into <code>col</code>.
     </p>
     <p>
       Like any field, <strong>an index field lives on a frame</strong>, the one over the dimension it points from.
       A statement that subscripts with it lists that frame among its inputs, so the join it takes to read through it can be seen:
     </p>
-    <pre><code>C1        = filter(C, pop == 'EUR')      # over col1: C’s fields, and up_c
-E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre>
+    <pre class="unscheduled"><code>C1 [col1] {+ up: -&gt; col (1:1, ord)} = filter(C, pop == 'EUR')    # the fields of C, and up
+E1 [row, col1] = E.{GT, DP}[r, C1.up[c1]]                        # inputs E and C1: one join</code></pre>
     <p>
       The fields of <code>C</code> are carried into <code>C1</code> by the Filter itself, with no gather.
       Physically an index field holds whatever the dimension it points into <a href="layout.html#coordinates">uses as a coordinate</a>: a key, a number, or a place in a list.
@@ -469,21 +473,24 @@ E1[r, c1] = E[r, C1.up_c[c1]]            # inputs E and C1: one join</code></pre
       An index statement names its index variables, reads any number of input frames, evaluates a body at each combination of the variables, and for each variable either keeps it, reduces over it, or scans over it.
       Several named outputs may share one statement, so several aggregates share one pass.
     </p>
-    <pre><code>x[r, c]     = AD[r, c] / w[c]                      # no clause: a map, with w broadcast
-af[r]       = mean over c of n_alt(GT[r, c])       # reduce: the dimension is removed
-K[c, c2]    = dot over r of (X[r, c], X[r, c2])    # two inputs: a matrix product
-running[r]  = sum scanned over r of x[r]           # scan: each r gets the sum of x before it
-w[r]        = weight[k[r]]                         # gather: read through an index field
-n[r, to_g[c]] += sum(n_alt(GT[r, c]))              # reduce-by: write through an index field</code></pre>
+    <pre class="unscheduled"><code>G [grp : key(cohort)] {cohort}, C1 [col] {+ to: -&gt; grp (onto)} = group(C, cohort)
+R1 [row] {+ at: -&gt;? gene} = lookup(R.{gene} in T)
+
+X [row, col] = { x[r, c] = to_float64(E.DP[r, c]) / C.mean_dp[c] }      # a map, with mean_dp broadcast
+F [row] = { ac[r] &lt;- sum(n_alt_alleles(E.GT[r, c])) }                   # a reduction: col is removed
+K [row: col, col] = { x[row: c, col: c2] &lt;- dot(X.x[r, c], X.x[r, c2]) }   # a matrix product
+F1 [row] = { score[r] = T.score[R1.at[r]] }                             # a gather: read through an index field
+F2 [row, grp] = { ac[r, C1.to[c]] &lt;- sum(n_alt_alleles(E.GT[r, c])) }   # a reduce-by: write through an index field</code></pre>
     <p>
+      The <a href="../topics/notation.html#statements">notation</a> has a page of its own.
       A line with <code>=</code> is an equation that holds at every combination of its variables.
-      Where several values can land on one cell there is no such equation, so the line has <code>+=</code> and names the aggregator that combines them.
+      Where several values can land on one cell there is no such equation, so the line has <code>&lt;-</code> and names the aggregator that combines them.
     </p>
     <ul>
       <li><strong>Index variables are local to a statement, and nothing is positional.</strong>
-      A subscript is matched to a role by the dimension its variable ranges over, so <code>GT[r, c]</code> and <code>GT[c, r]</code> mean the same.
-      Where a frame uses a dimension twice, a subscript names the roles: <code>K[c: i, c2: j]</code>.
-      An output that keeps two variables over one dimension takes their names as its roles.</li>
+      A subscript belongs to a role, and the text writes them in the order of the frame’s header.
+      A variable at a role over another dimension is an error.
+      Where a frame uses a dimension twice, a subscript names its role: <code>K.x[row: c, col: c2]</code>.</li>
       <li><strong>A branch is one coiteration over its index variables,</strong> however many inputs it has.
       The matrix product is the triple loop over <code>r</code>, <code>c</code>, <code>c2</code>; a recognized kernel replaces that loop where one exists.
       To compute a product of three inputs pairwise, write two statements with a frame between them.</li>
@@ -491,11 +498,12 @@ n[r, to_g[c]] += sum(n_alt(GT[r, c]))              # reduce-by: write through an
       A filter is a <a href="../glossary.html#keep-mask">keep mask</a> used as a weight of 0 or 1 (<a href="aggregators.html#design-detail">the aggregator framework</a>).
       Dimensions carry no weights of their own.</li>
       <li><strong>An output can hold coordinates,</strong> and is then an index field.
-      Its body is a subscript and not an expression, so it copies an index field or composes two: <code>kid_c[t] = up_c[kid[t]]</code>.
+      Its body is a subscript and not an expression, so it copies an index field or composes two: <code>kid[t]: -&gt; col = C1.up[T.kid[t]]</code>.
       It takes no aggregator.
       In an ordinary expression a coordinate has no value, and using one is an error.</li>
       <li><strong>A scan keeps its dimension.</strong>
-      It is exclusive, uses the dimension’s order, and is allowed over one discrete dimension at a time.</li>
+      In <code>x[r] = scan sum(R.AF[r]) over r</code> each row gets the sum of those before it.
+      A scan is exclusive, uses the dimension’s order, and is allowed over one discrete dimension at a time.</li>
       <li><strong>The reduced variables are an ordered list.</strong>
       An aggregator that is only associative pins the loop order to the one written.
       Whether that promise survives for two dimensions is <a href="aggregators.html#order-across-two-dimensions">open</a>.</li>
@@ -507,12 +515,16 @@ n[r, to_g[c]] += sum(n_alt(GT[r, c]))              # reduce-by: write through an
       A statement then has several <strong>branches</strong>, each with its own variables, inputs and body, and all of them write into one frame.
       It is written like a function defined by several equations: the same field on the left, at different indices.
     </p>
-    <pre><code>D, C1a, C2a = concat(C1, C2)                            # over d: with to_d, from each side
-E[r, C1a.to_d[c1]] = E1[r, c1]                          # no cell can get two values
-E[r, C2a.to_d[c2]] = E2[r, c2]
+    <pre><code>D [all] {s}, C1a [col] {+ to_d: -&gt; all (1:1, ord)}, C2a [sample] {+ to_d: -&gt; all (1:1, ord)} = concat(C1, C2)
+E [row, all] = {
+  DP[r, C1a.to_d[c]] = E1.DP[r, c]                               # no cell can get two values
+  DP[r, C2a.to_d[s]] = E2.DP[r, s]
+}
 
-g[v, s]    += first(call[v, s])   where present[v, s]   # the call if there is one, otherwise the reference
-g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
+F [variant, sample] = {
+  DP[v, s] &lt;- first(V.DP[v, s])  where V.present[v, s]           # the call if there is one
+  DP[v, s] &lt;- first(Ref.DP[R1.at[v], s])  where Ref.covered[R1.at[v], s]   # otherwise the reference
+}</code></pre>
     <ul>
       <li><strong>An aggregator combines the values that reach one cell,</strong> from any branch.
       It is the same in every branch, and it sees the values in the order the branches are written.
@@ -616,7 +628,7 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
             <td>Range</td>
             <td>A frame over the integers from 0 to <code>n</code>, holding them</td>
             <td>The dimension of a list whose length is known when the query is written, such as the phenotypes or covariates of a regression.
-            Its integers are values, so they can index an array: <code>y[c, p] = ys[c][p]</code>.</td>
+            Its integers are values, so they can index an array: <code>y[c, p] = C.ys[c][P.i[p]]</code>.</td>
           </tr>
         </tbody>
       </table>
@@ -1110,11 +1122,10 @@ g[v, s]    += first(ref[v, s])    where covered[v, s]</code></pre>
         A lookup in a table whose key repeats can be built from forms we have.
         Group the table by its key, reduce each group with <code>first</code>, or with <code>collect</code> for <code>all_matches</code>, and look up in the groups:
       </p>
-      <pre><code>G  = group(T, gene)
-T2 = lookup(T, gene, G)         # with to_group, never NA
-G2.score[T2.to_group[t]] += first(T.score[t])
-R2 = lookup(R, gene, G)         # with at
-R3.score[row] = G2.score[R2.at[row]]</code></pre>
+      <pre><code>G [grp : key(gene)] {gene}, T1 [t] {+ to: -&gt; grp (onto, ord)} = group(T, gene)
+G1 [grp] = { score[T1.to[t]] &lt;- first(T.score[t]) }
+R1 [row] {+ at: -&gt;? grp} = lookup(R.{gene} in G)
+R2 [row] = { score[r] = G1.score[R1.at[r]] }</code></pre>
       <p>
         Lookup would then require a unique key, and the rule that it points into a key and never into one of its ties could go.
         A lookup by a prefix of the key should work the same way, with a Group by the prefix.

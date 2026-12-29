@@ -401,6 +401,12 @@ collect F
             "r1",
             "line 8, column 1: F: r1 is over a dimension labelled row, and role row is over another, labelled row",
         ),
+        // Subscripts are in the order of the header.
+        (
+            "[R1.up[r1], c]",
+            "[c, R1.up[r1]]",
+            "line 8, column 1: F: R1.up is over a dimension labelled row, and role col is over another, labelled col",
+        ),
         (
             "R1.up[r1], c]",
             "R1.up[r1]]",
