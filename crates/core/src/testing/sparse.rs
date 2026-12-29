@@ -30,6 +30,71 @@ F3 = C + {
 collect F3
 ";
 
+/// Every output of `hl.vds.sample_qc` but its ratios, which are `NA` where they would divide by 0. A threshold is part
+/// of a name.
+pub const ALL_OF_SAMPLE_QC: &str = "\
+C [col] = read {C} {s}
+R [row] = read {R} {alleles}
+V [row, col] = read {V} {LGT, LA, DP, GQ}
+B [genome, col] = read {B} {DP, GQ}
+K [row] = { kinds[r] = allele_kinds(R.alleles[r]) }
+E [row, col] = { GT[r, c] = lgt_to_gt(V.LGT[r, c], V.LA[r, c]) }
+F [row] = { ac[r] <- allele_counts(E.GT[r, c]) }
+F1 [col] = {
+  gq_0[c] <- count()  where V.GQ[r, c] >= 0
+  gq_20[c] <- count()  where V.GQ[r, c] >= 20
+  gq_60[c] <- count()  where V.GQ[r, c] >= 60
+  dp_0[c] <- count()  where V.DP[r, c] >= 0
+  dp_1[c] <- count()  where V.DP[r, c] >= 1
+  dp_10[c] <- count()  where V.DP[r, c] >= 10
+  dp_20[c] <- count()  where V.DP[r, c] >= 20
+  dp_30[c] <- count()  where V.DP[r, c] >= 30
+  n_het[c] <- count()  where is_het(E.GT[r, c])
+  n_hom_var[c] <- count()  where is_hom_var(E.GT[r, c])
+  n_singleton[c] <- sum(n_singletons(E.GT[r, c], F.ac[r]))
+  n_singleton_ti[c] <- sum(n_singletons_of_kind(E.GT[r, c], F.ac[r], K.kinds[r], 'ti'))
+  n_singleton_tv[c] <- sum(n_singletons_of_kind(E.GT[r, c], F.ac[r], K.kinds[r], 'tv'))
+  n_transition[c] <- sum(n_of_kind(E.GT[r, c], K.kinds[r], 'ti'))
+  n_transversion[c] <- sum(n_of_kind(E.GT[r, c], K.kinds[r], 'tv'))
+  n_insertion[c] <- sum(n_of_kind(E.GT[r, c], K.kinds[r], 'ins'))
+  n_deletion[c] <- sum(n_of_kind(E.GT[r, c], K.kinds[r], 'del'))
+  n_star[c] <- sum(n_of_kind(E.GT[r, c], K.kinds[r], 'star'))
+}
+F2 [col] = {
+  gq_0[c] <- count()  where B.GQ[p, c] >= 0  weight bp(p)
+  gq_20[c] <- count()  where B.GQ[p, c] >= 20  weight bp(p)
+  gq_60[c] <- count()  where B.GQ[p, c] >= 60  weight bp(p)
+  dp_0[c] <- count()  where B.DP[p, c] >= 0  weight bp(p)
+  dp_1[c] <- count()  where B.DP[p, c] >= 1  weight bp(p)
+  dp_10[c] <- count()  where B.DP[p, c] >= 10  weight bp(p)
+  dp_20[c] <- count()  where B.DP[p, c] >= 20  weight bp(p)
+  dp_30[c] <- count()  where B.DP[p, c] >= 30  weight bp(p)
+}
+F3 = C + {
+  gq_0[c] = F1.gq_0[c] + F2.gq_0[c]
+  gq_20[c] = F1.gq_20[c] + F2.gq_20[c]
+  gq_60[c] = F1.gq_60[c] + F2.gq_60[c]
+  dp_0[c] = F1.dp_0[c] + F2.dp_0[c]
+  dp_1[c] = F1.dp_1[c] + F2.dp_1[c]
+  dp_10[c] = F1.dp_10[c] + F2.dp_10[c]
+  dp_20[c] = F1.dp_20[c] + F2.dp_20[c]
+  dp_30[c] = F1.dp_30[c] + F2.dp_30[c]
+  n_non_ref[c] = F1.n_het[c] + F1.n_hom_var[c]
+  n_snp[c] = F1.n_transition[c] + F1.n_transversion[c]
+  n_het[c] = F1.n_het[c]
+  n_hom_var[c] = F1.n_hom_var[c]
+  n_singleton[c] = F1.n_singleton[c]
+  n_singleton_ti[c] = F1.n_singleton_ti[c]
+  n_singleton_tv[c] = F1.n_singleton_tv[c]
+  n_transition[c] = F1.n_transition[c]
+  n_transversion[c] = F1.n_transversion[c]
+  n_insertion[c] = F1.n_insertion[c]
+  n_deletion[c] = F1.n_deletion[c]
+  n_star[c] = F1.n_star[c]
+}
+collect F3
+";
+
 /// `hl.vds.interval_coverage`, with an output of each kind.
 pub const INTERVAL_COVERAGE: &str = "\
 Genome [genome] {locus} = points(genome)
@@ -43,6 +108,37 @@ F [exon, col] = {
 F1 = F + {
   mean_dp[x, c] = F.sum_dp[x, c] / to_int64(X.end[x] - X.start[x])
   part_deep[x, c] = F.deep[x, c] / to_int64(X.end[x] - X.start[x])
+}
+collect F1
+";
+
+/// Every output of `hl.vds.interval_coverage`.
+pub const ALL_OF_INTERVAL_COVERAGE: &str = "\
+Genome [genome] {locus} = points(genome)
+X [exon] = read {X} {start, end}
+G [genome] {+ x_of: ->? exon (ord)} = lookup(Genome.{locus} in X, contains)
+B [genome, col] = read {B} {DP, GQ}
+F [exon, col] = {
+  sum_dp[G.x_of[p], c] <- sum(B.DP[p, c])  weight bp(p)
+  gq_0[G.x_of[p], c] <- count()  where B.GQ[p, c] >= 0  weight bp(p)
+  gq_10[G.x_of[p], c] <- count()  where B.GQ[p, c] >= 10  weight bp(p)
+  gq_20[G.x_of[p], c] <- count()  where B.GQ[p, c] >= 20  weight bp(p)
+  dp_0[G.x_of[p], c] <- count()  where B.DP[p, c] >= 0  weight bp(p)
+  dp_1[G.x_of[p], c] <- count()  where B.DP[p, c] >= 1  weight bp(p)
+  dp_10[G.x_of[p], c] <- count()  where B.DP[p, c] >= 10  weight bp(p)
+  dp_20[G.x_of[p], c] <- count()  where B.DP[p, c] >= 20  weight bp(p)
+  dp_30[G.x_of[p], c] <- count()  where B.DP[p, c] >= 30  weight bp(p)
+}
+F1 = F + {
+  mean_dp[x, c] = F.sum_dp[x, c] / to_int64(X.end[x] - X.start[x])
+  part_gq_0[x, c] = F.gq_0[x, c] / to_int64(X.end[x] - X.start[x])
+  part_gq_10[x, c] = F.gq_10[x, c] / to_int64(X.end[x] - X.start[x])
+  part_gq_20[x, c] = F.gq_20[x, c] / to_int64(X.end[x] - X.start[x])
+  part_dp_0[x, c] = F.dp_0[x, c] / to_int64(X.end[x] - X.start[x])
+  part_dp_1[x, c] = F.dp_1[x, c] / to_int64(X.end[x] - X.start[x])
+  part_dp_10[x, c] = F.dp_10[x, c] / to_int64(X.end[x] - X.start[x])
+  part_dp_20[x, c] = F.dp_20[x, c] / to_int64(X.end[x] - X.start[x])
+  part_dp_30[x, c] = F.dp_30[x, c] / to_int64(X.end[x] - X.start[x])
 }
 collect F1
 ";

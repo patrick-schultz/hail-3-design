@@ -1,14 +1,13 @@
 //! A pipeline of methods means what Hail 2 says it does, and what Hail 2 rejects is an error.
 
-use std::collections::BTreeMap;
+mod fixture;
 
+use fixture::Fixture;
 use proptest::prelude::*;
 use serde_json::Value as Json;
 
 use crate::expr::{self, TypeError};
-use crate::frames::{
-    Action, Dimension, DimensionKind, Domain, Frame, FrameError, FrameKind, Key, SourceId,
-};
+use crate::frames::{Action, Dimension, Domain, Frame, FrameError, FrameKind, SourceId};
 use crate::hail2::{Axis, COVERED, Expr, Hail2Error, MatrixTable, PRESENT, Table, VariantDataset};
 use crate::model::{ModelField, ModelFrame, OnError, eval};
 use crate::restrict::restrict;
@@ -17,7 +16,7 @@ use crate::testing::hail2::{
     Method, Named, Reference, annotate, field, keep, matrix_table, pipeline, pipeline_on, run,
     run_on, variant_dataset,
 };
-use crate::testing::{Choices, generated};
+use crate::testing::{Choices, generated, sparse};
 use crate::types::{HailType, Name, Value};
 
 fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
@@ -270,177 +269,28 @@ fn a_variant_dataset_says_where_it_has_something() {
     assert_eq!(error, Hail2Error::UnknownField(COVERED.into()));
 }
 
-/// The dataset of `fixtures/to_dense_mt.json`, which `fixtures/generate_vds.py` writes.
-struct Fixture(Json);
+const CALLED: [(&str, HailType); 4] = [
+    ("LGT", HailType::Call),
+    ("DP", HailType::Int32),
+    ("GQ", HailType::Int32),
+    ("PID", HailType::Str),
+];
 
-impl Fixture {
-    const CALLED: [(&str, HailType); 4] = [
-        ("LGT", HailType::Call),
-        ("DP", HailType::Int32),
-        ("GQ", HailType::Int32),
-        ("PID", HailType::Str),
-    ];
+/// The dataset that `fixtures/generate_vds.py` writes.
+fn to_dense_mt() -> Fixture {
+    let rows = ["locus", "alt", "group"].map(|name| match name {
+        "locus" => (name, HailType::Int32),
+        _ => (name, HailType::Str),
+    });
+    let json = include_str!("../../fixtures/to_dense_mt.json");
+    Fixture::new(json, &["locus", "alt"], &rows, &CALLED)
+}
 
-    fn list(&self, name: &str) -> &[Json] {
-        self.0[name].as_array().unwrap()
-    }
-
-    fn number(json: &Json) -> usize {
-        usize::try_from(json.as_u64().unwrap()).unwrap()
-    }
-
-    fn value(ty: &HailType, json: &Json) -> Value {
-        let number = || i32::try_from(json.as_i64().unwrap()).unwrap();
-        match ty {
-            _ if json.is_null() => Value::NA,
-            HailType::Call => Value::Call(number()),
-            HailType::Int32 => Value::Int32(number()),
-            HailType::Int64 => Value::Int64(json.as_i64().unwrap()),
-            HailType::Str => Value::Str(json.as_str().unwrap().into()),
-            other => unreachable!("no {other} in this fixture"),
-        }
-    }
-
-    fn column(ty: &HailType, values: impl Iterator<Item = Json>) -> ModelField {
-        ModelField::Values(values.map(|value| Fixture::value(ty, &value)).collect())
-    }
-
-    /// Fields that are `NA`, and a flag that is false, but at the cells of some items.
-    fn sparse<'a>(
-        cells: usize,
-        fields: &[(&str, HailType)],
-        flag: &str,
-        items: impl Iterator<Item = (usize, &'a Json)>,
-    ) -> BTreeMap<Name, ModelField> {
-        let mut values = vec![vec![Value::NA; cells]; fields.len()];
-        let mut flags = vec![Value::Bool(false); cells];
-        for (cell, item) in items {
-            flags[cell] = Value::Bool(true);
-            for ((name, ty), column) in fields.iter().zip(&mut values) {
-                column[cell] = Fixture::value(ty, &item[name]);
-            }
-        }
-        let names = fields.iter().map(|(name, _)| Name::from(*name));
-        let mut fields: BTreeMap<_, _> = names
-            .zip(values.into_iter().map(ModelField::Values))
-            .collect();
-        fields.insert(flag.into(), ModelField::Values(flags));
-        fields
-    }
-
-    /// What is stored, by the names `R`, `C`, `V` and `B`.
-    fn data(&self) -> BTreeMap<Name, ModelFrame> {
-        let [length, cols] = ["length", "n_cols"].map(|name| Fixture::number(&self.0[name]));
-        let rows = self.list("rows");
-        let of_rows =
-            |name: &str, ty| Fixture::column(&ty, rows.iter().map(|row| row[name].clone()));
-        let samples = (0..cols)
-            .map(|c| Value::Str(format!("s{c:02}").into()))
-            .collect();
-        let place = |item: &Json, name: &str| Fixture::number(&item[name]);
-        // The roles of a model frame are in the order of their names.
-        let calls = self.list("calls").iter();
-        let calls = calls.map(|x| (place(x, "col") * rows.len() + place(x, "row"), x));
-        let blocks = self.list("blocks").iter().flat_map(|x| {
-            let first = place(x, "col") * length + place(x, "start") - 1;
-            (first..first + place(x, "length")).map(move |cell| (cell, x))
-        });
-        let frame = |extents: &[(&str, usize)], fields| {
-            let extents = extents
-                .iter()
-                .map(|(role, extent)| ((*role).into(), *extent));
-            let extents = extents.collect();
-            ModelFrame { extents, fields }
-        };
-        let of_blocks = [
-            ("DP", HailType::Int32),
-            ("GQ", HailType::Int32),
-            ("MIN_DP", HailType::Int32),
-        ];
-        [
-            (
-                "R".into(),
-                frame(
-                    &[("row", rows.len())],
-                    [
-                        ("locus".into(), of_rows("locus", HailType::Int32)),
-                        ("alt".into(), of_rows("alt", HailType::Str)),
-                        ("group".into(), of_rows("group", HailType::Str)),
-                    ]
-                    .into(),
-                ),
-            ),
-            (
-                "C".into(),
-                frame(
-                    &[("col", cols)],
-                    [("s".into(), ModelField::Values(samples))].into(),
-                ),
-            ),
-            (
-                "V".into(),
-                frame(
-                    &[("row", rows.len()), ("col", cols)],
-                    Fixture::sparse(rows.len() * cols, &Fixture::CALLED, PRESENT, calls),
-                ),
-            ),
-            (
-                "B".into(),
-                frame(
-                    &[("genome", length), ("col", cols)],
-                    Fixture::sparse(length * cols, &of_blocks, COVERED, blocks),
-                ),
-            ),
-        ]
-        .into()
-    }
-
-    fn dense(&self) -> MatrixTable {
-        let source = SourceId {
-            path: "vds".into(),
-            version: "1".into(),
-        };
-        let discrete = |name, key: &[&str]| {
-            let kind = DimensionKind::Discrete {
-                key: Key::Fields(key.iter().map(|name| Name::from(*name)).collect()),
-                ties: false,
-            };
-            (Name::from(name), Dimension::read(&source, name, kind))
-        };
-        let domain = Domain {
-            contig: "chr1".into(),
-            length: i32::try_from(Fixture::number(&self.0["length"])).unwrap(),
-        };
-        let [row, col] = [discrete("row", &["locus", "alt"]), discrete("col", &["s"])];
-        let genome = ("genome".into(), Dimension::continuous("genome", domain));
-        let read = |name: &str, roles: &[&(Name, Dimension)], fields: &[(&str, HailType)]| {
-            let roles = roles.iter().map(|role| (*role).clone()).collect();
-            let fields = fields.iter().map(|(name, ty)| ((*name).into(), ty.clone()));
-            Frame::read(&source, name, roles, fields.collect()).unwrap()
-        };
-        let (int, text, flag) = (HailType::Int32, HailType::Str, HailType::Bool);
-        let mut called = Fixture::CALLED.to_vec();
-        called.push((PRESENT, flag.clone()));
-        let rows = [
-            ("locus", int.clone()),
-            ("alt", text.clone()),
-            ("group", text.clone()),
-        ];
-        let blocks = [
-            ("DP", int.clone()),
-            ("GQ", int.clone()),
-            ("MIN_DP", int),
-            (COVERED, flag),
-        ];
-        let vds = VariantDataset::new(
-            read("R", &[&row], &rows),
-            read("C", &[&col], &[("s", text)]),
-            read("V", &[&row, &col], &called),
-            read("B", &[&genome, &col], &blocks),
-            vec!["s".into()],
-        );
-        vds.unwrap().to_dense_mt().unwrap()
-    }
+fn dense(fixture: &Fixture) -> MatrixTable {
+    let frames = fixture.frames();
+    let [rows, cols, calls, blocks] = ["R", "C", "V", "B"].map(|name| frames[name].clone());
+    let vds = VariantDataset::new(rows, cols, calls, blocks, vec!["s".into()]);
+    vds.unwrap().to_dense_mt().unwrap()
 }
 
 /// Some fields of a table, as rows.
@@ -462,9 +312,8 @@ fn rows_of(table: &Table, fields: &[&str], fixture: &Fixture) -> Vec<Vec<Value>>
 
 #[test]
 fn dense_calls_are_what_hail_2_makes_of_them() {
-    let json = include_str!("../../fixtures/to_dense_mt.json");
-    let fixture = Fixture(serde_json::from_str(json).unwrap());
-    let mt = fixture.dense();
+    let fixture = to_dense_mt();
+    let mt = dense(&fixture);
     let field = |mt: &MatrixTable, name| mt.field(name).unwrap();
     let aggregate = |name, args| Expr::aggregate(name, args).unwrap();
     let is_true = |condition| count().filter(&condition).unwrap();
@@ -499,12 +348,12 @@ fn dense_calls_are_what_hail_2_makes_of_them() {
     assert_eq!(rows_of(&by_col, &names, &fixture), numbers("by_col"));
 
     // The entries of a column, as an aggregation over that column alone. A filtered one counts as none.
-    let columns = Fixture::number(&fixture.0["n_cols"]);
+    let columns = Fixture::number(&fixture.json["n_cols"]);
     for (c, name) in (0..columns).map(|c| (c, format!("s{c:02}"))) {
         let name = Expr::literal(HailType::Str, Value::Str(name.into())).unwrap();
         let is_it = Expr::apply("==", vec![field(&mt, "s"), name]).unwrap();
         let own = |value: Expr| value.filter(&is_it).unwrap();
-        let fields = Fixture::CALLED.iter();
+        let fields = CALLED.iter();
         let fields = fields.map(|(name, _)| {
             (
                 Name::from(*name),
@@ -520,7 +369,7 @@ fn dense_calls_are_what_hail_2_makes_of_them() {
             .collect();
         let names: Vec<&str> = names.iter().map(|name| &**name).collect();
         let found = rows_of(&mt.annotate_rows(&fields).unwrap().rows(), &names, &fixture);
-        let types = Fixture::CALLED.iter().map(|(_, ty)| ty.clone());
+        let types = CALLED.iter().map(|(_, ty)| ty.clone());
         let types: Vec<HailType> = types.chain([HailType::Int64]).collect();
         let expected = fixture.list("entries").iter().map(|row| {
             let entry = &row[c];
@@ -554,9 +403,8 @@ fn dense_calls_are_what_hail_2_makes_of_them() {
 
 #[test]
 fn relatedness_is_what_hail_2_computes() {
-    let json = include_str!("../../fixtures/to_dense_mt.json");
-    let fixture = Fixture(serde_json::from_str(json).unwrap());
-    let mt = fixture.dense();
+    let fixture = to_dense_mt();
+    let mt = dense(&fixture);
     let calls = mt.field("LGT").unwrap();
     let action = mt.genetic_relatedness_matrix(&calls).unwrap().collect();
     let data = fixture.data();
@@ -570,6 +418,104 @@ fn relatedness_is_what_hail_2_computes() {
         extents: found.extents.clone(),
     };
     assert_eq!(same(&expected, &found), Ok(()));
+}
+
+/// What a program gives on the dataset that `fixtures/generate_sparse.py` writes, and what Hail 2 gave: a list of the
+/// outputs of each cell, by name.
+fn on_sparse_entries(program: &str, expected: impl Fn(&Json) -> Vec<Json>) {
+    let ints = HailType::array(HailType::Int32);
+    let calls = [
+        ("LGT", HailType::Call),
+        ("LA", ints),
+        ("DP", HailType::Int32),
+        ("GQ", HailType::Int32),
+    ];
+    let rows = [
+        ("locus", HailType::Int32),
+        ("alleles", HailType::array(HailType::Str)),
+    ];
+    let json = include_str!("../../fixtures/sparse_methods.json");
+    let fixture = Fixture::new(json, &["locus", "alleles"], &rows, &calls);
+    let frames: Vec<Frame> = fixture.frames().into_values().collect();
+    let mut text = program.to_owned();
+    for frame in &frames {
+        let FrameKind::Read { source, name } = frame.kind() else {
+            unreachable!("it is stored")
+        };
+        let stored = format!("`{}`@`{}`.{name}", source.path, source.version);
+        text = text.replace(&format!("{{{name}}}"), &stored);
+    }
+    let kinds = [
+        ("row", "key(locus, alleles)".to_owned()),
+        ("col", "key(s)".to_owned()),
+        (
+            "genome",
+            format!("continuous(chr1, 1..{})", fixture.json["length"]),
+        ),
+        ("exon", "key(start, end)".to_owned()),
+    ];
+    let is_used = |role: &str| {
+        ["[", ", "]
+            .iter()
+            .any(|at| program.contains(&format!("{at}{role}")))
+    };
+    let used = kinds.iter().filter(|(role, _)| is_used(role));
+    let dims: String = used
+        .map(|(role, kind)| format!("  {role} : {kind}\n"))
+        .collect();
+    let text = format!("dims:\n{dims}\n{text}");
+    let action = Action::parse(&text, &frames).unwrap_or_else(|error| panic!("{error}\n{text}"));
+    let data = fixture.data();
+    let read = |_: &SourceId, frame: &Name| data[frame].clone();
+    let found = eval(&action, &read, OnError::Raise).unwrap();
+
+    let cells = expected(&fixture.json);
+    let of_field = |(name, found): (&Name, &ModelField)| {
+        let ModelField::Values(found) = found else {
+            panic!("{name} is an index field")
+        };
+        let types = [HailType::Str, HailType::Int64, HailType::Float64];
+        let is_of = |ty: &&HailType| found.iter().any(|x| *x != Value::NA && x.has_type(ty));
+        let ty = types.iter().find(is_of).unwrap();
+        let values = cells.iter().map(|cell| Fixture::value(ty, &cell[&**name]));
+        (name.clone(), ModelField::Values(values.collect()))
+    };
+    let expected = ModelFrame {
+        fields: found.fields.iter().map(of_field).collect(),
+        extents: found.extents.clone(),
+    };
+    assert_eq!(same(&expected, &found), Ok(()));
+    // What Hail 2 returns, and the program does not.
+    let outputs = cells[0].as_object().unwrap().keys();
+    let left_out: Vec<_> = outputs
+        .filter(|name| !found.fields.contains_key(name.as_str()))
+        .collect();
+    assert!(
+        left_out.iter().all(|name| name.starts_with("r_")),
+        "{left_out:?}"
+    );
+}
+
+#[test]
+fn sample_qc_is_what_hail_2_computes() {
+    on_sparse_entries(sparse::ALL_OF_SAMPLE_QC, |json| {
+        json["sample_qc"].as_array().unwrap().clone()
+    });
+}
+
+#[test]
+fn interval_coverage_is_what_hail_2_computes() {
+    on_sparse_entries(sparse::ALL_OF_INTERVAL_COVERAGE, |json| {
+        // The last role of a model frame is the interval.
+        let intervals = json["interval_coverage"].as_array().unwrap();
+        let samples = intervals[0].as_array().unwrap().len();
+        let of_sample = |c| {
+            intervals
+                .iter()
+                .map(move |samples: &Json| samples[c].clone())
+        };
+        (0..samples).flat_map(of_sample).collect()
+    });
 }
 
 fn error(method: &Method) -> Hail2Error {

@@ -5,8 +5,8 @@ Decides: `docs/modules/primitives.html#ten-primitives`
 ## The problem
 
 The prototype runs `sample_qc` and `interval_coverage` on the calls and the reference blocks of a VDS that stay sparse (`docs/modules/lower.html#sparse-lists`).
-They give what the model gives, on generated data.
-Neither was compared with Hail 2 as a whole, and `sample_qc` was not timed.
+They give what the model and Hail 2 give, and were timed against both (`docs/modules/engine.html#sparse-against-hail-2`).
+Some pages still describe a row for each call and block, and one decision is open.
 
 ## The pipelines
 
@@ -75,10 +75,8 @@ Two things in them are worth keeping: the allele counts of a strip are one list,
 
 ## Steps
 
-1. Compare the results with Hail 2's, and the time with Hail 2, and for `sample_qc` with a plain loop.
-   Watch `take_places` on lists of lists, such as `F.ac`: it copies the inner list for every call.
-2. Bring the pages below up to date.
-3. Say whether the plans went through the ten primitives, or `lower` chose them from the brackets.
+1. Bring the pages below up to date.
+2. Say whether the plans went through the ten primitives, or `lower` chose them from the brackets.
 
 ## Pages that still have a row for each call and block
 
@@ -89,6 +87,5 @@ Two things in them are worth keeping: the allele counts of a strip are one list,
 
 ## Done when
 
-- Both methods give what the model and Hail 2 give, in one process and on workers.
 - The open decision is closed, and the pages above are up to date.
 - `docs/modules/lower.html#risks` says which sparse forms hold.

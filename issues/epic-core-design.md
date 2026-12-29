@@ -15,7 +15,7 @@ The parts that have not run and are most likely to change the design are sparse 
 In order. Each step adds as few new parts as it can, so that a failure points at one of them.
 
 1. **Entries that stay sparse:** `issues/sparse-entries-in-the-prototype.md`.
-   The prototype runs `hl.vds.sample_qc` and `hl.vds.interval_coverage`. What is left is to compare both with Hail 2.
+   The prototype runs `hl.vds.sample_qc` and `hl.vds.interval_coverage`. They give what Hail 2 gives, faster (`docs/modules/engine.html#sparse-against-hail-2`). What is left is to bring pages up to date, and to close an open decision.
    - Would change the design: `lower` not following from the statement and the layouts of its inputs (`docs/modules/lower.html#risks`).
 2. **Alleles as a dimension:** `issues/alleles-as-a-dimension.md`.
    This is the first ragged dimension that is not the places in a block.

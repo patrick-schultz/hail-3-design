@@ -46,5 +46,9 @@ path = "../../benchmarks/matrix_product/product.rs"
 name = "placement"
 path = "../../benchmarks/placement/placement.rs"
 
+[[example]]
+name = "vds_methods"
+path = "../../benchmarks/vds_methods/vds_methods.rs"
+
 [lints]
 workspace = true

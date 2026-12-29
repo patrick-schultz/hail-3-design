@@ -32,6 +32,7 @@ Built so far, for dense data, dense calls from a VDS, and relatedness matrices o
 - `benchmarks/hail2`: a comparison with Hail 2 and a hand-written loop.
 - `benchmarks/dense_calls`: dense calls from a VDS, against a hand-written sweep.
 - `benchmarks/coverage`: what the reference data adds up to in each exon, against a hand-written loop.
+- `benchmarks/vds_methods`: `sample_qc` and `interval_coverage` on a VDS, against Hail 2.
 - `benchmarks/matrix_product`: a relatedness matrix, against a loop that calls the same library.
 
 To try it, with [uv](https://docs.astral.sh/uv/):

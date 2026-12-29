@@ -243,6 +243,76 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       The scripts are in <code>benchmarks/hail2</code>.
     </p>
 
+    <h4 id="sparse-against-hail-2">Two methods on a VDS</h4>
+    <p>
+      <code>hl.vds.sample_qc</code> and <code>hl.vds.interval_coverage</code> were compared the same way, with every output but the four ratios of <code>sample_qc</code>.
+      The generated VDS has 4,000 samples, 32,768 variants over 819,200 loci, of which 18,538 have a call, 2.6 million calls and 11.8 million reference blocks, in eight strips, and there are 400 exons of 150 loci.
+      All the results were equal <em>(run on 56.0.0 and Hail 0.2.139, Apple M5 Max)</em>:
+    </p>
+    <div class="table-wrap">
+      <table>
+      <thead>
+        <tr>
+          <th>Method</th>
+          <th>Threads</th>
+          <th>Prototype</th>
+          <th>Loop</th>
+          <th>Hail&nbsp;2</th>
+          <th>Hail&nbsp;2 / prototype</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>sample_qc</code></td>
+          <td>1</td>
+          <td>0.64&nbsp;s</td>
+          <td>0.15&nbsp;s</td>
+          <td>22.5&nbsp;s</td>
+          <td>35</td>
+        </tr>
+        <tr>
+          <td><code>sample_qc</code></td>
+          <td>8</td>
+          <td>0.110&nbsp;s</td>
+          <td>0.038&nbsp;s</td>
+          <td>4.1&nbsp;s</td>
+          <td>37</td>
+        </tr>
+        <tr>
+          <td><code>interval_coverage</code></td>
+          <td>1</td>
+          <td>0.31&nbsp;s</td>
+          <td></td>
+          <td>57.9&nbsp;s</td>
+          <td>190</td>
+        </tr>
+        <tr>
+          <td><code>interval_coverage</code></td>
+          <td>8</td>
+          <td>0.083&nbsp;s</td>
+          <td></td>
+          <td>12.1&nbsp;s</td>
+          <td>150</td>
+        </tr>
+      </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>The likely reason is that Hail&nbsp;2 goes through every cell.</strong>
+      Its reference data has a row for each locus where some block starts, which here is almost all of them, and each row has a place for every sample.
+      That is 3.3 billion places for 11.8 million blocks, where a <a href="layout.html#levels">sparse list</a> has only the blocks.
+      So the ratio should grow with the number of samples, which was not measured.</li>
+      <li><strong>The plan for <code>sample_qc</code> takes four times as long as the loop,</strong> and no single part explains it.
+      Of its time on one thread, 45% goes to the eight thresholds over the reference blocks, a third to the counts over the calls, and most of the rest to reading.
+      Reading the allele counts at the place of each call, which copies them, is 6%.</li>
+      <li><strong>Each threshold computes the length of every block again,</strong> because DataFusion does not share a subexpression between lambdas.
+      A projection below the aggregate that computes the lengths once would avoid it.
+      What that saves is not measured.</li>
+      <li><strong>Hail&nbsp;2 did not have to return its results,</strong> and the prototype’s times include making Arrow batches of them.
+      The time of a loop for coverage is <a href="../topics/walkthroughs.html#coverage-against-loops">measured on its own</a>.
+      The scripts are in <code>benchmarks/vds_methods</code>.</li>
+    </ul>
+
     <h3 id="run-report">The report after a run</h3>
     <p>
       For each stage a user sees the number of tasks, the work per task, the median and longest time, the peak memory, and the time lost to tasks that failed.
@@ -255,8 +325,8 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
-      <li><strong>The <a href="#against-hail-2">comparison with Hail&nbsp;2</a> covers three simple pipelines.</strong>
-      It has no aggregation by group within a row, no join and nothing sparse, and it ran on one machine with a local disk.</li>
+      <li><strong>The <a href="#against-hail-2">comparison with Hail&nbsp;2</a> covers three dense pipelines and two methods on a VDS.</strong>
+      It has no aggregation by group within a row and no lookup in a large table, the data was generated, and it ran on one machine with a local disk.</li>
       <li><strong>The size of a batch counts entries, not bytes.</strong>
       It was measured on one machine, with 4-byte entry fields.
       An entry that holds an array or a string is larger, and a slower kernel may prefer another size.
