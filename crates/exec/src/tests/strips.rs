@@ -34,8 +34,8 @@ use crate::storage::{Datasets, NewDataset, NewSparse, NewStrips, StorageError, S
 
 /// A dataset with calls and reference data, and how to store it.
 #[derive(Clone, Debug)]
-struct Case {
-    dataset: Dataset,
+pub(super) struct Case {
+    pub(super) dataset: Dataset,
     calls: Frame,
     blocks: Frame,
     /// The first locus of each strip but the first.
@@ -46,7 +46,7 @@ struct Case {
     seeds: Vec<usize>,
 }
 
-fn case(choices: &mut Choices) -> Case {
+pub(super) fn case(choices: &mut Choices) -> Case {
     let mut some = |from: usize, to: usize| -> Vec<usize> {
         (from..to).filter(|_| choices.one_in(3)).collect()
     };
@@ -66,7 +66,25 @@ fn case(choices: &mut Choices) -> Case {
 }
 
 impl Case {
-    fn data(&self, name: &str) -> ModelFrame {
+    /// The dataset in three strips.
+    pub(super) fn in_threes(dataset: Dataset, calls: Frame, blocks: Frame) -> Case {
+        Case {
+            dataset,
+            calls,
+            blocks,
+            edges: vec![2, 4],
+            cuts: vec![],
+            seeds: vec![0; 8],
+        }
+    }
+
+    /// The same with alleles, and calls that count them among those that each entry has.
+    pub(super) fn with_alleles(mut self, choices: &mut Choices) -> Case {
+        (self.dataset, self.calls) = self.dataset.with_alleles(choices);
+        self
+    }
+
+    pub(super) fn data(&self, name: &str) -> ModelFrame {
         let source = SourceId {
             path: "vds".into(),
             version: "1".into(),
@@ -176,7 +194,7 @@ impl Case {
         vds.unwrap().to_dense_mt().unwrap()
     }
 
-    async fn store(&self, engine: &Engine) -> Result<StoredDataset, StorageError> {
+    pub(super) async fn store(&self, engine: &Engine) -> Result<StoredDataset, StorageError> {
         engine.write(PATH, &self.new_dataset()).await?;
         engine.open(PATH).await
     }
@@ -336,20 +354,12 @@ proptest! {
     }
 }
 
-/// Lists that have only some places can be read by what makes tiles of them, and by nothing else yet.
+/// A result has a value for every row and in every place.
 #[test]
 fn what_does_not_know_of_missing_places_cannot_read_them() {
     let choices = &mut Choices::new(vec![4, 3]);
     let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
-    let (edges, seeds) = (vec![2, 4], vec![0; 8]);
-    let case = Case {
-        dataset,
-        calls,
-        blocks,
-        edges,
-        cuts: vec![],
-        seeds,
-    };
+    let case = Case::in_threes(dataset, calls, blocks);
     let engine = engine(2, 2);
     let stored = block_on(case.store(&engine)).unwrap();
     let calls = stored.frame("V").unwrap();
@@ -371,13 +381,15 @@ V [strip, col] = read {path}@{version}.V {{DP[sparse r : row] fill NA, present[s
         path = format!("`{}`", source.path),
         version = format!("`{}`", source.version),
     );
-    for rest in [
-        "collect V",
-        "F [col] = { dp[c] <- mean(V.DP[strip, c][r]) }\ncollect F",
+    for (rest, form) in [
+        ("collect V", "reading lists that have only some places"),
+        (
+            "F [col] = { dp[c] <- mean(V.DP[strip, c][r])  fill nan }\ncollect F",
+            "reading rows that can be missing",
+        ),
     ] {
         let action = ScheduledAction::parse(&format!("{read}{rest}"), &frames).unwrap();
         let error = lower(&action, &datasets).unwrap_err();
-        let form = "reading lists that have only some places";
         assert!(
             matches!(error, LowerError::NotBuilt { form: found, .. } if found == form),
             "{error}"
@@ -391,14 +403,7 @@ V [strip, col] = read {path}@{version}.V {{DP[sparse r : row] fill NA, present[s
 fn dense_calls_lower_to_these_plans() {
     let choices = &mut Choices::new(vec![4, 3]);
     let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
-    let case = Case {
-        dataset,
-        calls,
-        blocks,
-        edges: vec![2, 4],
-        cuts: vec![],
-        seeds: vec![0; 8],
-    };
+    let case = Case::in_threes(dataset, calls, blocks);
     let engine = engine(2, 2);
     let mt = block_on(case.dense_mt(&engine));
     let depth = Named::aggregate("mean", [field("DP")], None);

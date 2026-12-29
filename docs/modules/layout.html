@@ -489,11 +489,10 @@ Table:         G
       <ul>
         <li><code>filter_alleles</code> and <code>split_multi</code> become the ordinary restrict and reindex primitives along a dimension (<a href="primitives.html#the-layout-interface-ten-primitives">the primitives</a>), in place of bespoke array rewriting.</li>
         <li>Per-allele aggregates use <code>each(A)</code> along a named level, with lengths known to match.</li>
-        <li><strong>Local alleles are a sparse fiber.</strong>
-        In a VDS, <code>LA</code> lists which of a row’s alleles a sample carries, and <code>LAD</code> holds one depth per listed allele.
-        Once the ids in <code>LA</code> are turned into places, that is an index list plus a value list, with fill <code>0</code>.
-        Hail’s <code>local_to_global(LAD, LA, n_alleles, fill_value=0, number='R')</code> is the sparse-to-dense conversion of <a href="#converting-between-layouts">converting between layouts</a>.
-        This is the proof of concept for sparse fibers, on real data.</li>
+        <li><strong>The local alleles of a call are a dimension too,</strong> and <code>LA</code> is its index field into the alleles.
+        <code>LAD</code> has one depth for each, and <code>LGT</code> points to them.
+        They cannot be only the places of a sparse level over the alleles, because <code>LGT</code> has to point to what is present, and an index field into the alleles can point to any.
+        Hail’s <code>local_to_global(LAD, LA, n_alleles, fill_value=0, number='R')</code> is then a scatter through <code>LA</code>.</li>
       </ul>
     </div>
     <ul>
@@ -501,7 +500,8 @@ Table:         G
       Its dimension table is keyed by the parent dimension, <code>(rid, a)</code>, and an Arrow list’s offsets carry the ragged extent.</li>
       <li><strong><code>PL</code> and <code>LPL</code> are indexed by genotype</strong> (unordered allele pairs), a dimension derived from the allele dimension.
       Restricting alleles must remap it, as <code>number='G'</code> does in <code>local_to_global</code>.
-      This is not designed yet.</li>
+      This is not designed yet.
+      Working out the alleles is <a href="../../issues/alleles-as-a-dimension.md">an issue of its own</a>.</li>
       <li><strong>Phenotypes do not need a stored third dimension.</strong>
       <code>Y</code> spans <code>{sample, phenotype}</code> and association results span <code>{variant, phenotype}</code>; the three-dimension product <code>G[v,s] · Y[s,p]</code> exists only inside an expression, until the sum over samples removes it.
       What that needs is one dimension shared between two datasets (here the sample dimension), which no dataset in the first version has.</li>

@@ -11,9 +11,10 @@
 //! dimension that the grid cuts, which is what they mean. A block without its places means itself, so
 //! reducing the places is a reduction through the grid.
 //!
-//! Not built yet: missing rows, with `else` and `for every`, except those that a Lookup does not find and
-//! those of a reduction that a weight lets nothing through to;
-//! loop orders; filters, sorts and lookups of blocks; two variables over places in one block; joins
+//! What a statement makes of rows that are not stored is decided by [`combine`](crate::combine). An input that
+//! is read as its fill where it has nothing is [optional](Scheduled::is_optional).
+//!
+//! Not built yet: `for every`; loop orders; filters, sorts and lookups of blocks; two variables over places in one block; joins
 //! through an index field, but for those to a tile; several branches that are not over the same variables;
 //! writing through an index field, but to a group or out of a block; the elements of an array and the ties
 //! of a key as ragged roles.
@@ -28,7 +29,8 @@ use super::{
     Action, BLOCK, Body, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError,
     FrameKind, Grid, IndexType, Input, Key, SourceId, Statement, Subscript, THIS, Term,
 };
-use crate::aggregators;
+use crate::aggregators::{self, Aggregator};
+use crate::combine::{Decision, InputKind, Operand, Sent, decide};
 use crate::expr::{Env, Expr, FieldRef, TypeError, TypedExpr, check};
 use crate::layout::{Coord, Layout, Level, Rows, Stored, StoredField, index_values};
 use crate::types::{HailType, Name, Value, key_order, unused_name};
@@ -53,6 +55,20 @@ struct Node {
     leaves_out: bool,
     /// An unscheduled frame over the top-level dimensions, for when no field is one of its own.
     rows: Option<Frame>,
+    missing: Missing,
+}
+
+/// What of a frame is not stored.
+#[derive(Clone, Debug, Default)]
+struct Missing {
+    /// Whether a row can be missing.
+    rows: bool,
+    /// The nested roles whose lists have only some places, and how those are stored.
+    sparse: BTreeMap<Name, Coord>,
+    /// What each field that can be missing reads as.
+    fills: BTreeMap<Name, Value>,
+    /// The inputs that are read as their fills where they have nothing.
+    optional: BTreeSet<Name>,
 }
 
 /// The roles that the extents of others depend on, or the same for variables.
@@ -506,7 +522,20 @@ impl Scheduled {
         }
         // With lists, the rows are not the coordinates of the frame.
         let rows = sparse.is_empty().then(|| read.frame.clone());
-        Scheduled::new(top, fields, ragged, rows, ScheduledKind::Strips(read))
+        let sparse = sparse.into_iter();
+        let fills = read.fields.iter();
+        let missing = Missing {
+            rows: read.layout.rows == Rows::Some,
+            sparse: sparse
+                .map(|(role, coord)| (role.clone(), coord.clone()))
+                .collect(),
+            fills: fills
+                .filter_map(|name| Some((name.clone(), read.fill(name)?.clone())))
+                .collect(),
+            optional: BTreeSet::new(),
+        };
+        let kind = ScheduledKind::Strips(read);
+        Ok(Scheduled::new(top, fields, ragged, rows, kind)?.with_missing(missing))
     }
 
     /// The same read, with these partitions.
@@ -848,8 +877,16 @@ impl Scheduled {
             depend(&mut ragged, role, others.clone())?;
         }
         let statement = in_order(erased.typed(statement)?)?;
+        let missing = missing(&statement)?;
         let kind = ScheduledKind::Statement(statement);
-        Scheduled::new(top, fields, ragged, rows, kind)
+        Ok(Scheduled::new(top, fields, ragged, rows, kind)?.with_missing(missing))
+    }
+
+    fn with_missing(self, missing: Missing) -> Scheduled {
+        Scheduled(Arc::new(Node {
+            missing,
+            ..Node::clone(&self.0)
+        }))
     }
 
     /// The same frame, computed before the frames that read it. With an empty first bracket it is
@@ -916,8 +953,18 @@ impl Scheduled {
         {
             return Err(none());
         }
+        let fills = statement.outputs.iter().map(|output| {
+            let aggregator = aggregator_of(output).expect("it was looked at");
+            (output.name.clone(), aggregator.empty())
+        });
+        let missing = Missing {
+            rows: true,
+            fills: fills.collect(),
+            ..self.0.missing.clone()
+        };
         Ok(Scheduled(Arc::new(Node {
             leaves_out: true,
+            missing,
             ..Node::clone(&self.0)
         })))
     }
@@ -978,6 +1025,7 @@ impl Scheduled {
             boxes: None,
             leaves_out: false,
             rows,
+            missing: Missing::default(),
         })))
     }
 
@@ -1048,28 +1096,17 @@ impl Scheduled {
 
     /// How the places of a nested role are stored, if its lists have only some of them.
     pub fn sparse(&self, role: &Name) -> Option<&Coord> {
-        let ScheduledKind::Strips(read) = self.kind() else {
-            return None;
-        };
-        let mut sparse = read.layout.sparse().into_iter();
-        let (_, coord) = sparse.find(|(name, _)| *name == role)?;
-        Some(coord)
+        self.0.missing.sparse.get(role)
     }
 
-    /// What a field reads as where a row is missing, or `None` if every row is there.
-    pub fn fill(&self, field: &Name) -> Option<Value> {
-        match self.kind() {
-            ScheduledKind::Strips(read) => read.fill(field).cloned(),
-            ScheduledKind::Statement(statement) if self.0.leaves_out => {
-                let mut outputs = statement.outputs.iter();
-                let output = outputs.find(|output| output.name == *field)?;
-                let args = output.body.terms().first()?.args.iter();
-                let types: Vec<HailType> = args.map(|arg| arg.ty().clone()).collect();
-                let aggregator = aggregators::resolve(output.aggregator.as_ref()?, &types);
-                Some(aggregator?.empty())
-            }
-            _ => None,
-        }
+    /// What a field reads as where nothing is stored, or `None` if something always is.
+    pub fn fill(&self, field: &Name) -> Option<&Value> {
+        self.0.missing.fills.get(field)
+    }
+
+    /// Whether this statement visits the rows that an input does not have too, and reads its fills there.
+    pub fn is_optional(&self, input: &Name) -> bool {
+        self.0.missing.optional.contains(input)
     }
 
     /// Whether the frames that read this one have it as a value in their plans.
@@ -1079,10 +1116,9 @@ impl Scheduled {
 
     /// The columns of the relation.
     pub fn layout(&self) -> Layout {
-        let rows = match self.kind() {
-            ScheduledKind::Strips(read) => read.layout.rows,
-            _ if self.0.leaves_out => Rows::Some,
-            _ => Rows::Every,
+        let rows = match self.0.missing.rows {
+            true => Rows::Some,
+            false => Rows::Every,
         };
         let top = self
             .top()
@@ -1102,7 +1138,7 @@ impl Scheduled {
                     (role.clone(), coord.map_or(Level::Dense, Level::Sparse))
                 })
                 .collect(),
-            fill: self.fill(&field.name),
+            fill: self.fill(&field.name).cloned(),
             stored: field.stored.clone(),
         });
         Layout {
@@ -1553,6 +1589,148 @@ fn held(
         // The key is in lists.
         ScheduledBody::Lookup(_) => Some(Coord::Position),
     }
+}
+
+fn aggregator_of(output: &ScheduledOutput) -> Option<Arc<dyn Aggregator>> {
+    let args = output.body.terms().first()?.args.iter();
+    let types: Vec<HailType> = args.map(|arg| arg.ty().clone()).collect();
+    aggregators::resolve(output.aggregator.as_ref()?, &types)
+}
+
+/// What a statement has nothing for, by what its inputs do not have.
+fn missing(statement: &ScheduledStatement) -> Result<Missing, FrameError> {
+    let base = statement.extends.as_ref();
+    let base_frame = base.map(|base| Ok::<_, FrameError>(&statement.input(base)?.frame));
+    let base_frame = base_frame.transpose()?;
+    // A Lookup reads `NA` where it finds nothing, and the rows that a weight leaves out are read only behind
+    // an `if`, which `lower` checks.
+    let is_told = |input: &ScheduledInput| input.lookup().is_none() && !input.frame.0.leaves_out;
+    let operand = |input: &ScheduledInput| {
+        let missing = &input.frame.0.missing;
+        let has_lists = missing
+            .sparse
+            .keys()
+            .any(|role| input.at.contains_key(role));
+        (is_told(input) && (missing.rows || has_lists)).then(|| missing.fills.clone())
+    };
+    let aggregators: Vec<_> = statement.outputs.iter().map(aggregator_of).collect();
+    let branches = statement
+        .outputs
+        .iter()
+        .map(|output| output.body.branches());
+    let mut optional = BTreeSet::new();
+    let mut found: Option<(Vec<&Name>, Decision)> = None;
+    for branch in 0..branches.max().unwrap_or(0) {
+        let sent = statement.outputs.iter().zip(&aggregators);
+        let sent = sent.filter_map(|(output, aggregator)| {
+            let term = output.body.terms().get(branch)?;
+            let sent = Sent {
+                args: &term.args,
+                weight: term.weight.as_ref(),
+                aggregator: aggregator.as_deref(),
+            };
+            Some((&output.name, sent))
+        });
+        let (names, sent): (Vec<&Name>, Vec<Sent>) = sent.unzip();
+        // Each branch loops over what it reads.
+        let is_alone = statement
+            .outputs
+            .iter()
+            .all(|output| output.body.branches() == 1);
+        let reads = |input: &ScheduledInput| {
+            let exprs = sent
+                .iter()
+                .flat_map(|sent| sent.args.iter().chain(sent.weight));
+            let mut read = exprs.flat_map(TypedExpr::fields_read);
+            is_alone || read.any(|field| field.input == input.name)
+        };
+        let operands = statement.inputs.iter().filter(|input| reads(input));
+        let operands = operands.map(|input| {
+            let fills = operand(input);
+            Operand {
+                input: &input.name,
+                rows: match fills {
+                    Some(_) => Rows::Some,
+                    None => Rows::Every,
+                },
+                fills: fills.unwrap_or_default(),
+            }
+        });
+        let operands: Vec<Operand> = operands.collect();
+        let decision = decide(&sent, &operands, base);
+        let kinds = operands.iter().zip(&decision.kinds);
+        let kinds = kinds.filter(|(_, kind)| **kind == InputKind::Optional);
+        optional.extend(kinds.map(|(operand, _)| operand.input.clone()));
+        let is_missing = decision.rows == Rows::Some;
+        if found
+            .as_ref()
+            .is_none_or(|(_, first)| is_missing && first.rows == Rows::Every)
+        {
+            found = Some((names, decision));
+        }
+    }
+
+    // A list that is made at the places of another has those.
+    let mut sparse = BTreeMap::new();
+    let maps = statement.outputs.iter();
+    let maps = maps.filter(|output| output.aggregator.is_none());
+    for (role, var) in maps.flat_map(|output| &output.nested) {
+        for input in statement.inputs.iter().filter(|input| is_told(input)) {
+            let mut lists = input.frame.0.missing.sparse.iter();
+            let is_there = |(role, _): &(&Name, &Coord)| input.var(role) == Some(var);
+            if let Some((_, coord)) = lists.find(is_there)
+                && !optional.contains(&input.name)
+            {
+                sparse.insert(role.clone(), coord.clone());
+            }
+        }
+    }
+    // Whether an input that has nothing somewhere has no row for it, and not only a place that is in no list.
+    let has_no_row = |input: &ScheduledInput| {
+        let missing = &input.frame.0.missing;
+        let mut top = statement.top.iter().filter_map(|(_, target)| target.var());
+        let is_listed = |var| {
+            let mut roles = missing.sparse.keys();
+            roles.any(|role| input.var(role) == Some(var))
+        };
+        is_told(input) && (missing.rows || top.any(is_listed))
+    };
+    let rows = match (base_frame, &found) {
+        (Some(base), _) => base.0.missing.rows,
+        // There is one row, whatever was reduced.
+        _ if statement.top.is_empty() => false,
+        (None, Some((_, decision))) if decision.rows == Rows::Some => {
+            let inputs = statement.inputs.iter();
+            let mut required = inputs.filter(|input| !optional.contains(&input.name));
+            // If each is optional, a row that one has is there.
+            required.any(has_no_row) || statement.inputs.iter().all(has_no_row)
+        }
+        (None, _) => false,
+    };
+    let mut fills = BTreeMap::new();
+    for output in &statement.outputs {
+        let mut nested = output.nested.iter();
+        if !rows && !nested.any(|(role, _)| sparse.contains_key(role)) {
+            continue;
+        }
+        let no_fill = || FrameError::NoFill(output.name.clone());
+        let is_from_elsewhere = base.is_some_and(|base| optional.contains(base));
+        let (names, decision) = found.as_ref().ok_or_else(no_fill)?;
+        let place = names.iter().position(|name| **name == output.name);
+        let fill = place.and_then(|place| decision.fills[place].clone());
+        let fill = fill.filter(|_| !is_from_elsewhere).ok_or_else(no_fill)?;
+        fills.insert(output.name.clone(), fill);
+    }
+    if let Some(base) = base_frame {
+        sparse.extend(base.0.missing.sparse.clone());
+        fills.extend(base.0.missing.fills.clone());
+    }
+    Ok(Missing {
+        rows,
+        sparse,
+        fills,
+        optional,
+    })
 }
 
 /// The fields of the input a statement extends.

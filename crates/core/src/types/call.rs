@@ -38,6 +38,21 @@ pub fn unpack(call: i32) -> Option<(Vec<u32>, bool)> {
     Some((alleles, phased))
 }
 
+/// The alleles of a packed call, one by one.
+pub(crate) fn alleles(call: i32) -> impl Iterator<Item = u32> {
+    let representation = call.cast_unsigned() >> 3;
+    let ploidy = (call >> 1).cast_unsigned() & 3;
+    let each = match ploidy {
+        0 => [0, 0],
+        1 => [representation, 0],
+        _ => {
+            let (j, k) = pair(representation);
+            [j, if call & 1 == 1 { k - j } else { k }]
+        }
+    };
+    each.into_iter().take(ploidy.min(2) as usize)
+}
+
 /// The pair with this number. Pairs `(j, k)` with `j <= k` are numbered along `k`: (0,0), (0,1), (1,1),
 /// (0,2), … A phased call `j|k` is stored as the pair `(j, j + k)`.
 pub(crate) fn pair(index: u32) -> (u32, u32) {

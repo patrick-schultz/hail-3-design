@@ -2,6 +2,7 @@
 //! in its parent's own `tests` subtree.
 
 mod aggregators;
+mod combine;
 mod expr;
 mod frames;
 mod functions;

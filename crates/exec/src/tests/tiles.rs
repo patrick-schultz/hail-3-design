@@ -322,7 +322,7 @@ fn a_statement_over_tiles_is_not_built() {
         lowered.unwrap_err().to_string()
     };
     assert!(error(&[]).contains("over two nested variables is not built yet"));
-    assert!(error(&[("cb", "cb")]).contains("keeps a top-level variable is not built yet"));
+    assert!(error(&[("cb", "cb")]).contains("every row of a top-level variable is not built yet"));
 }
 
 #[test]

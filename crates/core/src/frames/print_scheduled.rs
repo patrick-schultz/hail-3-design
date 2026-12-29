@@ -113,7 +113,7 @@ pub(super) fn literal(ty: &HailType, value: &Value) -> String {
     from_fn(|f| write_literal(f, ty, value)).to_string()
 }
 
-fn fill(ty: &HailType, value: &Value) -> String {
+pub(super) fn fill(ty: &HailType, value: &Value) -> String {
     match value {
         Value::NA => "NA".into(),
         value => literal(ty, value),
@@ -805,7 +805,17 @@ impl<'a> WrittenStatement<'a> {
         );
         match input.lookup() {
             Some(_) => format!("({read} else NA)"),
-            None => read,
+            None => match input.frame.fill(&field.field) {
+                Some(value) if self.frame.is_optional(&input.name) => {
+                    let ty = input
+                        .frame
+                        .field(&field.field)
+                        .and_then(|field| field.value_type());
+                    let ty = ty.expect("what has a fill is a value");
+                    format!("({read} else {})", fill(ty, value))
+                }
+                _ => read,
+            },
         }
     }
 
@@ -860,7 +870,14 @@ impl<'a> WrittenStatement<'a> {
         let is_named = is_repeated(self.frame, Some(&output.name));
         let nested = output.nested.iter().map(|(role, var)| {
             let over = self.statement.dimension(var).expect("it was found");
-            subscript(role, &self.vars[var], is_named || role != over.label())
+            let written = subscript(role, &self.vars[var], is_named || role != over.label());
+            match self.frame.sparse(role) {
+                None => written,
+                Some(coord) => {
+                    let written = self.names.stored_as(written, encoding_of(coord, over));
+                    format!("{SPARSE} {written}")
+                }
+            }
         });
         let nested = nested_bracket(nested.collect());
         let mut left = format!("{}{}{nested}", Written(&output.name), self.to(is_named));
@@ -924,7 +941,7 @@ impl<'a> WrittenStatement<'a> {
             let field = self.frame.field(&output.name).expect("it was found");
             format!(
                 "  fill {}",
-                fill(field.value_type().expect("it was combined"), &value)
+                fill(field.value_type().expect("it was combined"), value)
             )
         });
         let [weight, fill] = [weight, fill].map(Option::unwrap_or_default);

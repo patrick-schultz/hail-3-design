@@ -27,7 +27,9 @@ use datafusion_proto::bytes::{
     physical_plan_from_bytes_with_extension_codec, physical_plan_to_bytes_with_extension_codec,
 };
 use datafusion_proto::physical_plan::PhysicalExtensionCodec;
-use hail_core::aggregators::{Aggregator, Groups, each, over, registry, resolve, tile_of_first};
+use hail_core::aggregators::{
+    Aggregator, Groups, each, over, registry, resolve, scatter, tile_of_first,
+};
 use hail_core::functions::lists::shared;
 use hail_core::testing::values::exact_value;
 use hail_core::testing::{Choices, generated};
@@ -67,6 +69,7 @@ fn case(choices: &mut Choices) -> Case {
     let args = match resolve(name, &[]) {
         Some(_) => vec![],
         None if name == "dot" => vec![HailType::Float64; 2],
+        None if name == "allele_counts" => vec![HailType::Call],
         None => vec![choices.pick(&numbers).clone()],
     };
     let leaf = resolve(name, &args).expect("it takes a number");
@@ -75,24 +78,40 @@ fn case(choices: &mut Choices) -> Case {
     let mut types = args;
     types.extend(weighted.then_some(HailType::Bool));
 
-    let combinator = choices.below(3);
+    let combinator = choices.below(4);
     let (name, aggregator) = match combinator {
         0 => (name.into(), leaf),
         1 => (format!("over({name})"), over(leaf)),
-        _ => (format!("each({name})"), each(leaf)),
+        2 => (format!("each({name})"), each(leaf)),
+        _ => (format!("scatter({name})"), scatter(leaf)),
     };
     let count = choices.below(8);
+    // How many places there are to send to, which every row says.
+    let places = 1 + choices.below(3);
     let mut row = || {
         let length = choices.below(4);
         let mut value = |ty| match combinator {
             0 => exact_value(choices, ty),
             _ => Value::Array((0..length).map(|_| exact_value(choices, ty)).collect()),
         };
-        types.iter().map(&mut value).collect()
+        let values: Vec<Value> = types.iter().map(&mut value).collect();
+        if combinator < 3 {
+            return values;
+        }
+        let place = |choices: &mut Choices| match choices.below(places + 1) {
+            0 => Value::NA,
+            place => Value::Int64(place as i64 - 1),
+        };
+        let sent = Value::Array((0..length).map(|_| place(choices)).collect());
+        let count = Value::Int64(places as i64);
+        [sent, count].into_iter().chain(values).collect()
     };
     let rows = (0..count).map(|_| row()).collect();
     if combinator > 0 {
         types = types.into_iter().map(HailType::array).collect();
+    }
+    if combinator == 3 {
+        types.splice(0..0, [HailType::array(HailType::Int64), HailType::Int64]);
     }
     Case {
         name,

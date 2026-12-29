@@ -154,14 +154,31 @@ proptest! {
     }
 
     #[test]
-    fn a_strict_field_makes_the_result_missing(case in generated(120, |c| case(c, false))) {
-        for (field, _) in &case.fields {
-            if case.expr.strict_in(field) {
-                let mut row = case.rows[0].clone();
-                row.insert(field.clone(), Value::NA);
-                prop_assert_eq!(eval_row(&case.expr, &row).unwrap(), Value::NA, "{}", field);
+    fn what_is_known_does_not_depend_on_the_other_fields(
+        (case, given) in generated(140, |c| {
+            let case = case(c, false);
+            // `NA` is what most functions say something about.
+            let is_given = case.fields.iter().map(|_| (c.below(2) == 0, c.below(2) == 0));
+            let is_given: Vec<_> = is_given.collect();
+            (case, is_given)
+        })
+    ) {
+        let first = &case.rows[0];
+        let given: Row = case.fields.iter().zip(given).filter(|(_, (is_given, _))| *is_given)
+            .map(|((field, _), (_, is_na))| {
+                (field.clone(), if is_na { Value::NA } else { first[field].clone() })
+            })
+            .collect();
+        if let Some(known) = case.expr.known(&|field| given.get(field).cloned()) {
+            for row in &case.rows {
+                let mut row = row.clone();
+                row.extend(given.clone());
+                prop_assert_eq!(&eval_row(&case.expr, &row).unwrap(), &known);
             }
         }
+        // Nothing is missed if every field is given.
+        let known = case.expr.known(&|field| Some(first[field].clone()));
+        prop_assert_eq!(known, Some(eval_row(&case.expr, first).unwrap()));
     }
 }
 

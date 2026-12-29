@@ -453,7 +453,7 @@ V [strip, sample] = read vds.V {
   DP[sparse v : variant] fill NA,
   present[sparse v : variant] = True fill False
 }  cut by strip at [100]
-F [sample] = { dp[s] &lt;- mean(V.DP[strip, s][v])  where V.present[strip, s][v] }
+F [sample] = { dp[s] &lt;- mean(V.DP[strip, s][v])  where V.present[strip, s][v]  fill nan }
 collect F</code></pre>
 
     <h3 id="missing-rows">Rows that may be missing</h3>

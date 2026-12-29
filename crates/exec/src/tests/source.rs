@@ -153,7 +153,15 @@ pub async fn prints_its_stored_plans(engine: &Engine, action: &Action) -> Result
         scheduled => scheduled.map_err(|error| error.to_string())?,
     };
     let mut stored = BTreeMap::new();
-    for frame in action.frames() {
+    let reads = scheduled
+        .frames()
+        .into_iter()
+        .flat_map(|frame| match frame.kind() {
+            ScheduledKind::Read { parts, .. } => parts.iter().map(|part| &part.frame).collect(),
+            ScheduledKind::Strips(read) => vec![&read.frame],
+            _ => vec![],
+        });
+    for frame in reads {
         if let FrameKind::Read { source, name } = frame.kind() {
             let dataset = StoredDataset::open(engine, &source.path).await.unwrap();
             let frame = dataset.frame(name).unwrap();

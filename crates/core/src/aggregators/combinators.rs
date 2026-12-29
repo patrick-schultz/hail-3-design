@@ -5,9 +5,10 @@
 
 use std::sync::Arc;
 
-use arrow::array::{ArrayRef, ListArray, UInt64Array, new_empty_array};
+use arrow::array::{Array, ArrayRef, AsArray, ListArray, UInt64Array, new_empty_array};
 use arrow::buffer::OffsetBuffer;
 use arrow::compute::take;
+use arrow::datatypes::Int64Type;
 
 use super::{AggError, AggProperties, AggSignature, Aggregator, GroupedState, Groups};
 use crate::flat::{Flat, FlatError};
@@ -41,6 +42,25 @@ pub fn each(inner: Arc<dyn Aggregator>) -> Arc<dyn Aggregator> {
     Arc::new(Each { inner, signature })
 }
 
+/// One result of `inner` for each place of a list that is not on the row: the first argument is the place of each
+/// element, the second is how many places there are, and the others are as for [`each`]. An element whose place
+/// is `NA` updates nothing.
+pub fn scatter(inner: Arc<dyn Aggregator>) -> Arc<dyn Aggregator> {
+    let signature = AggSignature {
+        args: [HailType::array(HailType::Int64), HailType::Int64]
+            .into_iter()
+            .chain(lists(&inner.signature().args))
+            .collect(),
+        state: lists(&inner.signature().state),
+        result: HailType::array(inner.signature().result.clone()),
+    };
+    Arc::new(Scatter {
+        each: each(Arc::clone(&inner)),
+        inner,
+        signature,
+    })
+}
+
 impl From<FlatError> for AggError {
     fn from(error: FlatError) -> AggError {
         match error {
@@ -48,6 +68,10 @@ impl From<FlatError> for AggError {
             FlatError::LengthsDiffer(one, other) => AggError::LengthsDiffer(one, other),
         }
     }
+}
+
+fn lengths_of(lists: &Flat) -> Vec<usize> {
+    lists.offsets.lengths().collect()
 }
 
 /// The elements of the arguments and of the weights.
@@ -148,12 +172,7 @@ impl Aggregator for Each {
     }
 
     fn state(&self) -> Box<dyn GroupedState> {
-        Box::new(EachState {
-            inner: Arc::clone(&self.inner),
-            state: self.inner.state(),
-            stride: 0,
-            lengths: vec![],
-        })
+        Box::new(EachState::new(&self.inner))
     }
 
     fn empty(&self) -> Value {
@@ -172,15 +191,24 @@ struct EachState {
 }
 
 impl EachState {
+    fn new(inner: &Arc<dyn Aggregator>) -> EachState {
+        EachState {
+            inner: Arc::clone(inner),
+            state: inner.state(),
+            stride: 0,
+            lengths: vec![],
+        }
+    }
+
     /// Make room for these lists, and return the inner group of the first element of each. A longer
     /// stride renumbers the inner groups.
     fn grow(
         &mut self,
-        lists: &OffsetBuffer<i32>,
+        lengths: &[usize],
         groups: Groups,
         num_groups: usize,
     ) -> Result<Vec<usize>, AggError> {
-        let (old, new) = (self.stride, lists.lengths().max().unwrap_or(0));
+        let (old, new) = (self.stride, lengths.iter().copied().max().unwrap_or(0));
         if new > old {
             if old > 0 {
                 let count = self.lengths.len();
@@ -196,7 +224,7 @@ impl EachState {
         }
         self.lengths.resize(num_groups.max(self.lengths.len()), 0);
         let groups = groups.of_each_value();
-        for (&group, length) in groups.iter().zip(lists.lengths()) {
+        for (&group, &length) in groups.iter().zip(lengths) {
             self.lengths[group] = self.lengths[group].max(length);
         }
         Ok(groups.iter().map(|group| group * self.stride).collect())
@@ -241,7 +269,7 @@ impl GroupedState for EachState {
     ) -> Result<(), AggError> {
         let (lists, weights) = flatten(args, weights)?;
         let groups = Groups::Ramps {
-            first: &self.grow(&lists.offsets, groups, num_groups)?,
+            first: &self.grow(&lengths_of(&lists), groups, num_groups)?,
             offsets: &lists.offsets,
         };
         let num_groups = self.lengths.len() * self.stride;
@@ -257,7 +285,7 @@ impl GroupedState for EachState {
     ) -> Result<(), AggError> {
         let (lists, _) = flatten(states, None)?;
         let groups = Groups::Ramps {
-            first: &self.grow(&lists.offsets, groups, num_groups)?,
+            first: &self.grow(&lengths_of(&lists), groups, num_groups)?,
             offsets: &lists.offsets,
         };
         let num_groups = self.lengths.len() * self.stride;
@@ -276,5 +304,105 @@ impl GroupedState for EachState {
         let column = self.state.finish(num_groups * self.stride);
         let result = self.inner.signature().result.clone();
         self.pack(&[result], vec![column]).remove(0)
+    }
+}
+
+#[derive(Debug)]
+struct Scatter {
+    inner: Arc<dyn Aggregator>,
+    /// The same without places, whose state this has.
+    each: Arc<dyn Aggregator>,
+    signature: AggSignature,
+}
+
+impl Aggregator for Scatter {
+    fn signature(&self) -> &AggSignature {
+        &self.signature
+    }
+
+    fn properties(&self) -> AggProperties {
+        self.each.properties()
+    }
+
+    fn state(&self) -> Box<dyn GroupedState> {
+        Box::new(ScatterState(EachState::new(&self.inner)))
+    }
+
+    fn empty(&self) -> Value {
+        self.each.empty()
+    }
+}
+
+struct ScatterState(EachState);
+
+impl GroupedState for ScatterState {
+    fn update(
+        &mut self,
+        args: &[ArrayRef],
+        groups: Groups,
+        weights: Option<&ArrayRef>,
+        num_groups: usize,
+    ) -> Result<(), AggError> {
+        let lists: Vec<ArrayRef> = [&args[0]].into_iter().chain(&args[2..]).cloned().collect();
+        let (mut lists, mut weights) = flatten(&lists, weights)?;
+        let counts = args[1].as_primitive::<Int64Type>().values().iter();
+        let counts: Vec<usize> = counts
+            .map(|count| usize::try_from(*count).unwrap_or(0))
+            .collect();
+        let first = self.0.grow(&counts, groups, num_groups)?;
+        let places = lists.elements.remove(0);
+        let places = places.as_primitive::<Int64Type>();
+        let mut at = Vec::with_capacity(places.len());
+        let mut kept: Vec<u64> = Vec::new();
+        let rows = lists.offsets.windows(2).zip(first).zip(counts);
+        for ((ends, first), count) in rows {
+            for i in ends[0].cast_unsigned() as usize..ends[1].cast_unsigned() as usize {
+                if places.is_null(i) {
+                    continue;
+                }
+                let place = places.value(i);
+                let inside = usize::try_from(place).ok().filter(|place| *place < count);
+                at.push(
+                    first
+                        + inside.ok_or(AggError::OutOfRange {
+                            place,
+                            length: count as i64,
+                        })?,
+                );
+                if places.null_count() > 0 {
+                    kept.push(i as u64);
+                }
+            }
+        }
+        if places.null_count() > 0 {
+            let kept = UInt64Array::from(kept);
+            for column in lists.elements.iter_mut().chain(&mut weights) {
+                *column = take(column, &kept, None).expect("every index is in range");
+            }
+        }
+        let num_groups = self.0.lengths.len() * self.0.stride;
+        self.0.state.update(
+            &lists.elements,
+            Groups::Explicit(&at),
+            weights.as_ref(),
+            num_groups,
+        )
+    }
+
+    fn merge(
+        &mut self,
+        states: &[ArrayRef],
+        groups: Groups,
+        num_groups: usize,
+    ) -> Result<(), AggError> {
+        self.0.merge(states, groups, num_groups)
+    }
+
+    fn partial(&mut self, num_groups: usize) -> Vec<ArrayRef> {
+        self.0.partial(num_groups)
+    }
+
+    fn finish(&mut self, num_groups: usize) -> ArrayRef {
+        self.0.finish(num_groups)
     }
 }

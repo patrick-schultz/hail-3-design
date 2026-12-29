@@ -15,7 +15,9 @@ use datafusion_proto::physical_plan::{
     PhysicalExtensionCodec, PhysicalPlanDecodeContext, PhysicalProtoConverterExtension,
 };
 use datafusion_proto::protobuf;
-use hail_core::aggregators::{Aggregator, each, over, resolve, tile_of_dot, tile_of_first};
+use hail_core::aggregators::{
+    Aggregator, each, over, resolve, scatter, tile_of_dot, tile_of_first,
+};
 use hail_core::types::HailType;
 use prost::{Message, Oneof};
 use serde::{Deserialize, Serialize};
@@ -229,6 +231,14 @@ fn decode(name: &str, from: &[u8]) -> Result<(Arc<dyn Aggregator>, bool)> {
     Ok((aggregator, sent.weighted))
 }
 
+fn elements(lists: &[HailType]) -> Option<Vec<HailType>> {
+    let elements = lists.iter().map(|ty| match ty {
+        HailType::Array(element) => Some(element.as_ref().clone()),
+        _ => None,
+    });
+    elements.collect()
+}
+
 /// What [`tile_of_first`] is printed as.
 pub const TILE_OF_FIRST: &str = "tile(first)";
 
@@ -237,16 +247,16 @@ pub const TILE_OF_DOT: &str = "tile(dot)";
 
 /// The aggregator that is printed as `each(mean)`.
 fn by_name(name: &str, args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
+    let scattered = name.strip_prefix("scatter(");
+    if let Some(inner) = scattered.and_then(|name| name.strip_suffix(')')) {
+        // The places, and how many there are, come before what is sent there.
+        return by_name(inner, &elements(args.get(2..)?)?).map(scatter);
+    }
     let combinators = [("over(", over as fn(_) -> _), ("each(", each)];
     for (combinator, combine) in combinators {
         let inner = name.strip_prefix(combinator);
         if let Some(inner) = inner.and_then(|name| name.strip_suffix(')')) {
-            let elements = args.iter().map(|ty| match ty {
-                HailType::Array(element) => Some(element.as_ref().clone()),
-                _ => None,
-            });
-            let elements = elements.collect::<Option<Vec<_>>>()?;
-            return by_name(inner, &elements).map(combine);
+            return by_name(inner, &elements(args)?).map(combine);
         }
     }
     match (name, args) {

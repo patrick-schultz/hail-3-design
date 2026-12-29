@@ -133,7 +133,7 @@ fn rows(offsets: &OffsetBuffer<i32>) -> UInt64Array {
 }
 
 /// The elements of a list at some places, which are a list of int64 that count from 0. An `NA` place
-/// gives an `NA` element.
+/// gives an `NA` element. The list can be a [`shared`] one.
 pub fn take_places(list: DfExpr, places: DfExpr) -> DfExpr {
     take_places_udf().call(vec![list, places])
 }
@@ -162,13 +162,19 @@ impl ScalarUDFImpl for TakePlaces {
     }
 
     fn return_type(&self, args: &[DataType]) -> Result<DataType> {
-        Ok(args[0].clone())
+        Ok(match &args[0] {
+            DataType::ListView(element) => DataType::List(Arc::clone(element)),
+            list => list.clone(),
+        })
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         let (rows, is_constant) = rows_of(&args);
-        let list = args.args[0].to_array(rows)?;
-        let list = list.as_list::<i32>();
+        let list = Lists::new(&args.args[0])?;
+        let (DataType::List(element) | DataType::ListView(element)) = list.lists.data_type() else {
+            return exec_err!("take_places takes a list");
+        };
+        let list_at = list.places();
         // One list of places for every row is the usual case.
         let one = match &args.args[1] {
             ColumnarValue::Scalar(places) => Some(places.to_array()?),
@@ -181,22 +187,21 @@ impl ScalarUDFImpl for TakePlaces {
         let one = one.as_ref().map(|places| places.as_list::<i32>());
         let mut indices: Vec<u64> = Vec::new();
         let mut known = NullBufferBuilder::new(0);
-        let mut lengths = Vec::with_capacity(list.len());
-        let mut nulls = Vec::with_capacity(list.len());
-        for row in 0..list.len() {
+        let mut lengths = Vec::with_capacity(rows);
+        let mut nulls = Vec::with_capacity(rows);
+        for row in 0..rows {
             let (places, at) = match (one, each) {
                 (Some(places), _) => (places, 0),
                 (_, Some(places)) => (places, row),
                 (None, None) => return exec_err!("take_places has two arguments"),
             };
-            let is_na = list.is_null(row) || places.is_null(at);
-            nulls.push(!is_na);
-            if is_na {
+            let found = list_at(row).filter(|_| places.is_valid(at));
+            nulls.push(found.is_some());
+            let Some((start, length)) = found else {
                 lengths.push(0);
                 continue;
-            }
-            let start = i64::from(list.value_offsets()[row]);
-            let length = i64::from(list.value_length(row));
+            };
+            let [start, length] = [start, length].map(|of| (of as u64).cast_signed());
             let places = places.value(at);
             let places = places.as_primitive::<Int64Type>();
             lengths.push(places.len());
@@ -220,10 +225,7 @@ impl ScalarUDFImpl for TakePlaces {
             }
         }
         let indices = UInt64Array::new(indices.into(), known.finish());
-        let values = take(list.values(), &indices, None)?;
-        let DataType::List(element) = list.data_type() else {
-            unreachable!("it was read as a list")
-        };
+        let values = take(list.elements(), &indices, None)?;
         let taken = ListArray::try_new(
             Arc::clone(element),
             OffsetBuffer::from_lengths(lengths),
@@ -678,6 +680,91 @@ where
         }
     }
     Some(places)
+}
+
+/// Where some values are in a list that rises, with none of either `NA`. There is a list of values on each row,
+/// and a value that is not there has no place. If the list has every number between its ends, as the rows of a
+/// strip do that no filter dropped one of, that is a subtraction.
+pub fn places_of(list: DfExpr, values: DfExpr) -> DfExpr {
+    places_of_udf().call(vec![list, values])
+}
+
+pub(super) fn places_of_udf() -> Arc<ScalarUDF> {
+    static PLACES_OF: LazyLock<Arc<ScalarUDF>> = LazyLock::new(|| {
+        Arc::new(ScalarUDF::new_from_impl(PlacesOf {
+            signature: Signature::any(2, Volatility::Immutable),
+        }))
+    });
+    Arc::clone(&PLACES_OF)
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct PlacesOf {
+    signature: Signature,
+}
+
+impl ScalarUDFImpl for PlacesOf {
+    fn name(&self) -> &'static str {
+        "places_of"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, _: &[DataType]) -> Result<DataType> {
+        Ok(HailType::array(HailType::Int64).arrow())
+    }
+
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let lists = Lists::new(&args.args[0])?;
+        let values = args.args[1].to_array(args.number_rows)?;
+        let values = Flat::new([&values]).map_err(|error| exec_datafusion_err!("{error}"))?;
+        let elements = lists.elements().as_primitive::<Int64Type>();
+        let asked = values.elements[0].as_primitive::<Int64Type>();
+        if elements.null_count() + asked.null_count() > 0 {
+            return exec_err!("places_of takes no NA");
+        }
+        let at = lists.places();
+        let mut places: Vec<i64> = Vec::with_capacity(asked.len());
+        let mut known = NullBufferBuilder::new(asked.len());
+        for (row, ends) in values.offsets.windows(2).enumerate() {
+            let [from, to] = [ends[0], ends[1]].map(|end| end.cast_unsigned() as usize);
+            let asked = &asked.values()[from..to];
+            let (start, length) = at(row).unwrap_or((0, 0));
+            let list = &elements.values()[start..start + length];
+            let ([first, ..], [.., last]) = (list, list) else {
+                places.resize(to, 0);
+                known.append_n_nulls(asked.len());
+                continue;
+            };
+            let count = length as u64;
+            if last.wrapping_sub(*first).cast_unsigned() == count - 1 {
+                let place = |value: &i64| value.wrapping_sub(*first);
+                places.extend(asked.iter().map(place));
+                let is_there = |place: &i64| place.cast_unsigned() < count;
+                if places[from..]
+                    .iter()
+                    .fold(true, |all, place| all & is_there(place))
+                {
+                    known.append_n_non_nulls(asked.len());
+                } else {
+                    places[from..]
+                        .iter()
+                        .for_each(|place| known.append(is_there(place)));
+                }
+                continue;
+            }
+            count_run(list, asked, &mut places);
+            for (place, value) in places[from..].iter().zip(asked) {
+                known.append(list.get(place.cast_unsigned() as usize) == Some(value));
+            }
+        }
+        let field = Arc::new(Field::new_list_field(DataType::Int64, true));
+        let places = Int64Array::new(places.into(), known.finish());
+        let places = ListArray::try_new(field, values.offsets, Arc::new(places), values.nulls)?;
+        Ok(ColumnarValue::Array(Arc::new(places)))
+    }
 }
 
 /// Both functions, which are told apart by their names.

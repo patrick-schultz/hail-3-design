@@ -921,11 +921,11 @@ fn rows_are_left_out_by_a_weight_along_the_rows() {
     let half = every.leave_out().unwrap();
     assert!(every.left_by().is_none() && half.left_by().is_some());
     let fills = [&every, &half].map(|frame| frame.fill(&"x".into()));
-    assert_eq!(fills, [None, Some(Value::Float64(0.0))]);
+    assert_eq!(fills, [None, Some(&Value::Float64(0.0))]);
     let layout = half.layout();
     assert_eq!(
         (layout.rows, layout.fields[0].fill.as_ref()),
-        (Rows::Some, fills[1].as_ref())
+        (Rows::Some, fills[1])
     );
     assert_eq!(validate(&layout), Ok(()));
 

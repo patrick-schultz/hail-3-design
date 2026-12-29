@@ -14,6 +14,8 @@ import tempfile
 from pathlib import Path
 
 import hail as hl
+from hail.genetics.allele_type import AlleleType
+from hail.methods.qc import _qc_allele_type
 
 NAN, INF = float('nan'), float('inf')
 FLOATS = [None, 0.0, -0.0, 1.5, -2.25, NAN, INF, -INF]
@@ -41,8 +43,47 @@ VALUES = {
     ],
     'array<int32>': [None, [], [None], [5], [5, None, 7]],
 }
+BASES = [None, 'A', 'G', 'T', 'AT', 'ATT', 'GT', 'GC', 'CTT', '', '*', '.', '<DEL>', 'A[1:5[', 'x']
+# Where a function needs more than each edge value by itself: the values of each argument.
+ARGUMENTS = {
+    'lgt_to_gt': [VALUES['call'], [None, [], [0], [0, 3], [0, None], [0, 2, 1], [0, 5, 4, 3, 2, 1]]],
+    'allele_kinds': [[None, [], *([a, b] for a in BASES for b in BASES), ['A', 'G', 'C', 'AT', '*']]],
+    'n_singletons': [VALUES['call'], [None, [], [1, 1], [0, 1, 1, 2, 1, 1], [9, None, 2, 1, 1]]],
+    'n_of_kind': [VALUES['call'], [None, [], ['ref', 'ti'], ['ref', 'ti', 'tv', None, 'ti', 'ti']], [None, 'ti', 'tv']],
+}
+ARGUMENTS['n_singletons_of_kind'] = [*ARGUMENTS['n_singletons'], *ARGUMENTS['n_of_kind'][1:]]
 NUMERIC = ['int32', 'int64', 'float32', 'float64']
 INTEGER = ['int32', 'int64']
+
+KINDS = {
+    AlleleType.TRANSITION: 'ti',
+    AlleleType.TRANSVERSION: 'tv',
+    AlleleType.INSERTION: 'ins',
+    AlleleType.DELETION: 'del',
+    AlleleType.STAR: 'star',
+    AlleleType.SYMBOLIC: 'symbolic',
+    AlleleType.MNP: 'mnp',
+    AlleleType.COMPLEX: 'complex',
+    AlleleType.UNKNOWN: 'other',
+}
+
+
+def allele_kinds(alleles):
+    names = hl.literal({int(kind): name for kind, name in KINDS.items()})
+    kinds = alleles[1:].map(lambda allele: names.get(_qc_allele_type(alleles[0], allele)))
+    return hl.if_else(hl.len(alleles) == 0, hl.empty_array('str'), hl.array(['ref']).extend(kinds))
+
+
+def count_alleles(call, counted, *others):
+    """How many alleles hl.vds.sample_qc counts. Its lists always have the allele, so [] is ours, which is NA."""
+    is_counted = lambda allele: hl.rbind(allele, lambda allele: (allele != 0) & counted(allele))
+    count = hl.sum(hl.range(0, call.ploidy).map(lambda i: is_counted(call[i])))
+    return hl.or_missing(hl.all(*(hl.is_defined(x) for x in (call, *others))), count)
+
+
+def at(array, i):
+    return hl.or_missing(i < hl.len(array), array[i])
+
 
 both = lambda types: [(t, t) for t in types]
 OPERATORS = {
@@ -68,12 +109,32 @@ OPERATORS = {
     'len': (hl.len, [('array<int32>',)]),
     '[]': (operator.getitem, [('array<int32>', 'int32')]),
     'n_alt_alleles': (lambda c: c.n_alt_alleles(), [('call',)]),
+    'is_het': (lambda c: c.is_het(), [('call',)]),
+    'is_hom_var': (lambda c: c.is_hom_var(), [('call',)]),
+    'lgt_to_gt': (hl.vds.lgt_to_gt, [('call', 'array<int32>')]),
+    'allele_kinds': (allele_kinds, [('array<str>',)]),
+    'n_singletons': (
+        lambda c, ac: count_alleles(c, lambda a: at(ac, a) == 1, ac),
+        [('call', 'array<int64>')],
+    ),
+    'n_singletons_of_kind': (
+        lambda c, ac, kinds, kind: count_alleles(c, lambda a: (at(ac, a) == 1) & (at(kinds, a) == kind), ac, kinds, kind),
+        [('call', 'array<int64>', 'array<str>', 'str')],
+    ),
+    'n_of_kind': (
+        lambda c, kinds, kind: count_alleles(c, lambda a: at(kinds, a) == kind, kinds, kind),
+        [('call', 'array<str>', 'str')],
+    ),
 }
 
 
 def may_raise(name, args):
     if None in args:
         return False
+    if name == 'lgt_to_gt':
+        call, local = args
+        is_there = lambda allele: allele < len(local) and local[allele] is not None
+        return call.is_non_ref() and not all(map(is_there, call.alleles))
     if name == '//':
         return args[1] == 0
     return name == '[]' and not -len(args[0]) <= args[1] < len(args[0])
@@ -115,7 +176,8 @@ def main():
     fixtures = []
     for name, (function, signatures) in OPERATORS.items():
         for types in signatures:
-            cases = list(itertools.product(*(VALUES[t] for t in types)))
+            values = ARGUMENTS.get(name) or [VALUES[t] for t in types]
+            cases = list(itertools.product(*values))
             safe = [case for case in cases if not may_raise(name, case)]
             result_type, results = run(function, types, safe)
             rows = [[encode(list(args)), encode(result)] for args, result in zip(safe, results)]

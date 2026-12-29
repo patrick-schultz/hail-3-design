@@ -837,6 +837,14 @@ impl Metadata for Datasets {
         frames.any(|frame| frame.nested.as_ref() == Some(name))
     }
 
+    fn listing(&self, dimension: &Dimension) -> Frame {
+        let (dataset, name) = self.of(dimension);
+        let mut frames = dataset.description.frames.iter();
+        let found = frames.find(|(_, frame)| frame.top == *name && frame.nested.is_none());
+        let (frame, _) = found.expect("the rows and the columns of a dataset have a frame each");
+        dataset.frame(frame).expect("it is stored")
+    }
+
     fn bytes(&self, frame: &Frame, field: &Name) -> u64 {
         let FrameKind::Read { source, name } = frame.kind() else {
             panic!("only a stored frame has a size")

@@ -137,6 +137,12 @@ impl Metadata for Example {
         **dimension.label() == *"col"
     }
 
+    fn listing(&self, dimension: &Dimension) -> Frame {
+        let mut frames = self.frames.iter();
+        let frame = frames.find(|frame| frame.roles().values().eq([dimension]));
+        frame.expect("a frame lists each dimension").clone()
+    }
+
     fn bytes(&self, frame: &Frame, _: &Name) -> u64 {
         let cells: usize = frame
             .roles()

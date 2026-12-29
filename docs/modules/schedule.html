@@ -33,7 +33,7 @@
       <strong>Tier 1</strong> (pure planning: no plans, no execution).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>, <a href="layout.html"><code>layout</code></a>, <a href="combine.html"><code>combine</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>, <a href="layout.html"><code>layout</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
@@ -65,7 +65,7 @@ pub struct TaskLimits {
 pub fn schedule(action: &amp;Action, metadata: &amp;dyn Metadata, limits: &amp;TaskLimits) -&gt; ScheduledAction;</code></pre>
     <p>
       <strong>Seam.</strong>
-      <code>Metadata</code>, what is known of the stored inputs: their layouts, strips and coordinates per dimension, stored bytes per field and block, and, for a stored index field, how many rows go from each block to each block.
+      <code>Metadata</code>, what is known of the stored inputs: their layouts, strips and coordinates per dimension, stored bytes per field and block, the frame that lists a dimension’s coordinates, and, for a stored index field, how many rows go from each block to each block.
       Its adapters are stored metadata and fixed values in tests.
     </p>
 
@@ -938,6 +938,10 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       The box rule was tried in a small simulation on products and on statistics per row and per column.
       For the product above it found the best of all boxes of its volume, at each of the three input sizes.
       The default limits are not chosen, and need the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>
+      <li><strong>Dense entries and entries that stay sparse each have a schedule of their own.</strong>
+      The prototype takes one or the other for a whole action, by whether a statement reads the stored calls where they are, and an action that needs both is an error.
+      The two differ in what holds the rows: a relation with a row each, or lists for each strip.
+      Joining them means choosing that per frame.</li>
       <li><strong>Blocks in the two brackets were run for the strips of a VDS and for products only.</strong>
       Every scheduled statement of the <a href="../topics/walkthroughs.html">canaries</a> is written with the brackets.
       The prototype schedules and lowers them for dense full-width rows, where no variable is split, for <a href="../topics/walkthroughs.html#canary-2-standardize">dense calls from a VDS</a>, where the rows are split into a strip and a place in it, and for <a href="../topics/matrix-products.html">products of tiles</a>.

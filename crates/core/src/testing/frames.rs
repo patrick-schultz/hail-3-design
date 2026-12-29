@@ -11,7 +11,7 @@ use crate::hail2::{COVERED, PRESENT};
 use crate::layout::{Coord, Layout, Level, Rows, Stored, StoredField};
 use crate::model::{ModelField, ModelFrame};
 use crate::schedule::{Metadata, stored_frame};
-use crate::types::{HailType, Name, Value, key_order};
+use crate::types::{HailType, Name, Value, call, key_order};
 
 use super::exprs::{self, Shape};
 use super::{Choices, values};
@@ -161,6 +161,12 @@ impl Metadata for Dataset {
 
     fn is_in_lists(&self, dimension: &Dimension) -> bool {
         self.entries.roles()["col"] == *dimension
+    }
+
+    fn listing(&self, dimension: &Dimension) -> Frame {
+        let mut frames = [&self.rows, &self.cols, &self.table, &self.sites].into_iter();
+        let frame = frames.find(|frame| frame.roles().values().eq([dimension]));
+        frame.expect("a dimension of the dataset").clone()
     }
 
     fn bytes(&self, frame: &Frame, field: &Name) -> u64 {
@@ -419,6 +425,109 @@ impl Dataset {
         );
         self.variants = vec![calls.clone(), reference.clone()];
         (self, calls, reference)
+    }
+
+    /// Alleles for each row, and calls that count them among those that the entry has, as Hail 2 stores them: `LGT`
+    /// is a call of places in `LA`, which is a list of places in `alleles`. Some of the calls and lists are not
+    /// valid, which Hail 2 calls an error and we `NA`. It follows [`with_variants`](Dataset::with_variants), and
+    /// gives the new `V`.
+    ///
+    /// # Panics
+    ///
+    /// If there are no calls.
+    pub fn with_alleles(mut self, choices: &mut Choices) -> (Dataset, Frame) {
+        const ALLELES: [&str; 7] = ["A", "C", "G", "T", "AT", "*", "<DEL>"];
+        let rows = self.extent("row");
+        let mut counts = Vec::new();
+        let alleles = (0..rows).map(|_| {
+            let count = 1 + choices.below(4);
+            let is_known = !choices.one_in(6);
+            counts.push(if is_known { count } else { 0 });
+            let mut allele = |i: usize| {
+                Value::Str((*choices.pick(&ALLELES[..if i == 0 { 5 } else { 7 }])).into())
+            };
+            let alleles = (0..count).map(&mut allele).collect();
+            if is_known {
+                Value::Array(alleles)
+            } else {
+                Value::NA
+            }
+        });
+        let alleles: Vec<Value> = alleles.collect();
+        self.rows = self.with_field(
+            "R",
+            &self.rows.clone(),
+            "alleles",
+            HailType::array(HailType::Str),
+            alleles,
+        );
+
+        let calls = self.variants[0].clone();
+        let ModelField::Values(present) = self.data["V"].fields[PRESENT].clone() else {
+            unreachable!("it is a value")
+        };
+        let cols = self.extent("col");
+        let mut local = |cell: usize| -> [Value; 2] {
+            if present[cell] != Value::Bool(true) {
+                return [Value::NA, Value::NA];
+            }
+            // The columns are the first role, by name.
+            let count = counts[cell % rows];
+            let own = (1..count).filter(|_| choices.one_in(2));
+            let own: Vec<Value> = [0]
+                .into_iter()
+                .chain(own)
+                .map(|i| Value::Int32(i32::try_from(i).expect("small")))
+                .collect();
+            // One in eight has an allele that there may not be.
+            let known = own.len() + usize::from(choices.one_in(8));
+            let mut allele = || u32::try_from(choices.below(known)).expect("small");
+            let call = call::pack(&[allele(), allele()], false).expect("they are small");
+            let call = if choices.one_in(8) {
+                Value::NA
+            } else {
+                Value::Call(call)
+            };
+            [
+                call,
+                if choices.one_in(8) {
+                    Value::NA
+                } else {
+                    Value::Array(own)
+                },
+            ]
+        };
+        let (calls_of, lists) = (0..rows * cols)
+            .map(&mut local)
+            .map(|[call, list]| (call, list))
+            .unzip();
+        let calls = self.with_field("V", &calls, "LGT", HailType::Call, calls_of);
+        let calls = self.with_field("V", &calls, "LA", HailType::array(HailType::Int32), lists);
+        self.variants[0] = calls.clone();
+        (self, calls)
+    }
+
+    /// The stored frame with one more field, before the others.
+    fn with_field(
+        &mut self,
+        stored: &str,
+        frame: &Frame,
+        name: &str,
+        ty: HailType,
+        values: Vec<Value>,
+    ) -> Frame {
+        let FrameKind::Read { source, .. } = frame.kind() else {
+            panic!("only a stored frame has more fields")
+        };
+        let fields = frame.fields().map(|(name, ty)| match ty {
+            FieldType::Value(ty) => (name.clone(), ty.clone()),
+            FieldType::Index(_) => panic!("{name} is an index field"),
+        });
+        let fields = [(name.into(), ty)].into_iter().chain(fields).collect();
+        let data = self.data.get_mut(stored).expect("it is stored");
+        data.fields.insert(name.into(), ModelField::Values(values));
+        let frame = Frame::read(source, stored, frame.roles().clone(), fields);
+        frame.expect("the name is new")
     }
 }
 

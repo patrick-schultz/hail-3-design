@@ -604,7 +604,7 @@ fn what_cannot_be_read_of_a_scheduled_text_is_an_error_that_says_where() {
         (
             "fill 0.0",
             "fill NA",
-            "line 15, column 3: where a row is left out, each field has what its aggregator gives for nothing after `fill`",
+            "line 15, column 129: z is `fill 0.0` where nothing is stored",
         ),
         (
             "boxes (cb: 1, cb2: 2, st: 3)",

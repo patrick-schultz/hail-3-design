@@ -74,6 +74,7 @@ impl Groups { pub fn of_each_value(&amp;self) -&gt; Cow&lt;[usize]&gt;; }   // w
 pub fn registry() -&gt; &amp;'static [(&amp;'static str, fn(&amp;[HailType]) -&gt; Option&lt;Arc&lt;dyn Aggregator&gt;&gt;)];
 pub fn over(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Arc&lt;dyn Aggregator&gt;;                 // along a list argument
 pub fn each(inner: Arc&lt;dyn Aggregator&gt;, at: Places, len: Len) -&gt; Arc&lt;dyn Aggregator&gt;;   // one result per position
+pub fn scatter(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Arc&lt;dyn Aggregator&gt;;               // the same, where a list says the position of each element
 pub fn tile_of_first(value: &amp;HailType) -&gt; Option&lt;Arc&lt;dyn Aggregator&gt;&gt;;   // `first` in each cell of a tile; None if values differ in size
 pub fn by(inner: Arc&lt;dyn Aggregator&gt;, key: HailType) -&gt; Arc&lt;dyn Aggregator&gt;;    // one result per key
 pub fn runs(inner: Arc&lt;dyn Aggregator&gt;) -&gt; Result&lt;Arc&lt;dyn Aggregator&gt;, AggError&gt;; // error unless integer scalars
@@ -93,7 +94,7 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
       <code>empty</code> equals <code>finish</code> on a fresh state, and it is what DataFusion gets as the function’s <code>default_value</code>.
       An update with a value in <code>skips</code> leaves every state as it was.</li>
       <li><em>Combinators.</em>
-      Each equals the inner aggregator applied to the expanded input: <code>over(A)</code> on a list equals <code>A</code> on its elements, <code>each(A)</code> equals one <code>A</code> per position, whichever way a row gives its positions, <code>runs(A)</code> equals <code>A</code> at every position each run covers.</li>
+      Each equals the inner aggregator applied to the expanded input: <code>over(A)</code> on a list equals <code>A</code> on its elements, <code>each(A)</code> equals one <code>A</code> per position, whichever way a row gives its positions, <code>scatter(A)</code> equals <code>each(A)</code> on lists with an element for every position, <code>runs(A)</code> equals <code>A</code> at every position each run covers.</li>
       <li><em>Groups.</em>
       The three forms of <code>Groups</code> give the same result as the groups written out, up to rounding.</li>
       <li><em>Fused states.</em>

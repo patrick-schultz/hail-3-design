@@ -7,6 +7,7 @@ mod lower;
 mod processes;
 mod products;
 mod source;
+mod sparse;
 mod storage;
 mod stored;
 mod strips;

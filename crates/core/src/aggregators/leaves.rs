@@ -14,7 +14,7 @@ use super::weights::{Factor, Weights};
 use super::{AggError, AggProperties, AggSignature, Aggregator, GroupedState, Groups, Scalars};
 use crate::types::{HailType, Value};
 
-const INTEGER: Scalars = Scalars {
+pub(super) const INTEGER: Scalars = Scalars {
     natural: true,
     boolean: false,
     integer: true,

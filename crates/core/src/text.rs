@@ -83,6 +83,13 @@ impl<'a> Cursor<'a> {
         self.at += bytes;
     }
 
+    /// Whether the name that was just read is the first thing in parentheses.
+    pub fn is_opened_before(self, name: &str) -> bool {
+        let before = self.text[..self.at].trim_end();
+        let before = before.strip_suffix(&*Written(name).to_string());
+        before.is_some_and(|before| before.trim_end().ends_with('('))
+    }
+
     pub fn error<T>(mut self, problem: impl Into<String>) -> Result<T, ParseError> {
         self.rest();
         let before = &self.text[..self.at];

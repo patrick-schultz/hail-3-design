@@ -12,7 +12,7 @@ use proptest::prelude::*;
 use serde_json::Value as Json;
 
 use crate::functions::lists::{
-    search, searchsorted, shared, take_place, take_places, transposed, unshared,
+    places_of, search, searchsorted, shared, take_place, take_places, transposed, unshared,
 };
 use crate::functions::{ScalarFunction, evaluate, literal, registry, resolve};
 use crate::testing::{Choices, generated, values};
@@ -56,6 +56,8 @@ fn parse_type(name: &str) -> HailType {
         "str" => HailType::Str,
         "call" => HailType::Call,
         "array<int32>" => HailType::array(HailType::Int32),
+        "array<int64>" => HailType::array(HailType::Int64),
+        "array<str>" => HailType::array(HailType::Str),
         other => panic!("no type {other}"),
     }
 }
@@ -113,8 +115,9 @@ fn every_function_computes_what_hail_2_does() {
             if case[1] != "raises" {
                 rows.push(row);
                 expected.push(parse_value(&result, &case[1]));
-            } else if name == "[]" {
-                // A deliberate difference: an index out of bounds is missing.
+            } else if ["[]", "lgt_to_gt"].contains(&name) {
+                // A deliberate difference: an index out of bounds is missing, and so is a call with an
+                // allele that is not there.
                 rows.push(row);
                 expected.push(Value::NA);
             } else if apply(function, &types, std::slice::from_ref(&row), &[]).is_ok() {
@@ -171,13 +174,26 @@ fn call(choices: &mut Choices) -> (usize, Vec<HailType>, Vec<Value>) {
         HailType::array(HailType::Str),
     ];
     pool.push(HailType::Struct(vec![(Name::from("x"), HailType::Int32)]));
-    let mut taken: Vec<Vec<HailType>> = Vec::new();
-    for a in &pool {
-        if function.strict.len() == 1 {
-            taken.push(vec![a.clone()]);
-        } else {
-            taken.extend(pool.iter().map(|b| vec![a.clone(), b.clone()]));
-        }
+    pool.push(HailType::array(HailType::Int64));
+    if function.strict.len() > 2 {
+        // These are all functions of a call.
+        let of_calls = [
+            HailType::Call,
+            HailType::Str,
+            HailType::array(HailType::Str),
+            HailType::array(HailType::Int64),
+        ];
+        pool.retain(|ty| of_calls.contains(ty));
+    }
+    let mut taken: Vec<Vec<HailType>> = vec![vec![]];
+    for _ in function.strict {
+        let with = |before: Vec<HailType>| -> Vec<_> {
+            let types = pool.iter();
+            types
+                .map(|ty| [&before[..], std::slice::from_ref(ty)].concat())
+                .collect()
+        };
+        taken = taken.into_iter().flat_map(with).collect();
     }
     taken.retain(|types| (function.signature)(types).is_some());
     let types = choices.pick(&taken).clone();
@@ -248,8 +264,8 @@ proptest! {
     ) {
         let (ints, longs) = (HailType::Int32, HailType::Int64);
         let (list_type, place_type) = (HailType::array(ints), HailType::array(longs));
-        let shared = vec![one.clone(); lists.len()];
-        for (is_shared, places) in [(true, &shared), (false, &places)] {
+        let repeated = vec![one.clone(); lists.len()];
+        for (is_shared, places) in [(true, &repeated), (false, &places)] {
             // `None` is a place outside its list, which raises.
             let expected: Option<Vec<Value>> = lists.iter().zip(places).map(|row| {
                 let (Value::Array(list), Value::Array(places)) = row else {
@@ -272,8 +288,66 @@ proptest! {
             let columns = vec![column(&list_type, &lists), column(&place_type, places)];
             let batch = RecordBatch::try_new(Arc::new(schema), columns).unwrap();
             let at = if is_shared { literal(&place_type, &one) } else { col("places") };
-            let taken = evaluate(&take_places(col("list"), at), &batch).ok();
-            prop_assert_eq!(taken.map(|taken| from_arrow(&list_type, taken.as_ref())), expected);
+            for list in [col("list"), shared(col("list"), &DataType::Int32)] {
+                let taken = evaluate(&take_places(list, at.clone()), &batch).ok();
+                let taken = taken.map(|taken| from_arrow(&list_type, taken.as_ref()));
+                prop_assert_eq!(&taken, &expected);
+            }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(400))]
+
+    /// The list is one for every row, or a shared one on each, with every number between its ends or not.
+    #[test]
+    fn places_of_finds_each_value_in_the_list(
+        (lists, values, before) in generated(400, |c| {
+            let rising = |c: &mut Choices, one_in: usize| -> Vec<Value> {
+                let start = c.below(4);
+                let numbers = start..start + c.below(9);
+                let numbers = numbers.filter(|_| one_in == 0 || c.below(one_in) > 0);
+                let numbers = numbers.map(|number| Value::Int64(i64::try_from(number).unwrap()));
+                numbers.collect()
+            };
+            let lists: Vec<_> = (0..1 + c.below(4)).map(|_| {
+                let one_in = *c.pick(&[0, 3]);
+                Value::Array(rising(c, one_in))
+            }).collect();
+            let values: Vec<_> = lists.iter().map(|_| match c.below(8) {
+                0 => Value::NA,
+                _ => Value::Array(rising(c, 2)),
+            }).collect();
+            (lists, values, c.below(3))
+        })
+    ) {
+        let ty = HailType::array(HailType::Int64);
+        let place = |list: &Value, values: &Value| {
+            let (Value::Array(list), Value::Array(values)) = (list, values) else {
+                return Value::NA;
+            };
+            let place = |value| list.iter().position(|other| other == value);
+            let places = values.iter().map(|value| match place(value) {
+                Some(place) => Value::Int64(i64::try_from(place).unwrap()),
+                None => Value::NA,
+            });
+            Value::Array(places.collect())
+        };
+        let column = |rows: &[Value]| {
+            let first = vec![Value::Array(vec![Value::Int64(1)]); before];
+            to_arrow(&ty, &[&first[..], rows].concat()).slice(before, rows.len())
+        };
+        let schema = ["list", "values"].map(|name| Field::new(name, ty.arrow(), true));
+        let batch = vec![column(&lists), column(&values)];
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(schema.to_vec())), batch).unwrap();
+        let on_each = (shared(col("list"), &DataType::Int64), lists.clone());
+        let one = (literal(&ty, &lists[0]), vec![lists[0].clone(); lists.len()]);
+        for (list, lists) in [on_each, one] {
+            let found = evaluate(&places_of(list, col("values")), &batch).unwrap();
+            let expected: Vec<Value> =
+                lists.iter().zip(&values).map(|(list, values)| place(list, values)).collect();
+            prop_assert_eq!(from_arrow(&ty, found.as_ref()), expected);
         }
     }
 }

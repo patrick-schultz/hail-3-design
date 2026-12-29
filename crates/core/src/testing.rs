@@ -9,6 +9,7 @@ pub mod exprs;
 pub mod frames;
 pub mod hail2;
 pub mod scheduled;
+pub mod sparse;
 pub mod stored;
 pub mod values;
 

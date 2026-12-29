@@ -11,11 +11,11 @@ use arrow::datatypes::{DataType, Field};
 use proptest::prelude::*;
 
 use crate::aggregators::{
-    AggError, Aggregator, Groups, Scalars, WeightType, each, over, registry, resolve, tile_of_dot,
-    tile_of_first,
+    AggError, Aggregator, Groups, Scalars, WeightType, each, over, registry, resolve, scatter,
+    tile_of_dot, tile_of_first,
 };
 use crate::testing::{Choices, generated, values};
-use crate::types::{HailType, Value, from_arrow, to_arrow};
+use crate::types::{HailType, Value, call, from_arrow, to_arrow};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Combinator {
@@ -198,6 +198,7 @@ fn leaf(choices: &mut Choices) -> Arc<dyn Aggregator> {
             HailType::Int64,
             HailType::Float32,
             HailType::Float64,
+            HailType::Call,
         ] {
             leaves.extend(resolve(name, std::slice::from_ref(&ty)));
             leaves.extend(resolve(name, &[ty.clone(), ty]));
@@ -441,6 +442,94 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1000))]
+
+    /// As if there were a list on each row with the elements at their places, and with nothing elsewhere.
+    #[test]
+    fn a_scatter_reduces_what_is_sent_to_each_place(
+        (case, places, counts, groups, split) in generated(260, |c| {
+            let mut case = case(c);
+            case.stack = &[Over];
+            case.rows = (0..c.below(6)).map(|_| row(c, &case, 1)).collect();
+            let counts: Vec<usize> = case.rows.iter().map(|_| 1 + c.below(4)).collect();
+            let places = case.rows.iter().zip(&counts).map(|(row, count)| {
+                let lists = row.args.iter().chain(&row.weight);
+                let mut lengths = lists.filter_map(|list| match list {
+                    Value::Array(list) => Some(list.len()),
+                    _ => None,
+                });
+                let place = |c: &mut Choices| match c.one_in(5) {
+                    true => Value::NA,
+                    false => Value::Int64(i64::try_from(c.below(*count)).unwrap()),
+                };
+                let length = lengths.next().unwrap_or(0);
+                Value::Array((0..length).map(|_| place(c)).collect())
+            });
+            let places: Vec<Value> = places.collect();
+            let groups: Vec<usize> = case.rows.iter().map(|_| c.below(2)).collect();
+            let split = c.below(case.rows.len() + 1);
+            (case, places, counts, groups, split)
+        })
+    ) {
+        let aggregator = scatter(Arc::clone(&case.leaf));
+        let longs = HailType::array(HailType::Int64);
+        let send = |state: &mut State, from: usize, to: usize| {
+            let rows = &case.rows[from..to];
+            let mut args = vec![to_arrow(&longs, &places[from..to])];
+            let counts = counts[from..to].iter().map(|count| Value::Int64(i64::try_from(*count).unwrap()));
+            args.push(to_arrow(&HailType::Int64, &counts.collect::<Vec<_>>()));
+            for (i, ty) in aggregator.signature().args[2..].iter().enumerate() {
+                let column: Vec<Value> = rows.iter().map(|row| row.args[i].clone()).collect();
+                args.push(to_arrow(ty, &column));
+            }
+            let weights = case.weight.map(|ty| {
+                let column: Vec<Value> = rows.iter().map(|row| row.weight.clone().unwrap()).collect();
+                weights_to_arrow(ty, 1, &column)
+            });
+            let groups = Groups::Explicit(&groups[from..to]);
+            state.state.update(&args, groups, weights.as_ref(), 2).unwrap();
+        };
+        let mut state = State::new(Arc::clone(&aggregator), 2);
+        send(&mut state, 0, split);
+        let mut other = State::new(Arc::clone(&aggregator), 2);
+        send(&mut other, split, case.rows.len());
+        let sent = other.state.partial(2);
+        state.state.merge(&sent, Groups::Explicit(&[0, 1]), 2).unwrap();
+
+        let of_group = |group: usize| {
+            let rows = || (0..case.rows.len()).filter(|&row| groups[row] == group);
+            let longest = rows().map(|row| counts[row]).max().unwrap_or(0);
+            let at = |place: usize| {
+                let mut elements = Vec::new();
+                for row in rows() {
+                    let Row { args, weight } = &case.rows[row];
+                    let lists: Option<Vec<&Vec<Value>>> = [&places[row]].into_iter().chain(args)
+                        .chain(weight)
+                        .map(|list| match list {
+                            Value::Array(list) => Some(list),
+                            _ => None,
+                        })
+                        .collect();
+                    let Some(lists) = lists else { continue };
+                    for i in 0..lists[0].len() {
+                        if lists[0][i] == Value::Int64(i64::try_from(place).unwrap()) {
+                            elements.push(Row {
+                                args: lists[1..=args.len()].iter().map(|list| list[i].clone()).collect(),
+                                weight: weight.as_ref().map(|_| lists[args.len() + 1][i].clone()),
+                            });
+                        }
+                    }
+                }
+                let leaf = Case { stack: &[], ..case.clone() };
+                leaf.reduce(&elements)
+            };
+            Value::Array((0..longest).map(at).collect())
+        };
+        prop_assert_eq!(state.finish(), vec![of_group(0), of_group(1)]);
+    }
+}
+
 /// Lists long enough for every part of the vector loops, with the group of each.
 #[derive(Clone, Debug)]
 struct LongCase {
@@ -493,6 +582,7 @@ fn one(ty: &HailType) -> Value {
         HailType::Int64 => Value::Int64(1),
         HailType::Float32 => Value::Float32(1.0),
         HailType::Bool => Value::Bool(true),
+        HailType::Call => Value::Call(call::pack(&[1], false).expect("it is small")),
         _ => Value::Float64(1.0),
     }
 }
@@ -518,6 +608,20 @@ impl LongCase {
             let mut counted =
                 elements.filter(|(_, weight)| self.weight.map_or(1.0, |_| factor(weight)) != 0.0);
             return counted.next().map_or(Value::NA, |(value, _)| value.clone());
+        }
+        if self.leaf.signature().args == [HailType::Call] {
+            let mut counts: Vec<i64> = vec![];
+            for (value, weight) in elements {
+                let weight = self.weight.map_or(1.0, |_| factor(weight));
+                if let (Value::Call(call), true) = (value, weight != 0.0) {
+                    for allele in call::unpack(*call).expect("it was packed").0 {
+                        let allele = allele as usize;
+                        counts.resize(counts.len().max(allele + 1), 0);
+                        counts[allele] += weight as i64;
+                    }
+                }
+            }
+            return Value::Array(counts.into_iter().map(Value::Int64).collect());
         }
         // `dot` is given the value twice.
         let term = |value| match self.leaf.signature().args.len() {

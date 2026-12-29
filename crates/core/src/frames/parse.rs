@@ -341,6 +341,13 @@ impl<'a, F: Clone> Parser<'a, F> {
         }
     }
 
+    /// What the text calls a dimension, if it does.
+    pub fn id_of(&self, dimension: &Dimension) -> Option<&Name> {
+        let mut known = self.dimensions.iter();
+        let (id, _) = known.find(|(_, known)| known.dimension == *dimension)?;
+        Some(id)
+    }
+
     /// Let `id` be the name of a dimension, which has one name.
     pub fn bind(
         &mut self,

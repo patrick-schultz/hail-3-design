@@ -3,6 +3,7 @@
 //! The design is under `docs/` in this repository, with one page per module.
 
 pub mod aggregators;
+pub mod combine;
 pub mod expr;
 mod flat;
 pub mod frames;

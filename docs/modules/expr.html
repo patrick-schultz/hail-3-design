@@ -47,7 +47,8 @@ impl TypedExpr {
     pub fn ty(&amp;self) -&gt; &amp;HailType;
     pub fn varies(&amp;self) -&gt; &amp;BTreeSet&lt;Name&gt;;   // the index variables, since one dimension can have two
     pub fn fields_read(&amp;self) -&gt; FieldSet;           // by frame, at every level
-    pub fn strict_in(&amp;self, name: &amp;Name) -&gt; bool;    // from the functions' declarations
+    /// Its value where only some fields are known, if that does not depend on the others.
+    pub fn known(&amp;self, known: &amp;dyn Fn(&amp;FieldRef) -&gt; Option&lt;Value&gt;) -&gt; Option&lt;Value&gt;;
 }
 
 /// How each bound name is available: a column, a list column to zip, or a lambda variable.
@@ -68,7 +69,7 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
       In every other scope, evaluating <code>translate</code> on a batch equals <code>eval</code> on each row or element.
       An expression has no side effects.
       A subexpression in a branch that is not taken does not raise (<a href="#errors">errors</a>).
-      <code>strict_in</code> is sound: if it returns true, binding that name to <code>NA</code> makes <code>eval</code> return <code>NA</code>.
+      <code>known</code> is sound: if it returns a value, <code>eval</code> returns that value whatever the other fields are.
     </p>
 
     <h2 id="suite">Suite</h2>
@@ -77,7 +78,7 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
       <code>eval</code> against hand-computed cases.
       The nested scopes (a <code>zip_map</code> body over lists, a lambda) against <code>eval</code> per element, over generated expressions.
       Guard cases: an <code>or_error</code> in a branch that is not taken does not fire, for each conditional, inside a lambda, and when two branches share the subexpression that raises.
-      Soundness of <code>strict_in</code> and <code>fields_read</code> as properties.
+      Soundness of <code>known</code> and <code>fields_read</code> as properties.
     </p>
 
     <h2 id="design-detail">Design detail</h2>

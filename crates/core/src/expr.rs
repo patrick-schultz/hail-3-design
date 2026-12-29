@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use arrow::array::{RecordBatch, RecordBatchOptions};
+use arrow::array::{ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow::datatypes::{Field, Schema};
 use datafusion_common::Column;
 use datafusion_expr::{Expr as DfExpr, lit};
@@ -309,22 +309,62 @@ impl TypedExpr {
         }
     }
 
-    /// Whether the result is `NA` wherever `field` is. Never true by mistake, but false for an
-    /// expression whose functions do not declare it.
-    pub fn strict_in(&self, field: &FieldRef) -> bool {
+    /// The value where only some fields are known, if it is the same whatever the others are. It follows from
+    /// what is declared about the functions, so `None` can also mean that nobody said. An error that the
+    /// others would raise is not looked for.
+    pub fn known(&self, field: &dyn Fn(&FieldRef) -> Option<Value>) -> Option<Value> {
         match self.kind() {
-            TypedKind::Literal(value) => value.is_na(),
-            TypedKind::Field(read) => read == field,
-            TypedKind::Apply(function, args) => function
-                .strict
-                .iter()
-                .zip(args)
-                .any(|(strict, arg)| *strict && arg.strict_in(field)),
-            TypedKind::If(condition, then, otherwise) => {
-                condition.strict_in(field) || (then.strict_in(field) && otherwise.strict_in(field))
+            TypedKind::Literal(value) => Some(value.clone()),
+            TypedKind::Field(read) => field(read),
+            TypedKind::Apply(function, args) => {
+                let values: Vec<Option<Value>> = args.iter().map(|arg| arg.known(field)).collect();
+                let mut strict = function.strict.iter().zip(&values);
+                if strict.any(|(strict, value)| *strict && *value == Some(Value::NA)) {
+                    return Some(Value::NA);
+                }
+                let mut annihilators = function.annihilators.iter();
+                let is_there = |annihilator: &&functions::Annihilator| {
+                    values[annihilator.argument].as_ref() == Some(&annihilator.value)
+                };
+                if let Some(annihilator) = annihilators.find(is_there) {
+                    return Some(annihilator.result.clone());
+                }
+                let values: Vec<Value> = values.into_iter().collect::<Option<_>>()?;
+                let types: Vec<HailType> = args.iter().map(|arg| arg.ty().clone()).collect();
+                let literals = types.iter().zip(&values);
+                let literals = literals.map(|(ty, value)| literal(ty, value)).collect();
+                let applied = (function.build)(&types, literals);
+                one_value(&applied, self.ty(), vec![], vec![]).ok()
             }
-            TypedKind::Struct(_) => false,
-            TypedKind::GetField(base, _) => base.strict_in(field),
+            TypedKind::If(condition, then, otherwise) => {
+                let either = || Some((then.known(field)?, otherwise.known(field)?));
+                match condition.known(field) {
+                    Some(Value::Bool(true)) => then.known(field),
+                    Some(Value::Bool(false)) => otherwise.known(field),
+                    Some(_) => Some(Value::NA),
+                    // It is `NA` if the condition is.
+                    None if either() == Some((Value::NA, Value::NA)) => Some(Value::NA),
+                    None => None,
+                }
+            }
+            TypedKind::Struct(values) => {
+                let values = values.iter().map(|value| value.known(field));
+                Some(Value::Struct(values.collect::<Option<_>>()?))
+            }
+            TypedKind::GetField(base, name) => {
+                let HailType::Struct(fields) = base.ty() else {
+                    unreachable!("the type checker found a struct")
+                };
+                let place = fields.iter().position(|(field, _)| field == name)?;
+                // The other fields of a struct that is made here need not be known.
+                if let TypedKind::Struct(values) = base.kind() {
+                    return values[place].known(field);
+                }
+                match base.known(field)? {
+                    Value::Struct(values) => Some(values[place].clone()),
+                    _ => Some(Value::NA),
+                }
+            }
         }
     }
 }
@@ -383,7 +423,6 @@ pub struct EvalError(pub String);
 /// The value of an expression for one value of each field it reads. This is what the expression
 /// means: it translates with every field a column, and evaluates one row.
 pub fn eval(expr: &TypedExpr, field: &dyn Fn(&FieldRef) -> Value) -> Result<Value, EvalError> {
-    let raised = |error: &dyn fmt::Display| EvalError(error.to_string());
     let mut types = BTreeMap::new();
     collect_types(expr, &mut types);
     let (mut fields, mut columns) = (Vec::new(), Vec::new());
@@ -391,15 +430,26 @@ pub fn eval(expr: &TypedExpr, field: &dyn Fn(&FieldRef) -> Value) -> Result<Valu
         fields.push(Field::new(read.to_string(), ty.arrow(), true));
         columns.push(to_arrow(ty, &[field(read)]));
     }
-    let one_row = RecordBatchOptions::new().with_row_count(Some(1));
-    let batch = RecordBatch::try_new_with_options(Schema::new(fields).into(), columns, &one_row)
-        .map_err(|error| raised(&error))?;
     // Not `col`, which would split the name at the dot.
     let translated = translate(expr, &|read| {
         DfExpr::Column(Column::from_name(read.to_string()))
     });
-    let array = functions::evaluate(&translated, &batch).map_err(|error| raised(&error))?;
-    Ok(from_arrow(expr.ty(), array.as_ref()).remove(0))
+    one_value(&translated, expr.ty(), fields, columns)
+}
+
+/// What a DataFusion expression is on one row with these columns.
+fn one_value(
+    expr: &DfExpr,
+    ty: &HailType,
+    fields: Vec<Field>,
+    columns: Vec<ArrayRef>,
+) -> Result<Value, EvalError> {
+    let raised = |error: &dyn fmt::Display| EvalError(error.to_string());
+    let one_row = RecordBatchOptions::new().with_row_count(Some(1));
+    let batch = RecordBatch::try_new_with_options(Schema::new(fields).into(), columns, &one_row)
+        .map_err(|error| raised(&error))?;
+    let array = functions::evaluate(expr, &batch).map_err(|error| raised(&error))?;
+    Ok(from_arrow(ty, array.as_ref()).remove(0))
 }
 
 fn collect_types(expr: &TypedExpr, types: &mut BTreeMap<FieldRef, HailType>) {

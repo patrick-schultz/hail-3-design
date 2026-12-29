@@ -119,6 +119,8 @@ struct Draft<'a> {
     whole: Vec<Name>,
     top: Option<Vec<At>>,
     outputs: Vec<Line<'a>>,
+    /// Each read, and what is after `else`.
+    reads: Vec<(Cursor<'a>, FieldRef, Option<Value>)>,
 }
 
 /// The lines of one output.
@@ -127,12 +129,14 @@ struct Line<'a> {
     name: Name,
     /// The role, if it is named, and the variable.
     nested: Vec<(Option<Name>, Name)>,
+    /// How the places of a list are stored, if it has only some of them.
+    sparse: Option<(Cursor<'a>, String)>,
     /// Whether the first bracket has the names of its roles.
     is_named: bool,
     aggregator: Option<Name>,
     body: ScheduledBody<Expr>,
     arrow: Option<Arrow<'a>>,
-    fill: Option<(Cursor<'a>, Option<Value>)>,
+    fill: Option<(Cursor<'a>, Value)>,
     /// The variables after `over`.
     over: Vec<Name>,
 }
@@ -425,6 +429,14 @@ impl<'a> Text<'a> {
             slots.push(slot);
         }
         Ok(slots)
+    }
+
+    /// How coordinates are stored, where something says it.
+    fn stored_as(&mut self) -> Result<String> {
+        match self.encoding()? {
+            Some(encoding) => Ok(encoding),
+            None => Ok(self.shared.text.name()?.to_string()),
+        }
     }
 
     /// How coordinates are stored, unless a name is next.
@@ -1216,22 +1228,16 @@ impl<'a> Text<'a> {
                 (None, _) => {}
             }
         }
-        if let Some(first) = lines.iter().find(|line| line.fill.is_some()) {
+        if let Some(first) = lines.iter().find(|line| line.fill.is_some())
+            && lines.iter().all(|line| frame.fill(&line.name).is_none())
+        {
             let (at, _) = first.fill.as_ref().expect("it was found");
             frame = frame
                 .leave_out()
                 .or_else(|error| at.error(error.to_string()))?;
-            for line in &lines {
-                let found = frame.fill(&line.name);
-                let is_it = match &line.fill {
-                    Some((_, value)) => *value == found,
-                    None => false,
-                };
-                if !is_it {
-                    let problem = "where a row is left out, each field has what its aggregator gives for nothing after `fill`";
-                    return line.at.error(problem);
-                }
-            }
+        }
+        for line in &lines {
+            self.check_missing(&frame, line)?;
         }
         if let Some((at, sizes)) = boxes {
             frame = frame
@@ -1239,6 +1245,43 @@ impl<'a> Text<'a> {
                 .or_else(|error| at.error(error.to_string()))?;
         }
         Ok(frame)
+    }
+
+    /// What a line says of where nothing is stored follows from what the statement reads.
+    fn check_missing(&self, frame: &Scheduled, line: &Line<'a>) -> Result<()> {
+        let field = frame.field(&line.name).expect("each line is a field");
+        let mut nested = field.nested.iter();
+        let sparse = nested.find_map(|(role, over)| encoding_of(frame.sparse(role)?, over));
+        let sparse = sparse.map(|sparse| match sparse {
+            Encoding::Kept => "kept".into(),
+            Encoding::Run => "run".into(),
+            Encoding::Key(key) => key,
+            Encoding::Flat(flat) => match self.shared.id_of(flat) {
+                Some(id) => id.to_string(),
+                None => flat.label().to_string(),
+            },
+        });
+        if line.sparse.as_ref().map(|(_, said)| said) != sparse.as_ref() {
+            let at = line.sparse.as_ref().map_or(line.at, |(at, _)| *at);
+            return at.error(match sparse {
+                Some(sparse) => {
+                    format!("{} is in lists that are `{SPARSE} … : {sparse}`", line.name)
+                }
+                None => format!("{} has every place", line.name),
+            });
+        }
+        let found = frame.fill(&line.name);
+        if line.fill.as_ref().map(|(_, value)| value) != found {
+            let at = line.fill.as_ref().map_or(line.at, |(at, _)| *at);
+            return at.error(match (found, field.value_type()) {
+                (Some(value), Some(ty)) => {
+                    let value = super::print_scheduled::fill(ty, value);
+                    format!("{} is `fill {value}` where nothing is stored", line.name)
+                }
+                _ => format!("every row of {} is stored, so it has no `fill`", line.name),
+            });
+        }
+        Ok(())
     }
 
     /// `{s, pop}[r][c]`, which are fields of another frame at the dimensions of the header.
@@ -1290,6 +1333,7 @@ impl<'a> Text<'a> {
                 at,
                 name: field,
                 nested: inside.clone(),
+                sparse: None,
                 is_named: true,
                 aggregator: None,
                 body,
@@ -1391,15 +1435,22 @@ impl<'a> Text<'a> {
     fn maybe_missing(&mut self, draft: &mut Draft<'a>) -> Result<FieldRef> {
         let is_in_brackets = self.shared.text.eat("(");
         let (name, frame) = self.shared.known_frame()?;
-        let field = self.field(draft, &name, &frame)?;
+        let field = self.field(draft, &name, &frame, is_in_brackets)?;
         if is_in_brackets {
             self.shared.text.expect(")")?;
         }
         Ok(field)
     }
 
-    /// The rest of `F.x[r][c]`, after the name of the frame. If its row can be missing, `else NA` is next.
-    fn field(&mut self, draft: &mut Draft<'a>, name: &Name, frame: &Scheduled) -> Result<FieldRef> {
+    /// The rest of `F.x[r][c]`, after the name of the frame. If it is read where it has nothing, `else NA` is next.
+    /// Those two are in parentheses, since an `if` has the word too.
+    fn field(
+        &mut self,
+        draft: &mut Draft<'a>,
+        name: &Name,
+        frame: &Scheduled,
+        is_in_brackets: bool,
+    ) -> Result<FieldRef> {
         self.shared.text.expect(".")?;
         let at = self.shared.text;
         let field = self.shared.text.name()?;
@@ -1416,8 +1467,19 @@ impl<'a> Text<'a> {
                     .expected("`else NA`, for where there is no such row");
             }
             self.shared.text = after;
+            return Ok(FieldRef::new(&input, &field));
         }
-        Ok(FieldRef::new(&input, &field))
+        let mut fill = None;
+        let ty = frame.field(&field).and_then(|field| field.value_type());
+        if let Some(ty) = ty
+            && is_in_brackets
+            && self.shared.text.eat_word("else")
+        {
+            fill = Some(self.fill(ty)?);
+        }
+        let read = FieldRef::new(&input, &field);
+        draft.reads.push((at, read.clone(), fill));
+        Ok(read)
     }
 
     /// The brackets of a frame, and of one of its fields. Returns what the statement calls the input.
@@ -1462,7 +1524,7 @@ impl<'a> Text<'a> {
                 return text.error(format!("no frame before this is called {name}"));
             };
             self.shared.text = *text;
-            let field = self.field(draft, &name, &frame);
+            let field = self.field(draft, &name, &frame, text.is_opened_before(&name));
             *text = self.shared.text;
             field.map(Expr::Field)
         })?;
@@ -1484,6 +1546,7 @@ impl<'a> Text<'a> {
                 at,
                 name,
                 nested: vec![],
+                sparse: None,
                 is_named: true,
                 aggregator: None,
                 body: ScheduledBody::Term(Term {
@@ -1516,6 +1579,7 @@ impl<'a> Text<'a> {
                 at,
                 name: "".into(),
                 nested: vec![],
+                sparse: None,
                 is_named: true,
                 aggregator: None,
                 body: ScheduledBody::Branches(vec![]),
@@ -1535,9 +1599,25 @@ impl<'a> Text<'a> {
                 if !line.nested.is_empty() {
                     self.shared.text.expect(",")?;
                 }
+                let place = self.shared.text;
+                let mut after = place;
+                let is_sparse = after.eat_word(SPARSE) && !after.next_is("]");
+                if is_sparse {
+                    self.shared.text = after;
+                }
                 let mut role = None;
                 let mut var = self.shared.text.name()?;
-                if self.shared.text.eat(":") {
+                if is_sparse {
+                    // `sparse v : variant`, or `sparse row: v : variant`
+                    self.shared.text.expect(":")?;
+                    let mut encoding = self.stored_as()?;
+                    if self.shared.text.eat(":") {
+                        role = Some(var);
+                        var = encoding.into();
+                        encoding = self.stored_as()?;
+                    }
+                    line.sparse = Some((place, encoding));
+                } else if self.shared.text.eat(":") {
                     role = Some(var);
                     var = self.shared.text.name()?;
                 }
@@ -1693,7 +1773,7 @@ impl<'a> Text<'a> {
                         }
                         false => parse_literal(&mut self.shared.text)?.1,
                     };
-                    line.fill = Some((place, Some(value)));
+                    line.fill = Some((place, value));
                 }
                 _ => return Ok(()),
             }
@@ -1705,7 +1785,7 @@ impl<'a> Text<'a> {
         let at = self.shared.text;
         let (name, frame) = self.shared.known_frame()?;
         if self.shared.text.next_is(".") {
-            return self.field(draft, &name, &frame).map(|_| ());
+            return self.field(draft, &name, &frame, false).map(|_| ());
         }
         if self.shared.text.next_is("[") {
             return self.subscripted(draft, &name, &frame, None).map(|_| ());
@@ -1841,6 +1921,23 @@ impl<'a> Text<'a> {
             outputs,
         };
         let frame = Scheduled::statement(statement).map_err(|error| wrong(left, &error))?;
+        for (at, read, said) in &draft.reads {
+            let input = lines_input(&frame, read);
+            let found = input.filter(|_| frame.is_optional(&read.input));
+            let found = found.and_then(|input| input.frame.fill(&read.field));
+            if said.as_ref() != found {
+                return at.error(match found {
+                    Some(_) => format!(
+                        "{} is read where it has nothing, so it needs an `else`",
+                        read.field
+                    ),
+                    None => format!(
+                        "{} is read only where it is stored, so it has no `else`",
+                        read.field
+                    ),
+                });
+            }
+        }
         let ScheduledKind::Statement(statement) = frame.kind() else {
             unreachable!("a statement was built");
         };
@@ -1872,6 +1969,14 @@ impl<'a> Text<'a> {
         let mut vars = draft.vars.iter();
         vars.find(|(name, _)| name == var)?.1.as_ref()
     }
+}
+
+/// An input of the statement that a frame is.
+fn lines_input<'b>(frame: &'b Scheduled, read: &FieldRef) -> Option<&'b ScheduledInput> {
+    let ScheduledKind::Statement(statement) = frame.kind() else {
+        return None;
+    };
+    statement.input(&read.input).ok()
 }
 
 /// A frame that the type checker does not accept.

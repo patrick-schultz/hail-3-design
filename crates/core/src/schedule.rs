@@ -1,6 +1,7 @@
 //! The pass that turns unscheduled frames into scheduled frames.
 //!
-//! There is one schedule so far, for dense entries stored as a list for each row. The rows are read
+//! There are two schedules so far. `sparse` is for entries that are stored in strips and stay sparse. The other,
+//! described here, is for dense entries stored as a list for each row. The rows are read
 //! at full width, so what is computed from the entries of a row joins its row with no join. A frame
 //! over the columns alone is small: it is materialized as lists, and is a value to its readers. So is
 //! a small table that something is looked up in, and the lookup is a search in the list of its key.
@@ -26,8 +27,8 @@
 //! - A sort is of a small frame, or of a table that has no entries.
 //!
 //! Anything else is an error that names the frame. Not built yet: the blocked order; choosing the shape of
-//! boxes and the size of tiles, which are given, and boxes of anything but a product; missing rows; anything
-//! but dense calls from sparse layouts; reductions of the rows at two sets of columns in one pass; a lookup in a large table by another key than that of the rows, or from
+//! boxes and the size of tiles, which are given, and boxes of anything but a product; dense entries next to
+//! sparse ones; reductions of the rows at two sets of columns in one pass; a lookup in a large table by another key than that of the rows, or from
 //! the columns, or next to dense calls; groups of the columns, a lookup in groups, and reductions by one
 //! Group at two sets of columns; other joins; a product of two sets of columns or of rows, one with a weight,
 //! and several in one pass; and everything else on the design page.
@@ -46,12 +47,16 @@ use crate::frames::{
 use crate::layout::{Coord, Layout};
 use crate::types::{Name, Value, key_order, unused_name};
 
+mod sparse;
+
 /// What is known of the stored datasets.
 pub trait Metadata {
     /// The number of coordinates of a stored dimension.
     fn coordinates(&self, dimension: &Dimension) -> usize;
     /// Whether the entries over a stored dimension are lists along it, with a list on each row.
     fn is_in_lists(&self, dimension: &Dimension) -> bool;
+    /// The stored frame that has a row for each coordinate of a stored dimension.
+    fn listing(&self, dimension: &Dimension) -> Frame;
     /// The bytes that a field of a stored frame takes in memory.
     fn bytes(&self, frame: &Frame, field: &Name) -> u64;
     /// The keys of the first and the last row of each file of a stored dimension, in order. A file with
@@ -126,6 +131,10 @@ pub fn schedule(
     metadata: &dyn Metadata,
     limits: Limits,
 ) -> Result<ScheduledAction> {
+    if let Some(entries) = sparse::entries(action, metadata) {
+        let frame = sparse::schedule(action, &entries, metadata, limits)?;
+        return Ok(ScheduledAction::Collect(frame));
+    }
     Ok(ScheduledAction::Collect(
         Scheduler::new(action, metadata, limits)?.result(action)?,
     ))
@@ -1437,10 +1446,13 @@ impl<'a> Scheduler<'a> {
         }
         let mut names: Vec<Name> = fields.into_iter().map(|(_, name)| name).collect();
         in_order(rows, &mut names);
-        let (layout, _) = self.strips(frame, rows)?;
+        let (layout, _) = strips(self.metadata, frame, rows)?;
         let taken = names.iter().chain(layout.top.iter().map(|(role, _)| role));
         let at = unused_name(&taken.collect::<Vec<_>>(), "at");
-        let sites = self.in_strips(frame, rows, names.clone(), Some(at.clone()))?;
+        let in_strips = |stored: &Frame, fields: Vec<Name>, index: Option<Name>| {
+            in_strips(self.metadata, self.limits, frame, stored, fields, index)
+        };
+        let sites = in_strips(rows, names.clone(), Some(at.clone()))?;
         let [strip, row] = [0, 1].map(|i| sites.top()[i].clone());
         let var = |name: &Name| ScheduledSubscript::Var(name.clone());
 
@@ -1509,7 +1521,7 @@ impl<'a> Scheduler<'a> {
             }
             in_order(&branch.frame, &mut fields);
             fields.dedup();
-            let stored = self.in_strips(frame, &branch.frame, fields, None)?;
+            let stored = in_strips(&branch.frame, fields, None)?;
             let mut places = places.iter();
             let place = places.find(|(locus, _)| *locus == branch.locus);
             let (_, place) = place.expect("every branch has one");
@@ -1601,35 +1613,6 @@ impl<'a> Scheduler<'a> {
             names: names_of,
             sets: vec![(cols, col)],
         })
-    }
-
-    /// How a frame is stored in strips, and how many there are. `of` is the frame that needs it.
-    fn strips(&self, of: &Frame, stored: &Frame) -> Result<(Layout, usize)> {
-        match self.metadata.strips(stored) {
-            Some(strips) => Ok(strips),
-            None => not_built(of, "several branches over what is not stored in strips"),
-        }
-    }
-
-    /// Some fields of a frame that is stored in strips, and `index`, its index field out of them. A partition
-    /// has whole strips, and about as many as another.
-    fn in_strips(
-        &self,
-        of: &Frame,
-        stored: &Frame,
-        fields: Vec<Name>,
-        index: Option<Name>,
-    ) -> Result<Scheduled> {
-        let (layout, strips) = self.strips(of, stored)?;
-        let partitions = self.limits.partitions.clamp(1, strips.max(1));
-        Ok(Scheduled::strips(ReadStrips {
-            frame: stored.clone(),
-            fields,
-            index,
-            layout,
-            counts: stored_frame(self.metadata, stored).counts,
-            cuts: (1..partitions).map(|i| i * strips / partitions).collect(),
-        })?)
     }
 
     /// What a branch of dense calls reads.
@@ -2595,6 +2578,36 @@ impl<'a> Scheduler<'a> {
         };
         inputs.statement(None, top, outputs)
     }
+}
+
+/// How a frame is stored in strips, and how many there are. `of` is the frame that needs it.
+fn strips(metadata: &dyn Metadata, of: &Frame, stored: &Frame) -> Result<(Layout, usize)> {
+    match metadata.strips(stored) {
+        Some(strips) => Ok(strips),
+        None => not_built(of, "strips of what is not stored in them"),
+    }
+}
+
+/// Some fields of a frame that is stored in strips, and `index`, its index field out of them. A partition
+/// has whole strips, and about as many as another.
+fn in_strips(
+    metadata: &dyn Metadata,
+    limits: Limits,
+    of: &Frame,
+    stored: &Frame,
+    fields: Vec<Name>,
+    index: Option<Name>,
+) -> Result<Scheduled> {
+    let (layout, strips) = strips(metadata, of, stored)?;
+    let partitions = limits.partitions.clamp(1, strips.max(1));
+    Ok(Scheduled::strips(ReadStrips {
+        frame: stored.clone(),
+        fields,
+        index,
+        layout,
+        counts: stored_frame(metadata, stored).counts,
+        cuts: (1..partitions).map(|i| i * strips / partitions).collect(),
+    })?)
 }
 
 /// A field of a frame, where filters, sorts and frames that only copy it are taken out. A copy of what

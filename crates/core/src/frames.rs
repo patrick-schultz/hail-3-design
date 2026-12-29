@@ -298,6 +298,8 @@ pub enum FrameError {
     RepeatedName(Name),
     #[error("{0} holds coordinates, which no aggregator combines")]
     CoordinatesCombined(Name),
+    #[error("{0} is not one value where nothing is stored")]
+    NoFill(Name),
     #[error("{0} is an index field, which can only be a subscript")]
     IndexFieldAsValue(FieldRef),
     #[error("{0} is not an index field, so it cannot be a subscript")]

@@ -272,7 +272,88 @@ static REGISTRY: &[ScalarFunction] = &[
         strict: &[true],
         annihilators: &[],
         never_raises: true,
-        build: |_, args| call::n_alt_alleles().call(args),
+        build: |_, args| call::udf(call::Of::NAltAlleles).call(args),
+    },
+    ScalarFunction {
+        name: "is_het",
+        signature: |args| (args == [HailType::Call]).then_some(HailType::Bool),
+        strict: &[true],
+        annihilators: &[],
+        never_raises: true,
+        build: |_, args| call::udf(call::Of::IsHet).call(args),
+    },
+    ScalarFunction {
+        name: "is_hom_var",
+        signature: |args| (args == [HailType::Call]).then_some(HailType::Bool),
+        strict: &[true],
+        annihilators: &[],
+        never_raises: true,
+        build: |_, args| call::udf(call::Of::IsHomVar).call(args),
+    },
+    ScalarFunction {
+        // `NA` where the call has an allele that the list does not, where Hail 2 raises. A call without
+        // alternate alleles does not read the list, so it is not strict in it.
+        name: "lgt_to_gt",
+        signature: |args| {
+            let takes = [HailType::Call, HailType::array(HailType::Int32)];
+            (args == takes).then_some(HailType::Call)
+        },
+        strict: &[true, false],
+        annihilators: &[],
+        never_raises: true,
+        build: |_, args| call::udf(call::Of::LgtToGt).call(args),
+    },
+    ScalarFunction {
+        name: "allele_kinds",
+        signature: |args| {
+            let strings = HailType::array(HailType::Str);
+            (args == [strings.clone()]).then_some(strings)
+        },
+        strict: &[true],
+        annihilators: &[],
+        never_raises: true,
+        build: |_, args| call::udf(call::Of::AlleleKinds).call(args),
+    },
+    ScalarFunction {
+        name: "n_singletons",
+        signature: |args| {
+            (args == [HailType::Call, HailType::array(HailType::Int64)]).then_some(HailType::Int32)
+        },
+        strict: &[true, true],
+        annihilators: &[],
+        never_raises: true,
+        build: |_, args| call::udf(call::Of::NSingletons).call(args),
+    },
+    ScalarFunction {
+        name: "n_singletons_of_kind",
+        signature: |args| {
+            let takes = [
+                HailType::Call,
+                HailType::array(HailType::Int64),
+                HailType::array(HailType::Str),
+                HailType::Str,
+            ];
+            (args == takes).then_some(HailType::Int32)
+        },
+        strict: &[true, true, true, true],
+        annihilators: &[],
+        never_raises: true,
+        build: |_, args| call::udf(call::Of::NSingletonsOfKind).call(args),
+    },
+    ScalarFunction {
+        name: "n_of_kind",
+        signature: |args| {
+            let takes = [
+                HailType::Call,
+                HailType::array(HailType::Str),
+                HailType::Str,
+            ];
+            (args == takes).then_some(HailType::Int32)
+        },
+        strict: &[true, true, true],
+        annihilators: &[],
+        never_raises: true,
+        build: |_, args| call::udf(call::Of::NOfKind).call(args),
     },
 ];
 
@@ -290,16 +371,19 @@ pub fn resolve(name: &str, args: &[HailType]) -> Option<(&'static ScalarFunction
 
 /// Our own functions, for registration with a session.
 pub fn udfs() -> Vec<Arc<ScalarUDF>> {
-    vec![
-        call::n_alt_alleles(),
-        lists::take_places_udf(),
-        lists::take_place_udf(),
-        lists::search_udf(),
-        lists::searchsorted_udf(),
-        lists::unshared_udf(),
-        lists::tile_or_udf(),
-        lists::transposed_udf(),
-    ]
+    let of_calls = call::ALL.into_iter().map(call::udf);
+    of_calls
+        .chain([
+            lists::take_places_udf(),
+            lists::take_place_udf(),
+            lists::search_udf(),
+            lists::searchsorted_udf(),
+            lists::places_of_udf(),
+            lists::unshared_udf(),
+            lists::tile_or_udf(),
+            lists::transposed_udf(),
+        ])
+        .collect()
 }
 
 /// Our own functions that take a lambda.

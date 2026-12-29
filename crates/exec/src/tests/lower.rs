@@ -16,7 +16,7 @@ use hail_core::frames::{
 };
 use hail_core::functions::lists::{element, zip_map};
 use hail_core::layout::{Layout, Rows};
-use hail_core::testing::frames::{Dataset, dataset, same, term};
+use hail_core::testing::frames::{Dataset, dataset, same, term, weighted};
 use hail_core::testing::scheduled::{output, read_at, scheduled_action, statement};
 use hail_core::testing::{Choices, generated};
 use hail_core::types::{HailType, Value, from_arrow};
@@ -336,6 +336,23 @@ fn one_relation_can_be_read_twice_with_no_join() {
 }
 
 #[test]
+fn two_relations_are_joined_by_the_variables_they_share() {
+    let dataset = five_by_four();
+    let (f, g) = (entries(&dataset), entries(&dataset));
+    let read = |name, frame| read_at(name, frame, [("row", "r"), ("col", "c")]);
+    let both = Expr::apply("*", [Expr::field("F", "DP"), Expr::field("G", "DP")]);
+    let sum = vec![output("x", [], Some("sum"), term([both]))];
+    let inputs = vec![read("F", &f), read("G", &g)];
+    let row = [("row", "r")];
+    let sum = Scheduled::statement(statement(None, ["r", "c"], inputs, row, sum));
+    let action = ScheduledAction::Collect(sum.unwrap());
+    let memory = in_threes(&dataset);
+    same(&memory.expected(&action), &memory.run(&action).unwrap()).unwrap();
+    let plan = memory.physical_plans(&lower(&action, &memory).unwrap());
+    assert_eq!(plan.matches("Join").count(), 1, "{plan}");
+}
+
+#[test]
 fn a_form_that_is_not_built_is_an_error_that_names_it() {
     let dataset = five_by_four();
     let f = entries(&dataset);
@@ -364,17 +381,17 @@ fn a_form_that_is_not_built_is_an_error_that_names_it() {
     let whole = |name| read(name, &f);
     let row = [("row", "r")];
 
-    let g = entries(&dataset);
-    let both = Expr::apply("+", [Expr::field("F", "DP"), Expr::field("G", "DP")]);
-    let sum_of_both = vec![output("x", [], Some("sum"), term([both]))];
-    let joined = statement(
-        None,
-        ["r", "c"],
-        vec![whole("F"), read("G", &g)],
-        row,
-        sum_of_both,
-    );
-    assert_eq!(form(joined), "a join");
+    let part = ReadPart {
+        frame: dataset.cols.clone(),
+        fields: vec!["is_case".into()],
+        nested: vec![],
+    };
+    let cols = Scheduled::read(&["col"], vec![part]).unwrap();
+    let inputs = vec![read_at("F", &f, row), read_at("C", &cols, [("col", "c")])];
+    let weighed = weighted([Expr::field("F", "rid")], Expr::field("C", "is_case"));
+    let weighed = vec![output("x", [], Some("sum"), weighed)];
+    let product = statement(None, ["r", "c"], inputs, row, weighed);
+    assert_eq!(form(product), "a join");
 
     let opened = output("DP", [], None, term([Expr::field("F", "DP")]));
     let entry = [("row", "r"), ("col", "c")];
@@ -387,7 +404,10 @@ fn a_form_that_is_not_built_is_an_error_that_names_it() {
         row,
         sum("DP", &[]),
     );
-    assert_eq!(form(by_row), "a reduction that keeps a top-level variable");
+    assert_eq!(
+        form(by_row),
+        "a reduction to every row of a top-level variable"
+    );
 
     let lists = sum("rid", &[("row", "r")]);
     let lists = statement(None, ["r"], vec![read_at("F", &f, row)], [], lists);

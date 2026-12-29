@@ -16,11 +16,11 @@ use crate::testing::frames::{
     Dataset, action, at, dataset, dimension, input, read_back_scheduled, same, statement, term,
     through, var, weighted, with_sites,
 };
-use crate::testing::generated;
 use crate::testing::hail2::{
     Method, Named, Reference, annotate, field, keep, pipeline, pipeline_on, run, run_on, tracer,
     variant_dataset,
 };
+use crate::testing::{generated, sparse};
 use crate::types::{HailType, Name, Value};
 
 fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
@@ -679,6 +679,10 @@ impl Metadata for InFiles<'_> {
         self.0.is_in_lists(dimension)
     }
 
+    fn listing(&self, dimension: &Dimension) -> Frame {
+        self.0.listing(dimension)
+    }
+
     fn bytes(&self, frame: &Frame, field: &Name) -> u64 {
         self.0.bytes(frame, field)
     }
@@ -1163,4 +1167,67 @@ fn a_scheduled_pipeline_on_dense_calls_means_the_same() {
         }
     });
     share.assert_above(90);
+}
+
+fn sparse_action(dataset: &Dataset, program: &str) -> Action {
+    let names = ["mt@1.R", "mt@1.C", "mt@1.V"];
+    let text = sparse::over(dataset, program, names);
+    let action = Action::parse(&text, &dataset.stored());
+    restrict(&action.unwrap_or_else(|error| panic!("{error}\n{text}"))).unwrap()
+}
+
+#[test]
+fn entries_that_stay_sparse_have_a_pass_for_the_rows_and_one_for_the_columns() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, _) = dataset(choices)
+        .with_variants(choices)
+        .0
+        .with_alleles(choices);
+    let action = sparse_action(&dataset, sparse::SAMPLE_QC);
+    let scheduled = schedule(&action, &dataset, Limits::default()).unwrap();
+    let expected = "\
+dims:
+  col : unkeyed
+  row : key(rid)
+grids:
+  row = (strip, r) by mt@1.strips
+
+C [col] = read mt@1.C {s}[col]
+V [strip, col] = read mt@1.V {LGT[sparse r : row] fill NA, LA[sparse r : row] fill NA, DP[sparse r : row] fill NA}  cut by strip at [1, 2]
+V1 = V + { GT[strip, c][sparse r : row] = lgt_to_gt(V.LGT[strip, c][r], V.LA[strip, c][r])  fill NA }
+R [strip, r : row] {+ at = coord} = read mt@1.R {alleles}  cut by strip at [1, 2]
+R1 [strip][r] = R.{at}[strip, r] + { kinds[strip][r] = allele_kinds(R.alleles[strip, r]) }
+R2 = R1 + { ac[strip][r] <- allele_counts(V1.GT[strip, c][R1.at[strip][r]]) }
+F [col] = {
+  deep[c] <- count()  where V1.DP[strip, c][R2.at[strip][r]] >= 3  fill 0i64
+  n_het[c] <- count()  where is_het(V1.GT[strip, c][R2.at[strip][r]])  fill 0i64
+  n_singleton[c] <- sum(n_singletons(V1.GT[strip, c][R2.at[strip][r]], R2.ac[strip][r]))  fill 0i64
+  n_transition[c] <- sum(n_of_kind(V1.GT[strip, c][R2.at[strip][r]], R2.kinds[strip][r], 'ti'))  fill 0i64
+}
+C1 = C + {
+  deep[c] = (F.deep[c] else 0i64)
+  n_het[c] = (F.n_het[c] else 0i64)
+  n_singleton[c] = (F.n_singleton[c] else 0i64)
+  n_transition[c] = (F.n_transition[c] else 0i64)
+}
+collect C1
+";
+    assert_eq!(scheduled.to_string(), expected);
+}
+
+#[test]
+fn a_scheduled_program_on_sparse_entries_means_the_same() {
+    let share = Share::default();
+    let programs = generated(1200, |c| {
+        let (dataset, _) = dataset(c).with_variants(c).0.with_alleles(c);
+        let program = sparse::program(c);
+        (dataset, program)
+    });
+    let config = ProptestConfig::with_cases(500);
+    proptest!(config, |((dataset, program) in programs, partitions in 1..5_usize)| {
+        let action = sparse_action(&dataset, &program);
+        let limits = Limits { partitions, ..Limits::default() };
+        share.count(check_within(&action, &dataset, limits)?);
+    });
+    share.assert_above(99);
 }

@@ -181,6 +181,29 @@ C2 = Unnest(S1)</code></pre>
       A scan over a top-level variable is the same function in a window.
     </p>
 
+    <h3 id="sparse-lists">Lists that have only some places</h3>
+    <p>
+      The calls of a sample in a strip are <a href="layout.html#levels">a sparse list</a>, and the rows of the strip are lists with every place.
+      This is <code>sample_qc</code>, with one output of each kind:
+    </p>
+    <pre><code>F = S + { ac[strip][v] &lt;- allele_counts(V.GT[strip, s][S.at[strip][v]]) }
+F1 [sample] = { n_singleton[s] &lt;- sum(n_singletons(V.GT[strip, s][F.at[strip][v]], F.ac[strip][v]))  fill 0i64 }
+C1 = C + { n_singleton[s] = (F1.n_singleton[s] else 0i64) }
+
+F  = γ[strip; first(at), ac = scatter(allele_counts)(places_of(at, V.v), len(at), GT)](OrderedUnion[strip](S, V ⋈[strip] S))
+F1 = γ[s; over(sum)(zip_map(n_singletons, GT, take_places(ac, places_of(at, V.v))))](V ⋈[strip] F)
+C1 = π[…, if F1.s is not null then n_singleton else 0](C ⟕[s] F1)</code></pre>
+    <ul>
+      <li><strong>The loop goes over the places in the sparse list.</strong>
+      <code>V.GT[strip, s][S.at[strip][v]]</code> reads as a gather at every <code>v</code>.
+      Without <code>else</code>, a <code>v</code> with no call changes nothing, so the plan starts from the calls and looks for the place of each in <code>S.at</code>.
+      Other lists are read at that place.</li>
+      <li><strong>Where no row of the strip was filtered, that search is a subtraction.</strong></li>
+      <li><strong>What is added to the lists of <code>S</code> is a <code>γ</code> over a union with <code>S</code>,</strong> as <a href="#forms-and-plans">for tiles</a>.
+      So a strip with no calls keeps its row, and a variant with none has an empty result.</li>
+      <li><strong>Each call of a strip is read next to the same row of <code>S</code>,</strong> so its lists are shared and not copied to each sample.</li>
+    </ul>
+
     <h3 id="missing-rows">Missing rows</h3>
     <p>
       After an outer join three things look alike, because all are null: a value that is <code>NA</code>, a row that is not there, and an index field that is <code>NA</code>.
@@ -476,12 +499,15 @@ collect F1</code></pre>
     <ul>
       <li><strong>This is the module the frame IR bets on, and it is not all built.</strong>
       One general statement moves work from a list of node kinds into this module’s dispatch on form.
-      Everything built so far is one of nine plans, chosen by the marks and the brackets of the statement: four that follow <a href="#from-brackets">the brackets</a>, a group by a key, tiles from several branches, rows taken out of a strip, a product in boxes, and a choice between two reads.
+      Everything built so far is one of ten plans, chosen by the marks and the brackets of the statement: four that follow <a href="#from-brackets">the brackets</a>, a group by a key, tiles from several branches, rows taken out of a strip, <a href="#sparse-lists">lists added to those of a strip</a>, a product in boxes, and a choice between two reads.
       They give what the model gives on generated scheduled actions.
-      Each plan followed from its statement and the layouts of its inputs, with one exception: padding needs the length of a packed dimension, which comes from the frame that packed it.
-      Every join in the plans was a Lookup or an index field that the scheduled frame writes in a subscript <em>(run on generated actions)</em>.
-      Still a bet are a reduction that keeps some top-level variables, a reduction with <code>for every</code>, and joins other than a Lookup.
-      <a href="../../issues/sparse-entries-in-the-prototype.md">Entries that stay sparse</a> need the first two, and the rest is in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
+      Each plan followed from its statement and the layouts of its inputs, with three exceptions:
+      padding needs the length of a packed dimension, which comes from the frame that packed it;
+      which side of a gather the loop goes over depends on <code>sparse</code>, which is written where the list is defined and not where it is read;
+      and a frame with two readers is computed for each, which the text does not say.
+      Every join in the plans was a Lookup, an index field in a subscript, or two inputs read at the same variable <em>(run on generated actions)</em>.
+      Still a bet are a reduction with <code>for every</code>, and a list on the side of a join that may be missing.
+      <a href="../../issues/sparse-entries-in-the-prototype.md">Reference data that stays sparse</a> has not run, and the rest is in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
       <li><strong>Matrix products strain the dispatch most.</strong>
       A product in boxes and the mirrored half of a symmetric one are about a fifth of this module, and most of our own operators exist for them.

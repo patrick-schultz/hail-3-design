@@ -18,8 +18,13 @@
 //! An `if` between two reads of one frame, by the order of two blocks, sends each row of the frame to where it
 //! is read. That is an [`Expand`], which runs the frame once.
 //!
-//! A form that is not built is an error that names the frame. Not built yet: other joins; a reduction
-//! that keeps a top-level variable; two nested variables, but for a `dot` and a map of its results; giving
+//! Two relations that are read at the same variables are joined by them. If a list has only some places, the loop
+//! goes over those, and the other lists are read where they are in the index field that it is read through. What
+//! is reduced to a list of a strip is an ordered union with the frame that has the strip's lists.
+//!
+//! A form that is not built is an error that names the frame. Not built yet: other joins, and those where a
+//! list can be missing; runs that stay in lists, but for tiles; lists with only some places next to others, or
+//! where rows of the strip were filtered; a reduction that keeps every row of a top-level variable; two nested variables, but for a `dot` and a map of its results; giving
 //! the scan the places of a gather. That is a projection after it, which DataFusion moves into a
 //! Parquet scan but still runs on whole lists.
 
@@ -36,7 +41,7 @@ use datafusion::functions_window::expr_fn::row_number;
 use datafusion::logical_expr::{
     Expr as DfExpr, ExprFunctionExt, LogicalPlan, LogicalPlanBuilder, Subquery, cast, lit,
 };
-use hail_core::aggregators::{over, tile_of_dot, tile_of_first};
+use hail_core::aggregators::{over, resolve, scatter, tile_of_dot, tile_of_first};
 use hail_core::expr::{FieldRef, TypedExpr, TypedKind};
 use hail_core::frames::{
     Dimension, FieldType, FrameError, Lookup, Places, ReadPart, ReadStrips, Scheduled,
@@ -44,10 +49,13 @@ use hail_core::frames::{
     ScheduledStatement, ScheduledSubscript, Subscript, THIS, Target, Tiles,
 };
 use hail_core::functions::lists::{
-    element, search, searchsorted, shared, take_place, take_places, transposed, zip_map,
+    element, places_of, search, searchsorted, shared, take_place, take_places, transposed,
+    unshared, zip_map,
 };
-use hail_core::functions::literal;
-use hail_core::layout::{COORDINATE, Layout, Rows, Stored, index_values, key_column, schema};
+use hail_core::functions::{if_else, literal};
+use hail_core::layout::{
+    COORDINATE, Coord, Layout, Rows, Stored, index_values, key_column, schema,
+};
 use hail_core::types::{HailType, Name, Value};
 
 use crate::df_ext::{
@@ -473,12 +481,23 @@ fn carried(i: usize) -> Name {
     format!(" list {i}").into()
 }
 
+/// A plan with the same columns as another, and `NA` for those that it does not have.
+fn like(other: &LogicalPlan, plan: LogicalPlan) -> Result<LogicalPlan, DataFusionError> {
+    let columns = other.schema().fields().iter().map(|field| {
+        let name = Name::from(field.name().as_str());
+        let is_there = plan.schema().index_of_column_by_name(None, &name).is_some();
+        let none = || ScalarValue::try_new_null(field.data_type()).map(lit);
+        Ok((name.clone(), if is_there { column(&name) } else { none()? }))
+    });
+    let columns = columns.collect::<Result<Vec<_>, DataFusionError>>()?;
+    project(plan, columns)
+}
+
 /// What a branch sends to output `i`.
 fn sent(i: usize) -> Name {
     format!(" value {i}").into()
 }
 
-/// One statement, over at most one relation. Every other input is a value, or its rows are looked up.
 /// Whether an input is the number of each block, which is read where the block is.
 fn is_numbers(input: &ScheduledInput) -> bool {
     matches!(input.frame.kind(), ScheduledKind::Blocks(_))
@@ -557,6 +576,31 @@ impl Order {
     }
 }
 
+/// The rows that a statement loops over.
+struct Aligned<'l> {
+    /// Those of the first of these, each next to the row of every other input that it is read with.
+    relation: Option<&'l ScheduledInput>,
+    /// The inputs whose columns were joined to it.
+    joined: Vec<&'l ScheduledInput>,
+    /// The variables that are columns: the role that each is in the relation, and the variable.
+    from: Vec<(&'l Name, &'l Name)>,
+    /// The variable that ranges over the places in the lists of an input, if they have only some.
+    sparse: Option<Sparse<'l>>,
+}
+
+struct Sparse<'l> {
+    var: &'l Name,
+    /// The role that has the lists, in the inputs that are the relation.
+    role: &'l Name,
+    /// Where a dense list along the variable has the value for each place.
+    places: DfExpr,
+}
+
+/// The column that has [`Sparse::places`], if they had to be looked for.
+const FOUND: &str = " found";
+
+/// One statement, over the rows of at most one relation. Every other input is a value, or its rows are joined to
+/// those.
 struct Lines<'l, 'a> {
     lowering: &'l Lowering<'a>,
     frame: &'l Scheduled,
@@ -580,64 +624,267 @@ impl<'l> Lines<'l, '_> {
         if outputs.any(|output| matches!(output.body, ScheduledBody::Branches(_))) {
             return self.tiled();
         }
-        inputs().try_for_each(|input| check_every_row(&input.frame))?;
-        let mut relations = self
-            .statement
-            .inputs
-            .iter()
-            .filter(|input| !input.frame.is_value() && input.lookup().is_none());
-        let relation = relations.next();
-        // The variables that are columns of an input: the role each is, and the variable.
-        let rows = |input: &'l ScheduledInput| -> Result<Vec<(&'l Name, &'l Name)>, LowerError> {
-            let top = input.frame.top().iter().map(|top| {
-                let var = input.var(&top.role);
-                Ok((&top.role, var.ok_or_else(|| self.not_built("a join"))?))
-            });
-            top.collect()
-        };
-        let from = relation.map_or(Ok(vec![]), rows)?;
-        for other in relations {
-            // The same rows can be read twice, with their lists at different places.
-            if relation.is_none_or(|input| input.frame != other.frame) || rows(other)? != from {
-                return Err(self.not_built("a join"));
-            }
+        let (rows, plan) = self.aligned()?;
+        let plan = self.joined(plan, rows.relation)?;
+        let (relation, from) = (rows.relation, &rows.from);
+        if let Some(base) = &self.statement.extends
+            && relation.is_none_or(|relation| relation.name != *base)
+        {
+            return self.scattered(plan, &rows);
         }
-        if (1..from.len()).any(|i| from[..i].iter().any(|(_, var)| *var == from[i].1)) {
-            return Err(self.not_built("reading a frame along its diagonal"));
-        }
-        let plan = match relation {
-            Some(input) => self.lowering.relations[&input.frame].clone(),
-            None => LogicalPlanBuilder::empty(true).build()?,
+        // What opens lists or makes groups or lists of rows does not ask which are missing.
+        let every_row = || {
+            self.statement
+                .inputs
+                .iter()
+                .try_for_each(|input| check_every_row(&input.frame))
         };
-        let plan = self.joined(plan, relation)?;
         if let [(role, Target::Through(at))] = &self.statement.top[..] {
+            every_row()?;
             return self.out_of_blocks(plan, role, at);
         }
-        let scope = self.scope(&from)?;
+        let scope = self.scope(&rows)?;
 
         let top = self.statement.top.iter();
         let top = top.map(|(role, target)| Some((role, target.var()?)));
         let Some(top) = top.collect::<Option<Vec<(&Name, &Name)>>>() else {
-            return self.grouped(plan, &from, &scope);
+            every_row()?;
+            return self.grouped(plan, &rows, &scope);
         };
         let is_column = |var: &Name| from.iter().any(|(_, column)| *column == var);
         let is_top = |var: &Name| top.iter().any(|(_, top)| *top == var);
         let mut opened = top.iter().filter(|(_, var)| !is_column(var));
-        let every_row = from.iter().all(|(_, var)| is_top(var));
-        match (opened.next(), opened.next(), every_row) {
-            (None, _, true) => self.row_by_row(plan, &from, &scope),
-            (Some((role, var)), None, true) => self.opened(plan, &from, &scope, role, var),
+        let keeps_all = from.iter().all(|(_, var)| is_top(var));
+        let order = || relation.map_or(vec![], |input| coordinates(&input.frame));
+        match (opened.next(), opened.next(), keeps_all) {
+            (None, _, true) => self.row_by_row(plan, &rows, &scope),
+            (Some((role, var)), None, true) => {
+                every_row()?;
+                self.opened(plan, &rows, &scope, role, var)
+            }
             (None, _, false) if self.statement.top.is_empty() => {
-                let order = relation.map_or(vec![], |input| coordinates(&input.frame));
-                self.reduced(plan, &from, &scope, &order)
+                self.reduced(plan, &rows, &scope, &order())
             }
             (None, _, false) if self.packs() => {
-                let input = relation.expect("it has the variables");
-                self.packed(plan, &from, &scope, &coordinates(&input.frame))
+                every_row()?;
+                self.packed(plan, &rows, &scope, &order())
             }
-            (None, _, false) => Err(self.not_built("a reduction that keeps a top-level variable")),
+            // A row that nothing reached is missing from the groups.
+            (None, _, false) if self.frame.layout().rows == Rows::Some => {
+                self.reduced(plan, &rows, &scope, &order())
+            }
+            (None, _, false) => {
+                Err(self.not_built("a reduction to every row of a top-level variable"))
+            }
             _ => Err(self.not_built("moving two variables between brackets")),
         }
+    }
+
+    /// `⋈` and `⟕`: the rows of one input, with those of the others that are read at the same coordinates.
+    /// The rows are those of the frame that the statement extends, unless it adds what is reduced from more.
+    fn aligned(&self) -> Result<(Aligned<'l>, LogicalPlan), LowerError> {
+        let inputs = self.statement.inputs.iter();
+        let inputs = inputs.filter(|input| !input.frame.is_value() && input.lookup().is_none());
+        let mut relations = Vec::new();
+        for input in inputs {
+            if is_numbers(input) {
+                return Err(self.not_built("the numbers of blocks as rows"));
+            }
+            if input.frame.left_by().is_some() {
+                return Err(self.not_built("reading rows that can be missing"));
+            }
+            let top = input.frame.top().iter().map(|top| {
+                let var = input.var(&top.role);
+                Ok((&top.role, var.ok_or_else(|| self.not_built("a join"))?))
+            });
+            let top = top.collect::<Result<Vec<(&Name, &Name)>, LowerError>>()?;
+            if (1..top.len()).any(|i| top[..i].iter().any(|(_, var)| *var == top[i].1)) {
+                return Err(self.not_built("reading a frame along its diagonal"));
+            }
+            relations.push((input, top));
+        }
+        let covers = |rows: &[(&Name, &Name)], other: &[(&Name, &Name)]| {
+            let mut vars = other.iter();
+            vars.all(|(_, var)| rows.iter().any(|(_, column)| column == var))
+        };
+        let is_base = |input: &ScheduledInput| self.statement.extends.as_ref() == Some(&input.name);
+        let has_all = |(input, top): &&(&ScheduledInput, Vec<(&Name, &Name)>)| {
+            !self.frame.is_optional(&input.name)
+                && relations.iter().all(|(_, other)| covers(top, other))
+        };
+        let base = relations.iter().filter(|(input, _)| is_base(input));
+        let relation = base.chain(&relations).find(has_all);
+        let Some((relation, from)) = relation else {
+            return match relations.is_empty() {
+                true => {
+                    let one = LogicalPlanBuilder::empty(true).build()?;
+                    let rows = Aligned {
+                        relation: None,
+                        joined: vec![],
+                        from: vec![],
+                        sparse: None,
+                    };
+                    Ok((rows, one))
+                }
+                false
+                    if relations
+                        .iter()
+                        .any(|(input, _)| self.frame.is_optional(&input.name)) =>
+                {
+                    Err(self.not_built("reading what is not stored, where nothing lists it"))
+                }
+                false => Err(self.not_built("a join")),
+            };
+        };
+        let mut rows = Aligned {
+            relation: Some(*relation),
+            joined: vec![],
+            from: from.clone(),
+            sparse: None,
+        };
+        let mut plan = self.lowering.relations[&relation.frame].clone();
+        for (input, top) in &relations {
+            // The same rows can be read twice, with their lists at different places.
+            if input.frame == relation.frame && top == from {
+                continue;
+            }
+            let fields = input.frame.fields().iter();
+            let fields = fields.filter(|field| field.stored == Stored::Column);
+            let fields = fields.map(|field| {
+                let list = column(&field.name);
+                // A row is read by many, so its lists are not copied to each.
+                let list = match (&field.nested[..], &field.ty) {
+                    ([], _) => list,
+                    ([_], FieldType::Value(ty)) => shared(list, &ty.arrow()),
+                    ([_], FieldType::Index(ty)) => shared(list, &index_values(&ty.into).arrow()),
+                    _ => return Err(self.not_built("a join with tiles")),
+                };
+                Ok((self.found(input, &field.name), list))
+            });
+            let mut columns = fields.collect::<Result<Vec<_>, LowerError>>()?;
+            // DataFusion has to copy a shared list to say how long it is, so that is a column.
+            let mut lists = input
+                .frame
+                .fields()
+                .iter()
+                .filter(|field| !field.nested.is_empty());
+            if let Some(list) = lists.next() {
+                if lists.any(|other| other.nested != list.nested) {
+                    return Err(self.not_built("a join with lists over two variables"));
+                }
+                columns.push((
+                    self.found(input, &LENGTH.into()),
+                    length(column(&list.name)),
+                ));
+            }
+            let (mut one, mut other) = (vec![], vec![]);
+            for (at, (role, var)) in input.frame.top().iter().zip(top) {
+                let (own, _) = from
+                    .iter()
+                    .find(|(_, column)| column == var)
+                    .expect("it has all");
+                if matches!(at.coord, Coord::Key(_) | Coord::Run) {
+                    return Err(self.not_built("a join by a key"));
+                }
+                one.push(column(own));
+                other.push(column(&self.found(input, role)));
+                columns.push((self.found(input, role), column(role)));
+            }
+            let table = project(self.lowering.relations[&input.frame].clone(), columns)?;
+            let kind = match self.frame.is_optional(&input.name) {
+                true => JoinType::Left,
+                false => JoinType::Inner,
+            };
+            plan = LogicalPlanBuilder::from(plan)
+                .join_with_expr_keys(table, kind, (one, other), None)?
+                .build()?;
+            rows.joined.push(*input);
+        }
+        let plan = self.along_sparse(&mut rows, plan)?;
+        Ok((rows, plan))
+    }
+
+    /// Which variable goes over lists that have only some places, and where those are in the lists that have all.
+    fn along_sparse(
+        &self,
+        rows: &mut Aligned<'l>,
+        plan: LogicalPlan,
+    ) -> Result<LogicalPlan, LowerError> {
+        const TWO: &str = "reading two sets of lists that have only some places";
+        let mut found: Option<(&ScheduledInput, &Name, &ScheduledSubscript)> = None;
+        for input in &self.statement.inputs {
+            if input.lookup().is_some() || input.frame.is_value() {
+                check_every_row(&input.frame)?;
+                continue;
+            }
+            let layout = input.frame.layout();
+            for (role, coord) in layout.sparse() {
+                let Some((role, at)) = input.at.get_key_value(role) else {
+                    continue;
+                };
+                if *coord != Coord::Flat {
+                    return Err(self.not_built("reading runs that have only some places"));
+                }
+                let is_joined = rows.joined.iter().any(|other| other.name == input.name);
+                let is_other = found.is_some_and(|(_, _, other)| other != at);
+                if is_joined || is_other {
+                    return Err(self.not_built(TWO));
+                }
+                found = Some((input, role, at));
+            }
+        }
+        let Some((_, role, at)) = found else {
+            return Ok(plan);
+        };
+        let through = match at {
+            ScheduledSubscript::Var(var) => {
+                if rows.from.iter().any(|(_, column)| *column == var) {
+                    return Err(self.not_built("one place of lists that have only some"));
+                }
+                rows.sparse = Some(Sparse {
+                    var,
+                    role,
+                    places: column(role),
+                });
+                return Ok(plan);
+            }
+            ScheduledSubscript::Through(at) => at,
+            ScheduledSubscript::Lookup(_) => return Err(self.not_built("a join")),
+        };
+        // `x[s][at[s][v]]`, where `v` goes over the places of the strip. Only those that are in the lists of `x`
+        // matter, so they are looked for in `at`, and not the other way.
+        let input = self.statement.input(&through.input)?;
+        let field = self.statement.field(through)?;
+        let var = match &field.nested[..] {
+            [(role, _)] => input.var(role),
+            _ => None,
+        };
+        let var = var.filter(|var| !rows.from.iter().any(|(_, column)| column == var));
+        let is_joined = rows.joined.iter().any(|other| other.name == input.name);
+        let (Some(var), true) = (var, is_joined && !self.frame.is_optional(&input.name)) else {
+            return Err(
+                self.not_built("reading lists that have only some places through this index field")
+            );
+        };
+        // Otherwise some of the places in the lists are not of `v`.
+        if !matches!(&field.ty, FieldType::Index(ty) if ty.onto) {
+            return Err(self
+                .not_built("reading lists that have only some places where others were filtered"));
+        }
+        let at = column(&self.found(input, &through.field));
+        let names = plan
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| Name::from(field.name().as_str()));
+        let mut columns: Vec<_> = names.map(|name| (name.clone(), column(&name))).collect();
+        columns.push((FOUND.into(), places_of(at, column(role))));
+        rows.sparse = Some(Sparse {
+            var,
+            role,
+            places: column(FOUND),
+        });
+        Ok(project(plan, columns)?)
     }
 
     /// `if i[a] <= i[b] then H[a, b] else H[b, a]`. Each row of `H` is sent to where it is read:
@@ -941,8 +1188,12 @@ impl<'l> Lines<'l, '_> {
         Ok(plan)
     }
 
-    fn scope(&self, from: &[(&Name, &Name)]) -> Result<Scope, LowerError> {
+    fn scope(&self, rows: &Aligned) -> Result<Scope, LowerError> {
         let mut scope = Scope::default();
+        if let Some(sparse) = &rows.sparse {
+            let list = column(sparse.role);
+            scope.lengths.insert(sparse.var.clone(), length(list));
+        }
         for input in &self.statement.inputs {
             for field in input.frame.fields() {
                 let name = FieldRef::new(&input.name, &field.name);
@@ -952,7 +1203,7 @@ impl<'l> Lines<'l, '_> {
                     else {
                         return Err(self.not_built("a tile that is not read at two variables"));
                     };
-                    let is_column = |var: &Name| from.iter().any(|(_, column)| *column == var);
+                    let is_column = |var: &Name| rows.from.iter().any(|(_, column)| *column == var);
                     if row == col || is_column(row) || is_column(col) {
                         return Err(self.not_built("a part of a tile"));
                     }
@@ -960,13 +1211,19 @@ impl<'l> Lines<'l, '_> {
                     scope.tiles.insert(name, tile);
                     continue;
                 }
-                let Some(read) = self.read(from, input, field)? else {
+                let Some(read) = self.read(rows, input, field)? else {
                     continue;
                 };
                 // A list on the row says how long the lists over its variable are.
                 if let Some(var) = &read.over {
                     let known = scope.lengths.entry(var.clone());
-                    known.or_insert_with(|| length(read.expr.clone()));
+                    known.or_insert_with(|| {
+                        let is_joined = rows.joined.iter().any(|other| other.name == input.name);
+                        match is_joined {
+                            true => column(&self.found(input, &LENGTH.into())),
+                            false => length(read.expr.clone()),
+                        }
+                    });
                 }
                 scope.reads.insert(name, read);
             }
@@ -978,7 +1235,7 @@ impl<'l> Lines<'l, '_> {
     /// none for the field's list.
     fn read(
         &self,
-        from: &[(&Name, &Name)],
+        rows: &Aligned,
         input: &ScheduledInput,
         field: &ScheduledField,
     ) -> Result<Option<Read>, LowerError> {
@@ -989,6 +1246,8 @@ impl<'l> Lines<'l, '_> {
                 return Ok(None);
             }
             column(&self.found(input, &field.name))
+        } else if rows.joined.iter().any(|joined| joined.name == input.name) {
+            self.of_joined(input, field)?
         } else {
             stored(&input.frame, field)
         };
@@ -997,10 +1256,28 @@ impl<'l> Lines<'l, '_> {
             [(role, _)] => role,
             _ => return Err(self.not_built("a field with three nested variables")),
         };
-        Ok(match input.at.get(role) {
+        let subscript = input.at.get(role);
+        if let Some(sparse) = &rows.sparse {
+            if subscript.is_some() && input.frame.sparse(role).is_some() {
+                let is_list = field.stored == Stored::Column;
+                let over = is_list.then(|| sparse.var.clone());
+                return Ok(Some(Read { expr, over }));
+            }
+            if matches!(subscript, Some(ScheduledSubscript::Var(var)) if var == sparse.var) {
+                return Ok(Some(Read {
+                    expr: take_places(expr, sparse.places.clone()),
+                    over: Some(sparse.var.clone()),
+                }));
+            }
+        }
+        // Only a gather takes shared lists.
+        let is_shared = rows.joined.iter().any(|joined| joined.name == input.name);
+        let plain = |list: DfExpr| if is_shared { unshared(list) } else { list };
+        Ok(match subscript {
             None | Some(ScheduledSubscript::Lookup(_)) => None,
             Some(ScheduledSubscript::Var(var)) => {
-                let mut columns = from.iter();
+                let expr = plain(expr);
+                let mut columns = rows.from.iter();
                 Some(match columns.find(|(_, column)| *column == var) {
                     Some((role, _)) => Read {
                         expr: take_place(expr, column(role)),
@@ -1014,16 +1291,43 @@ impl<'l> Lines<'l, '_> {
             }
             Some(ScheduledSubscript::Through(index)) => {
                 let through = self.statement.input(&index.input)?;
-                let places = self.read(from, through, self.statement.field(index)?)?;
+                let places = self.read(rows, through, self.statement.field(index)?)?;
                 places.map(|places| Read {
                     expr: match places.over {
                         Some(_) => take_places(expr, places.expr),
-                        None => take_place(expr, places.expr),
+                        None => take_place(plain(expr), places.expr),
                     },
                     over: places.over,
                 })
             }
         })
+    }
+
+    /// A field of an input that was joined to the rows. Where an optional one has no row it reads as its fill.
+    fn of_joined(
+        &self,
+        input: &ScheduledInput,
+        field: &ScheduledField,
+    ) -> Result<DfExpr, LowerError> {
+        let role = &input.frame.top().last().expect("it has a coordinate").role;
+        let coordinate = column(&self.found(input, role));
+        let value = match &field.stored {
+            Stored::Column => column(&self.found(input, &field.name)),
+            Stored::Coordinate => coordinate.clone(),
+            Stored::Constant(_) => stored(&input.frame, field),
+            Stored::InKey => return Err(self.not_built("a join by a key")),
+        };
+        if !self.frame.is_optional(&input.name) {
+            return Ok(value);
+        }
+        let (Some(fill), Some(ty), []) = (
+            input.frame.fill(&field.name),
+            field.value_type(),
+            &field.nested[..],
+        ) else {
+            return Err(self.not_built("a list or an index field of a row that can be missing"));
+        };
+        Ok(if_else(coordinate.is_not_null(), value, literal(ty, fill)))
     }
 
     /// `π`: a search for some values in the lists of a small frame's key.
@@ -1054,7 +1358,7 @@ impl<'l> Lines<'l, '_> {
     fn assigned(
         &self,
         output: &ScheduledOutput,
-        from: &[(&Name, &Name)],
+        rows: &Aligned,
         scope: &Scope,
         along: Option<&Name>,
     ) -> Result<DfExpr, LowerError> {
@@ -1090,8 +1394,11 @@ impl<'l> Lines<'l, '_> {
                 })
             }
             ScheduledBody::Index(Subscript::Var(var)) => {
-                match from.iter().find(|(_, column)| *column == var) {
+                match rows.from.iter().find(|(_, column)| *column == var) {
                     Some((role, _)) => Ok(of_row(column(role))),
+                    None if rows.sparse.as_ref().is_some_and(|sparse| sparse.var == var) => {
+                        Err(self.not_built("the coordinates of lists that have only some places"))
+                    }
                     None if along == Some(var) => Ok(places(scope.lengths[var].clone())),
                     None => Err(self.not_built("the coordinates of a variable that is reduced")),
                 }
@@ -1104,13 +1411,16 @@ impl<'l> Lines<'l, '_> {
     fn nested<'s>(
         &'s self,
         output: &'s ScheduledOutput,
-        from: &[(&Name, &Name)],
+        rows: &Aligned,
     ) -> Result<Nested<'s>, LowerError> {
         let vars = self.statement.vars.iter().map(|(var, _)| var);
-        let mut inside = vars.filter(|var| !from.iter().any(|(_, column)| column == var));
+        let mut inside = vars.filter(|var| !rows.from.iter().any(|(_, column)| column == var));
         match (inside.next(), inside.next()) {
             (None, _) => Ok(Nested::None),
             (Some(var), None) if output.nested.is_empty() => Ok(Nested::Reduced(var)),
+            (Some(var), None) if rows.sparse.as_ref().is_some_and(|sparse| sparse.var == var) => {
+                Err(self.not_built("a list of aggregates over lists that have only some places"))
+            }
             (Some(var), None) => Ok(Nested::Kept(var)),
             (Some(_), Some(_)) => {
                 let is_plain = output.aggregator.as_deref() == Some("dot")
@@ -1160,13 +1470,13 @@ impl<'l> Lines<'l, '_> {
     fn call(
         &self,
         output: &ScheduledOutput,
-        from: &[(&Name, &Name)],
+        rows: &Aligned,
         scope: &Scope,
     ) -> Result<Option<Call>, LowerError> {
         let (Some(name), ScheduledBody::Term(term)) = (&output.aggregator, &output.body) else {
             return Ok(None);
         };
-        let nested = self.nested(output, from)?;
+        let nested = self.nested(output, rows)?;
         Ok(Some(Call::new(
             name,
             &term.args,
@@ -1196,10 +1506,14 @@ impl<'l> Lines<'l, '_> {
     fn row_by_row(
         &self,
         plan: LogicalPlan,
-        from: &[(&Name, &Name)],
+        rows: &Aligned,
         scope: &Scope,
     ) -> Result<LogicalPlan, LowerError> {
-        let mut columns = self.coordinates(from);
+        let mut columns = self.coordinates(&rows.from);
+        if let Some(sparse) = &rows.sparse {
+            let mut own = self.frame.layout().places().into_iter();
+            columns.extend(own.next().map(|(name, _)| (name, column(sparse.role))));
+        }
         if let Some(base) = &self.statement.extends {
             let kept = self.statement.input(base)?.frame.fields().iter();
             let kept = kept.filter(|field| field.stored == Stored::Column);
@@ -1220,9 +1534,9 @@ impl<'l> Lines<'l, '_> {
                 }
                 _ => return Err(self.not_built("a field with two nested variables")),
             };
-            let value = match self.call(output, from, scope)? {
+            let value = match self.call(output, rows, scope)? {
                 Some(call) => call.in_row(),
-                None => self.assigned(output, from, scope, along)?,
+                None => self.assigned(output, rows, scope, along)?,
             };
             columns.push((output.name.clone(), value));
         }
@@ -1233,12 +1547,12 @@ impl<'l> Lines<'l, '_> {
     fn opened(
         &self,
         plan: LogicalPlan,
-        from: &[(&Name, &Name)],
+        rows: &Aligned,
         scope: &Scope,
         role: &Name,
         var: &Name,
     ) -> Result<LogicalPlan, LowerError> {
-        let mut columns = self.coordinates(from);
+        let mut columns = self.coordinates(&rows.from);
         columns.push((role.clone(), places(scope.lengths[var].clone())));
         let mut lists = vec![role.clone()];
         for output in &self.statement.outputs {
@@ -1246,7 +1560,7 @@ impl<'l> Lines<'l, '_> {
                 return Err(self.not_built("an aggregate or a list next to an Unnest"));
             }
             lists.push(output.name.clone());
-            let list = self.assigned(output, from, scope, Some(var))?;
+            let list = self.assigned(output, rows, scope, Some(var))?;
             columns.push((output.name.clone(), list));
         }
         let opened = unnest(project(plan, columns)?, &lists)?;
@@ -1262,7 +1576,7 @@ impl<'l> Lines<'l, '_> {
     fn grouped(
         &self,
         plan: LogicalPlan,
-        from: &[(&Name, &Name)],
+        rows: &Aligned,
         scope: &Scope,
     ) -> Result<LogicalPlan, LowerError> {
         let [(role, Target::Group(key))] = &self.statement.top[..] else {
@@ -1279,10 +1593,10 @@ impl<'l> Lines<'l, '_> {
         let mut aggregates = Vec::new();
         for output in &self.statement.outputs {
             let mut kept = output.nested.iter().map(|(_, var)| var);
-            if kept.any(|var| from.iter().any(|(_, column)| *column == var)) {
+            if kept.any(|var| rows.from.iter().any(|(_, column)| *column == var)) {
                 return Err(self.not_built("a list of aggregates along a top-level variable"));
             }
-            let call = self.call(output, from, scope)?;
+            let call = self.call(output, rows, scope)?;
             let call = call.expect("the type checker found an aggregator");
             aggregates.push(call.over_rows().0.alias(output.name.as_ref()));
         }
@@ -1290,12 +1604,12 @@ impl<'l> Lines<'l, '_> {
         Ok(plan.build()?)
     }
 
-    /// `γ` with no keys: every top-level variable is reduced or becomes a list, in the order of these
-    /// columns.
+    /// `γ` by the top-level variables that stay. Every other is reduced or becomes a list, in the order of
+    /// these columns.
     fn reduced(
         &self,
         plan: LogicalPlan,
-        from: &[(&Name, &Name)],
+        rows: &Aligned,
         scope: &Scope,
         order: &[DfExpr],
     ) -> Result<LogicalPlan, LowerError> {
@@ -1305,16 +1619,21 @@ impl<'l> Lines<'l, '_> {
             tiles: scope.tiles.clone(),
             lengths: self.known_lengths(),
         };
+        let mut columns = self.coordinates(&rows.from);
+        let keys = columns.iter().cloned();
+        let keys: Vec<_> = keys.map(|(name, old)| old.alias(name.as_ref())).collect();
+        for (name, column_of) in &mut columns {
+            *column_of = column(name);
+        }
         let mut aggregates = Vec::new();
-        let mut columns = Vec::new();
         for output in &self.statement.outputs {
             let name = output.name.clone();
             let is_kept = |var: &Name| output.nested.iter().any(|(_, nested)| nested == var);
             if let Some(call) = &output.aggregator {
-                if from.iter().any(|(_, var)| is_kept(var)) {
+                if rows.from.iter().any(|(_, var)| is_kept(var)) {
                     return Err(self.not_built("a list of aggregates along a top-level variable"));
                 }
-                let nested = self.nested(output, from)?;
+                let nested = self.nested(output, rows)?;
                 let kept = match &nested {
                     Nested::None | Nested::Reduced(_) => &[],
                     Nested::Kept(var) => std::slice::from_ref(var),
@@ -1338,7 +1657,7 @@ impl<'l> Lines<'l, '_> {
                 aggregates.push(aggregate.alias(name.as_ref()));
                 columns.push((name.clone(), finish(column(&name))));
             } else {
-                let ([_], [_]) = (from, &output.nested[..]) else {
+                let ([_], [_]) = (&rows.from[..], &output.nested[..]) else {
                     return Err(self.not_built("packing two variables into lists"));
                 };
                 let ty = match &output.body {
@@ -1346,19 +1665,18 @@ impl<'l> Lines<'l, '_> {
                     ScheduledBody::Point(_, genome) => index_values(genome),
                     _ => COORDINATE,
                 };
-                let value = self.assigned(output, from, scope, None)?;
+                let value = self.assigned(output, rows, scope, None)?;
                 let (aggregate, finish) = pack(value, &ty, order.to_vec())?;
                 aggregates.push(aggregate.alias(name.as_ref()));
                 columns.push((name.clone(), finish(column(&name))));
             }
         }
-        let none: Vec<DfExpr> = vec![];
         let plan = match self.frame.tasks() {
             Some(count) => InTasks::new(plan, count).into_plan(),
             None => plan,
         };
         let plan = LogicalPlanBuilder::from(plan)
-            .aggregate(none, aggregates)?
+            .aggregate(keys, aggregates)?
             .build()?;
         Ok(project(plan, columns)?)
     }
@@ -1372,11 +1690,11 @@ impl<'l> Lines<'l, '_> {
     fn packed(
         &self,
         plan: LogicalPlan,
-        from: &[(&Name, &Name)],
+        rows: &Aligned,
         scope: &Scope,
         order: &[DfExpr],
     ) -> Result<LogicalPlan, LowerError> {
-        let mut columns = self.coordinates(from);
+        let mut columns = self.coordinates(&rows.from);
         let keys = columns.iter().cloned();
         let keys: Vec<_> = keys.map(|(name, old)| old.alias(name.as_ref())).collect();
         for (name, column_of) in &mut columns {
@@ -1388,7 +1706,7 @@ impl<'l> Lines<'l, '_> {
                 FieldType::Value(ty) => ty.clone(),
                 FieldType::Index(ty) => index_values(&ty.into),
             };
-            let value = self.assigned(output, from, scope, None)?;
+            let value = self.assigned(output, rows, scope, None)?;
             let (aggregate, finish) = pack(value, &ty, order.to_vec())?;
             aggregates.push(aggregate.alias(output.name.as_ref()));
             columns.push((output.name.clone(), finish(column(&output.name))));
@@ -1431,6 +1749,98 @@ impl<'l> Lines<'l, '_> {
         }
         let lists: Vec<Name> = columns.iter().map(|(name, _)| name.clone()).collect();
         Ok(unnest(project(plan, columns)?, &lists)?)
+    }
+
+    /// Lists of what is reduced from the calls of each strip, next to the lists that the strip has:
+    ///
+    /// ```text
+    /// sent = π[strip, place = places_of(at, v), count, …](input ⋈[strip] S)
+    /// γ[strip; first(lists of S), scatter(sum)(place, count, …)](OrderedUnion[strip](S, sent))
+    /// ```
+    ///
+    /// `S` sends no places, and is the first of its strip. So every strip has its lists, with an element for each
+    /// place, whether something was sent there or not.
+    fn scattered(&self, sent_rows: LogicalPlan, rows: &Aligned) -> Result<LogicalPlan, LowerError> {
+        let base = self
+            .statement
+            .extends
+            .as_ref()
+            .expect("the caller found it");
+        let base = self.statement.input(base)?;
+        check_every_row(&base.frame)?;
+        let ([top], [(role, _)]) = (base.frame.top(), &self.statement.top[..]) else {
+            return Err(self.not_built("lists of aggregates at two top-level variables"));
+        };
+        let from = rows
+            .from
+            .iter()
+            .find(|(_, var)| base.var(&top.role) == Some(*var));
+        let (from, _) = from.expect("the rows have every variable");
+        let sparse = rows.sparse.as_ref();
+        let sparse =
+            sparse.ok_or_else(|| self.not_built("adding aggregates of more rows to a frame"))?;
+        let scope = self.scope(rows)?;
+        let lists = base.frame.fields();
+        // The list that the places are in says how many there are.
+        let along = |field: &&ScheduledField| matches!(&field.nested[..], [(role, _)] if base.var(role) == Some(sparse.var));
+        let list = lists.iter().find(along);
+        let list = list.ok_or_else(|| self.not_built("a list whose length only the rows know"))?;
+
+        let mut sent_columns = vec![
+            (Name::from(BLOCK), column(from)),
+            (PLACES.into(), sparse.places.clone()),
+            (LENGTH.into(), column(&self.found(base, &LENGTH.into()))),
+        ];
+        let no_places = literal(&HailType::array(COORDINATE), &Value::Array(vec![]));
+        let mut sites = vec![
+            (Name::from(BLOCK), column(&top.role)),
+            (PLACES.into(), no_places),
+            (LENGTH.into(), length(column(&list.name))),
+        ];
+        let mut columns = vec![(role.clone(), column(BLOCK))];
+        let mut aggregates = Vec::new();
+        for (i, list) in lists.iter().enumerate() {
+            if list.stored != Stored::Column {
+                return Err(self.not_built("adding aggregates to a field that is no column"));
+            }
+            sites.push((carried(i), column(&list.name)));
+            let name = Name::from(format!("list {i}"));
+            aggregates.push(first_value(column(&carried(i)), vec![]).alias(name.as_ref()));
+            columns.push((list.name.clone(), column(&name)));
+        }
+        for (i, output) in self.statement.outputs.iter().enumerate() {
+            let (Some(name), ScheduledBody::Term(term), [(_, var)]) =
+                (&output.aggregator, &output.body, &output.nested[..])
+            else {
+                return Err(self.not_built("adding aggregates of more rows to a frame"));
+            };
+            if var != sparse.var {
+                return Err(self.not_built("a list of aggregates along another variable"));
+            }
+            let types: Vec<HailType> = term.args.iter().map(|arg| arg.ty().clone()).collect();
+            let leaf = resolve(name, &types).expect("the type checker found it");
+            let mut args = vec![column(PLACES), column(LENGTH)];
+            for (j, arg) in term.args.iter().chain(&term.weight).enumerate() {
+                let to = Name::from(format!(" value {i} {j}"));
+                let none = literal(&HailType::array(arg.ty().clone()), &Value::Array(vec![]));
+                sites.push((to.clone(), none));
+                sent_columns.push((to.clone(), scope.list(arg, var)));
+                args.push(column(&to));
+            }
+            let weighted = term.weight.is_some();
+            let name = format!("scatter({name})");
+            let aggregate = aggregate_udf(name, scatter(leaf), weighted).call(args);
+            let name = Name::from(format!("scattered {i}"));
+            aggregates.push(aggregate.alias(name.as_ref()));
+            columns.push((output.name.clone(), column(&name)));
+        }
+        let sites = project(self.lowering.relations[&base.frame].clone(), sites)?;
+        let sent = like(&sites, project(sent_rows, sent_columns)?)?;
+        let union = OrderedUnion::try_new(vec![sites, sent], vec![BLOCK.into()])?;
+        let lists = LogicalPlanBuilder::from(union.into_plan())
+            .aggregate([column(BLOCK)], aggregates)?
+            .build()?;
+        Ok(project(lists, columns)?)
     }
 
     /// The tiles that several branches send to, one for each row of the frame that they are added to:
@@ -1499,22 +1909,10 @@ impl<'l> Lines<'l, '_> {
         }
 
         let sites = project(self.lowering.relations[&base.frame].clone(), sites)?;
-        let schema = sites.schema().inner().clone();
-        // The same columns, with none of the lists.
-        let like = |plan: LogicalPlan| {
-            let columns = schema.fields().iter().map(|field| {
-                let name = Name::from(field.name().as_str());
-                let is_sent = plan.schema().index_of_column_by_name(None, &name).is_some();
-                let none = || ScalarValue::try_new_null(field.data_type()).map(lit);
-                Ok((name.clone(), if is_sent { column(&name) } else { none()? }))
-            });
-            let columns = columns.collect::<Result<Vec<_>, DataFusionError>>()?;
-            project(plan, columns)
-        };
         let branches = outputs.iter().map(|output| output.body.branches()).max();
         let mut plans = vec![sites];
         for i in 0..branches.unwrap_or(0) {
-            plans.push(like(self.branch(base, block_var, i)?)?);
+            plans.push(like(&plans[0], self.branch(base, block_var, i)?)?);
         }
         let union = OrderedUnion::try_new(plans, vec![BLOCK.into()])?;
         let tiles = LogicalPlanBuilder::from(union.into_plan())
