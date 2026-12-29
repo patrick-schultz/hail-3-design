@@ -125,7 +125,7 @@ Genome [genome] {locus} = points(genome)</code></pre>
           </tr>
           <tr>
             <td>Continuous, with its domain</td>
-            <td><code>genome : continuous(chr1, 1..248956422)</code></td>
+            <td><code>genome : continuous(chr1, 1..248956422)</code>, or <code>continuous(GRCh38)</code> for all contigs</td>
           </tr>
         </tbody>
       </table>
@@ -134,7 +134,7 @@ Genome [genome] {locus} = points(genome)</code></pre>
       <li><strong>Different dimensions have different names.</strong>
       Those with one label are numbered: <code>row</code>, <code>row1</code>, <code>row2</code>.
       A dimension that a constructor makes is in the header of its frame, and not under <code>dims:</code>.
-      A continuous dimension has no number, because <a href="../modules/frames.html#same-dimension">its domain identifies it</a>.</li>
+      A continuous dimension that is read has no number, because <a href="../modules/frames.html#same-dimension">its domain identifies it</a>.</li>
       <li><strong>A role is written if it is not the dimension’s label,</strong> as in <code>[row: col, col]</code>.
       The role of <code>[col1]</code> is <code>col</code>, because a filter keeps the label.</li>
       <li><strong>A frame over no dimension</strong> has the header <code>[]</code>.</li>
@@ -211,6 +211,7 @@ G [grp : key(gene)] {gene}, R4 [row1] {+ to: -&gt; grp (onto)} = group(R3, gene)
 R5 [row1] {+ to: -&gt; grp (onto)} = lookup(R3.{gene} in G, group)         # the same as R4
 R6 [row2 : key*(gene)] {+ up_2: -&gt; row1 (1:1, onto)} = sort(R5, gene)</code></pre>
     <ul>
+      <li><strong>An action ends in <code>collect C</code></strong>, which returns a frame, or in a write, as in <code>write R1, C1, E1 to path</code>.</li>
       <li><strong>The key is written where a constructor makes a new one,</strong> as <code>sort</code> and <code>group</code> do.
       A filter keeps the key it was given.</li>
       <li><strong>A version can be left out,</strong> and then any one matches.</li>
@@ -231,7 +232,7 @@ D [all] {s, pop}, C1a [col] {+ to_d: -&gt; all (1:1, ord)}, C2a [sample] {+ to_d
 R1 [row] {+ at: -&gt;? interval} = lookup(R.{locus} in X, contains)           # the interval around it
 C3 [col3 : unkeyed] {+ up: -&gt; col (1:1, onto)} = sort(C, mean_dp desc)     # ordered, no new key
 R2 [row] = read data.R {locus, info.AF}                                    # one field of a struct
-Ref [genome, sample] = read vds.Ref {DP} where genome in loci(X)           # only these stretches</code></pre>
+Ref [genome, sample] = read vds.Ref {DP} where genome in X.interval        # only these stretches</code></pre>
 
     <h2 id="statements">Statements</h2>
     <p>
@@ -454,11 +455,11 @@ collect F</code></pre>
       Three marks say <a href="../modules/schedule.html#missing-rows">which rows a relation has</a>:
     </p>
     <pre><code># some rows may be missing, and read as 0
-F2 [cb, exon, j] = { dp[cb, F1.x[cb, j, p], j] &lt;- sum(F1.DP[cb, j, p])  weight bp(p)  fill 0 }
+F2 [cb, exon, j] = { dp[cb, F1.x[cb, j, p], j] &lt;- sum(F1.DP[cb, j, p])  weight bp(p)  fill 0i64 }
 # a row for each block and exon
 F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, x, j]) }
 # A may have no row here
-F4 = F3 + { y[cb, x][j] = F3.dp[cb, x][j] + (A.y[cb, x][j] else 0) }</code></pre>
+F4 = F3 + { y[cb, x][j] = F3.dp[cb, x][j] + (A.y[cb, x][j] else 0i64) }</code></pre>
 
     <h3 id="lookups-and-groups">Lookups and groups by key</h3>
     <p>

@@ -201,11 +201,11 @@ E1 = E + { n[r][map E.GQ[r][c]] &lt;- count() }                 # a dictionary o
       Fields are total, but a relation need not have a row for every coordinate.
       A scheduled statement says so with three marks:
     </p>
-    <pre><code>F2 [cb, strip, exon, j] = { sum_dp[cb, st, F1.x[cb, j, p], j] &lt;- sum(F1.DP[cb, j, p])  weight bp(p)  fill 0 }
-F3 [cb, exon] (for every cb, exon) = { sum_dp[cb, x][j] &lt;- sum(F2.sum_dp[cb, st, x, j]) }
+    <pre><code>F2 [cb, strip, exon, j] = { sum_dp[cb, strip, F1.x[cb, strip, j, p], j] &lt;- sum(F1.DP[cb, strip, j, p])  weight bp(p)  fill 0i64 }
+F3 [cb, exon] (for every cb, exon) = { sum_dp[cb, x][j] &lt;- sum(F2.sum_dp[cb, strip, x, j]) }
 F4 = F3 + { mean_dp[cb, x][j] = F3.sum_dp[cb, x][j] / X1.size[][x] }</code></pre>
     <ul>
-      <li><strong><code>fill 0</code> after a definition:</strong> rows may be missing, and a missing one reads as 0.
+      <li><strong><code>fill 0i64</code> after a definition:</strong> rows may be missing, and a missing one reads as 0.
       Here <code>F2</code> has rows only for the exons that some run meets, and <a href="../topics/matrix-products.html#symmetric-products">half of a symmetric product</a> has rows only for the blocks its weight lets through.</li>
       <li><strong><code>else</code> on a read,</strong> as in <code>(A.x[rb, cb][r, c] else 0.0) + 1</code>: this input is optional, so the statement also visits coordinates where it has no row.
       A read without it is of a required input.</li>
@@ -853,9 +853,9 @@ E2 = E1 + { dp_eur[r] &lt;- mean(E1.DP[r][K1.up[][c1]]) }       # some of the co
       The pass reduces within each strip first:
     </p>
     <pre><code># finished when the strip ends
-F2 [cb, strip, exon, j] = { dp[cb, st, F1.x[cb, j, p], j] &lt;- sum(F1.DP[cb, j, p])  weight bp(p)  fill 0 }
+F2 [cb, strip, exon, j] = { dp[cb, strip, F1.x[cb, strip, j, p], j] &lt;- sum(F1.DP[cb, strip, j, p])  weight bp(p)  fill 0i64 }
 # merges exons that cross a strip
-F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, st, x, j]) }</code></pre>
+F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x, j]) }</code></pre>
     <ul>
       <li><strong>When.</strong>
       The index field that groups the rows <a href="frames.html#facts">keeps order</a>, and the rows are not already sorted by group.

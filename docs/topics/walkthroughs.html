@@ -33,6 +33,7 @@ mt = mt.annotate_cols(sqc = hl.agg.stats(mt.DP))
 mt.cols().write(path)</code></pre>
     <p>
       The stored dataset is dense, and has the frames <code>R</code> over <code>row</code>, <code>C</code> over <code>col</code> and <code>E</code> over both.
+      The frames are in the <a href="notation.html">notation</a> of the other pages.
       Everything below was lowered by hand from the tables on <a href="../modules/lower.html#forms-and-plans"><code>lower</code></a>.
       The shape of the plan was <a href="physical-planning.html#plans-built">built and run</a> on small tables, with simple arithmetic in place of our kernels.
       The tables do not cover all of it.
@@ -40,28 +41,48 @@ mt.cols().write(path)</code></pre>
     </p>
 
     <h3 id="canary-1-unscheduled">What the Hail 2 layer emits</h3>
-<pre><code>C1                 = filter(C, pop == 'EUR')                      # filter_cols: over col1, with up_c
-E1[r, c1]          = E[r, C1.up_c[c1]]
+<pre><code>dims:
+  col : unkeyed
+  row : key(locus, alleles)
 
-R1                 = filter(R, AF &gt; 0.01)                         # filter_rows: over row1, with up_r
-E2[r1, c1]         = E1[R1.up_r[r1], c1]
+C [col] = read data.C {s, pop, cohort, mean_dp}
+E [row, col] = read data.E {GT, AD, DP, GQ}
+R [row] = read data.R {locus, alleles, AF}
 
-exists[r1, c1]     = coalesce(E2.DP[r1, c1] &gt;= 10, False)         # filter_entries
-z[r1, c1]          = if exists[r1, c1] then E2.DP[r1, c1] / C1.mean_dp[c1] else NA
+# filter_cols
+C1 [col1] {+ up: -&gt; col (1:1, ord)} = filter(C, pop == 'EUR')
+E1 [row, col1] = E.{GT, AD, DP, GQ}[r, C1.up[c1]]
 
-G, C2              = group(C1, cohort)                            # annotate_rows: C2 is C1 with to_g
-ac[r1, C2.to_g[c1]]   += allele_counts(E2.GT[r1, c1])                weight exists[r1, c1]
-seen[r1, C2.to_g[c1]] += count()                                     weight exists[r1, c1]
-cs[r1, g]          = call_stats(ac[r1, g], len(R1.alleles[r1]))
-qc[r1]             = dict over g of (G.cohort[g], cs[r1, g])      weight seen[r1, g] &gt; 0
+# filter_rows
+R1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)
+E2 [row1, col1] = E1.{GT, AD, DP, GQ}[R1.up[r1], c1]
 
-R2                 = filter(R1 + qc, qc['A'].AN &gt; 100)            # filter_rows: over row2, with up_r1
-E3[r2, c1]         = (E2.DP, exists)[R2.up_r1[r2], c1]
+# filter_entries and annotate_entries
+E3 = E2 + { exists[r1, c1] = coalesce(E2.DP[r1, c1] &gt;= 10, False) }
+E4 = E3 + {
+  z[r1, c1] = if E3.exists[r1, c1] then to_float64(E3.DP[r1, c1]) / C1.mean_dp[c1] else NA: float64
+}
 
-sqc[c1]            = stats over r2 of E3.DP[r2, c1]               weight E3.exists[r2, c1]    # annotate_cols
-out[c1]            = (C1[c1], sqc[c1])                            # cols()</code></pre>
+# annotate_rows
+G [grp : key(cohort)] {cohort}, C2 [col1] {+ to: -&gt; grp (onto)} = group(C1, cohort)
+F [row1, grp] = {
+  ac[r1, C2.to[c1]] &lt;- allele_counts(E4.GT[r1, c1])  where E4.exists[r1, c1]
+  seen[r1, C2.to[c1]] &lt;- count()  where E4.exists[r1, c1]
+}
+F1 = F + { cs[r1, g] = call_stats(F.ac[r1, g], len(R1.alleles[r1])) }
+F2 [row1] = { qc[r1] &lt;- dict(G.cohort[g], F1.cs[r1, g])  where F1.seen[r1, g] &gt; 0i64 }
+R2 = R1 + { qc[r1] = F2.qc[r1] }
+
+# filter_rows
+R3 [row2] {+ up_2: -&gt; row1 (1:1, ord)} = filter(R2, qc['A'].AN &gt; 100)
+E5 [row2, col1] = E4.{DP, exists}[R3.up_2[r2], c1]
+
+# annotate_cols and cols
+F3 [col1] = { sqc[c1] &lt;- stats(E5.DP[r2, c1])  where E5.exists[r2, c1] }
+C3 = C1.{s, pop, cohort, mean_dp} + { sqc[c1] = F3.sqc[c1] }
+C4 [col2 : key*(s)] {+ up: -&gt; col1 (1:1, onto)} = sort(C3, s)
+write C4 to path</code></pre>
     <p>
-      <code>+</code> means “this frame’s fields, and”.
       <code>call_stats</code> is a map over the counts, because <a href="../modules/aggregators.html#group-arguments">the alleles belong to the row</a>.
       <code>seen</code> is there because fields are total.
       <code>cs</code> has a value for every cohort at every row, but Hail&nbsp;2’s dictionary holds only the cohorts that had an entry to aggregate: the key is created by the first one <em>(checked: GroupedAggregator.scala:185)</em>.
@@ -71,7 +92,7 @@ out[c1]            = (C1[c1], sqc[c1])                            # cols()</code
     </p>
 
     <h3 id="canary-1-restrict">After <code>restrict</code></h3>
-<pre><code>E2[r1, c1]         = E.(GT, DP)[R1.up_r[r1], C1.up_c[c1]]         # replaces E1 and E2; z is gone</code></pre>
+<pre><code>E2 [row1, col1] = E.{GT, DP}[R1.up[r1], C1.up[c1]]     # replaces E1 and E2; z is gone</code></pre>
     <ul>
       <li>Nothing reads <code>z</code>, so it is removed.
       <code>mean_dp</code> is then read only as a column field of the output, and never meets the entries.</li>
@@ -86,38 +107,58 @@ out[c1]            = (C1[c1], sqc[c1])                            # cols()</code
       A box is a few strips across every column, and only the row variable is <a href="../modules/schedule.html#two-brackets">top-level</a>, so <code>GT[r]</code> is a list of the row’s entries for every column, and <code>GT[r][c1]</code> one of them.
       No step on the entries makes more than one row from a row, so they are <a href="../modules/schedule.html#what-shares-a-relation">one frame that grows</a>, and each filter carries all of it.
     </p>
-<pre><code>loops of each statement over the entries:  strips (box), r;  nested: column blocks, columns in each
+<pre><code>dims:
+  col : unkeyed
+  row : key(locus, alleles)
 
-K[][c1]        = C2.{up_c, s, pop, cohort, mean_dp, to_g}[c1]                  # materialize: small, three readers
-Q[][g]         = G.cohort[g]                                                   # materialize: small
-F0[r]          = read R.{AF, alleles}[r], E.{GT, DP}[r][K.up_c[][c1]]          # GT and DP: lists over col1
-F1             = filter(F0, AF &gt; 0.01)                                         # over r1
-F2 = F1 + exists[r1][c1]            = coalesce(DP[r1][c1] &gt;= 10, False)
-F3 = F2 + ac[r1][K.to_g[][c1]]     += allele_counts(GT[r1][c1])                weight exists[r1][c1]
-        + seen[r1][K.to_g[][c1]]   += count()                                  weight exists[r1][c1]
-        + cs[r1][g]                 = call_stats(ac[r1][g], len(alleles[r1]))
-        + qc[r1]                   += dict(Q.cohort[][g], cs[r1][g])           weight seen[r1][g] &gt; 0
-F4             = filter(F3, qc['A'].AN &gt; 100)                                  # over r2
-S.sqc[][c1]   += stats(F4.DP[r2][c1])                                          weight F4.exists[r2][c1]
-out[c1]        = (K[][c1], S[][c1])</code></pre>
+C [col] = read data.C {s, pop, cohort, mean_dp}[col]
+C1 [col1 : kept] {+ up = coord} = filter(C, pop == 'EUR')
+G [grp : key(cohort)] {cohort} = group(C1, cohort)
+@materialize
+Q [][grp] = G.{cohort}[g]                                       # small: a list of the cohorts
+C2 = C1 + { to[c1]: -&gt; grp (onto) = lookup(C1.cohort[c1] in Q.cohort, group) }
+@materialize
+K [][col1] = C2.{s, pop, cohort, mean_dp}[c1] + {               # small: lists over the kept samples
+  up[][c1]: -&gt; col (1:1, ord) = C2.up[c1]
+  to[][c1]: -&gt; grp (onto) = C2.to[c1]
+}
+
+F [row] = read data.R {alleles, AF}[row], data.E {GT, DP}[row][K.up[][col1]]
+F1 [row1 : kept] {+ up = coord} = filter(F, AF &gt; 0.01)
+F2 = F1 + { exists[r1][c1] = coalesce(F1.DP[r1][c1] &gt;= 10, False) }
+F3 = F2 + {
+  ac[r1][K.to[][c1]] &lt;- allele_counts(F2.GT[r1][c1])  where F2.exists[r1][c1]
+  seen[r1][K.to[][c1]] &lt;- count()  where F2.exists[r1][c1]
+}
+F4 = F3 + { cs[r1][g] = call_stats(F3.ac[r1][g], len(F3.alleles[r1])) }
+F5 = F4 + { qc[r1] &lt;- dict(Q.cohort[][g], F4.cs[r1][g])  where F4.seen[r1][g] &gt; 0i64 }
+F6 [row2 : kept] {+ up_2 = coord} = filter(F5, qc['A'].AN &gt; 100)
+S [] = { sqc[][c1] &lt;- stats(F6.DP[r2][c1])  where F6.exists[r2][c1] }
+
+C3 [col1] = K.{s, pop, cohort, mean_dp}[][c1] + { sqc[c1] = S.sqc[][c1] }
+C4 [col2 : key*(s)] {+ up: -&gt; col1 (1:1, onto)} = sort(C3, s)
+write C4 to path</code></pre>
     <p>
-      <code>K</code> packs one row per column into lists, and <code>out</code> unpacks them: <code>c1</code> moves between the brackets.
+      <code>K</code> packs one row per column into lists, and <code>C3</code> unpacks them: <code>c1</code> moves between the brackets.
       <code>ac</code>, <code>cs</code> and <code>seen</code> stay on the row, because <code>r1</code> stays in the first bracket.
       No line has a mark for <a href="../modules/schedule.html#missing-rows">missing rows</a>: a step on the entries makes a row from each row, and <code>S</code> has an empty first bracket, so it is always one row.
       The cohorts are groups of <a href="../modules/schedule.html#small-frames">a small frame</a>, so each has a position, and the dictionary is made at the end from the ones that were seen.
     </p>
 
     <h3 id="canary-1-plan">The DataFusion plan</h3>
-<pre><code>Q   = γ[; cohort = array_agg(DISTINCT cohort ORDER BY cohort)](σ[pop = 'EUR'](C))    -- Q and K: one row each; run first, held by the driver
-K   = γ[; up_c, s, to_g, … = array_agg(… ORDER BY up_c)](π[…, to_g = position(Q.cohort, cohort)](σ[pop = 'EUR'](C)))
+<pre><code>-- Q and K: one row each; run first, held by the driver
+Q   = γ[; cohort = array_agg(DISTINCT cohort ORDER BY cohort)](σ[pop = 'EUR'](C))
+K   = γ[; up, s, to, … = array_agg(… ORDER BY up)](
+        π[…, to = position(Q.cohort, cohort)](σ[pop = 'EUR'](C)))
 
-F1  = ZippedScan(R, E; row_filter = [AF &gt; 0.01], columns = K.up_c, order = FullWidth)
+F1  = ZippedScan(R, E; row_filter = [AF &gt; 0.01], columns = K.up, order = FullWidth)
 F2  = π[…, exists = zip_map(DP, d -&gt; coalesce(d &gt;= 10, false))](F1)
-F3  = π[…, qc = dict(Q.cohort, zip_map(ac, a -&gt; call_stats(a, len(alleles))), seen)](
-        π[…, ac = over(each(allele_counts))(K.to_g, GT, exists), seen = over(each(count))(K.to_g, exists)](F2))
-F4  = σ[qc['A'].AN &gt; 100](F3)
-S   = γ[; sqc = each(stats)(DP, exists)](F4)                                     -- the only exchange over entries
-out = unnest(π[K.s, K.cohort, …, pad(sqc, len(K.s))](S))</code></pre>
+F5  = π[…, qc = dict(Q.cohort, zip_map(ac, a -&gt; call_stats(a, len(alleles))), seen)](
+        π[…, ac = over(each(allele_counts))(K.to, GT, exists),
+             seen = over(each(count))(K.to, exists)](F2))
+F6  = σ[qc['A'].AN &gt; 100](F5)
+S   = γ[; sqc = each(stats)(DP, exists)](F6)   -- the only exchange over entries
+C4  = Sort[s](Unnest(π[K.s, K.cohort, …, pad(sqc, len(K.s))](S)))</code></pre>
     <p>
       The entries are scanned once, joined to nothing, and never sorted.
       <code>K</code> and <code>Q</code> are <a href="../modules/lower.html#small-frames-are-values">values in the plan</a>.
@@ -125,11 +166,12 @@ out = unnest(π[K.s, K.cohort, …, pad(sqc, len(K.s))](S))</code></pre>
       If no row passes the filters, <code>S</code> has seen no list, and <a href="../modules/lower.html#group-join"><code>pad</code></a> gives each sample its empty <code>stats</code>.
     </p>
     <p>
-      Writing <code>mt</code> in place of <code>mt.cols()</code> makes <code>z</code> live, and gives <code>F4</code> two readers.
-      The rows and the entries of the output are both in <code>F4</code>, so one sink writes them, and the other reader is <code>sqc</code>.
-      <code>schedule</code> marks <code>F4</code> as <a href="../modules/schedule.html#several-readers">one pass</a>, and apart from computing <code>z</code> and writing the columns, one line changes:
+      Writing <code>mt</code> in place of <code>mt.cols()</code> makes <code>z</code> live, and gives <code>F6</code> two readers.
+      The rows and the entries of the output are both in <code>F6</code>, so one sink writes them, and the other reader is <code>sqc</code>.
+      <code>schedule</code> marks <code>F6</code> with <code>@one_pass</code>, for <a href="../modules/schedule.html#several-readers">one pass</a>.
+      Apart from computing <code>z</code> and writing the columns, one line of the plan changes:
     </p>
-<pre><code>S   = γ[; sqc = each(stats)(DP, exists)](WriteThrough(F4))</code></pre>
+<pre><code>S   = γ[; sqc = each(stats)(DP, exists)](WriteThrough(F6))</code></pre>
     <p>
       Then <code>qc</code> is both filtered on and kept, and is still <a href="../modules/lower.html#kernels-under-filters">computed once</a>.
     </p>
@@ -161,40 +203,77 @@ hl.ld_matrix(mt.LGT.n_alt_alleles(), mt.locus, radius=1e6).write(…)       # (c
     </p>
     <p>
       Everything below was lowered by hand.
-      The shapes of the plans were <a href="physical-planning.html#plans-built">built and run</a> on small tables, except the join that ends (a) and the steps after <code>F0</code> in (b).
+      The shapes of the plans were <a href="physical-planning.html#plans-built">built and run</a> on small tables, except the join that ends (a) and the steps after <code>F</code> in (b).
       The arithmetic was checked by running each form as small relational steps in Python on about 200,000 small random datasets, against a direct evaluation.
       What the tables on <a href="../modules/lower.html#forms-and-plans"><code>lower</code></a> miss, and the choices below that are not settled, are listed in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
     </p>
 
     <h3 id="canary-2-unscheduled">What the Hail 2 layer emits</h3>
-<pre><code># filter_intervals
-Gx                  = lookup(G, G.locus, X, contains)             # over genome, with x_of: an index field into the exons
-G1                  = filter(Gx, defined(x_of))                   # over genome1, with up_p
-Ref1[p1, s]         = Ref[G1.up_p[p1], s]
-Ra                  = lookup(R, R.locus, G1)                      # over variant, with at1: an index field into genome1
-R1                  = filter(Ra, defined(at1))                    # over variant1, with up_v
-V1[v1, s]           = V[R1.up_v[v1], s]
+<pre><code>dims:
+  variant : key(locus, alleles)
+  sample  : unkeyed
+  genome  : continuous(GRCh38)
+  exon    : key(interval)
+
+C [sample] = read vds.C {s}
+R [variant] = read vds.R {locus, alleles}
+V [variant, sample] = read vds.V {present, LGT, DP, GQ}
+Ref [genome, sample] = read vds.Ref {covered, DP, GQ}
+X [exon] = read exons.T {interval, size}
+Genome [genome] {locus} = points(genome)
+
+# filter_intervals
+G [genome] {+ x_of: -&gt;? exon (ord)} = lookup(Genome.{locus} in X, contains)
+G1 [genome1] {+ up: -&gt; genome (1:1, ord)} = filter(G, is_defined(x_of))
+Ref1 [genome1, sample] = Ref.{covered, DP, GQ}[G1.up[p1], s]
+R1 [variant] {+ at: -&gt;? genome1 (ord)} = lookup(R.{locus} in G1)
+R2 [variant1] {+ up: -&gt; variant (1:1, ord)} = filter(R1, is_defined(at))
+V1 [variant1, sample] = V.{present, LGT, DP, GQ}[R2.up[v1], s]
 
 # (a) interval_coverage
-sum_dp[G1.x_of[p1], s]  += sum(Ref1.DP[p1, s])  weight bp(p1)
-over_20[G1.x_of[p1], s] += count()              weight bp(p1) * (Ref1.GQ[p1, s] &gt;= 20)    # and the other thresholds
-out[x, s]           = (sum_dp[x, s], over_20[x, s], mean_dp: sum_dp[x, s] / X.size[x])
+F [exon, sample] = {
+  sum_dp[G1.x_of[p1], s] &lt;- sum(Ref1.DP[p1, s])  weight bp(p1)
+  # and the other thresholds
+  over_20[G1.x_of[p1], s] &lt;- count()  where Ref1.GQ[p1, s] &gt;= 20  weight bp(p1)
+}
+F1 = F + { mean_dp[x, s] = F.sum_dp[x, s] / X.size[x] }
+write F1 to coverage
 
 # to_dense_mt, then n_alt_alleles
-LGT[v1, s]         += first(V1.LGT[v1, s])   where V1.present[v1, s]               # the call if one is stored
-LGT[v1, s]         += first(0/0)             where Ref1.covered[R1.at1[v1], s]     # otherwise the block that covers it
-g[v1, s]            = n_alt(LGT[v1, s])
+D [variant1, sample] = {
+  # the call if one is stored
+  LGT[v1, s] &lt;- first(V1.LGT[v1, s])  where V1.present[v1, s]
+  # otherwise the block that covers it
+  LGT[v1, s] &lt;- first(call(0, 0))  where Ref1.covered[R2.at[v1], s]
+}
+D1 [variant1, sample] = { g[v1, s] = n_alt_alleles(D.LGT[v1, s]) }
 
 # (b) realized_relationship_matrix
-q[v1]               = (n: count, sum, sumsq) over s of g[v1, s]   weight defined(g[v1, s])
-R2                  = filter(R1 + q + (mean, len), len &gt; 0.1)     # drops constant variants: over v2, with up_v1
-z[v2, s]            = coalesce((g[R2.up_v1[v2], s] - R2.mean[v2]) / R2.len[v2], 0.0)
-rrm[s, s2]          = dot over v2 of (z[v2, s], z[v2, s2])
-out[s, s2]          = rrm[s, s2] * (count over s of C) / (count over v2 of R2)
+F2 [variant1] = {
+  n[v1] &lt;- count()  where is_defined(D1.g[v1, s])
+  total[v1] &lt;- sum(D1.g[v1, s])
+  squares[v1] &lt;- sum(D1.g[v1, s] * D1.g[v1, s])
+}
+F3 = F2 + { mean[v1] = F2.total[v1] / F2.n[v1] }
+F4 = F3 + { len[v1] = sqrt(to_float64(F3.squares[v1]) - F3.mean[v1] * to_float64(F3.total[v1])) }
+F5 [variant2] {+ up: -&gt; variant1 (1:1, ord)} = filter(F4, len &gt; 0.1)   # drops constant variants
+Z [variant2, sample] = { z[v2, s] = std(D1.g[F5.up[v2], s], F5.mean[v2], F5.len[v2]) }
+N [] = { samples[] &lt;- count()  over s in C }
+N1 [] = { kept[] &lt;- count()  over v2 in F5 }
+K [row: sample, col: sample] = { rrm[row: s, col: s2] &lt;- dot(Z.z[v2, s], Z.z[v2, s2]) }
+K1 [row: sample, col: sample] = {
+  rrm[row: s, col: s2] = K.rrm[row: s, col: s2] * (N.samples[] / N1.kept[])
+}
+write K1 to rrm
 
-# (c) ld_matrix: z as in (b), but over v1, because no variant is dropped
-ld[v1, w1]          = dot over s of (z[v1, s], z[w1, s])          weight near(R1.locus[v1], R1.locus[w1])</code></pre>
+# (c) ld_matrix: over variant1, because no variant is dropped
+Z1 [variant1, sample] = { z[v1, s] = std(D1.g[v1, s], F4.mean[v1], F4.len[v1]) }
+L [row: variant1, col: variant1] = {
+  ld[row: v1, col: w1] &lt;- dot(Z1.z[v1, s], Z1.z[w1, s])  where near(R2.locus[v1], R2.locus[w1])
+}
+write L to ld</code></pre>
     <ul>
+      <li><code>std(g, mean, len)</code> stands for <code>coalesce((g - mean) / len, 0.0)</code>, and <code>near(a, b)</code> for two loci that are on one contig and at most 1&nbsp;Mb apart.</li>
       <li>One field, <code>x_of</code>, does all the interval work: it filters the genome, through it the variants, and it groups the bases.
       <code>interval_coverage</code> asks for the same Lookup again, on <code>genome1</code>; it is written once here.</li>
       <li>The genome is <a href="continuous-dimensions.html#filtering">filtered like the samples</a> of Canary&nbsp;1: a Filter, and a gather for the fields that span it.</li>
@@ -210,43 +289,69 @@ ld[v1, w1]          = dot over s of (z[v1, s], z[w1, s])          weight near(R1
     </ul>
 
     <h3 id="canary-2-restrict">After <code>restrict</code></h3>
-<pre><code>g[v1, s] += first(n_alt(V.LGT[R1.up_v[v1], s]))   where V.present[R1.up_v[v1], s]        # replaces V1, Ref1 and LGT
-g[v1, s] += first(0)                              where Ref.covered[R1.at_locus[v1], s]</code></pre>
+<pre><code>D1 [variant1, sample] = {   # replaces V1, Ref1 and D
+  g[v1, s] &lt;- first(n_alt_alleles(V.LGT[R2.up[v1], s]))  where V.present[R2.up[v1], s]
+  g[v1, s] &lt;- first(0)  where Ref.covered[R2.at_locus[v1], s]
+}</code></pre>
     <ul>
       <li>(a) reads <code>Ref.{DP, GQ}</code> and no calls.
       (b) and (c) read <code>V.{present, LGT}</code> and <code>Ref.covered</code>, so they never open depth or quality.</li>
-      <li>In (a) the gather through <code>up_p</code> is already on the read, and stays there.</li>
+      <li>In (a) the gather through <code>G1.up</code> is already on the read, and stays there.</li>
       <li>In (b) and (c) the filtered genome is gone.
-      <code>up_p[at1[v1]]</code> is <code>at_locus[v1]</code> by the rule for <a href="../modules/restrict.html#lookup-into-a-filter">a Lookup into a filtered dimension</a>, and <code>defined(at1)</code> asks whether an exon contains the variant’s own locus.
-      <code>covered</code> is read only at the loci of <code>R1</code>.</li>
-      <li><code>n_alt</code> has moved <a href="../modules/restrict.html#map-into-branches">into the branches</a>, where <code>n_alt(0/0)</code> is the constant 0.
+      <code>G1.up[R2.at[v1]]</code> is <code>R2.at_locus[v1]</code>, an index field into <code>genome</code>, by the rule for <a href="../modules/restrict.html#lookup-into-a-filter">a Lookup into a filtered dimension</a>, and <code>is_defined(at)</code> asks whether an exon contains the variant’s own locus.
+      <code>covered</code> is read only at the loci of <code>R2</code>.</li>
+      <li><code>n_alt_alleles</code> has moved <a href="../modules/restrict.html#map-into-branches">into the branches</a>, where its value for <code>0/0</code> is the constant 0.
       What is made dense is then a count and not a call.</li>
-      <li>The gather through <code>up_v1</code> stops at <code>g</code>, because its mask is computed from <code>g</code>, as in Canary&nbsp;1.</li>
+      <li>The gather through <code>F5.up</code> stops at <code>g</code>, because its mask is computed from <code>g</code>, as in Canary&nbsp;1.</li>
     </ul>
 
     <h3 id="canary-2-coverage">(a) Coverage</h3>
     <p>
       The result is per sample and nothing reduces over samples, so a box is one column block and as many strips as a task can take.
     </p>
-<pre><code>loops:  column block, strips (box), strip, sample, pieces of genome
+<pre><code>dims:
+  sample : unkeyed
+  genome : continuous(GRCh38)
+  exon   : key(interval)
+grids:
+  sample = (cb, j) by vds.col_blocks
+  genome = (strip, p) by vds.strips
 
-X1[][x]                  = X.{lo, hi, size}[x]                                  # materialize: small
-F0[cb, j, p1]            = read Ref.{DP, GQ} at G1.up_p        else NA        # the runs that meet an exon
-F1[cb, j, p1]            = F0 + x: G1.x_of, by search in X1    else NA        # one row per run and exon
-F2.sum_dp[cb, st, x, j]   += sum(F1.DP[cb, j, p1])   weight bp(p1)            else 0     # st: strip of p1
-F2.over_20[cb, st, x, j]  += count()                 weight bp(p1) * (F1.GQ[cb, j, p1] &gt;= 20)    else 0
-F3.sum_dp[cb, x][j]       += sum(F2.sum_dp[cb, st, x, j])      for every cb, x         # and over_20
-out = F3 + mean_dp[cb, x][j] = sum_dp[cb, x][j] / X1.size[][x]</code></pre>
-<pre><code>X1  = γ[; lo, hi, size = array_agg(… ORDER BY lo)](X)                       -- one row; runs first, held by the driver
-F0  = Scan(Ref; columns = DP, GQ, loci = X1)           -- one partition per box, sorted by (cb, strip, j, lo)
-F1  = Unnest[x](π[…, x = range(searchsorted(X1.hi, lo, right), searchsorted(X1.lo, hi, left))](F0))
-F2  = γ[cb, strip, x, j; sum(DP × bp), sum(bp) FILTER (GQ ≥ 20)](F1)        -- bp = least(hi, X1.hi[x]) − greatest(lo, X1.lo[x])
+X [exon] = read exons.T {interval, size}[exon]
+@materialize
+X1 [][exon] = X.{interval, size}[x]   # small
+Genome [genome] {locus} = points(genome)
+
+# the runs that meet an exon
+F [cb, strip, j, p : run] = read vds.Ref {DP fill NA, GQ fill NA}  where genome in X1.interval
+  boxes (cb: 1, strip: 64)
+# one row for each run and exon
+F1 [cb, strip, j, p : run] = F.{DP, GQ}[cb, strip, j, p] + {
+  x[cb, strip, j, p]: -&gt;? exon = lookup(Genome.locus[p] in X1.interval, contains)  fill NA
+}
+F2 [cb, strip, exon, j] = {
+  sum_dp[cb, strip, F1.x[cb, strip, j, p], j] &lt;- sum(F1.DP[cb, strip, j, p])  weight bp(p)  fill 0i64
+  over_20[cb, strip, F1.x[cb, strip, j, p], j] &lt;- count()
+    where F1.GQ[cb, strip, j, p] &gt;= 20  weight bp(p)  fill 0i64
+}
+F3 [cb, exon] (for every cb, exon) = {
+  sum_dp[cb, x][j] &lt;- sum(F2.sum_dp[cb, strip, x, j])
+  over_20[cb, x][j] &lt;- sum(F2.over_20[cb, strip, x, j])
+}
+F4 = F3 + { mean_dp[cb, x][j] = F3.sum_dp[cb, x][j] / X1.size[][x] }
+write F4 to coverage</code></pre>
+<pre><code>-- the ends of each interval; one row, runs first, held by the driver
+X1  = γ[; lo, hi, size = array_agg(… ORDER BY lo)](X)
+F   = Scan(Ref; columns = DP, GQ, loci = X1)   -- one partition per box, sorted by (cb, strip, j, lo)
+F1  = Unnest[x](π[…, x = range(searchsorted(X1.hi, lo, right), searchsorted(X1.lo, hi, left))](F))
+-- bp = least(hi, X1.hi[x]) − greatest(lo, X1.lo[x])
+F2  = γ[cb, strip, x, j; sum(DP × bp), sum(bp) FILTER (GQ ≥ 20)](F1)
 A3  = γ[cb, x; each(sum)(j, sum_dp), each(sum)(j, over_20), matched = true](F2)
 F3  = π[cb, x, if matched is null then zeros else …](blocks × X1 ⟕[cb, x] A3)
-out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
+F4  = π[…, mean_dp = zip_map(…)](F3)</code></pre>
     <ul>
       <li><strong>The filtered genome is never built.</strong>
-      Its points are stored as loci, so <code>up_p</code> takes no column, and <code>G1</code> is the list <code>X1</code>.</li>
+      Its points are stored as loci, so <code>G1.up</code> takes no column, and the gather is a condition on the read, whose intervals are the list <code>X1</code>.</li>
       <li><strong>No interval join.</strong>
       The table of exons is <a href="../modules/schedule.html#small-frames">small</a>, so a run finds the ones it meets by binary search in a list.
       The ordered interval join would not work as specified: it wants both sides sorted by start, and the runs are sorted within each sample only.</li>
@@ -265,26 +370,71 @@ out = π[…, mean_dp = zip_map(…)](F3)</code></pre>
 
     <h3 id="canary-2-standardize">(b) The standardized matrix</h3>
     <p>
-      <code>q</code> is a row aggregate that is used with the entries again, so the order is full-width and a box is a few strips across every sample, as in Canary&nbsp;1.
+      The mean is a row aggregate that is used with the entries again, so the order is full-width and a box is a few strips across every sample, as in Canary&nbsp;1.
       The only new step is at the front, where two sparse inputs become one dense field.
     </p>
-<pre><code>loops:  strips (box), strip, r in the strip;  nested: column blocks, columns in each
+<pre><code>dims:
+  variant : key(locus, alleles)
+  sample  : unkeyed
+  genome  : continuous(GRCh38)
+  exon    : key(interval)
+grids:
+  variant  = (strip, v) by vds.strips
+  variant1 = (strip, v1) by vds.strips
+  genome   = (strip, p) by vds.strips
+  variant2 = (st, v2) by blocks(256 per partition)
+  sample   = (cb, j) by blocks(4096)
 
-S[st][r]         = read R1.{up_v, at_locus} in strips, with v1                  # r: a place in the strip; v1: the variant it is
-T = S + g[st][r, s] += first(n_alt(V.LGT[st, s, S.up_v[st][r]]))   where V.present[…]                              # a row is one call
-      + g[st][r, s] += first(0)                                    where Ref.covered[st, s, p][S.at_locus[st][r]]   # a row is one run p
-F0.g[T.v1[st][r]][s] = T.g[st][r, s]                                             # out of the strips
-F1 = F0 + q[v1] += (count, sum, sumsq)(g[v1][s])                weight defined(g[v1][s])
-        + mean[v1], len[v1]
-F2               = filter(F1, len &gt; 0.1)                                        # over v2
-G[st, cb][v2, c] = F2.g[v2][cb, c]                                              # materialize: for a product, with mean and len</code></pre>
-<pre><code>S   = γ[strip; v1, up_v, at_locus = array_agg(… ORDER BY v1)](σ[in_intervals(locus, X1)](R))
-A   = π[strip, from, to = searchsorted(shared(S.up_v), v | v + 1), s, g = n_alt(LGT)](V ⋈[strip] S)      -- from = to: writes nothing
-B   = π[strip, from, to = searchsorted(shared(S.at_locus), lo | hi), s, g = 0](Covered ⋈[strip] S)
-T   = γ[strip; first(v1, …), tile(first)(from .. to, s, g)](OrderedUnion[strip](S, A, B))               -- a row of S covers nothing
-F0  = Unnest[v1](T)                                               -- no call and no run in the strip: all NA
-F2  = σ[len &gt; 0.1](π[…, q = over(…)(g), mean, len](F0))
-G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code></pre>
+# X1 is as in (a).  All three reads of the VDS are cut into the same boxes
+R [strip, v : variant] = read vds.R {locus}  cut by strip at [8, 16]
+R1 = R + { x[strip, v]: -&gt;? exon (ord) = lookup(R.locus[strip, v] in X1.interval, contains) }
+R2 [strip, v1 : kept] {+ up = coord, to = coord} = filter(R1, is_defined(x))
+S [strip][v1] = R2.{up, to}[strip, v1] + {
+  at[strip][v1]: -&gt;? genome (ord) = point(R2.locus[strip, v1] in genome)
+}
+
+V [strip, sample, v : variant] = read vds.V {LGT fill NA, present = True fill False}
+  cut by strip at [8, 16]
+Ref [strip, sample, p : run] = read vds.Ref {covered = True fill False}
+  cut by strip at [8, 16]
+T = S + {
+  # a row is one call
+  g[strip][v1, s] &lt;- first(n_alt_alleles(V.LGT[strip, s, S.up[strip][v1]]))
+    where V.present[strip, s, S.up[strip][v1]]
+  # a row is one run
+  g[strip][v1, s] &lt;- first(0)  where Ref.covered[strip, s, S.at[strip][v1]]
+}
+
+# out of the strips, and then as in Canary 1
+F [variant1 : kept] = { g[T.to[strip][v1]][s] = T.g[strip][v1, s] }
+F1 = F + {
+  n[v1] &lt;- count()  where is_defined(F.g[v1][s])
+  total[v1] &lt;- sum(F.g[v1][s])
+  squares[v1] &lt;- sum(F.g[v1][s] * F.g[v1][s])
+}
+F2 = F1 + { mean[v1] = F1.total[v1] / F1.n[v1] }
+F3 = F2 + { len[v1] = sqrt(to_float64(F2.squares[v1]) - F2.mean[v1] * to_float64(F2.total[v1])) }
+@one_pass
+F4 [variant2 : kept] {+ up = coord} = filter(F3, len &gt; 0.1)
+
+# for the product
+@materialize
+G [st, cb] = { g[st, cb][v2, j] = F4.g[(st, v2)][(cb, j)] }
+@materialize
+M [st] = {
+  mean[st][v2] = F4.mean[(st, v2)]
+  len[st][v2] = F4.len[(st, v2)]
+}</code></pre>
+<pre><code>-- up and to are both v, the number before the filter
+S   = γ[strip; v, at = array_agg(… ORDER BY v)](σ[in_intervals(locus, X1)](R))
+-- from = to: writes nothing
+A   = π[strip, from, to = searchsorted(shared(S.v), v | v + 1), s, g = n_alt(LGT)](V ⋈[strip] S)
+B   = π[strip, from, to = searchsorted(shared(S.at), lo | hi), s, g = 0](Ref ⋈[strip] S)
+-- a row of S covers nothing
+T   = γ[strip; first(v, …), tile(first)(from .. to, s, g)](OrderedUnion[strip](S, A, B))
+F   = Unnest[v](T)   -- no call and no run in the strip: all NA
+F4  = σ[len &gt; 0.1](π[…, over(…)(g), mean, len](F))
+G, M = Write(F4; g as tiles by (st, cb), mean and len as lists by st)</code></pre>
     <ul>
       <li><strong>Each branch reads only what is stored.</strong>
       A cell where <code>present</code> or <code>covered</code> is false sends nothing, so neither branch needs an outer join, and the two sparse inputs are never aligned with each other.
@@ -298,12 +448,12 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       A left join of <code>S</code> with the tiles would give the same rows, but DataFusion’s merge join collects its output into full batches, and here a row is a whole strip.
       A partition of eight strips then took 3.5&nbsp;GB, and takes 0.5&nbsp;GB with the union <em>(run on 56.0.0)</em>.</li>
       <li><strong>One aggregate writes the tile.</strong>
-      Its output has <code>r</code> and <code>s</code> in the second bracket, so <a href="../modules/aggregators.html#tiles-as-state">its state is a tile</a>, one byte per cell.
+      Its output has <code>v1</code> and <code>s</code> in the second bracket, so <a href="../modules/aggregators.html#tiles-as-state">its state is a tile</a>, one byte per cell.
       The rows arrive a strip at a time, calls first, and a run writes only the cells no call has written, so a call that is <code>NA</code> stays <code>NA</code>.</li>
       <li><strong>The order is there already.</strong>
       Both scans are sorted by strip, and <a href="../modules/df_ext.html#ordered-union"><code>OrderedUnion</code></a> keeps the inputs of a box in one partition.
       Without the order the aggregate would hold every strip of the box at once.</li>
-      <li>After <code>F0</code> every step is one that Canary&nbsp;1 has.
+      <li>After <code>F</code> every step is one that Canary&nbsp;1 has.
       <code>g</code> is computed once: its aggregates and the filter on them are in <a href="../modules/schedule.html#what-shares-a-relation">one frame</a>.</li>
       <li id="shared-loci"><strong>The runs of a strip share its list of loci.</strong>
       An ordinary Arrow list would be copied to every run by the join: with 4,096 loci, 16&nbsp;kB for a row of a few numbers.
@@ -311,18 +461,18 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
       With copied lists, making the tiles took more than twice as long.
       With positions computed and no list at all it was only a tenth faster <em>(run on 56.0.0)</em>.
       It depends on how the merge join and Arrow’s kernels build their output, so a test in <code>df_ext</code> checks that the lists are not copied.</li>
-      <li><code>S</code> has three readers, the union and the two branches, and is recomputed for each from the row fields only.</li>
+      <li>The plan reads <code>S</code> three times, in the union and in each branch, and computes it each time, from the row fields only.</li>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>
-      <li><code>G</code> is <a href="matrix-products.html#what-is-stored">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
+      <li><code>G</code>, with <code>M</code> beside it, is <a href="matrix-products.html#what-is-stored">materialized</a>, because the boxes of the products need its tiles many times and in another shape.
       It holds the counts and not <code>z</code>, because they are the smallest form <code>z</code> can be computed from entry by entry.
       For (b) with <a href="matrix-products.html#small-products">few enough samples</a> a box spans every sample, and each strip is multiplied in this pass with no file:
-      <code>rrm[][s, s2] += dot(z[v2][s], z[v2][s2])</code>, which is <code>γ[; tile(dot)(z, z)]</code>.</li>
+      <code>rrm[][row: s, col: s2] &lt;- dot(std(F4.g[v2][s], …), std(F4.g[v2][s2], …))</code>, which is <code>γ[; tile(dot)(z, z)]</code>.</li>
       <li>A task holds one strip at full width.
       For 4,096 variants and 100,000 samples <code>T</code> is 0.4&nbsp;GB, and the tile is <a href="../modules/aggregators.html#tiles-as-state">turned in place</a>.
       The sink collects as much again for the tiles of <code>G</code>.
       An exon filter leaves 100 variants or so, and then both are small.
-      Both grow with the samples, and when they do not fit <a href="../modules/schedule.html#full-width-boxes">the strip is cut</a>, or <code>q</code> is joined back.</li>
+      Both grow with the samples, and when they do not fit <a href="../modules/schedule.html#full-width-boxes">the strip is cut</a>, or the row aggregates are joined back.</li>
     </ul>
 
     <p>
@@ -389,16 +539,38 @@ G   = Write(F2; g as tiles by (strip, cb), mean and len as lists by strip)</code
     <h3 id="canary-2-products">(b) and (c) The matrix products</h3>
     <p>
       Both products read the tiles of the stored <code>G</code>, which <a href="matrix-products.html#list-of-boxes">the scan lists in pairs</a>, so nothing is joined.
-      The genotypes are standardized once a pair is loaded: <code>std(g, mean, len) = coalesce((g - mean) / len, 0.0)</code>.
+      The genotypes are standardized once a pair is loaded.
+      <code>G1</code> and <code>M1</code> are made for (c) as <code>G</code> and <code>M</code> are for (b), but from <code>F3</code>, and <code>M1</code> has the loci too.
     </p>
-<pre><code>rrm[cb, cb2][s, s2] += dot(std(G.g[st, cb][v, s], …), std(G.g[st, cb2][v, s2], …))  over st, v                       boxes (…)
-ld[st, st2][v, w]   += dot(std(G.g[st, cb][v, s], …), std(G.g[st2, cb][w, s], …))   over cb, s  where near[st, st2]  boxes (…)
-out = band(ld)</code></pre>
-<pre><code>rrm = γ[cb, cb2; over(tile(dot))(z, z2)](π[z = std(g, …), z2 = std(g2, …)](TilePairs(G)))
-m   = γ[; sum(rows)](σ[cb = 0](Scan(G)))                                    -- variants kept; rrm is then scaled by samples / m
+<pre><code># (b)
+K [row_cb: cb, col_cb: cb] = {
+  rrm[row_cb: cb, col_cb: cb2][row: j, col: j2] &lt;- dot(
+    std(G.g[st, cb][v2, j], M.mean[st][v2], M.len[st][v2]),
+    std(G.g[st, cb2][v2, j2], M.mean[st][v2], M.len[st][v2]))
+} boxes (cb: 4, cb2: 4, st: 64)
+N1 [] = { kept[] &lt;- count()  over st, v2 in M[st][v2] }   # K is then scaled by samples / kept
 
-ld  = π[band(…)](γ[strip, strip2; over(tile(dot))(z, z2)](
-          π[z = std(g, …), z2 = std(g2, …)](TilePairs(G, near))))</code></pre>
+# (c)
+@materialize
+H [row_st: st, col_st: st] = {
+  near[row_st: st, col_st: st2] &lt;- any(near(M1.locus[st][v1], M1.locus[st2][w1]))
+}
+L [row_st: st, col_st: st] = {
+  ld[row_st: st, col_st: st2][row: v1, col: w1] &lt;- dot(
+    std(G1.g[st, cb][v1, j], M1.mean[st][v1], M1.len[st][v1]),
+    std(G1.g[st2, cb][w1, j], M1.mean[st2][w1], M1.len[st2][w1]))
+    where H.near[row_st: st, col_st: st2]  fill 0.0
+} boxes (st: 4, st2: 4, cb: 64)
+L1 [row_st: st, col_st: st] = {
+  ld[row_st: st, col_st: st2][row: v1, col: w1] =
+    if near(M1.locus[st][v1], M1.locus[st2][w1])
+    then L.ld[row_st: st, col_st: st2][row: v1, col: w1] else 0.0  fill 0.0
+}</code></pre>
+<pre><code>K  = γ[cb, cb2; over(tile(dot))(z, z2)](π[z = std(g, …), z2 = std(g2, …)](TilePairs(G)))
+N1 = γ[; sum(len(mean))](Scan(M))
+
+L1 = π[band(…)](γ[st, st2; over(tile(dot))(z, z2)](
+         π[z = std(g, …), z2 = std(g2, …)](TilePairs(G1, H.near))))</code></pre>
     <ul>
       <li><strong>Both are cut into <a href="../modules/schedule.html#tasks-are-boxes">boxes</a>.</strong>
       The scan has one row for each product of two tiles, and one partition for each box.
@@ -406,11 +578,11 @@ ld  = π[band(…)](γ[strip, strip2; over(tile(dot))(z, z2)](
       The tiles of <code>G</code> are stored by then, so the scan can list them.</li>
       <li><strong>The list holds only what is computed.</strong>
       Both products are symmetric, so <a href="matrix-products.html#symmetric-products">half of the pairs of blocks</a> are enough; the statements are written here without that step.
-      The LD weight <code>near</code> does not vary over <code>s</code>, so it decides which cells are computed at all: the scan lists the pairs of strips with any variants in range, and <code>band</code> sets the remaining cells out of range to 0.0.</li>
+      The condition of the LD product does not vary over <code>s</code>, so it decides which cells are computed at all: the scan lists the pairs of strips with any variants in range, which are in <code>H</code>, and <code>band</code> sets the remaining cells out of range to 0.0.</li>
       <li><strong>The only exchange is DataFusion’s,</strong> between the two phases of the aggregate.
       It carries partial output blocks, at most one per box and output block.</li>
       <li><strong>The scan loads the tiles,</strong> <a href="../modules/tiles.html#loading">one product to a batch</a>.
-      Rows in a box are sorted by <code>(strip, cb, cb2)</code>, so that a loaded tile is used for all its products and then dropped.</li>
+      Rows in a box are sorted by <code>(st, cb, cb2)</code>, so that a loaded tile is used for all its products and then dropped.</li>
     </ul>
 
     <div class="opt-note">
@@ -443,10 +615,26 @@ summary, by_sample, by_variant = hl.concordance(mt, truth)                # (c)<
 
     <h3 id="canary-3-split">(a) Splitting multiallelic variants</h3>
 <pre><code># what the Hail 2 layer emits
-R1         = R + alts: for each i with alleles[i] != '*':  (i, min_rep(locus, [alleles[0], alleles[i]]))
-W          = sort(unnest(R1.alts), key: locus, alleles)           # over w, with to_v and i; ties keep their order
-X[w, s]    = split_entry(E[W.to_v[w], s], W.i[w])                 # GT, AD, DP, PL and GQ for allele i</code></pre>
+dims:
+  row : key(locus, alleles)
+  col : unkeyed
+
+R [row] = read data.R {locus, alleles}
+E [row, col] = read data.E {GT, AD, DP, PL, GQ}
+
+R1 = R + { alts[r] = split_alts(R.locus[r], R.alleles[r]) }   # an array of structs {i, locus, alleles}
+A [alt : unkeyed] {elem, pos, parent: -&gt; row (ord)} = unnest(R1.alts)
+A1 = A + {
+  i[a] = A.elem[a].i
+  locus[a] = A.elem[a].locus
+  alleles[a] = A.elem[a].alleles
+}
+# ties keep their order
+W [alt1 : key*(locus, alleles)] {+ up: -&gt; alt (1:1, onto)} = sort(A1, locus, alleles)
+E1 [alt1, col] = { GT[a1, c] = split_gt(E.GT[W.parent[a1], c], W.i[a1]) }   # and AD, DP, PL and GQ
+write W, E1 to path</code></pre>
     <p>
+      <code>split_alts</code> gives, for each <code>i</code> where <code>alleles[i]</code> is not <code>*</code>, the number <code>i</code> and <code>min_rep(locus, [alleles[0], alleles[i]])</code>.
       <code>min_rep</code> trims the bases an allele shares with the reference, which can move the variant.
       It only ever moves forward, by less than the length of the reference allele <em>(checked: VariantMethods.scala:28)</em>.
       So <code>W</code> is nearly in the order of <code>R</code>, and a strip of the result comes from one or two strips of the input.
@@ -455,17 +643,25 @@ X[w, s]    = split_entry(E[W.to_v[w], s], W.i[w])                 # GT, AD, DP, 
       This is a <a href="reordering.html">reordering</a>: the rows are sorted and stored first, and then the entries follow.
       Because the rows hardly move, <code>schedule</code> finds that one round is enough:
     </p>
-<pre><code># rows
-W            = sort(unnest(R1.alts), key: locus, alleles)         # materialize: these are the rows of the result
+<pre><code>grids:
+  alt1 = (st, a) by blocks(4096)
+  col  = (cb, c) by data.col_blocks
 
-# entries, one round.  loops: strips of the result (box), column blocks (box), w
-X[w, cb][c]  = split_entry(E[W.to_v[w], cb][c], W.i[w])           inputs W, E</code></pre>
-<pre><code>W = Write(Sort[locus, alleles, v, i](Unnest[alts](π[v, alts = …](R))))
-X = Write(Sort[w](π[w, cb, split_entry(e, i)](Scan(W) ⋈[box, v] Scan(E))))   -- each task scans the strips of E that its part of W names</code></pre>
+# the rows of the result
+@materialize
+W [alt1 : key*(locus, alleles)] {+ up: -&gt; alt (1:1, onto)} = sort(A1, locus, alleles)
+
+# the entries, in one round
+E [row, cb] = read data.E {GT, AD, DP, PL, GQ}[row, cb][c]
+E1 [alt1, cb] = { GT[a1, cb][c] = split_gt(E.GT[W.parent[a1], cb][c], W.i[a1]) } boxes (st: 1, cb: 1)
+write W, E1 to path</code></pre>
+<pre><code>W  = Write(Sort[locus, alleles, parent, i](Unnest[alts](π[alts = split_alts(…)](R))))
+-- a task scans only the strips of E that its rows name
+E1 = Write(Sort[a1](π[a1, cb, split_gt(GT, i), …](Scan(W) ⋈[box, parent = row] Scan(E))))</code></pre>
     <ul>
       <li><strong>Only rows are sorted across the dataset.</strong>
       They hold no entries, so this is a small table.</li>
-      <li><strong>Each task sorts its own box,</strong> on the one integer <code>w</code>.
+      <li><strong>Each task sorts its own box,</strong> on the one integer <code>a1</code>.
       DataFusion adds that sort because the sink needs the order (<a href="reordering.html#inside-a-task">inside a task</a>).
       A box takes whole strips of the result, so nothing is merged between tasks.
       An input strip that feeds two boxes is read twice, which is why the join is <a href="physical-planning.html#declaring-ranges">on the box as well</a>.</li>
@@ -482,39 +678,96 @@ X = Write(Sort[w](π[w, cb, split_entry(e, i)](Scan(W) ⋈[box, v] Scan(E))))   
 
     <h3 id="canary-3-trios">(b) Mendel errors</h3>
 <pre><code># what the Hail 2 layer emits
-C1          = filter(C, call_rate &gt;= 0.95)                        # filter_cols: over s1, with up_c
-K1          = sort(C1, key: s)                                    # over k: the samples by id
-T1          = T + kid, dad, mom: lookup of id, pat_id, mat_id in K1
-T2          = filter(T1, defined(kid) &amp; defined(dad) &amp; defined(mom))       # complete trios: over t
-T3          = T2 + kid_c, dad_c, mom_c: K1.up_c[kid], K1.up_c[dad], K1.up_c[mom]
+dims:
+  row  : key(locus, alleles)
+  col  : unkeyed
+  trio : key(id)
 
-code[v, t]  = mendel_error_code(R.locus[v], T3.is_female[t], E.GT[v, T3.dad_c[t]], E.GT[v, T3.mom_c[t]], E.GT[v, T3.kid_c[t]])
+R [row] = read data.R {locus, alleles}
+C [col] = read data.C {s, call_rate}
+E [row, col] = read data.E {GT}
+T [trio] = read pedigree.T {id, fam_id, pat_id, mat_id, is_female}
 
-hits[v]     = collect over t of (T3.id[t], T3.fam_id[t], code[v, t])      weight defined(code[v, t])
-errors      = unnest(hits)                                        # entries(): over q, with an index field to v
-by_variant[v]              = count over t                         weight defined(code[v, t])
-per_trio[t]                = (all, snp: …) sum over v of implicated[code[v, t]]      weight defined(code[v, t])
-Q                          = unnest([(pat_id, 0), (mat_id, 1), (id, 2)] of T3)       # over m, with to_t
-G, Q1                      = group(Q, person, fam_id)
-by_person[Q1.to_g[m]]     += sum(per_trio[Q1.to_t[m]][Q1.role[m]])</code></pre>
+# filter_cols, and the samples by id
+C1 [col1] {+ up: -&gt; col (1:1, ord)} = filter(C, call_rate &gt;= 0.95)
+K [col2 : key*(s)] {+ up_2: -&gt; col1 (1:1, onto)} = sort(C1, s)
+
+# the complete trios
+T1 [trio] {+ kid: -&gt;? col2} = lookup(T.{id} in K)
+T2 [trio] {+ dad: -&gt;? col2} = lookup(T1.{pat_id} in K)
+T3 [trio] {+ mom: -&gt;? col2} = lookup(T2.{mat_id} in K)
+T4 [trio1] {+ up: -&gt; trio (1:1, ord)} = filter(T3, is_defined(kid) &amp; is_defined(dad) &amp; is_defined(mom))
+
+E1 [row, trio1] = {
+  code[r, t1] = mendel_error_code(
+    R.locus[r], T4.is_female[t1],
+    E.GT[r, K.up[T4.dad[t1]]], E.GT[r, K.up[T4.mom[t1]]], E.GT[r, K.up[T4.kid[t1]]])
+}
+
+# errors: entries() of the cells that have one
+B [row] = {
+  hits[r] &lt;- collect(struct(id = T4.id[t1], fam_id = T4.fam_id[t1], code = E1.code[r, t1]))
+    where is_defined(E1.code[r, t1])
+}
+Errors [hit : unkeyed] {elem, pos, parent: -&gt; row (ord)} = unnest(B.hits)
+
+# by_variant
+F [row] = { n[r] &lt;- count()  where is_defined(E1.code[r, t1]) }
+
+# by_person: a person can be in several trios
+Role [role : range] {i} = range(3)   # father, mother, child
+# and the same for SNPs only
+F1 [trio1, role] = { n[t1, k] &lt;- count()  where implicates(E1.code[r, t1], Role.i[k]) }
+T5 = T4 + { people[t1] = [T4.pat_id[t1], T4.mat_id[t1], T4.id[t1]] }
+P [member : unkeyed] {elem, pos, parent: -&gt; trio1 (ord)} = unnest(T5.people)
+P1 [member] {+ role: -&gt;? role} = lookup(P.{pos} in Role)
+P2 = P1 + { fam_id[m] = T4.fam_id[P1.parent[m]] }
+G [grp : key(elem, fam_id)] {elem, fam_id}, P3 [member] {+ to: -&gt; grp (onto)} = group(P2, elem, fam_id)
+F2 [grp] = { n[P3.to[m]] &lt;- sum(F1.n[P3.parent[m], P3.role[m]]) }</code></pre>
     <p>
       The frames over samples and trios are small, and are computed before the entries are read.
       What is left is three gathers from <code>GT</code>, by three lists of columns.
     </p>
-<pre><code>loops:  strips (box), v;  nested: trios
+<pre><code># the samples that are in a trio
+Used [col] = {
+  used[K.up[T4.kid[t1]]] &lt;- any(True)  fill False
+  used[K.up[T4.dad[t1]]] &lt;- any(True)  fill False
+  used[K.up[T4.mom[t1]]] &lt;- any(True)  fill False
+}
+U [col3 : kept] {+ up = coord} = filter(Used, used)
+@materialize
+U1 [] = { up[][c3]: -&gt; col (1:1, ord) = U.up[c3] }
+# the trios, with where each sample is in the lists that are read
+@materialize
+T5 [][trio1] = T4.{id, fam_id, is_female}[t1] + {
+  kid[][t1]: -&gt;? col3 = lookup(K.up[T4.kid[t1]] in U1.up)
+  dad[][t1]: -&gt;? col3 = lookup(K.up[T4.dad[t1]] in U1.up)
+  mom[][t1]: -&gt;? col3 = lookup(K.up[T4.mom[t1]] in U1.up)
+}
 
-K[][t]     = T3.{id, fam_id, is_female, kid_c, dad_c, mom_c}[t]                      # materialize: small
-U[][u]     = the distinct columns in K.{kid_c, dad_c, mom_c}, and in K where each trio’s are among them: kid, dad, mom
-F0[v]      = read R.{locus, alleles}[v], E.GT[v][U.c[][u]]
-F1 = F0 + code[v][t] = mendel_error_code(locus[v], K.is_female[][t], GT[v][K.dad[][t]], GT[v][K.mom[][t]], GT[v][K.kid[][t]])
+E [row] = read data.R {locus, alleles}[row], data.E {GT}[row][U1.up[][col3]]
+E1 = E + {
+  code[r][t1] = mendel_error_code(
+    E.locus[r], T5.is_female[][t1], E.GT[r][T5.dad[][t1]], E.GT[r][T5.mom[][t1]], E.GT[r][T5.kid[][t1]])
+}
 
-errors[v, t]            = (K.{id, fam_id}[][t], F1.code[v][t])       where defined(F1.code[v][t])
-by_variant = F1 + n[v] += count()                                    weight defined(code[v][t])
-per_trio[][t]          += sum(implicated[F1.code[v][t]])             weight defined(F1.code[v][t])</code></pre>
-<pre><code>F1         = π[…, code = zip_map(…, take(GT, K.dad), …)](ZippedScan(R, E; columns = U, order = FullWidth))   -- K is a value
-errors     = Unnest[hits](π[locus, alleles, hits = filter(zip(K.id, K.fam_id, code), defined(code))](F1))
-by_variant = π[locus, alleles, n = count_defined(code)](F1)
-per_trio   = γ[; each(sum)(…)](F1)                                                   -- the only exchange over entries</code></pre>
+# errors: a row for each cell that has one
+Errors [row, trio1] = {
+  id[r, t1] = T5.id[][t1]  where is_defined(E1.code[r][t1])  fill NA
+  fam_id[r, t1] = T5.fam_id[][t1]  where is_defined(E1.code[r][t1])  fill NA
+  code[r, t1] = E1.code[r][t1]  where is_defined(E1.code[r][t1])  fill NA
+}
+# by_variant
+F = E1 + { n[r] &lt;- count()  where is_defined(E1.code[r][t1]) }
+# for by_person
+F1 [] = { n[][t1, k] &lt;- count()  where implicates(E1.code[r][t1], Role.i[][k]) }</code></pre>
+<pre><code>-- T5 is a value
+E1         = π[…, code = zip_map(…, take(GT, T5.dad), …)](
+               ZippedScan(R, E; columns = U1.up, order = FullWidth))
+Errors     = Unnest[hits](π[locus, alleles, hits = filter(zip(T5.id, T5.fam_id, code), defined(code))](
+               E1))
+F          = π[locus, alleles, n = count_defined(code)](E1)
+F1         = γ[; each(each(count))(implicates(code, i))](E1)   -- the only exchange over entries</code></pre>
     <ul>
       <li><strong>A parent in another column block costs nothing extra.</strong>
       In the <a href="../modules/schedule.html#order-inside-a-box">full-width order</a> a row holds every column that is read, so each gather is a <code>take</code>.
@@ -522,40 +775,73 @@ per_trio   = γ[; each(sum)(…)](F1)                                           
       <li><strong>The three gathers are <a href="../modules/schedule.html#folding-a-gather">one read</a>,</strong> of the samples that are in some trio.</li>
       <li><strong>Errors are filtered inside the row.</strong>
       Nearly every code is <code>NA</code>, so dropping those before the Unnest avoids a row for every trio at every variant.
-      The result is in key order, because <code>T</code> is sorted by id; only variants that occur twice need their rows sorted.</li>
+      The result is in key order, because the trios are sorted by id; only variants that occur twice need their rows sorted.</li>
       <li><strong>The rule for <a href="../modules/restrict.html#lookup-into-a-filter">a Lookup into a filtered dimension</a> was not needed.</strong>
       The filtered samples are a small frame that exists, so going through it is a small join.
       The rule matters where the filtered dimension is never built, as in Canary&nbsp;2.</li>
+      <li><strong>Sample ids are taken to be unique.</strong>
+      The key of <code>K</code> is <code>key*(s)</code>, since nothing shows that no id repeats.
+      What the methods do with one that does has not been worked out.</li>
       <li><strong>Each table is its own pass,</strong> if each is written by its own action, as in Hail&nbsp;2.</li>
     </ul>
 
     <h3 id="canary-3-concordance">(c) Concordance</h3>
-<pre><code># what the Hail 2 layer emits, with K1 from (b) and Kt = sort(Ct, key: s)
-J           = join(K1, Kt, s, inner)                              # over j: the shared samples, with up_c and up_t
-V           = join(R, Rt, (locus, alleles), outer)                # over w: with to_v and to_u, NA where a side has no such variant
+<pre><code># what the Hail 2 layer emits, with K from (b), and Kt the samples of truth by id
+J [both : key*(s)] {l: -&gt; col2, r: -&gt; tcol1} = join(K, Kt, inner)   # the shared samples
+W [var : key(locus, alleles)] {l: -&gt;? row (1:1, onto, ord), r: -&gt;? trow (1:1, onto, ord)}
+  = join(R, Rt, outer)
 
-l[w, j]     = if defined(V.to_v[w]) then coalesce(2 + n_alt(E.GT[V.to_v[w], J.up_c[j]]), 1) else 0       # 0: no such variant
-r[w, j]     = if defined(V.to_u[w]) then coalesce(2 + n_alt(Et.GT[V.to_u[w], J.up_t[j]]), 1) else 0      # 1: no call
+# 0: no such variant, 1: no call, 2 to 4: the number of alternate alleles
+F [var, both] = {
+  x[v, b] = if is_defined(W.l[v])
+            then coalesce(2 + n_alt_alleles(E.GT[W.l[v], K.up[J.l[b]]]), 1) else 0
+  y[v, b] = if is_defined(W.r[v])
+            then coalesce(2 + n_alt_alleles(Et.GT[W.r[v], Kt.up[J.r[b]]]), 1) else 0
+}
+State [state : range] {i} = range(5)
+F1 [var, both] {+ to_x: -&gt;? state} = lookup(F.{x} in State)
+F2 [var, both] {+ to_y: -&gt;? state} = lookup(F1.{y} in State)
 
-summary[]      = count over w, j, by (l, r)
-by_sample[j]   = count over w,    by (l, r)
-by_variant[w]  = count over j,    by (l, r)</code></pre>
-<pre><code>loops:  strips (box), w;  nested: shared samples
+Summary [data: state, truth: state] = { n[data: F2.to_x[v, b], truth: F2.to_y[v, b]] &lt;- count() }
+BySample [both, data: state, truth: state] = {
+  n[both: b, data: F2.to_x[v, b], truth: F2.to_y[v, b]] &lt;- count()
+}
+ByVariant [var, data: state, truth: state] = {
+  n[var: v, data: F2.to_x[v, b], truth: F2.to_y[v, b]] &lt;- count()
+}</code></pre>
+<pre><code>@materialize
+K2 [][both] = J.{s}[b] + {
+  up_l[][b]: -&gt; col = K.up[J.l[b]]
+  up_r[][b]: -&gt; tcol = Kt.up[J.r[b]]
+}
+@materialize
+State1 [][state] = State.{i}[t]
 
-K2[][j]    = J.{s, up_c, up_t}[j]                                 # materialize: small
-FL[v]      = read R.{locus, alleles}[v], E.GT[v][K2.up_c[][j]]
-FR[u]      = read Rt.{locus, alleles}[u], Et.GT[u][K2.up_t[][j]]     # over the same j, in the same order
-F[w]       = join(FL, FR, (locus, alleles), outer)                # carries both lists
-F1 = F + l[w][j] = state(GT[w][j], side present)                  # and r, from the other side
+# both have lists over the same samples, in the same order
+FL [row] = read data.R {locus, alleles}[row], data.E {GT}[row][K2.up_l[][both]]
+  cut by locus at [1000, 5000]
+FR [trow] = read truth.R {locus, alleles}[trow], truth.E {GT}[trow][K2.up_r[][both]]
+  cut by locus at [1000, 5000]
+# carries both lists, as GT and GT_1
+F [var : key(locus, alleles)] {+ l: -&gt;? row (1:1, onto, ord), r: -&gt;? trow (1:1, onto, ord)}
+  = join(FL, FR, outer)
+F1 = F + {
+  to_x[v][b]: -&gt;? state = lookup(
+    if is_defined(F.l[v]) then coalesce(2 + n_alt_alleles(F.GT[v][b]), 1) else 0 in State1.i)
+  to_y[v][b]: -&gt;? state = lookup(
+    if is_defined(F.r[v]) then coalesce(2 + n_alt_alleles(F.GT_1[v][b]), 1) else 0 in State1.i)
+}
 
-by_variant = F1 + n[w][l[w][j], r[w][j]]   += count()             # l and r are 0 to 4, so they are positions
-by_sample[][j, F1.l[w][j], F1.r[w][j]]     += count()
-summary[][F1.l[w][j], F1.r[w][j]]          += count()</code></pre>
-<pre><code>F          = ZippedScan(R, E; columns = K2.up_c) ⟗[locus, alleles] ZippedScan(Rt, Et; columns = K2.up_t)      -- merge join
-F1         = π[coalesce(locus), coalesce(alleles), l = state(GT, matched), r = state(GT_t, matched_t)](F)
-by_variant = π[locus, alleles, over(each(each(count)))(l, r)](F1)
-by_sample  = γ[; each(each(each(count)))(l, r)](F1)                       -- one exchange
-summary    = γ[; over(each(each(count)))(l, r)](F1)                       -- one exchange</code></pre>
+ByVariant = F1 + { n[v][data: F1.to_x[v][b], truth: F1.to_y[v][b]] &lt;- count() }
+BySample [] = { n[][both: b, data: F1.to_x[v][b], truth: F1.to_y[v][b]] &lt;- count() }
+Summary [] = { n[][data: F1.to_x[v][b], truth: F1.to_y[v][b]] &lt;- count() }</code></pre>
+<pre><code>-- merge join
+F          = ZippedScan(R, E; columns = K2.up_l) ⟗[locus, alleles] ZippedScan(Rt, Et; columns = K2.up_r)
+F1         = π[coalesce(locus), coalesce(alleles), to_x = state(GT, matched),
+               to_y = state(GT_1, matched_1)](F)
+ByVariant  = π[locus, alleles, over(each(each(count)))(to_x, to_y)](F1)
+BySample   = γ[; each(each(each(count)))(to_x, to_y)](F1)   -- one exchange
+Summary    = γ[; over(each(each(count)))(to_x, to_y)](F1)   -- one exchange</code></pre>
     <ul>
       <li><strong>One join, on rows.</strong>
       Samples are matched beforehand, so both reads return lists over the same samples in the same order.
@@ -566,7 +852,7 @@ summary    = γ[; over(each(each(count)))(l, r)](F1)                       -- on
       <li><strong>The order has to be asserted.</strong>
       Both inputs are sorted by variant, and a merge join returns them in that order, but DataFusion 56.0.0 declares none for a full outer join <em>(run)</em>.
       That is one of <a href="physical-planning.html#remaining-physical-pieces">the physical pieces we build</a>.
-      Without it <code>by_variant</code> is sorted again, which is cheap because it holds no entries.</li>
+      Without it <code>ByVariant</code> is sorted again, which is cheap because it holds no entries.</li>
       <li><strong>The two datasets are cut into strips at different variants,</strong> so <code>schedule</code> gives both scans <a href="physical-planning.html#range-alignment-rule">the same split points</a>.
       A strip that crosses one is read by two tasks.</li>
       <li><strong>The check that variants are biallelic is part of a value.</strong>
