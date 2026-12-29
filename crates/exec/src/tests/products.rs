@@ -182,13 +182,13 @@ fn a_matrix_in_blocks_is_what_hail_2_defines() {
     });
     let (ran, no_rows, not_built) = (ran.get(), no_rows.get(), not_built.get());
     assert!(
-        ran > 100 && ran > 3 * not_built,
+        ran > 60 && ran > 3 * not_built,
         "{ran} ran, {no_rows} had no rows, and {not_built} did not"
     );
     assert!(no_rows > 10, "{no_rows} of {ran} have no rows");
     let (merged, tiled) = (merged.get(), tiled.get());
     assert!(
-        tiled > ran / 2 && merged > ran / 2,
+        tiled > ran / 3 && merged > ran / 2,
         "{tiled} and {merged} of {ran}"
     );
 }

@@ -29,7 +29,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="fibers.html"><code>fibers</code></a>, <a href="frames.html"><code>frames</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="schedule.html"><code>schedule</code></a>, <a href="storage.html"><code>storage</code></a>, <a href="primitives.html"><code>primitives</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="fibers.html"><code>fibers</code></a>, <a href="frames.html"><code>frames</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="schedule.html"><code>schedule</code></a>, <a href="storage.html"><code>storage</code></a>, <a href="align.html"><code>align</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -495,7 +495,7 @@ Table:         G
         Making it a dimension of the dataset says the arrays are aligned, and three things follow:
       </p>
       <ul>
-        <li><code>filter_alleles</code> and <code>split_multi</code> become the ordinary restrict and reindex primitives along a dimension (<a href="primitives.html#the-layout-interface-ten-primitives">the primitives</a>), in place of bespoke array rewriting.</li>
+        <li><code>filter_alleles</code> and <code>split_multi</code> become an ordinary filter and an ordinary gather along a dimension, in place of bespoke array rewriting.</li>
         <li>Per-allele aggregates use <code>each(A)</code> along a named level, with lengths known to match.</li>
         <li><strong>The local alleles of a call are a dimension too,</strong> and <code>LA</code> is its index field into the alleles.
         <code>LAD</code> has one depth for each, and <code>LGT</code> points to them.
@@ -598,7 +598,7 @@ Table:         G
       <div class="decision-title">A layout is written in the notation of statements, and is not one</div>
       <p>
         Brackets and <code>fill</code> say everything a layout holds, so a person reads one notation.
-        The kernels that read a layout are still <a href="primitives.html">a fixed set</a>, chosen by its form.
+        The kernels that read a layout are still <a href="fibers.html#fixed-kernels">a fixed set</a>, chosen by its form.
       </p>
       <p>
         <strong>Alternatives.</strong>
@@ -614,7 +614,7 @@ Table:         G
       <div class="decision-title">A VDS and a BlockMatrix are ordinary frames with particular layouts</div>
       <p>
         The planner has no type for a MatrixTable, a VDS or a BlockMatrix.
-        Whether entries are dense, sparse or runs is a layout, which <code>lower</code> reaches through <a href="primitives.html"><code>primitives</code></a>.
+        Whether entries are dense, sparse or runs is a layout, which only <a href="align.html#only-align-knows-layouts"><code>align</code></a> looks at.
         Every operation then works on every mix of layouts, and the <code>hl.vds.*</code> methods are compositions of ordinary statements.
       </p>
       <p>

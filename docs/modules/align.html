@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>align · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Modules / Tier 2</div>
+      </div>
+      <h1><code>align</code></h1>
+    </header>
+
+    <h2 id="holds">What it holds</h2>
+    <p>
+      The first step of lowering a statement: join its inputs, and make the lists that are read at the same variable line up.
+      It is the only step that depends on whether a list has every place, only some, or runs.
+    </p>
+
+    <h2 id="dependencies">Depends on, and used by</h2>
+    <p>
+      <strong>Tier 2</strong> (plan building).
+      It is a part of <code>lower</code>, with a page of its own because it is where a new layout goes.
+    </p>
+    <ul>
+      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>, <a href="layout.html"><code>layout</code></a>, <a href="fibers.html"><code>fibers</code></a>, <a href="df_ext.html"><code>df_ext</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="lower.html"><code>lower</code></a>.</li>
+    </ul>
+
+    <h2 id="interface">Interface</h2>
+    <p>
+      A sketch: the names are there to make the interface concrete, not to fix them.
+    </p>
+    <pre><code>pub struct Aligned { pub plan: LogicalPlan, … }    // the joined rows, with the places that line up
+
+impl Aligned {
+    pub fn new(statement: &amp;ScheduledStatement, inputs: &amp;Relations) -&gt; Result&lt;Aligned&gt;;
+    pub fn scope(&amp;self) -&gt; Result&lt;Scope&gt;;            // a value or a list for each field
+    pub fn role(&amp;self, var: &amp;Name) -&gt; Option&lt;&amp;Name&gt;;  // the column that holds a variable, if one does
+    pub fn sparse(&amp;self) -&gt; Option&lt;&amp;Sparse&gt;;         // the variable that does not go over every place
+}
+
+/// For a branch that sends to tiles: the first and the last place of a list that each call or run covers.
+pub struct Covered { pub plan: LogicalPlan, pub ends: [Expr; 2], pub count: Expr }</code></pre>
+
+    <h2 id="contract">Contract</h2>
+    <ul>
+      <li><strong>Element <code>i</code> of every list over a variable is read at the same coordinate,</strong> and every coordinate that the statement has to visit is there once.
+      Which those are is on <a href="combine.html"><code>combine</code></a>, and written in the statement.</li>
+      <li>Two inputs that it cannot line up are an error that names the statement, never a wrong answer.</li>
+    </ul>
+
+    <h2 id="suite">Suite</h2>
+    <p>
+      It is tested through <a href="lower.html#suite"><code>lower</code></a>, which gives what the model gives for generated statements and layouts.
+      The kernels have <a href="fibers.html#suite">laws of their own</a>.
+    </p>
+
+    <h2 id="design-detail">Design detail</h2>
+    <h3 id="three-steps">Three steps, and only one knows the layout</h3>
+    <p>
+      Take the singletons of each sample from <a href="lower.html#sparse-lists"><code>sample_qc</code></a>.
+      <code>V</code> has only the rows of a strip where the sample has a call, and <code>F</code> has every row:
+    </p>
+    <pre><code>F1 [sample] = { n_singleton[s] &lt;- sum(n_singletons(V.GT[strip, s][v], F.ac[strip][v]))  fill 0i64 }</code></pre>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Step</th>
+            <th>Here</th>
+            <th>Follows from</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Align</strong></td>
+            <td><code>M = π[…, found = places_of(F.v, V.v)](V ⋈[strip] F)</code>, and <code>F.ac</code> reads as <code>take_places(ac, found)</code></td>
+            <td>The headers of the inputs</td>
+          </tr>
+          <tr>
+            <td><strong>Compute</strong></td>
+            <td><code>x = zip_map(n_singletons, GT, take_places(ac, found))</code></td>
+            <td>The expression</td>
+          </tr>
+          <tr>
+            <td><strong>Lay out</strong></td>
+            <td><code>γ[s; over(sum)(x)](M)</code></td>
+            <td>The brackets on the left</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      If <code>V</code> had every row, there would be no <code>found</code>, and the other two steps would be the same.
+    </p>
+    <p>
+      Finding the places and taking the values there are separate.
+      A kernel that can read a list where it is, without a copy of the values, then needs no other way to align (<a href="../topics/optimizations.html#opt-4">Opt&nbsp;4</a>).
+    </p>
+
+    <h3 id="which-lists-line-up">Which lists line up</h3>
+    <p>
+      Each kind of list is <a href="fibers.html#cursors">a cursor</a>, and all of these find where two cursors meet:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>Every place</th>
+            <th>Only some places</th>
+            <th>Runs</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Every place</strong></td>
+            <td>Nothing to do</td>
+            <td><code>places_of</code>; if no row of the strip can be missing, the place itself</td>
+            <td><code>searchsorted</code> for both ends, only to <a href="lower.html#forms-and-plans">send to tiles</a></td>
+          </tr>
+          <tr>
+            <td><strong>Only some places</strong></td>
+            <td></td>
+            <td>Not built</td>
+            <td>Not built</td>
+          </tr>
+          <tr>
+            <td><strong>Runs</strong></td>
+            <td></td>
+            <td></td>
+            <td><code>intersect</code>, if one side is a small frame</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>A run covers several places of a list that has every place.</strong>
+      The two do not line up element by element, so a branch gets the first place of each run and the one after its last.
+      The aggregate that makes the tile fills the places between.</li>
+      <li><strong>Two lists of runs give a list of what they have in common.</strong>
+      <a href="lower.html#runs-that-meet"><code>interval_coverage</code></a> then opens that list into rows and groups them, which is laying out and not aligning.</li>
+      <li><strong>A pair that is not built is built when a pipeline needs it.</strong></li>
+    </ul>
+
+    <h3 id="what-it-does-not-do">What it leaves to others</h3>
+    <ul>
+      <li>Which rows can be missing, their fills, and any change of layout are written in the statement by <a href="schedule.html"><code>schedule</code></a>.</li>
+      <li>Scans and sinks are in <a href="storage.html"><code>storage</code></a>.</li>
+      <li>Concatenation is a statement with <a href="lower.html#reading-a-statement-as-a-plan">several branches</a>, each lowered by itself.</li>
+    </ul>
+
+    <h2 id="risks">Risks and remaining work</h2>
+    <ul>
+      <li><strong>Few pairs have been needed.</strong>
+      The table comes from two methods on a VDS and dense calls.
+      A pair with no fast kernel would use a general one, which goes through two cursors of any kind.
+      It is not built, and neither is a union, for two lists that can both be missing a place.</li>
+      <li><strong>Taking the values copies them.</strong>
+      What that costs is not measured by itself.
+      The remedy is a kernel that reads at the places, for the functions where it matters.</li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+    <div class="decision" id="only-align-knows-layouts">
+      <div class="decision-title">Only the align step knows how entries are stored</div>
+      <p>
+        A new layout needs a new way to line its lists up, and nothing new to compute or lay out, because both work on plain lists.
+        A kernel for one encoding is an optimization that can come later.
+        Tiles are the exception: a product works on whole ones, and has a plan of its own.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A fixed set of operations, such as map, reduce and reindex, each implemented for every kind of list.
+        Most of those implementations would be the same function after the lists line up.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Another layout that needs its own version of the compute step.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

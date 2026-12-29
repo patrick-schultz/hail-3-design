@@ -46,7 +46,9 @@ pub fn denote(fiber: &amp;Fiber, fill: &amp;[Value]) -&gt; Vec&lt;Vec&lt;Value&g
 
 pub fn convert(fiber: &amp;Fiber, to: FiberKind, fill: &amp;[Value]) -&gt; Fiber;
 pub fn searchsorted(sorted: &amp;dyn Array, probes: &amp;dyn Array, side: Side) -&gt; UInt32Array;
-pub fn intersect(a: &amp;Fiber, b: &amp;Fiber) -&gt; (UInt32Array, UInt32Array);  // matching stored positions in a and in b
+pub fn intersect(a: &amp;Fiber, b: &amp;Fiber) -&gt; Met;                         // where two cursors meet
+/// Stretches, and the place of each in a and in b.
+pub struct Met { lo: UInt32Array, hi: UInt32Array, a: UInt32Array, b: UInt32Array }
 pub fn restrict(fiber: &amp;Fiber, keep: &amp;UInt32Array) -&gt; Fiber;           // keep[i] = old position of new position i
 pub fn transpose(fibers: &amp;[Fiber]) -&gt; Vec&lt;Fiber&gt;;                      // row-major to column-major within a tile</code></pre>
 
@@ -56,7 +58,7 @@ pub fn transpose(fibers: &amp;[Fiber]) -&gt; Vec&lt;Fiber&gt;;                  
     </p>
     <ul>
       <li><code>denote(convert(f, to)) == denote(f)</code>.</li>
-      <li><code>intersect</code> returns exactly the positions that both fibers store.</li>
+      <li><code>intersect</code> gives each position that both fibers store once, with <a href="#cursors">its place in each</a>.</li>
       <li><code>denote(restrict(f, keep))[i] == denote(f)[keep[i]]</code>.</li>
       <li><code>denote(transpose(fs))[j][i] == denote(fs)[i][j]</code>.</li>
     </ul>
@@ -64,14 +66,67 @@ pub fn transpose(fibers: &amp;[Fiber]) -&gt; Vec&lt;Fiber&gt;;                  
     <h2 id="suite">Suite</h2>
     <p>
       Those properties over generated fibers of every kind, including empty fibers and fibers that are entirely stored.
+      A search for places in a list gives what <code>intersect</code> does, if each place is a run of one <em>(run on generated lists)</em>.
     </p>
 
     <h2 id="design-detail">Design detail</h2>
     <p>
       The kinds of fiber are described under <a href="layout.html#levels">dense, sparse and runs</a> and the conversions under <a href="layout.html#converting-between-layouts">converting between layouts</a>, both on <code>layout</code>.
-      Aligning two nested operands is on <a href="combine.html#design-detail"><code>combine</code></a>.
+      Which kernel a statement uses is on <a href="align.html#which-lists-line-up"><code>align</code></a>.
       Sampling a run group with <code>searchsorted</code> is on <a href="../topics/run-groups.html">run groups</a>.
     </p>
+
+    <h3 id="cursors">Cursors: one meaning for lining two lists up</h3>
+    <p>
+      A cursor goes through the coordinates that a list stores, in order.
+      At each step it is at a stretch <code>[lo, hi)</code> of coordinates that are stored at one place, and it can seek: go to the first stretch that ends after a given coordinate.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>List</th>
+            <th>A stretch</th>
+            <th>To seek</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Every place</td>
+            <td>One coordinate</td>
+            <td>A subtraction</td>
+          </tr>
+          <tr>
+            <td>Only some places</td>
+            <td>One coordinate</td>
+            <td>A search</td>
+          </tr>
+          <tr>
+            <td>Runs</td>
+            <td>A run</td>
+            <td>A search in the ends</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Two cursors <code>a</code> and <code>b</code> meet on <code>[max(a.lo, b.lo), min(a.hi, b.hi))</code>, if that is not empty, and then the one that ends first moves on.
+      The result is a list of those stretches with the place in each list.
+      It is right if
+    </p>
+    <pre><code>{(p, i, j) : p in a stretch of the result at places i and j}
+  =  {(p, i, j) : a stores p at i, and b stores p at j}</code></pre>
+    <p>
+      For example, a call at 5 is the stretch <code>[5, 6)</code>.
+      It meets the run <code>[3, 9)</code> on <code>[5, 6)</code>, and the runs <code>[3, 9)</code> and <code>[7, 12)</code> meet on <code>[7, 9)</code>.
+    </p>
+    <ul>
+      <li><strong>The kernels are fast cases of this.</strong>
+      <code>places_of</code> looks for single places in a list that numbers its own, <code>searchsorted</code> finds the places between the ends of a run, and <code>intersect</code> goes through two lists of runs.</li>
+      <li><strong>This is an <a href="../topics/prior-art.html">indexed stream</a>, with two differences.</strong>
+      The result is places and not values, so that computing stays on plain vectors.
+      A step covers a stretch and not one coordinate, so that calls and runs are one case.</li>
+    </ul>
 
     <h2 id="risks">Risks and remaining work</h2>
     <p>
@@ -88,7 +143,8 @@ pub fn transpose(fibers: &amp;[Fiber]) -&gt; Vec&lt;Fiber&gt;;                  
       <p>
         Top-level levels are co-iterated by DataFusion joins.
         Nested levels use a small fixed set of kernels that first align the operands and then evaluate the body on plain vectors.
-        A combination with no kernel is unnested, joined and packed back, so every combination of layouts is correct from the start.
+        A combination with no fast kernel is an error.
+        If a pipeline needs one, it can use a general kernel that goes through <a href="#cursors">two cursors</a>, which is not built or measured.
       </p>
       <p>
         <strong>Alternatives.</strong>

@@ -23,9 +23,9 @@ use hail_core::testing::stored::{denote, materialize};
 use hail_core::types::Name;
 
 use super::stored::block_on;
+use crate::df_ext::column;
 use crate::engine::{Engine, EngineError, PlanError};
 use crate::lower::{LowerError, Lowered, Source, lower};
-use crate::primitives::column;
 use crate::storage::StoredDataset;
 
 /// A dataset, with its rows cut into partitions and those into batches.

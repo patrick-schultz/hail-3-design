@@ -33,11 +33,11 @@ use datafusion::physical_plan::{
 use datafusion::physical_planner::{DefaultPhysicalPlanner, ExtensionPlanner, PhysicalPlanner};
 use futures::{TryStreamExt, stream};
 
+use super::column;
 use super::expand::Expand;
 use super::ranges::{KEY_ORDER, in_key_order};
 use super::tasks::{InTasks, InTasksExec};
 use super::tiles::{Scratch, StoreTiles};
-use crate::primitives::column;
 
 /// Every row of every input, in the order of a key that each of them is in the order of. Rows with the
 /// same key are in the order of the inputs.

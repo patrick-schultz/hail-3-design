@@ -18,7 +18,7 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The translation from scheduled frames to a DataFusion logical plan: for each statement and dimension constructor, a few primitive calls and joins.
+      The translation from scheduled frames to a DataFusion logical plan: for each statement and dimension constructor, a few joins, projections and aggregates.
       It makes no choices.
       The choices are made by the passes before it and written in the IR.
     </p>
@@ -28,7 +28,7 @@
       <strong>Tier 2</strong> (plan building).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>, <a href="primitives.html"><code>primitives</code></a>, <a href="df_ext.html"><code>df_ext</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>, <a href="align.html"><code>align</code></a>, <a href="df_ext.html"><code>df_ext</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
@@ -352,7 +352,7 @@ collect F1</code></pre>
 
     <h3 id="forms-and-plans">Forms and their plans</h3>
     <p>
-      The notation is defined on <a href="primitives.html#design-detail"><code>primitives</code></a>.
+      The plans use <code>σ</code> for a filter, <code>π</code> for a projection, <code>γ[keys; aggs]</code> for an aggregate, <code>ω[part; aggs]</code> for a window, and <code>⋈</code> and <code>⟕</code> for an inner and a left join.
       <code>E</code> is an entries frame stored in the dense layout, one row per (row, column block), with a list per field.
     </p>
     <div class="table-wrap">
@@ -521,7 +521,8 @@ collect F1</code></pre>
       </table>
     </div>
     <p>
-      On another layout the same form calls the same primitive and gets that layout’s plan (<a href="primitives.html">the primitive table</a>).
+      Most forms are lowered in <a href="align.html#three-steps">three steps</a>: align the inputs, compute, and lay out the result.
+      On another layout only the first differs.
       A conversion is never inserted here; <a href="schedule.html"><code>schedule</code></a> writes it (<a href="layout.html#converting-between-layouts">converting between layouts</a>).
     </p>
 

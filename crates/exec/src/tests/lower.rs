@@ -24,9 +24,9 @@ use proptest::prelude::*;
 
 use super::source::{Memory, five_by_four, in_threes};
 use super::stored::block_on;
+use crate::df_ext::column;
 use crate::engine::Engine;
 use crate::lower::{LowerError, Lowered, Step, lower};
-use crate::primitives::column;
 
 #[test]
 fn a_lowered_action_gives_what_the_model_gives() {

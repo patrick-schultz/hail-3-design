@@ -1,16 +1,13 @@
 # Fix two statements about optional operands and floating-point sums
 
-Reading the papers on sparse alignment and reproducible sums turned up two places where the design says too much.
+Reading the papers on sparse alignment and reproducible sums turned up one kernel that says too little, and one contract that says too much.
 
-## One optional operand does not need the fallback
+## A miss has to be told from a stored `NA`
 
-`docs/modules/combine.html#aligning-nested` sends a pair of nested operands to the fallback when either is optional.
-When only one is, walking the required fiber and looking each coordinate up in the other is enough; a miss reads the fill.
-`searchsorted` does the search, but `intersect` in `docs/modules/fibers.html#interface` returns matches only.
+When one of two nested operands is optional, the required one is walked, and a coordinate that the other does not store reads the fill (`docs/modules/combine.html#aligning-nested`).
+`places_of` gives `NA` for such a miss, which then looks like a stored `NA`, and `intersect` in `docs/modules/fibers.html#interface` returns matches only.
 
-1. Split the bullet: one optional operand uses the look-up, and only two optional ones, a union, use the fallback.
-2. Add a kernel to `fibers` that also marks the misses, kept apart from a stored `NA`.
-3. Note cursors that can seek as the likely shape of the next kernel, if the first experiments show that the fallback is slow.
+1. Add a kernel to `fibers` that also marks the misses, kept apart from a stored `NA`.
 
 ## The distributed contract is too strong for floating-point sums
 
@@ -23,5 +20,5 @@ The same page says, under work at run time, that the last digits of floating-poi
 
 ## Done when
 
-- `docs/modules/combine.html#aligning-nested` and `docs/modules/fibers.html#interface` describe the look-up with misses.
+- `docs/modules/fibers.html#interface` describes the look-up with misses.
 - `docs/modules/distributed.html#contract` holds for floating-point sums as written.

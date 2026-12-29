@@ -73,9 +73,9 @@ use hail_core::types::{HailType, Name, Value, from_arrow, key_order, to_arrow};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::df_ext::column;
 use crate::df_ext::{ENTRIES_IN_A_BATCH, PackExec, RangesExec};
 use crate::lower::Source;
-use crate::primitives::column;
 
 pub use strips::{NewSparse, NewStrips};
 use strips::{STRIP, Strips};

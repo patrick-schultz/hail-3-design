@@ -28,9 +28,9 @@ use proptest::prelude::*;
 use super::distributed::{FATES, SCRATCH, Workers, left_in};
 use super::source::prints_its_stored_plans;
 use super::stored::{PATH, block_on, engine, engine_on, fields, new_dataset, store_tables};
+use crate::df_ext::column;
 use crate::engine::{Engine, EngineError, PlanError};
 use crate::lower::{LowerError, Step, lower};
-use crate::primitives::column;
 use crate::storage::{Datasets, NewDataset, NewSparse, NewStrips, StorageError, StoredDataset};
 
 /// A dataset with calls and reference data, and how to store it.

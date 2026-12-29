@@ -20,7 +20,7 @@
     <ol>
       <li><strong>The choices of <code>schedule</code> have not been run.</strong>
       The prototype has one order, <a href="../modules/schedule.html#order-inside-a-box">full-width rows</a>, so choosing an order, a shape for the boxes, and most <a href="../modules/schedule.html#risks">limits</a> exist on paper only.
-      A poor choice makes a plan slow and never wrong, but which orders are worth having also decides whether <code>storage</code> cuts entries into column blocks, and which plans <code>lower</code> and <code>primitives</code> need.
+      A poor choice makes a plan slow and never wrong, but which orders are worth having also decides whether <code>storage</code> cuts entries into column blocks, and which plans <code>lower</code> needs.
       The first test is the issue <a href="../../issues/full-width-or-blocked.md">compare the full-width and the blocked order</a>.
       If full-width rows do as well at a million samples, the fallback is to keep only those.</li>
       <li><strong>The frame IR may not lower as mechanically as it reads.</strong>
@@ -56,9 +56,6 @@
       <li><strong>Fill tracking is new logic:</strong> a plan-time evaluator and a small declaration table (<a href="../modules/combine.html#design-detail">fills and combining</a>).
       Missing declarations are safe; a wrong one silently gives wrong values on sparse data, so the table needs property tests against the dense layout.
       None of it is built.</li>
-      <li><strong>The interface between a statement and a layout.</strong>
-      The design reaches every layout through ten primitives, and the prototype has not needed them, with one plan for each form it runs.
-      Whether they earn their place is <a href="../modules/primitives.html#ten-primitives">open</a>, and touches <code>primitives</code> and <code>lower</code>.</li>
       <li><strong>Continuous-dimension rules:</strong> which statement forms accept a continuous variable is not yet written out as typing rules (<a href="continuous-dimensions.html#risks">continuous dimensions</a>); what the <code>covered</code> field means is <a href="continuous-dimensions.html#what-covered-stores">open</a>; and anything that exposes where runs start must either define a canonical cut (merge adjacent equal runs) or explicitly document storage dependence.
       The rules touch <code>frames</code>, <code>model</code> and <code>hail2</code>.</li>
       <li><strong>Lambda evaluation overhead:</strong> <code>zip_map</code> is the entry hot path; it must slice inputs to cache size and avoid copying captured columns (mitigated incrementally by <a href="optimizations.html#opt-3">Opt&nbsp;3</a>).

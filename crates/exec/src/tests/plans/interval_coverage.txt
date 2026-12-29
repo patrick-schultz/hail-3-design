@@ -24,11 +24,11 @@ Sort: x.exon.exon ASC NULLS LAST
                 Projection:  block,  col,  from,  to,  places, 1 DP
                   Unnest: lists[ from|depth=1,  to|depth=1,  places|depth=1, 1 DP|depth=1] structs[]
                     Projection:  block,  col,  from,  to,  places, 1 DP
-                      Projection:  block,  col, get_field( runs, Utf8("lo")) AS  from, get_field( runs, Utf8("hi")) AS  to, take_places((<subquery>), get_field( runs, Utf8("other"))) AS  places, take_places(1 DP, get_field( runs, Utf8("place"))) AS 1 DP
+                      Projection: mt.b.strip AS  block, mt.b.col AS  col, get_field( runs, Utf8("lo")) AS  from, get_field( runs, Utf8("hi")) AS  to, take_places((<subquery>), get_field( runs, Utf8("other"))) AS  places, take_places(mt.b.DP, get_field( runs, Utf8("place"))) AS 1 DP
                         Subquery:
                           Projection: materialized_1.x_of
                             TableScan: materialized_1
-                        Projection: mt.b.strip AS  block, mt.b.col AS  col, intersect(mt.b.genome lo, mt.b.genome hi, (<subquery>), (<subquery>)) AS  runs, mt.b.DP AS 1 DP
+                        Projection: mt.b.strip, mt.b.col, mt.b.genome lo, mt.b.genome hi, mt.b.DP, intersect(mt.b.genome lo, mt.b.genome hi, (<subquery>), (<subquery>)) AS  runs
                           Subquery:
                             Projection: materialized_1.genome lo
                               TableScan: materialized_1
@@ -56,8 +56,8 @@ ScalarSubqueryExec: subqueries=3
                           AggregateExec: mode=SinglePartitioned, gby=[ block@1 as strip,  places@3 as exon], aggr=[at(sum)( col, 3, 1 DP, __common_expr_5) as sum_dp, at(count)( col, 3, CASE WHEN 1 DP >= 3 THEN __common_expr_5 ELSE NULL END) as deep], group_clustering_mode=Partial([0])
                             ProjectionExec: expr=[CAST( to@3 -  from@2 AS UInt64) as __common_expr_5,  block@0 as  block,  col@1 as  col,  places@4 as  places, 1 DP@5 as 1 DP]
                               UnnestExec
-                                ProjectionExec: expr=[ block@0 as  block,  col@1 as  col, get_field( runs@2, lo) as  from, get_field( runs@2, hi) as  to, take_places(scalar_subquery(<pending>), get_field( runs@2, other)) as  places, take_places(1 DP@3, get_field( runs@2, place)) as 1 DP]
-                                  ProjectionExec: expr=[strip@0 as  block, col@1 as  col, intersect(genome lo@2, genome hi@3, scalar_subquery(<pending>), scalar_subquery(<pending>)) as  runs, DP@4 as 1 DP]
+                                ProjectionExec: expr=[strip@0 as  block, col@1 as  col, get_field( runs@3, lo) as  from, get_field( runs@3, hi) as  to, take_places(scalar_subquery(<pending>), get_field( runs@3, other)) as  places, take_places(DP@2, get_field( runs@3, place)) as 1 DP]
+                                  ProjectionExec: expr=[strip@0 as strip, col@1 as col, DP@4 as DP, intersect(genome lo@2, genome hi@3, scalar_subquery(<pending>), scalar_subquery(<pending>)) as  runs]
                                     PackExec: strip, col
                                       RangesExec: 2 of strip
                                         DataSourceExec: file_groups={2 groups: [[some where/mt/B/part-00000.parquet], [some where/mt/B/part-00001.parquet, some where/mt/B/part-00002.parquet]]}, projection=[strip, col, genome lo, genome hi, DP], output_ordering=[strip@0 ASC NULLS LAST, col@1 ASC NULLS LAST, genome lo@2 ASC NULLS LAST], output_partitioning=UnknownPartitioning(2), file_type=parquet

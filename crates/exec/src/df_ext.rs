@@ -1,12 +1,14 @@
 //! Our DataFusion extensions: an aggregator as a DataFusion function, over rows or within one, a
 //! table that is filled after the plan that reads it is built, partitions that are ranges of a key, a
 //! union that keeps the order of its inputs, stored rows as lists, bringing rows together in a few tasks,
-//! several rows for each row, storing entries as tiles, four physical rules, and sending our functions and operators to another process.
+//! several rows for each row, storing entries as tiles, four physical rules, sending our functions and operators to another process, and short forms for building
+//! plans.
 //!
 //! The weight of an aggregator is its last argument.
 //!
 //! Not built yet: windows, memory accounting, and the other plan nodes.
 
+mod build;
 mod codec;
 mod expand;
 mod pack;
@@ -48,6 +50,7 @@ use datafusion::prelude::SessionContext;
 use hail_core::aggregators::{Aggregator, GroupedState, Groups};
 use hail_core::functions;
 
+pub(crate) use build::{column, in_order, int, length, pack, places, project, unnest};
 pub use codec::{Codec, TILE_OF_DOT, TILE_OF_FIRST};
 pub use expand::{Expand, ExpandExec, Sends};
 pub use pack::{ENTRIES_IN_A_BATCH, PackExec};

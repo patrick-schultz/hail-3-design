@@ -50,7 +50,7 @@
 denote(execute(lower(o))) == model::eval(o)              for every scheduled action and every input layout</code></pre>
     <p>
       <strong>Registries with law suites.</strong>
-      Scalar functions, aggregators, and layout primitives are each registered once, with their declared properties.
+      Scalar functions and aggregators are each registered once, with their declared properties.
       One generic suite runs over the whole registry.
       A new entry is tested without new test code, and a wrong declaration (strictness, scalars, annihilator) fails there, before it can silently drop entries in a plan.
     </p>
@@ -187,15 +187,15 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
             <td><a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/types.html"><code>types</code></a>, <a href="../modules/tiles.html"><code>tiles</code></a>, <a href="../modules/frames.html"><code>frames</code></a></td>
           </tr>
           <tr>
-            <td><a href="../modules/primitives.html"><code>primitives</code></a></td>
-            <td>The ten layout primitives, each implemented once per kind of level.</td>
-            <td><a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/combine.html"><code>combine</code></a>, <a href="../modules/df_ext.html"><code>df_ext</code></a>, <a href="../modules/expr.html"><code>expr</code></a></td>
+            <td><a href="../modules/align.html"><code>align</code></a></td>
+            <td>The part of <code>lower</code> that joins the inputs of a statement and makes their lists line up, for each kind of level.</td>
+            <td><a href="../modules/frames.html"><code>frames</code></a>, <a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/fibers.html"><code>fibers</code></a>, <a href="../modules/df_ext.html"><code>df_ext</code></a></td>
           </tr>
           <tr>
             <td><a href="../modules/lower.html"><code>lower</code></a></td>
             <td>The translation from scheduled frames to a DataFusion logical plan.
             It makes no choices.</td>
-            <td><a href="../modules/frames.html"><code>frames</code></a>, <a href="../modules/primitives.html"><code>primitives</code></a>, <a href="../modules/df_ext.html"><code>df_ext</code></a></td>
+            <td><a href="../modules/frames.html"><code>frames</code></a>, <a href="../modules/align.html"><code>align</code></a>, <a href="../modules/df_ext.html"><code>df_ext</code></a></td>
           </tr>
         </tbody>
       </table>
@@ -269,7 +269,7 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
       Rows can be grouped, and the groups annotated, filtered and grouped again.
       They also make <a href="walkthroughs.html#canary-2-standardize">dense calls from a VDS</a>, strip by strip, for the same annotations and filters.
       A relatedness matrix is one <a href="matrix-products.html#small-products">small product</a> if a task can hold all of it, and otherwise <a href="matrix-products.html#example">a product in blocks</a>.</li>
-      <li><strong>Scheduled frames as plans:</strong> <code>df_ext</code>, <code>primitives</code>, <code>lower</code> and <code>engine</code>, in <code>crates/exec</code>.
+      <li><strong>Scheduled frames as plans:</strong> <code>df_ext</code>, <code>align</code>, <code>lower</code> and <code>engine</code>, in <code>crates/exec</code>.
       The joins they run are a lookup in a large table, calls and runs with the rows of their strip, and columns with what was reduced for each.</li>
       <li><strong>Several processes:</strong> <code>distributed</code>, in <code>crates/exec</code>.
       It cuts a plan into stages, exchanges rows between them, and runs their tasks again when a worker is lost.</li>

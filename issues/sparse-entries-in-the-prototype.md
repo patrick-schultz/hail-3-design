@@ -74,7 +74,6 @@ Two things in them are worth keeping: the allele counts of a strip are one list,
 ## Steps
 
 Bring the pages below up to date.
-The table of `docs/modules/primitives.html` is not among them, because `issues/align-inputs-in-one-module.md` replaces that page.
 
 ## Pages that still have a row for each call and block
 

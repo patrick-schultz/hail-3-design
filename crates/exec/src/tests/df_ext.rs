@@ -42,8 +42,8 @@ use crate::df_ext::{
     Codec, InTasks, InTasksExec, OrderedUnion, OrderedUnionExec, PackExec, RangesExec,
     TILE_OF_FIRST, aggregate_udf, in_row_udf,
 };
+use crate::df_ext::{column, unnest};
 use crate::lower::Step;
-use crate::primitives::{column, unnest};
 
 /// An aggregator of the registry with arguments it takes, over rows that hold lists of one length.
 #[derive(Debug)]

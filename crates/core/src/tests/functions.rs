@@ -433,6 +433,80 @@ proptest! {
         }
     }
 
+    /// A place is a run of one point. So where a list has only some places, or runs, the search for its places in
+    /// a list that numbers every place finds what [`intersect`] does.
+    #[test]
+    fn a_place_is_a_run_of_one_point(
+        (runs, points, numbers, before) in generated(300, |c| {
+            let rows = 1 + c.below(4);
+            let some = |c: &mut Choices, one_in: usize| -> Vec<i32> {
+                (0..30).filter(|_| !c.one_in(one_in)).collect()
+            };
+            let runs: Vec<_> = (0..rows).map(|_| some_runs(c)).collect();
+            let points: Vec<_> = (0..rows).map(|_| some(c, 2)).collect();
+            let numbers: Vec<_> = (0..rows).map(|_| some(c, 3)).collect();
+            (runs, points, numbers, c.below(3))
+        })
+    ) {
+        let of_one = |points: &Vec<i32>| points.iter().map(|at| (*at, at + 1)).collect();
+        let of_one = |rows: &[Vec<i32>]| rows.iter().map(of_one).collect::<Vec<Vec<_>>>();
+        let int32 = HailType::array(HailType::Int32);
+        let int64 = HailType::array(HailType::Int64);
+        let listed = ends_of(&of_one(&numbers));
+        let met = |ends: &[Vec<Value>; 2]| -> Vec<Vec<[i64; 2]>> {
+            let columns = [&ends[0], &ends[1], &listed[0], &listed[1]];
+            let batch = batch_after(before, &columns.map(|column| (&int32, &column[..])));
+            let others = [col("c2"), col("c3")];
+            let found = evaluate(&intersect([col("c0"), col("c1")], others), &batch).unwrap();
+            let places = |run: &Vec<Value>| [2, 3].map(|i| match run[i] {
+                Value::Int64(place) => place,
+                ref other => panic!("{other:?} is no place"),
+            });
+            runs_in(found.as_ref()).iter().map(|row| row.iter().map(places).collect()).collect()
+        };
+        let ints = |found: Vec<Value>| -> Vec<Vec<Option<i64>>> {
+            let int = |value: &Value| match value {
+                Value::Int64(place) => Some(*place),
+                _ => None,
+            };
+            let row = |row: &Value| match row {
+                Value::Array(row) => row.iter().map(int).collect(),
+                other => panic!("{other:?} is no list"),
+            };
+            found.iter().map(row).collect()
+        };
+
+        // Only some places: the place of each that is found.
+        let long = |lists: &[Vec<i32>]| -> Vec<Value> {
+            let list = |list: &Vec<i32>| list.iter().map(|at| Value::Int64((*at).into())).collect();
+            lists.iter().map(|row| Value::Array(list(row))).collect()
+        };
+        let columns = [long(&numbers), long(&points)];
+        let batch = batch_after(before, &columns.each_ref().map(|column| (&int64, &column[..])));
+        let shared_list = shared(col("c0"), &DataType::Int64);
+        let found = evaluate(&places_of(shared_list, col("c1")), &batch).unwrap();
+        let found = ints(from_arrow(&int64, found.as_ref())).into_iter().map(|row| {
+            let places = (0..).zip(row).filter_map(|(i, place)| Some([i, place?]));
+            places.collect::<Vec<_>>()
+        });
+        prop_assert_eq!(found.collect::<Vec<_>>(), met(&ends_of(&of_one(&points))));
+
+        // Runs: every place from the first that is not before the start to the first that is not before the end.
+        let ends = ends_of(&runs);
+        let columns = [&listed[0], &ends[0], &ends[1]].map(|column| (&int32, &column[..]));
+        let batch = batch_after(before, &columns);
+        let [from, to] = ["c1", "c2"].map(|end| {
+            let found = evaluate(&searchsorted(vec![col("c0")], vec![col(end)]), &batch).unwrap();
+            ints(from_arrow(&int64, found.as_ref()))
+        });
+        let covered = from.iter().zip(&to).map(|(from, to)| {
+            let ends = (0..).zip(from.iter().zip(to));
+            let places = ends.flat_map(|(i, (from, to))| (from.unwrap()..to.unwrap()).map(move |place| [i, place]));
+            places.collect::<Vec<_>>()
+        });
+        prop_assert_eq!(covered.collect::<Vec<_>>(), met(&ends));
+    }
+
     /// Those with no point, or with no end, are left out.
     #[test]
     fn intervals_that_have_a_point_are_runs(
