@@ -274,10 +274,8 @@ impl PhysicalExtensionCodec for Codec {
                     return internal_err!("tiles stored from {} inputs", inputs.len());
                 };
                 let [rows, cols] = [sent.rows, sent.cols].map(usize::try_from);
-                let scratch = Scratch {
-                    store: ObjectStoreUrl::parse(sent.store)?,
-                    directory: Path::parse(sent.directory).map_err(failed)?,
-                };
+                let directory = Path::parse(sent.directory).map_err(failed)?;
+                let scratch = Scratch::new(ObjectStoreUrl::parse(sent.store)?, directory);
                 let (rows, cols) = (rows.map_err(failed)?, cols.map_err(failed)?);
                 let tiles = StoreTilesExec::try_new(Arc::clone(input), rows, cols, scratch)?;
                 return Ok(Arc::new(tiles));

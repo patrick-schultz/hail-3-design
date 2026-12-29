@@ -281,12 +281,11 @@ impl Engine {
                 .map_err(|error| DataFusionError::External(Box::new(error)))?,
         };
         let name = uuid::Uuid::new_v4().to_string();
-        let scratch = Scratch {
-            store: scratch.object_store(),
-            directory: scratch.prefix().clone().join(name),
-        };
+        let directory = scratch.prefix().clone().join(name);
+        let scratch = Scratch::new(scratch.object_store(), directory);
         let store = self.context.runtime_env().object_store(&scratch.store)?;
         let result = run(Some(scratch.clone())).await;
+        scratch.close().await;
         let cleaned = delete(&scratch.store, store.as_ref(), &scratch.directory).await;
         let result = result?;
         cleaned?;

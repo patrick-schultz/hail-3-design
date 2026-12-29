@@ -2,13 +2,17 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use arrow::array::{AsArray, BooleanArray, RecordBatch};
 use arrow::compute::filter_record_batch;
 use arrow::datatypes::Int32Type;
+use datafusion::datasource::object_store::ObjectStoreUrl;
 use datafusion::object_store::memory::InMemory;
-use datafusion::physical_plan::{collect, displayable};
+use datafusion::physical_plan::displayable;
 use hail_core::expr::Expr;
 use hail_core::frames::{
     FieldType, Frame, Places, ReadPart, Scheduled, ScheduledAction, THIS, Target, Tiles,
@@ -20,10 +24,14 @@ use hail_core::testing::generated;
 use hail_core::testing::scheduled::{output, read_at, statement};
 use hail_core::types::{HailType, Name, Value, from_arrow};
 use proptest::prelude::*;
+use tokio::runtime::Builder;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use super::distributed::{FATES, Fate, SCRATCH, Workers, left_in};
 use super::source::{Memory, five_by_four, in_threes};
 use super::stored::{block_on, engine_on};
+use crate::df_ext::Scratch;
 use crate::engine::Engine;
 use crate::lower::lower;
 
@@ -256,12 +264,10 @@ fn each_attempt_writes_files_of_its_own() {
     let engine = engine_on(&Arc::new(InMemory::new()), 3, 2);
     let engine = engine.with_scratch(SCRATCH).unwrap();
     let paths = || -> BTreeSet<String> {
-        let refs = block_on(async {
-            let plans = engine.physical_plans(&lowered).await.unwrap();
-            let context = engine.frame(&lowered.action, None).task_ctx();
-            collect(Arc::clone(&plans[0]), Arc::new(context)).await
-        });
-        let refs = refs.unwrap();
+        let store = ObjectStoreUrl::parse("memory:///").unwrap();
+        let scratch = Scratch::new(store, "scratch".into());
+        let store = engine.frame(&lowered.materialized[0].0, Some(&scratch));
+        let refs = block_on(store.collect()).unwrap();
         let paths = refs.iter().map(|refs| refs.column(2).as_string::<i32>());
         paths.flatten().map(|path| path.unwrap().into()).collect()
     };
@@ -317,4 +323,31 @@ fn a_statement_over_tiles_is_not_built() {
     };
     assert!(error(&[]).contains("over two nested variables is not built yet"));
     assert!(error(&[("cb", "cb")]).contains("keeps a top-level variable is not built yet"));
+}
+
+#[test]
+fn a_scratch_directory_is_closed_after_the_writes_that_have_started() {
+    let runtime = Builder::new_current_thread().enable_time().build();
+    runtime.unwrap().block_on(async {
+        let scratch = Scratch::new(ObjectStoreUrl::local_filesystem(), "scratch".into());
+        let (end, ended) = oneshot::channel();
+        let written = Arc::new(AtomicBool::new(false));
+        let write = {
+            let written = Arc::clone(&written);
+            scratch.write(async move {
+                ended.await.unwrap();
+                written.store(true, Ordering::Relaxed);
+                Ok(())
+            })
+        };
+        // Its partition is cancelled once it has started.
+        assert!(timeout(Duration::from_millis(10), write).await.is_err());
+        let mut close = pin!(scratch.close());
+        let waited = timeout(Duration::from_millis(10), &mut close).await;
+        assert!(waited.is_err() && !written.load(Ordering::Relaxed));
+        end.send(()).unwrap();
+        close.await;
+        assert!(written.load(Ordering::Relaxed));
+        assert!(scratch.write(async { Ok(()) }).await.is_err());
+    });
 }

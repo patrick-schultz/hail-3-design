@@ -79,6 +79,7 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
     <p>
       Some frames are <a href="../topics/matrix-products.html#how-tiles-are-stored">stored as tiles</a> and not held in memory.
       A run writes them to a new directory in the scratch directory, and deletes it at the end, also after an error.
+      It first waits for the writes that have started, since those go on when a partition is cancelled.
       A run that is cancelled leaves it there.
     </p>
     <p>

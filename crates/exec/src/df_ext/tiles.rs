@@ -45,15 +45,54 @@ use datafusion::physical_plan::{
 };
 use futures::{StreamExt, TryStreamExt, stream};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::{Mutex, Semaphore};
 
 use super::failed;
 use super::ranges::in_key_order;
 
 /// Where a run may leave files until it ends. A session has it as an extension.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Scratch {
     pub store: ObjectStoreUrl,
     pub directory: Path,
+    /// Each write has a permit until it ends.
+    writes: Arc<Semaphore>,
+}
+
+/// The permits of [`Scratch`], more than there are writes at a time.
+const WRITES: u32 = 1 << 20;
+
+impl Scratch {
+    pub fn new(store: ObjectStoreUrl, directory: Path) -> Scratch {
+        Scratch {
+            store,
+            directory,
+            writes: Arc::new(Semaphore::new(WRITES as usize)),
+        }
+    }
+
+    /// Run something that writes to the directory, to its end even if this is dropped. A partition is
+    /// dropped when another one fails, but a write to a local file goes on in a thread of its own, and
+    /// would make the directory again after it was deleted.
+    pub(crate) async fn write<T: Send + 'static>(
+        &self,
+        write: impl Future<Output = Result<T>> + Send + 'static,
+    ) -> Result<T> {
+        let permit = Arc::clone(&self.writes).acquire_owned().await;
+        let permit = permit.map_err(failed)?;
+        let write = tokio::spawn(async move {
+            let _permit = permit;
+            write.await
+        });
+        write.await.map_err(failed)?
+    }
+
+    /// Wait for the writes that have started, and refuse any other.
+    pub(crate) async fn close(&self) {
+        // It fails only if the scratch is closed already.
+        let _permits = self.writes.acquire_many(WRITES).await;
+        self.writes.close();
+    }
 }
 
 /// Where a tile is, and which one it is. The first columns of a stored frame are its strip and its block.
@@ -304,8 +343,9 @@ impl ExecutionPlan for StoreTilesExec {
             rest: None,
             size: [self.rows, self.cols],
             tile: Arc::clone(&self.tile),
-            file: BufWriter::new(store, path.clone()),
+            file: Arc::new(Mutex::new(BufWriter::new(store, path.clone()))),
             path: path.into(),
+            scratch: self.scratch.clone(),
             strip: 0,
             written: 0,
         };
@@ -325,8 +365,10 @@ struct Writer {
     rest: Option<RecordBatch>,
     size: [usize; 2],
     tile: SchemaRef,
-    file: BufWriter,
+    /// Shared with the write that is running.
+    file: Arc<Mutex<BufWriter>>,
     path: String,
+    scratch: Scratch,
     strip: i64,
     /// The size of the file so far.
     written: u64,
@@ -338,7 +380,9 @@ impl Writer {
         let strip = self.rows().await?;
         if strip.is_empty() {
             if self.written > 0 {
-                self.file.shutdown().await?;
+                let file = Arc::clone(&self.file);
+                let end = async move { Ok(file.lock().await.shutdown().await?) };
+                self.scratch.write(end).await?;
             }
             return Ok(None);
         }
@@ -355,7 +399,9 @@ impl Writer {
             let stream = stream.into_inner()?;
             let start = self.written;
             self.written += stream.len() as u64;
-            self.file.put(stream.into()).await?;
+            let file = Arc::clone(&self.file);
+            let put = async move { Ok(file.lock().await.put(stream.into()).await?) };
+            self.scratch.write(put).await?;
             refs.push(TileRef {
                 strip: self.strip,
                 block,
