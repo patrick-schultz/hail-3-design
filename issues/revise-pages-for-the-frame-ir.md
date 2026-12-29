@@ -1,14 +1,7 @@
 # Revise the remaining pages for the frame IR
 
-Six pages were written when a dataset was a Table or a MatrixTable with entry field groups, and the passes were dataset nodes with a demand pass.
+Five pages were written when a dataset was a Table or a MatrixTable with entry field groups, and the passes were dataset nodes with a demand pass.
 This is the one list of them: what on each page still stands, how to read it until it is revised, and what the revision waits on.
-
-## `docs/modules/primitives.html`
-
-- Stands: the table of ten primitives, as the plan each layout gets. Whether `lower` goes through them is open (`docs/modules/primitives.html#ten-primitives`), so revise this page after that is decided.
-- Read a group as a stored frame, and a presence marker as the flag for a missing row (`docs/modules/lower.html#missing-rows`).
-- Superseded: "declare total" and `declare_total`, because every field is total and its fill is in its layout; and the bitmap column, because filtered entries are a Boolean field (`docs/modules/layout.html#levels`).
-- To do: re-check which statement form calls which primitive, primitive by primitive. The forms are now told apart by their brackets (`docs/modules/lower.html#from-brackets`).
 
 ## `docs/modules/aggregators.html`
 

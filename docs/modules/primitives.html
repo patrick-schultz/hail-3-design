@@ -173,7 +173,7 @@ pub fn convert(r: &amp;Relation, to: &amp;Layout) -&gt; Result&lt;Relation&gt;;<
 
     <p>
       The calls and the reference blocks of a VDS are <a href="layout.html#vds-placement">sparse and nested</a>, so they use the last column.
-      The table has none for nested runs, which <a href="../../issues/sparse-entries-in-the-prototype.md">the first pipelines on sparse entries</a> have to fill in.
+      The table has none for nested runs.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
@@ -188,8 +188,8 @@ pub fn convert(r: &amp;Relation, to: &amp;Layout) -&gt; Result&lt;Relation&gt;;<
       <div class="decision-title">Open: whether every plan is built through the ten primitives</div>
       <p>
         They keep <code>lower</code> from growing with each layout: a new layout is a new column in the table above.
-        So far each form runs on one layout, and <code>lower</code> has not needed them.
-        <a href="../../issues/sparse-entries-in-the-prototype.md">Entries that stay sparse</a> are the first case where one form meets two layouts, so building those shows which it is.
+        The prototype has not needed them, also where one form meets dense and sparse lists: only lining up the inputs depends on the layout.
+        <a href="../../issues/align-inputs-in-one-module.md">Aligning the inputs in one module</a> is what we expect to replace them with.
       </p>
       <p>
         <strong>Alternatives.</strong>

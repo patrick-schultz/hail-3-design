@@ -163,12 +163,32 @@
         <li><strong>Fuse scan + hot kernel into one operator:</strong> for the hottest paths (e.g., <code>variant_qc</code> / <code>sample_qc</code>), a single physical operator consumes Vortex arrays directly—matching the earlier bespoke <code>TileRowReduceExec</code> design without touching the logical IR.</li>
       </ol>
       <p>
-        <strong>To explore later (recorded, not investigated): delegating <code>zip_map</code> alignment to Vortex compute.</strong>
-        With sparse fibers (index list plus values), and any later run-length fibers (run ends plus values), our <code>zip_map</code> kernels align operands stored in different formats before evaluating (<a href="../modules/combine.html#design-detail">fills and combining</a>).
-        Vortex already has <code>sparse</code>, <code>runend</code>, <code>constant</code> and <code>dict</code> array encodings with their own compute functions.
-        The question is whether our Arrow buffers for those encodings can be wrapped as Vortex arrays without copying, so that the alignment and element-wise work can be handed to Vortex instead of written by us.
-        This does not affect the logical design.
-        Fully exploiting Vortex encodings would also need DataFusion to pass Vortex arrays between operators, which it does not do today.
+        <strong>Later: computing with Vortex.</strong>
+        Vortex picks a kernel by the encoding it finds, and we can register one for an aggregate over lists and the encoding of their elements.
+        If there is none it decodes a step and tries again, down to a general loop <em>(checked: 0.99.0, <code>vortex-array/src/aggregate_fn/accumulator_grouped.rs:293</code>)</em>.
+        So neither the frames nor <code>lower</code> would have to know the encoding.
+        None of what follows has been run.
+      </p>
+      <ul>
+        <li><strong>In a scan.</strong>
+        Vortex’s scan evaluates projections, and takes rules that convert functions of our own <em>(checked: 0.99.0, <code>DefaultExpressionConverter::with_rule</code>)</em>.
+        An aggregate over the lists of one scan could run there for each list, with a merge above it, as <code>gq_20</code> and <code>n_het</code> of <code>sample_qc</code> could.
+        <code>n_singleton</code> could not, because it needs the allele counts of another frame.
+        By default one expression that cannot be converted keeps the whole projection out of the scan, <code>zip_map</code> over several lists needs a rule, and integer overflow differs from DataFusion’s.</li>
+        <li><strong>Outside a scan, on our own lists.</strong>
+        Plain values and lists become Vortex arrays without a copy.
+        Its <code>Sparse</code> has the parts of a sparse list: places, values and a fill.
+        But one array is one sequence, so a batch needs an array for each row, or its places numbered across the rows.
+        Its <code>RunEnd</code> has no gaps, so runs need new ends and an <code>NA</code> run in each gap.</li>
+        <li><strong>What that would gain is not copying after aligning.</strong>
+        Today the allele counts of a strip are copied for each sample.
+        In Vortex they can stay places into one shared list, which the kernel reads when it needs them.
+        Aligning itself stays ours: comparing two sparse arrays expands them to their full length <em>(checked: 0.99.0, <code>encodings/sparse/src/compute/compare.rs</code>)</em>.</li>
+      </ul>
+      <p>
+        Between operators and functions DataFusion passes Arrow.
+        So aligning, mapping and aggregating would run in one function of ours, with a Vortex expression as its body.
+        That is another way to run the same statement, so it changes neither level of the IR.
       </p>
     </div>
 

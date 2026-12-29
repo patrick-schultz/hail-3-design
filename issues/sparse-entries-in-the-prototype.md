@@ -1,12 +1,10 @@
 # Run pipelines on entries that stay sparse
 
-Decides: `docs/modules/primitives.html#ten-primitives`
-
 ## The problem
 
 The prototype runs `sample_qc` and `interval_coverage` on the calls and the reference blocks of a VDS that stay sparse (`docs/modules/lower.html#sparse-lists`).
 They give what the model and Hail 2 give, and were timed against both (`docs/modules/engine.html#sparse-against-hail-2`).
-Some pages still describe a row for each call and block, and one decision is open.
+What is left is that some pages still describe a row for each call and block.
 
 ## The pipelines
 
@@ -75,17 +73,16 @@ Two things in them are worth keeping: the allele counts of a strip are one list,
 
 ## Steps
 
-1. Bring the pages below up to date.
-2. Say whether the plans went through the ten primitives, or `lower` chose them from the brackets.
+Bring the pages below up to date.
+The table of `docs/modules/primitives.html` is not among them, because `issues/align-inputs-in-one-module.md` replaces that page.
 
 ## Pages that still have a row for each call and block
 
 - `docs/topics/walkthroughs.html#canary-2-standardize`: the reads of `vds.V` and `vds.Ref`, what follows from them, and the plans.
 - `docs/modules/aggregators.html#entry-aggregates-on-any-layout`: the columns for `V` and `Ref`.
-- `docs/modules/primitives.html#the-layout-interface-ten-primitives`: a column for nested runs, and which columns are still in use.
 - `docs/topics/optimizations.html#opt-8`: the row count as an estimate of sparsity, which now has to come from the statistics of the files.
 
 ## Done when
 
-- The open decision is closed, and the pages above are up to date.
+- The pages above are up to date.
 - `docs/modules/lower.html#risks` says which sparse forms hold.
