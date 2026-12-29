@@ -14,14 +14,14 @@ use std::collections::BTreeMap;
 
 use super::parse::{Arrow, Parser, is_source};
 use super::print::{is_ordered, signature};
-use super::print_scheduled::{Encoding, STRIPS, encoding, is_repeated};
+use super::print_scheduled::{Encoding, SPARSE, STRIPS, encoding, encoding_of, is_repeated};
 use super::{
     Cuts, Dimension, FieldType, Frame, FrameError, FrameKind, Lookup, Places, ReadPart, ReadStrips,
     Scheduled, ScheduledAction, ScheduledBody, ScheduledInput, ScheduledKind, ScheduledOutput,
     ScheduledStatement, ScheduledSubscript, Subscript, THIS, Target, Term, Tiles,
 };
 use crate::expr::{Expr, FieldRef, parse as parse_expr, parse_literal};
-use crate::layout::{Layout, Stored};
+use crate::layout::{Layout, Level, Stored};
 use crate::text::{Cursor, ParseError};
 use crate::types::{HailType, Name, Value, unused_name};
 
@@ -502,28 +502,39 @@ impl<'a> Text<'a> {
             ));
         }
         for (slot, top) in slots.iter().zip(frame.top()) {
-            let known = &self.shared.dimension(slot.at, &slot.id)?.dimension;
-            let role = slot.role.as_ref().unwrap_or(known.label());
-            if *known != top.dimension || *role != top.role {
-                let problem = format!("{} is not over {} here", left.name, slot.id);
-                return slot.at.error(problem);
+            let stored = encoding(frame, top);
+            self.check_slot(&left.name, slot, (&top.role, &top.dimension), stored)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a variable of a frame, or of one of its fields, is written as what it is.
+    fn check_slot(
+        &self,
+        name: &Name,
+        slot: &Slot<'a>,
+        (role, over): (&Name, &Dimension),
+        stored: Option<Encoding>,
+    ) -> Result<()> {
+        let known = &self.shared.dimension(slot.at, &slot.id)?.dimension;
+        if known != over || slot.role.as_ref().unwrap_or(known.label()) != role {
+            let problem = format!("{name} is not over {} here", slot.id);
+            return slot.at.error(problem);
+        }
+        let expected = match stored {
+            None => None,
+            Some(Encoding::Kept) => Some("kept".into()),
+            Some(Encoding::Run) => Some("run".into()),
+            Some(Encoding::Key(key)) => Some(key),
+            Some(Encoding::Flat(flat)) => {
+                let grid = self.grid_of(&slot.id).map(|grid| &grid.flat);
+                debug_assert!(over.flat() == flat);
+                grid.map(ToString::to_string)
             }
-            let expected = match encoding(frame, top) {
-                None => None,
-                Some(Encoding::Kept) => Some("kept".into()),
-                Some(Encoding::Run) => Some("run".into()),
-                Some(Encoding::Key(key)) => Some(key),
-                Some(Encoding::Flat(flat)) => {
-                    let grid = self.grid_of(&slot.id).map(|grid| &grid.flat);
-                    debug_assert!(top.dimension.flat() == flat);
-                    grid.map(ToString::to_string)
-                }
-            };
-            if expected != slot.encoding {
-                let is =
-                    expected.map_or("numbered from 0".into(), |is| format!("stored as `{is}`"));
-                return slot.at.error(format!("{} is {is}", slot.id));
-            }
+        };
+        if expected != slot.encoding {
+            let is = expected.map_or("numbered from 0".into(), |is| format!("stored as `{is}`"));
+            return slot.at.error(format!("{} is {is}", slot.id));
         }
         Ok(())
     }
@@ -828,7 +839,7 @@ impl<'a> Text<'a> {
         self.literal(ty)
     }
 
-    /// `{DP fill NA, present = True fill False}  cut by st at [3, 6]`
+    /// `{DP[sparse v : row] fill NA, present[sparse v : row] = True fill False}  cut by st at [3, 6]`
     fn read_strips(
         &mut self,
         left: &Left<'a>,
@@ -840,6 +851,7 @@ impl<'a> Text<'a> {
             return at.error(problem);
         };
         let mut fields = Vec::new();
+        let mut nested: Vec<Vec<Slot<'a>>> = Vec::new();
         while !self.shared.text.eat("}") {
             if !fields.is_empty() {
                 self.shared.text.expect(",")?;
@@ -849,6 +861,15 @@ impl<'a> Text<'a> {
             let Some(field) = layout.fields.iter().find(|field| field.name == name) else {
                 return at.error(format!("no field {name} is stored"));
             };
+            nested.push(vec![]);
+            if let [(_, level), ..] = &field.nested[..] {
+                self.shared.text.expect("[")?;
+                if let Level::Sparse(_) = level {
+                    self.word(SPARSE)?;
+                }
+                nested.pop();
+                nested.push(self.slots()?);
+            }
             let mut constant = None;
             if self.shared.text.eat("=") {
                 constant = Some(self.literal(&field.value)?);
@@ -916,8 +937,18 @@ impl<'a> Text<'a> {
                 .at
                 .error(format!("{} has other columns: {frame}", left.name));
         }
-        for (slot, top) in slots.iter().zip(frame.top()) {
-            if top.dimension.grid().is_none() {
+        // Those of the frame, and then those of each field.
+        let of_top = frame.top().iter().map(|top| &top.dimension);
+        let mut every: Vec<(&Slot, &Dimension)> = slots.iter().zip(of_top).collect();
+        for (slots, field) in nested.iter().zip(frame.fields()) {
+            if slots.len() != field.nested.len() {
+                let count = field.nested.len();
+                return left.at.error(format!("{} is in {count} lists", field.name));
+            }
+            every.extend(slots.iter().zip(field.nested.iter().map(|(_, over)| over)));
+        }
+        for (slot, over) in &every {
+            if over.grid().is_none() {
                 continue;
             }
             let Some(grid) = self.grid_of(&slot.id).cloned() else {
@@ -934,19 +965,23 @@ impl<'a> Text<'a> {
                     .at
                     .error(format!("{} is not cut by this in {}", grid.flat, left.name));
             }
-            self.shared
-                .bind_given(grid.at, &grid.flat, top.dimension.flat())?;
-            self.bind_places(slot.at, &slot.id, &top.dimension)?;
+            self.shared.bind_given(grid.at, &grid.flat, over.flat())?;
+            self.bind_places(slot.at, &slot.id, over)?;
         }
-        for (i, (slot, top)) in slots.iter().zip(frame.top()).enumerate() {
-            if top.dimension.grid().is_some() {
+        for (i, (slot, over)) in every.into_iter().enumerate() {
+            if over.grid().is_some() {
                 continue;
             }
             match i {
-                0 => self
-                    .shared
-                    .bind(slot.at, &slot.id, top.dimension.clone(), (0, 0))?,
-                _ => self.shared.bind_given(slot.at, &slot.id, &top.dimension)?,
+                0 => self.shared.bind(slot.at, &slot.id, over.clone(), (0, 0))?,
+                _ => self.shared.bind_given(slot.at, &slot.id, over)?,
+            }
+        }
+        for (slots, field) in nested.iter().zip(frame.fields()) {
+            for (slot, (role, over)) in slots.iter().zip(&field.nested) {
+                let stored = frame.sparse(role);
+                let stored = stored.and_then(|coord| encoding_of(coord, over));
+                self.check_slot(&field.name, slot, (role, over), stored)?;
             }
         }
         Ok(frame)

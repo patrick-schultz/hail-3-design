@@ -8,7 +8,7 @@ use crate::frames::{
     Input, Key, ScheduledAction, SourceId, Statement, StoredFrame, Subscript, THIS, Term,
 };
 use crate::hail2::{COVERED, PRESENT};
-use crate::layout::{Coord, Layout, Rows, Stored, StoredField};
+use crate::layout::{Coord, Layout, Level, Rows, Stored, StoredField};
 use crate::model::{ModelField, ModelFrame};
 use crate::schedule::{Metadata, stored_frame};
 use crate::types::{HailType, Name, Value, key_order};
@@ -178,14 +178,14 @@ impl Metadata for Dataset {
         let FrameKind::Read { name, .. } = frame.kind() else {
             return None;
         };
-        let col = ("col".into(), Coord::Position);
-        let along = match &**name {
-            "R" => vec![("row".into(), Coord::Flat)],
-            "V" => vec![col, ("row".into(), Coord::Flat)],
-            "B" => vec![col, ("genome".into(), Coord::Run)],
+        let (along, sparse) = match &**name {
+            "R" => (("row", Coord::Flat), None),
+            "V" => (("col", Coord::Position), Some(("row", Coord::Flat))),
+            "B" => (("col", Coord::Position), Some(("genome", Coord::Run))),
             _ => return None,
         };
-        let is_sparse = &**name != "R";
+        let sparse = sparse.map(|(role, coord)| (role.into(), Level::Sparse(coord)));
+        let is_sparse = sparse.is_some();
         let fields = frame.fields().map(|(name, ty)| {
             let FieldType::Value(value) = ty else {
                 panic!("{name} is an index field")
@@ -194,7 +194,7 @@ impl Metadata for Dataset {
             StoredField {
                 name: name.clone(),
                 value: value.clone(),
-                nested: vec![],
+                nested: sparse.iter().cloned().collect(),
                 fill: match is_flag {
                     _ if !is_sparse => None,
                     true => Some(Value::Bool(false)),
@@ -208,10 +208,7 @@ impl Metadata for Dataset {
             }
         });
         let layout = Layout {
-            top: [("strip".into(), Coord::Position)]
-                .into_iter()
-                .chain(along)
-                .collect(),
+            top: vec![("strip".into(), Coord::Position), (along.0.into(), along.1)],
             rows: if is_sparse { Rows::Some } else { Rows::Every },
             fields: fields.collect(),
         };

@@ -355,20 +355,20 @@ S [] = { n[][c] &lt;- count()  where F.GQ[r][c] &gt;= 20 }          # one row, w
       <li><strong>The order in a bracket is the order of storage,</strong> outer to inner.
       Where a dimension is there twice, the names in the second bracket on the left say which list is inside the other.</li>
       <li><strong>A place can be stored sparsely.</strong>
-      <code>x[r][sparse c]</code> has only some places of a list, and <code>n[r][map k]</code> is a dictionary with the keys that occur.</li>
+      <code>x[r][sparse c]</code> has only some places of a list, <a href="#scheduled-reads">as the calls of a VDS do</a>, and <code>n[r][map k]</code> is a dictionary with the keys that occur.</li>
     </ul>
 
     <h3 id="coordinates">How a coordinate is stored</h3>
     <p>
-      By default the coordinate in a column is its number.
-      A header says so <a href="../modules/layout.html#coordinates">if it is something else</a>:
+      By default the coordinate in a column is its number, and so is a place in a sparse list.
+      The bracket says so <a href="../modules/layout.html#coordinates">if it is something else</a>:
     </p>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Header</th>
-            <th>The column has</th>
+            <th>Bracket</th>
+            <th>What is stored</th>
           </tr>
         </thead>
         <tbody>
@@ -381,8 +381,8 @@ S [] = { n[][c] &lt;- count()  where F.GQ[r][c] &gt;= 20 }          # one row, w
             <td>The key</td>
           </tr>
           <tr>
-            <td><code>[strip, sample, p : run]</code></td>
-            <td>A stretch of a continuous dimension, in two columns, <code>lo</code> and <code>hi</code></td>
+            <td><code>[strip, sample][sparse p : run]</code></td>
+            <td>A stretch of a continuous dimension, in two lists or columns, <code>lo</code> and <code>hi</code></td>
           </tr>
           <tr>
             <td><code>[strip, r : row]</code></td>
@@ -439,8 +439,9 @@ K1 [] = { up[][c1]: -&gt; col (1:1, ord) = C1.up[c1] }
 F1 [row] = read data.R {AF}[row], data.E {DP}[row][K1.up[][col1]]     # only some columns
 F2 [row] = read data.R {locus, AF}[row]  cut by locus at [1000, 5000]   # three tasks</code></pre>
     <p>
-      Frames that are stored in strips have one bracket, after the name.
-      What a field reads as where no row is stored is after <code>fill</code>, and a field that is the same on every stored row takes no column:
+      The calls and the reference data of a VDS are read as lists, a row for each sample in a strip.
+      Their places are sparse, and <code>: variant</code> says that each is stored as its number in the whole dimension.
+      What a field reads as where nothing is stored is after <code>fill</code>, and a field that is the same wherever something is stored takes no column:
     </p>
     <pre class="scheduled"><code>dims:
   variant : key(locus, alleles)
@@ -448,8 +449,11 @@ F2 [row] = read data.R {locus, AF}[row]  cut by locus at [1000, 5000]   # three 
 grids:
   variant = (strip, v) by vds.strips
 
-V [strip, sample, v : variant] = read vds.V {DP fill NA, present = True fill False}  cut by strip at [100]
-F [sample] = { dp[s] &lt;- mean(V.DP[strip, s, v])  where V.present[strip, s, v] }
+V [strip, sample] = read vds.V {
+  DP[sparse v : variant] fill NA,
+  present[sparse v : variant] = True fill False
+}  cut by strip at [100]
+F [sample] = { dp[s] &lt;- mean(V.DP[strip, s][v])  where V.present[strip, s][v] }
 collect F</code></pre>
 
     <h3 id="missing-rows">Rows that may be missing</h3>

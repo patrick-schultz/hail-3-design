@@ -8,7 +8,6 @@
 
 mod kernels;
 mod loops;
-mod pack;
 mod plans;
 
 use std::fs::{self, File};

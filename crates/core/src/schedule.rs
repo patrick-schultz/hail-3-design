@@ -26,8 +26,8 @@
 //! - A sort is of a small frame, or of a table that has no entries.
 //!
 //! Anything else is an error that names the frame. Not built yet: the blocked order; choosing the shape of
-//! boxes and the size of tiles, which are given, and boxes of anything but a product; missing rows; sparse layouts, but for dense calls from strips; reductions of the rows at two
-//! sets of columns in one pass; a lookup in a large table by another key than that of the rows, or from
+//! boxes and the size of tiles, which are given, and boxes of anything but a product; missing rows; anything
+//! but dense calls from sparse layouts; reductions of the rows at two sets of columns in one pass; a lookup in a large table by another key than that of the rows, or from
 //! the columns, or next to dense calls; groups of the columns, a lookup in groups, and reductions by one
 //! Group at two sets of columns; other joins; a product of two sets of columns or of rows, one with a weight,
 //! and several in one pass; and everything else on the design page.
@@ -1514,11 +1514,17 @@ impl<'a> Scheduler<'a> {
             let place = places.find(|(locus, _)| *locus == branch.locus);
             let (_, place) = place.expect("every branch has one");
             let through = ScheduledSubscript::Through(FieldRef::new(ROWS, place));
-            let roles = [0, 1, 2].map(|i| &stored.top()[i].role);
+            let along = stored
+                .fields()
+                .iter()
+                .find_map(|field| field.nested.first());
+            let ([of_strip, of_col], Some((along, _))) = (stored.top(), along) else {
+                return not_built(frame, "dense calls from what is not in lists");
+            };
             let at = vec![
-                (roles[0], var(&strip.role)),
-                (roles[1], var(&col)),
-                (roles[2], through),
+                (&of_strip.role, var(&strip.role)),
+                (&of_col.role, var(&col)),
+                (along, through),
             ];
             inputs.push(input(&format!("V{}", i + 1), &stored, at));
         }

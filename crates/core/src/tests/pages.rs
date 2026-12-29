@@ -11,7 +11,7 @@ use crate::frames::{
     Action, Dimension, DimensionKind, Domain, FieldType, Frame, FrameKind, Key, ScheduledAction,
     SourceId,
 };
-use crate::layout::{Coord, Layout, Rows, Stored, StoredField};
+use crate::layout::{Coord, Layout, Level, Rows, Stored, StoredField};
 use crate::restrict::restrict;
 use crate::schedule::{Limits, Metadata, schedule, stored_frame};
 use crate::types::{HailType, Name, Value};
@@ -154,14 +154,15 @@ impl Metadata for Example {
         let FrameKind::Read { source, name } = frame.kind() else {
             return None;
         };
-        let sample = ("sample".into(), Coord::Position);
-        let along = match (&*source.path, &**name) {
-            ("vds", "R") => vec![("variant".into(), Coord::Flat)],
-            ("vds", "V") => vec![sample, ("variant".into(), Coord::Flat)],
-            ("vds", "Ref") => vec![sample, ("genome".into(), Coord::Run)],
+        let sample = ("sample", Coord::Position);
+        let (along, sparse) = match (&*source.path, &**name) {
+            ("vds", "R") => (("variant", Coord::Flat), None),
+            ("vds", "V") => (sample, Some(("variant", Coord::Flat))),
+            ("vds", "Ref") => (sample, Some(("genome", Coord::Run))),
             _ => return None,
         };
-        let is_sparse = &**name != "R";
+        let sparse = sparse.map(|(role, coord)| (role.into(), Level::Sparse(coord)));
+        let is_sparse = sparse.is_some();
         let fields = frame.fields().map(|(name, ty)| {
             let FieldType::Value(value) = ty else {
                 panic!("{name} is an index field")
@@ -175,7 +176,7 @@ impl Metadata for Example {
             StoredField {
                 name: name.clone(),
                 value: value.clone(),
-                nested: vec![],
+                nested: sparse.iter().cloned().collect(),
                 fill: is_sparse.then_some(fill),
                 stored: match is_flag {
                     true => Stored::Constant(Value::Bool(true)),
@@ -183,9 +184,8 @@ impl Metadata for Example {
                 },
             }
         });
-        let top = [("strip".into(), Coord::Position)];
         let layout = Layout {
-            top: top.into_iter().chain(along).collect(),
+            top: vec![("strip".into(), Coord::Position), (along.0.into(), along.1)],
             rows: if is_sparse { Rows::Some } else { Rows::Every },
             fields: fields.collect(),
         };

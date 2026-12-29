@@ -22,14 +22,15 @@ use serde::{Deserialize, Serialize};
 
 use super::tiles::TileRef;
 use super::{
-    ExpandExec, InRow, InTasksExec, Named, OrderedUnionExec, OverRows, RangesExec, ReadPairsExec,
-    ReadTilesExec, Scratch, Sends, StoreTilesExec, aggregate_udf, failed, in_row_udf,
+    ExpandExec, InRow, InTasksExec, Named, OrderedUnionExec, OverRows, PackExec, RangesExec,
+    ReadPairsExec, ReadTilesExec, Scratch, Sends, StoreTilesExec, aggregate_udf, failed,
+    in_row_udf,
 };
 
 /// Sends what [`aggregate_udf`] and [`in_row_udf`] make. A session has every other function by name,
 /// once [`register`](super::register) has given it ours. The operators it sends are
 /// [`RangesExec`], [`OrderedUnionExec`], [`InTasksExec`], [`StoreTilesExec`], [`ReadTilesExec`],
-/// [`ReadPairsExec`] and [`ExpandExec`].
+/// [`ReadPairsExec`], [`ExpandExec`] and [`PackExec`].
 #[derive(Debug)]
 pub struct Codec;
 
@@ -42,7 +43,7 @@ struct Sent {
 /// An operator without its inputs.
 #[derive(Message)]
 struct SentNode {
-    #[prost(oneof = "Node", tags = "1, 2, 3, 4, 5, 6, 7")]
+    #[prost(oneof = "Node", tags = "1, 2, 3, 4, 5, 6, 7, 8")]
     node: Option<Node>,
 }
 
@@ -62,6 +63,17 @@ enum Node {
     Pairs(SentPairs),
     #[prost(message, tag = "7")]
     Expand(SentExpand),
+    #[prost(message, tag = "8")]
+    Pack(SentPack),
+}
+
+/// A [`PackExec`].
+#[derive(Message)]
+struct SentPack {
+    #[prost(uint64, repeated, tag = "1")]
+    key: Vec<u64>,
+    #[prost(uint64, tag = "2")]
+    batch_size: u64,
 }
 
 /// An [`ExpandExec`].
@@ -238,7 +250,7 @@ fn by_name(name: &str, args: &[HailType]) -> Option<Arc<dyn Aggregator>> {
         }
     }
     match (name, args) {
-        (TILE_OF_FIRST, [.., value]) => tile_of_first(value),
+        (TILE_OF_FIRST, [.., HailType::Array(value)]) => tile_of_first(value),
         (TILE_OF_DOT, _) => Some(tile_of_dot()),
         _ => resolve(name, args),
     }
@@ -324,6 +336,14 @@ impl PhysicalExtensionCodec for Codec {
                 let expand = ExpandExec::new(Arc::clone(input), branches, schema.into());
                 return Ok(Arc::new(expand));
             }
+            Some(Node::Pack(SentPack { key, batch_size })) => {
+                let [input] = inputs else {
+                    return internal_err!("lists of the rows of {} inputs", inputs.len());
+                };
+                let batch_size = usize::try_from(batch_size).map_err(failed)?;
+                let pack = PackExec::try_new(Arc::clone(input), columns(&key)?, batch_size)?;
+                return Ok(Arc::new(pack));
+            }
             None => return internal_err!("an operator that is not known here was sent"),
         };
         let [input] = inputs else {
@@ -349,6 +369,12 @@ impl PhysicalExtensionCodec for Codec {
         if let Some(union) = node.downcast_ref::<OrderedUnionExec>() {
             let key = columns(union.key());
             return send(Node::Union(SentUnion { key }));
+        }
+        if let Some(pack) = node.downcast_ref::<PackExec>() {
+            return send(Node::Pack(SentPack {
+                key: columns(pack.key()),
+                batch_size: pack.batch_size() as u64,
+            }));
         }
         if let Some(tasks) = node.downcast_ref::<InTasksExec>() {
             let count = tasks.count() as u64;

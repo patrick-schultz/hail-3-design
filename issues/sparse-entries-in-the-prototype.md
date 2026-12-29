@@ -4,7 +4,8 @@ Decides: `docs/modules/primitives.html#ten-primitives`
 
 ## The problem
 
-The prototype reads a VDS only to make dense calls from it, strip by strip.
+The prototype reads the calls and the reference data of a VDS as lists, but only to make dense calls from them, strip by strip.
+Any other statement over them is an error.
 So these parts of the design have not run (`docs/modules/lower.html#risks`):
 
 - a reduction of stored calls that keeps some top-level variables;
@@ -39,28 +40,24 @@ So this also shows what a second order inside a strip costs.
 Its result has a row for each interval, also for one that no reference block reaches.
 That is the left join after an aggregate, with lists on the side that may be missing.
 
-The calls and the reference data are read as lists, a row for each sample in a strip (`docs/modules/layout.html#vds-placement`).
+A list has the calls or the blocks of a sample in a strip (`docs/modules/layout.html#vds-placement`).
 `benchmarks/placement` has hand-written plans for the counts of `sample_qc`, with one trick worth keeping: the allele counts of a strip are one list, which calls are added to and read from by their place, so nothing is sorted by variant.
 
 Neither aligns two sparse lists, and we know of no operation that does (`docs/modules/fibers.html#risks`).
 
 ## Steps
 
-1. Read calls and blocks as lists.
-   Build `PackExec` (`docs/modules/df_ext.html#pack`), and give the layouts, the notation and the parser `[sparse v]` and `[sparse p : run]`.
-   Move dense calls to lists too, so that there is one way to read a VDS; that made them 1.1 to 1.25 times as fast in hand-written plans.
-2. Write both pipelines as unscheduled and as scheduled frames.
-3. Build `sample_qc` on the calls alone, then add the reference data, then build `interval_coverage`.
+1. Write both pipelines as unscheduled and as scheduled frames.
+2. Build `sample_qc` on the calls alone, then add the reference data, then build `interval_coverage`.
    Build what they need of `combine`, with its suite against the model.
    Record each place where the plan did not follow from the printed statement.
-4. Compare the results with Hail 2's, and the time with Hail 2 and with a plain loop.
-5. Bring the pages below up to date.
-6. Say whether the plans went through the ten primitives, or `lower` chose them from the brackets.
+3. Compare the results with Hail 2's, and the time with Hail 2 and with a plain loop.
+4. Bring the pages below up to date.
+5. Say whether the plans went through the ten primitives, or `lower` chose them from the brackets.
 
 ## Pages that still have a row for each call and block
 
 - `docs/topics/walkthroughs.html#canary-2-coverage` and `docs/topics/walkthroughs.html#canary-2-standardize`: the reads of `vds.V` and `vds.Ref`, what follows from them, and the plans.
-- `docs/topics/notation.html#scheduled-reads`: the example of a frame in strips.
 - `docs/modules/aggregators.html#entry-aggregates-on-any-layout`: the columns for `V` and `Ref`.
 - `docs/modules/primitives.html#the-layout-interface-ten-primitives`: a column for nested runs, and which columns are still in use.
 - `docs/topics/optimizations.html#opt-8`: the row count as an estimate of sparsity, which now has to come from the statistics of the files.

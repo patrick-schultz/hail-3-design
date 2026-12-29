@@ -12,11 +12,15 @@ use arrow::datatypes::{ArrowPrimitiveType, Int32Type, Int64Type};
 use datafusion::catalog::TableProvider;
 use datafusion::common::{DataFusionError, exec_err};
 use hail_core::frames::{Cuts, Dimension, Domain, Frame};
-use hail_core::layout::{self, COORDINATE, Coord, Layout, Rows, Stored, StoredField, schema};
+use hail_core::layout::{
+    self, COORDINATE, Coord, Layout, Level, Rows, Stored, StoredField, schema,
+};
 use hail_core::types::{HailType, Name, Value};
 use serde::{Deserialize, Serialize};
 
-use super::{Description, InRanges, NewDataset, Result, StorageError, StoredDataset, named};
+use super::{
+    Description, InLists, InRanges, NewDataset, Result, StorageError, StoredDataset, named,
+};
 
 /// The column that has the number of the strip.
 pub(super) const STRIP: &str = "strip";
@@ -46,6 +50,8 @@ struct SparseFrame {
     flag: Name,
     #[serde(with = "super::fields")]
     fields: Vec<(Name, HailType)>,
+    /// How many rows its files have.
+    stored: usize,
 }
 
 /// The calls and the reference data of a VDS to write.
@@ -82,18 +88,21 @@ impl Strips {
         ]
     }
 
+    /// A row for each column that has something in a strip, with lists. The files have a row for each call and
+    /// each run, which is the same [`unnested`](Layout::unnested).
     fn layout(&self, frame: &SparseFrame, along: (&Name, Coord)) -> Layout {
+        let nested = vec![(along.0.clone(), Level::Sparse(along.1))];
         let field = |(name, ty): &(Name, HailType)| StoredField {
             name: name.clone(),
             value: ty.clone(),
-            nested: vec![],
+            nested: nested.clone(),
             fill: Some(Value::NA),
             stored: Stored::Column,
         };
         let flag = StoredField {
             name: frame.flag.clone(),
             value: HailType::Bool,
-            nested: vec![],
+            nested: nested.clone(),
             fill: Some(Value::Bool(false)),
             stored: Stored::Constant(Value::Bool(true)),
         };
@@ -101,7 +110,6 @@ impl Strips {
             top: vec![
                 (STRIP.into(), Coord::Position),
                 (self.cols.clone(), Coord::Position),
-                (along.0.clone(), along.1),
             ],
             rows: Rows::Some,
             fields: frame.fields.iter().map(field).chain([flag]).collect(),
@@ -148,9 +156,10 @@ pub(super) fn cut(new: &NewStrips, dataset: &NewDataset) -> Result<(Strips, File
         name: new.name.clone(),
         flag: new.flag.clone(),
         fields: new.fields.clone(),
+        stored: 0,
     };
     let (genome, domain) = &new.genome;
-    let strips = Strips {
+    let mut strips = Strips {
         rows: new.rows.clone(),
         cols: new.cols.clone(),
         genome: genome.clone(),
@@ -171,6 +180,7 @@ pub(super) fn cut(new: &NewStrips, dataset: &NewDataset) -> Result<(Strips, File
     let calls = Piece::of_calls(&strips, &new.calls, &first_rows, rows)?;
     let blocks = Piece::of_blocks(&strips, &new.reference)?;
     let mut files = Vec::new();
+    let stored = [calls.len(), blocks.len()];
     let news = [(&new.calls, calls), (&new.reference, blocks)];
     for ((frame, along), (new, mut pieces)) in strips.frames().into_iter().zip(news) {
         if let Some(piece) = pieces.iter().find(|piece| !(0..cols).contains(&piece.col)) {
@@ -186,7 +196,7 @@ pub(super) fn cut(new: &NewStrips, dataset: &NewDataset) -> Result<(Strips, File
             let why = format!("column {} has two of them at {}", two[1].col, two[1].start);
             return Err(not_in_strips(&frame.name, why));
         }
-        let layout = strips.layout(frame, along);
+        let layout = strips.layout(frame, along).unnested();
         let of_strip = (0..first_rows.len()).map(|strip| {
             let start = pieces.partition_point(|piece| piece.strip < strip);
             let end = pieces.partition_point(|piece| piece.strip <= strip);
@@ -194,6 +204,7 @@ pub(super) fn cut(new: &NewStrips, dataset: &NewDataset) -> Result<(Strips, File
         });
         files.push((frame.name.clone(), of_strip.collect::<Result<_>>()?));
     }
+    [strips.calls.stored, strips.reference.stored] = stored;
     Ok((strips, files))
 }
 
@@ -314,7 +325,7 @@ impl Piece {
     }
 }
 
-/// The file of one strip.
+/// The file of one strip, with a row for each piece.
 fn file(layout: &Layout, new: &NewSparse, pieces: &[Piece]) -> Result<RecordBatch> {
     let number = |of: fn(&Piece) -> i64| -> ArrayRef {
         Arc::new(Int64Array::from_iter_values(pieces.iter().map(of)))
@@ -370,7 +381,19 @@ impl StoredDataset {
         Some(strips.edges.len() + 1)
     }
 
-    /// How the rows of a VDS, its calls or its reference data are stored, by name.
+    /// How long the lists of its calls or its reference data are, on average.
+    pub(super) fn length(&self, name: &Name) -> usize {
+        let Some(strips) = &self.description.strips else {
+            return 1;
+        };
+        let mut frames = strips.frames().into_iter();
+        let stored = frames.find(|(frame, _)| frame.name == *name);
+        let stored = stored.map_or(0, |(frame, _)| frame.stored);
+        let lists = self.description.dimensions[&strips.cols].count * (strips.edges.len() + 1);
+        stored.div_ceil(lists.max(1)).max(1)
+    }
+
+    /// The layout of what a scan of the rows of a VDS, its calls or its reference data gives, by name.
     pub(super) fn strips_layout(&self, name: &Name) -> Option<Layout> {
         let strips = self.description.strips.as_ref()?;
         let mut frames = strips.frames().into_iter();
@@ -381,7 +404,7 @@ impl StoredDataset {
         }
     }
 
-    /// The rows of a VDS, its calls or its reference data by name, and how they are stored. Partition `i`
+    /// The rows of a VDS, its calls or its reference data by name, and the layout they are given in. Partition `i`
     /// has the strips from `cuts[i - 1]` up to `cuts[i]`, whole.
     pub fn in_strips(
         &self,
@@ -392,12 +415,13 @@ impl StoredDataset {
         let (Some(strips), Some(layout)) = (strips, self.strips_layout(name)) else {
             return exec_err!("{name} is not stored in strips");
         };
+        let files = layout.unnested();
         // The end of a run says nothing about the order.
         let end = Coord::Run.columns(&strips.genome).remove(1).0;
-        let key = layout.coordinates().into_iter();
+        let key = files.coordinates().into_iter();
         let key: Vec<(Name, HailType)> = key.filter(|(name, _)| *name != end).collect();
         let sorted_by: Vec<&str> = key.iter().map(|(name, _)| name.as_ref()).collect();
-        let table = self.files(name, &layout, &sorted_by)?;
+        let table = self.files(name, &files, &sorted_by)?;
         let number = |strip: usize| vec![Value::Int64(to_i64(strip))];
         debug_assert_eq!(key[0], (STRIP.into(), COORDINATE));
         let table = InRanges {
@@ -410,6 +434,10 @@ impl StoredDataset {
                 at: cuts.iter().map(|cut| number(*cut)).collect(),
             },
             key,
+            lists: (!layout.sparse().is_empty()).then(|| InLists {
+                by: layout.top.len(),
+                schema: schema(&layout).into(),
+            }),
         };
         Ok((layout, Arc::new(table)))
     }

@@ -136,8 +136,9 @@ pub struct ReadPart {
     pub nested: Vec<(Name, Places)>,
 }
 
-/// Some fields of a frame that is stored in strips, with a column for each coordinate. The first is the
-/// strip, and the one that is cut is its place there. Where a row is missing, a field reads as its fill.
+/// Some fields of a frame that is stored in strips. The first column is the strip. The dimension that is cut is
+/// the next one, or is in lists of the places in the strip where something is stored. Elsewhere, and where a
+/// row is missing, a field reads as its fill.
 #[derive(Clone, Debug)]
 pub struct ReadStrips {
     pub frame: Frame,
@@ -452,7 +453,9 @@ impl Scheduled {
         let Some(((strip, coord), others)) = read.layout.top.split_first() else {
             return Err(FrameError::NotStored);
         };
-        let listed: BTreeSet<_> = others.iter().map(|(role, _)| role).collect();
+        let sparse = read.layout.sparse();
+        let listed = others.iter().map(|(role, _)| role);
+        let listed: BTreeSet<_> = listed.chain(sparse.iter().map(|(role, _)| *role)).collect();
         if !listed.into_iter().eq(read.frame.roles().keys()) {
             return Err(FrameError::NotStored);
         }
@@ -462,36 +465,47 @@ impl Scheduled {
             coord: coord.clone(),
         }];
         let mut ragged = Ragged::new();
-        for (role, coord) in others {
-            let dimension = if let Coord::Flat | Coord::Run = coord {
+        let mut over = |role: &Name, coord: &Coord| {
+            if let Coord::Flat | Coord::Run = coord {
                 ragged.insert(role.clone(), vec![strip.clone()]);
-                read.places(role)?
+                read.places(role)
             } else {
-                role_of(&read.frame, role)?.clone()
-            };
+                Ok(role_of(&read.frame, role)?.clone())
+            }
+        };
+        for (role, coord) in others {
+            let dimension = over(role, coord)?;
             top.push(TopLevel {
                 role: role.clone(),
                 dimension,
                 coord: coord.clone(),
             });
         }
-        let field = |name: &Name| {
+        let mut field = |name: &Name| {
             let stored = read.stored(name)?;
+            let nested = stored.nested.iter().map(|(role, level)| {
+                let dimension = match level {
+                    Level::Dense => role_of(&read.frame, role)?.clone(),
+                    Level::Sparse(coord) => over(role, coord)?,
+                };
+                Ok((role.clone(), dimension))
+            });
             Ok(ScheduledField {
                 name: name.clone(),
                 ty: FieldType::Value(stored.value.clone()),
-                nested: vec![],
+                nested: nested.collect::<Result<_, FrameError>>()?,
                 stored: stored.stored.clone(),
                 into: None,
                 meaning: read.frame.clone(),
             })
         };
-        let fields = read.fields.iter().map(field);
+        let fields = read.fields.iter().map(&mut field);
         let mut fields = fields.collect::<Result<Vec<_>, FrameError>>()?;
         if let Some(index) = &read.index {
             fields.push(own_numbers(&read, index)?);
         }
-        let rows = Some(read.frame.clone());
+        // With lists, the rows are not the coordinates of the frame.
+        let rows = sparse.is_empty().then(|| read.frame.clone());
         Scheduled::new(top, fields, ragged, rows, ScheduledKind::Strips(read))
     }
 
@@ -1032,6 +1046,16 @@ impl Scheduled {
         }
     }
 
+    /// How the places of a nested role are stored, if its lists have only some of them.
+    pub fn sparse(&self, role: &Name) -> Option<&Coord> {
+        let ScheduledKind::Strips(read) = self.kind() else {
+            return None;
+        };
+        let mut sparse = read.layout.sparse().into_iter();
+        let (_, coord) = sparse.find(|(name, _)| *name == role)?;
+        Some(coord)
+    }
+
     /// What a field reads as where a row is missing, or `None` if every row is there.
     pub fn fill(&self, field: &Name) -> Option<Value> {
         match self.kind() {
@@ -1073,7 +1097,10 @@ impl Scheduled {
             nested: field
                 .nested
                 .iter()
-                .map(|(role, _)| (role.clone(), Level::Dense))
+                .map(|(role, _)| {
+                    let coord = self.sparse(role).cloned();
+                    (role.clone(), coord.map_or(Level::Dense, Level::Sparse))
+                })
                 .collect(),
             fill: self.fill(&field.name),
             stored: field.stored.clone(),
@@ -1448,8 +1475,9 @@ impl ScheduledInput {
             input: self.name.clone(),
             role: role.clone(),
         })?;
-        // A list counts from 0, in its block if it has the places of one.
-        Ok((dimension, Coord::Position))
+        // A list counts from 0, in its block if it has the places of one, unless they are stored next to it.
+        let coord = self.frame.sparse(role).cloned();
+        Ok((dimension, coord.unwrap_or(Coord::Position)))
     }
 }
 

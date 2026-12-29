@@ -22,7 +22,7 @@ Nothing else should be running on the machine.
 | --- | --- |
 | `rows` | Stored and read as rows. |
 | `lists` | Stored and read as lists. |
-| `rows as lists` | Stored as rows. The scan finds where the sample changes, and gives lists that share the memory of the rows. |
+| `rows as lists` | Stored as rows. The scan makes lists of them with `PackExec`, as the prototype's does. |
 | `array_agg` | Stored as rows, which DataFusion's `array_agg` makes into lists. |
 
 A list of `long` has about 80 calls and 75 blocks, one of `short` 80 calls and 740 blocks, and one of `thin` 20 of each.
@@ -35,4 +35,4 @@ What is simpler than in Hail 2: every row has two alleles, so there is no `LA`, 
 | --- | --- |
 | `placement.rs` | Writes the data, and times. It is an example of `hail-exec`. |
 | `plans.rs`, `loops.rs` | The plans and the loops. |
-| `kernels.rs`, `pack.rs` | The functions and the operator that the plans need and the prototype does not have. |
+| `kernels.rs` | The functions that the plans need and the prototype does not have. |

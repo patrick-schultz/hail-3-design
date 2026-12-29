@@ -518,7 +518,7 @@ F2 = F1 + { x[r] = dict_of_arrays(F1.seen[r], F1.lens[r], F1.sums[r]) }</code></
     <p>
       Two nested variables that are kept make the state a tile, with one state of the leaf in each cell:
     </p>
-    <pre><code># tile(first): a row is one call, or one run, which is a range of v
+    <pre><code># tile(first): a row has the calls or the runs of a sample, each of which is a range of v
 g[strip][v, s] &lt;- first(…)
 # tile(dot): a row is one variant
 x[][row: s, col: s2] &lt;- dot(F.z[v][s], F.z[v][s2])
@@ -531,7 +531,7 @@ x[row_cb: cb, col_cb: cb2][row: s, col: s2] &lt;- dot(G.z[st, cb][v, s], G.z[st,
       <li><strong>A tile is one aggregator and not two <code>each</code>.</strong>
       The two lists of a <code>dot</code> lie along different variables, so two <code>each</code> would need the first list repeated for every place of the second.
       With <code>first</code>, a row that no call and no run reaches would get an empty list from the inner <code>each</code>, which never learns how many columns there are.
-      So each input row says how large the tile is, and every row of it is a full list.</li>
+      So each input row says how large the tile is, even one whose lists are empty, and every row of it is a full list.</li>
       <li><strong>The tile is held in blocks of 64 rows while it fills,</strong> each column by column, and turned when it is given out.
       A run is then a few stretches of memory, and the bits of a column in a block are one word.
       A block is turned in place, so the tile is never in memory twice.

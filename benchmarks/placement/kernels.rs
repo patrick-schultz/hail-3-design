@@ -3,9 +3,7 @@
 
 use std::sync::Arc;
 
-use arrow::array::{
-    Array, ArrayRef, ArrowPrimitiveType, AsArray, Int32Array, Int64Array, ListArray, UInt64Array,
-};
+use arrow::array::{Array, ArrayRef, AsArray, Int32Array, Int64Array, ListArray, UInt64Array};
 use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, Field, Int32Type, Int64Type};
 use datafusion::common::Result;
@@ -41,7 +39,6 @@ fn flat(column: &ArrayRef) -> (OffsetBuffer<i32>, ArrayRef) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Loop {
     At,
-    Search,
     Covered,
 }
 
@@ -61,55 +58,9 @@ pub fn at(shared: Expr, row: Expr, first: Expr) -> Expr {
     call(Loop::At, vec![shared, row, first])
 }
 
-/// How many elements of a shared list are before each value of a list. The values increase. It is
-/// `searchsorted` for a list of values.
-pub fn search(shared: Expr, value: Expr) -> Expr {
-    call(Loop::Search, vec![shared, value])
-}
-
 /// `hi - lo` where `gq` is at least this, and 0 elsewhere: what `where` and `weight` give a count.
 pub fn covered(lo: Expr, hi: Expr, gq: Expr, least: Expr) -> Expr {
     call(Loop::Covered, vec![lo, hi, gq, least])
-}
-
-/// The number of elements of `list` that are before each value. The values increase.
-fn search_run<T: PartialOrd>(list: &[T], values: &[T], places: &mut Vec<i64>) {
-    // A walk along the list looks at each element once, and a binary search at a few for each value.
-    if values.len() * list.len().max(2).ilog2() as usize > 2 * list.len() {
-        let mut place = 0;
-        places.extend(values.iter().map(|value| {
-            while place < list.len() && list[place] < *value {
-                place += 1;
-            }
-            place as i64
-        }));
-    } else {
-        let place = |value: &T| list.partition_point(|element| element < value) as i64;
-        places.extend(values.iter().map(place));
-    }
-}
-
-fn searched<T: ArrowPrimitiveType>(
-    shared: &ArrayRef,
-    values: &ArrayRef,
-    offsets: &OffsetBuffer<i32>,
-) -> ArrayRef
-where
-    T::Native: PartialOrd,
-{
-    let views = shared.as_list_view::<i32>();
-    let elements = views.values().as_primitive::<T>().values();
-    let values = values.as_primitive::<T>().values();
-    let list = |row: usize| {
-        let start = views.offsets()[row] as usize;
-        &elements[start..start + views.sizes()[row] as usize]
-    };
-    let mut places = Vec::with_capacity(values.len());
-    for (row, ends) in offsets.windows(2).enumerate() {
-        let values = &values[ends[0] as usize..ends[1] as usize];
-        search_run(list(row), values, &mut places);
-    }
-    Arc::new(Int64Array::from(places))
 }
 
 fn taken(
@@ -153,7 +104,6 @@ impl ScalarUDFImpl for Kernel {
     fn name(&self) -> &str {
         match self.of {
             Loop::At => "at",
-            Loop::Search => "search_on",
             Loop::Covered => "covered",
         }
     }
@@ -164,7 +114,7 @@ impl ScalarUDFImpl for Kernel {
 
     fn return_type(&self, args: &[DataType]) -> Result<DataType> {
         let (value, result) = match self.of {
-            Loop::At | Loop::Search => (&args[1], DataType::Int64),
+            Loop::At => (&args[1], DataType::Int64),
             Loop::Covered => (&args[0], DataType::UInt64),
         };
         Ok(match value {
@@ -177,7 +127,7 @@ impl ScalarUDFImpl for Kernel {
         let columns = args.args.iter().map(|arg| arg.to_array(args.number_rows));
         let mut columns = columns.collect::<Result<Vec<_>>>()?;
         let of_lists = match self.of {
-            Loop::At | Loop::Search => 1..2,
+            Loop::At => 1..2,
             Loop::Covered => 0..3,
         };
         let mut offsets = None;
@@ -190,13 +140,6 @@ impl ScalarUDFImpl for Kernel {
         }
         let found = match (self.of, &columns[..]) {
             (Loop::At, [shared, rows, first]) => taken(shared, rows, first, offsets.as_ref()),
-            (Loop::Search, [shared, values]) => {
-                let offsets = offsets.as_ref().expect("it takes a list");
-                match values.data_type() {
-                    DataType::Int32 => searched::<Int32Type>(shared, values, offsets),
-                    _ => searched::<Int64Type>(shared, values, offsets),
-                }
-            }
             (_, [lo, hi, gq, least]) => {
                 covered_loop(lo, hi, gq, least.as_primitive::<Int32Type>().value(0))
             }
@@ -327,36 +270,32 @@ impl GroupedState for Sums {
     }
 }
 
-/// `tile(first)` where an input row has a list of stretches and values, all for one column of the tile.
-/// The arguments are lists of `from`, of `to` and of values, and then `rows`, `col` and `cols`.
+/// `tile(first)` where an input row has one stretch and one value. The prototype's takes a list of them on
+/// each row, so these are lists of one.
 #[derive(Debug)]
-pub struct TileOfLists {
+pub struct TileOfRows {
     inner: Arc<dyn Aggregator>,
     signature: AggSignature,
 }
 
-impl TileOfLists {
+/// The arguments that are lists: `from`, `to` and the value.
+const LISTS: [usize; 3] = [0, 1, 5];
+
+impl TileOfRows {
     pub fn of_first(ty: &HailType) -> Arc<dyn Aggregator> {
         let inner = tile_of_first(ty).unwrap();
-        let places = HailType::array(HailType::Int64);
-        let one = HailType::Int64;
-        let args = vec![
-            places.clone(),
-            places,
-            HailType::array(ty.clone()),
-            one.clone(),
-            one.clone(),
-            one,
-        ];
-        let signature = AggSignature {
-            args,
-            ..inner.signature().clone()
-        };
-        Arc::new(TileOfLists { inner, signature })
+        let mut signature = inner.signature().clone();
+        for i in LISTS {
+            let HailType::Array(value) = signature.args[i].clone() else {
+                unreachable!("it takes lists there")
+            };
+            signature.args[i] = *value;
+        }
+        Arc::new(TileOfRows { inner, signature })
     }
 }
 
-impl Aggregator for TileOfLists {
+impl Aggregator for TileOfRows {
     fn signature(&self) -> &AggSignature {
         &self.signature
     }
@@ -366,7 +305,7 @@ impl Aggregator for TileOfLists {
     }
 
     fn state(&self) -> Box<dyn GroupedState> {
-        Box::new(OfLists(self.inner.state()))
+        Box::new(OfRows(self.inner.state()))
     }
 
     fn empty(&self) -> Value {
@@ -374,9 +313,9 @@ impl Aggregator for TileOfLists {
     }
 }
 
-struct OfLists(Box<dyn GroupedState>);
+struct OfRows(Box<dyn GroupedState>);
 
-impl GroupedState for OfLists {
+impl GroupedState for OfRows {
     fn update(
         &mut self,
         args: &[ArrayRef],
@@ -384,21 +323,11 @@ impl GroupedState for OfLists {
         weights: Option<&ArrayRef>,
         num_groups: usize,
     ) -> Result<(), AggError> {
-        let (offsets, from) = flat(&args[0]);
-        let ((_, to), (_, values)) = (flat(&args[1]), flat(&args[2]));
-        let each = |column: &ArrayRef| -> ArrayRef {
-            let column = column.as_primitive::<Int64Type>().values();
-            let runs = column.iter().zip(offsets.lengths());
-            let mut repeated = Vec::with_capacity(from.len());
-            runs.for_each(|(value, count)| repeated.extend(std::iter::repeat_n(*value, count)));
-            Arc::new(Int64Array::from(repeated))
-        };
-        let [rows, col, cols] = [&args[3], &args[4], &args[5]].map(each);
-        let groups = Groups::Runs {
-            groups: &groups.of_each_value(),
-            offsets: &offsets,
-        };
-        let args = [from.clone(), to, rows, col, cols, values];
+        let ones = OffsetBuffer::from_repeated_length(1, args[0].len());
+        let mut args = args.to_vec();
+        for i in LISTS {
+            args[i] = lists(ones.clone(), Arc::clone(&args[i]));
+        }
         self.0.update(&args, groups, weights, num_groups)
     }
 
@@ -415,6 +344,6 @@ impl GroupedState for OfLists {
     }
 
     fn split(&mut self, first: usize) -> Option<Box<dyn GroupedState>> {
-        Some(Box::new(OfLists(self.0.split(first)?)))
+        Some(Box::new(OfRows(self.0.split(first)?)))
     }
 }

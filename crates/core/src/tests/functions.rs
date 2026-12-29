@@ -423,6 +423,67 @@ proptest! {
         let found = evaluate(&searchsorted(vec![long], vec![asked]), &batch).unwrap();
         prop_assert_eq!(&from_arrow(&HailType::Int64, found.as_ref()), &expected);
     }
+
+    /// The values rise in most of the lists, and there can be more of them than keys, or fewer.
+    #[test]
+    fn searchsorted_takes_lists_of_values(
+        (rows, before) in generated(300, |c| {
+            let has_na = c.one_in(3);
+            let list = |c: &mut Choices, length: usize, is_sorted: bool| {
+                let int = |c: &mut Choices| match i32::try_from(c.below(12)).unwrap() {
+                    11 if has_na => Value::NA,
+                    small => Value::Int32(small),
+                };
+                let mut list: Vec<_> = (0..length).map(|_| int(c)).collect();
+                if is_sorted {
+                    list.sort_by(Value::sort_order);
+                }
+                list
+            };
+            let rows: Vec<[Option<Vec<Value>>; 2]> = (0..1 + c.below(4)).map(|_| {
+                let (keys, asked) = (*c.pick(&[4, 0, 1, 40]), *c.pick(&[3, 0, 1, 12]));
+                let is_sorted = !c.one_in(4);
+                let lists = [list(c, keys, true), list(c, asked, is_sorted)];
+                lists.map(|list| (!(has_na && c.one_in(8))).then_some(list))
+            }).collect();
+            (rows, c.below(3))
+        })
+    ) {
+        let expected = rows.iter().map(|[keys, asked]| {
+            let Some(asked) = asked else { return Value::NA };
+            let place = |asked: &Value| match keys {
+                Some(keys) if *asked != Value::NA => {
+                    let earlier = keys.iter().filter(|key| key.sort_order(asked).is_lt());
+                    Value::Int64(i64::try_from(earlier.count()).unwrap())
+                }
+                _ => Value::NA,
+            };
+            Value::Array(asked.iter().map(place).collect())
+        });
+        let expected: Vec<_> = expected.collect();
+        let column = |i: usize| -> Vec<Value> {
+            let lists = rows.iter().map(|row| row[i].clone());
+            lists.map(|list| list.map_or(Value::NA, Value::Array)).collect()
+        };
+        let [keys, asked] = [0, 1].map(column);
+        let ty = HailType::array(HailType::Int32);
+        let batch = batch_after(before, &[(&ty, &keys), (&ty, &asked)]);
+        let places = HailType::array(HailType::Int64);
+        for (element, long) in [(DataType::Int32, false), (DataType::Int64, true)] {
+            let asked = match long {
+                true => cast(col("c1"), places.arrow()),
+                false => col("c1"),
+            };
+            let key = shared(col("c0"), &element);
+            let found = evaluate(&searchsorted(vec![key], vec![asked]), &batch).unwrap();
+            prop_assert_eq!(found.data_type(), &places.arrow());
+            prop_assert_eq!(&from_arrow(&places, found.as_ref()), &expected);
+        }
+        // The first list of keys, for every row.
+        let key = literal(&ty, &keys[0]);
+        let found = evaluate(&searchsorted(vec![key], vec![col("c1")]), &batch).unwrap();
+        prop_assert_eq!(&from_arrow(&places, found.as_ref())[..1], &expected[..1]);
+    }
 }
 
 proptest! {

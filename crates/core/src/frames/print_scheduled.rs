@@ -4,8 +4,8 @@
 //! has its columns, and the second has places in the value on a row. `grids:` says how dimensions are cut
 //! into blocks. All that changes how a frame is run is there, and nothing is in a comment.
 //!
-//! Subscripts are in the order of the brackets, which a scheduled frame has. So a role is named only where a
-//! frame is made, if it is not the label of its dimension.
+//! Subscripts are in the order of the brackets, which a scheduled frame has. A role is named if it is not the
+//! label of its dimension.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Formatter, from_fn};
@@ -28,6 +28,9 @@ use crate::types::{HailType, Name, Value};
 
 /// What the strips of a stored dataset are called after `by`.
 pub(super) const STRIPS: &str = "strips";
+
+/// What is before a nested variable whose lists have only some of its places.
+pub(super) const SPARSE: &str = "sparse";
 
 /// `{action:#}` writes the facts of an index field into its arrow.
 impl fmt::Display for ScheduledAction {
@@ -127,14 +130,22 @@ pub(super) enum Encoding<'a> {
 }
 
 pub(super) fn encoding<'a>(frame: &Scheduled, top: &'a TopLevel) -> Option<Encoding<'a>> {
-    let has_new_key = matches!(frame.kind(), ScheduledKind::Sort { .. });
-    match &top.coord {
-        Coord::Position if has_new_key => Some(Encoding::Key(signature(top.dimension.kind()))),
+    match frame.kind() {
+        ScheduledKind::Sort { .. } if top.coord == Coord::Position => {
+            Some(Encoding::Key(signature(top.dimension.kind())))
+        }
+        _ => encoding_of(&top.coord, &top.dimension),
+    }
+}
+
+/// The same for a coordinate that is in a column, or in a list next to those of the fields.
+pub(super) fn encoding_of<'a>(coord: &Coord, dimension: &'a Dimension) -> Option<Encoding<'a>> {
+    match coord {
         Coord::Position => None,
         Coord::Kept => Some(Encoding::Kept),
         Coord::Run => Some(Encoding::Run),
-        Coord::Flat => Some(Encoding::Flat(top.dimension.flat())),
-        Coord::Key(_) => Some(Encoding::Key(signature(top.dimension.kind()))),
+        Coord::Flat => Some(Encoding::Flat(dimension.flat())),
+        Coord::Key(_) => Some(Encoding::Key(signature(dimension.kind()))),
     }
 }
 
@@ -363,15 +374,19 @@ impl<'a> Names<'a> {
     fn top(&self, frame: &Scheduled) -> String {
         let top = frame.top().iter().map(|top| {
             let written = self.role(&top.role, &top.dimension);
-            match encoding(frame, top) {
-                None => written,
-                Some(Encoding::Kept) => format!("{written} : kept"),
-                Some(Encoding::Run) => format!("{written} : run"),
-                Some(Encoding::Flat(flat)) => format!("{written} : {}", self.id(flat)),
-                Some(Encoding::Key(key)) => format!("{written} : {key}"),
-            }
+            self.stored_as(written, encoding(frame, top))
         });
         bracket(top.collect())
+    }
+
+    fn stored_as(&self, written: String, encoding: Option<Encoding>) -> String {
+        match encoding {
+            None => written,
+            Some(Encoding::Kept) => format!("{written} : kept"),
+            Some(Encoding::Run) => format!("{written} : run"),
+            Some(Encoding::Flat(flat)) => format!("{written} : {}", self.id(flat)),
+            Some(Encoding::Key(key)) => format!("{written} : {key}"),
+        }
     }
 
     /// `row1`, or `role: row1` if the role is not the label of the dimension.
@@ -524,7 +539,18 @@ impl<'a> Names<'a> {
         let fields = read.fields.iter().map(|name| {
             let field = frame.field(name).expect("it was found");
             let ty = field.value_type().expect("what is stored are values");
-            let mut written = Written(name).to_string();
+            let nested = field.nested.iter().map(|(role, over)| {
+                let written = self.role(role, over);
+                match frame.sparse(role) {
+                    None => written,
+                    Some(coord) => {
+                        let written = self.stored_as(written, encoding_of(coord, over));
+                        format!("{SPARSE} {written}")
+                    }
+                }
+            });
+            let nested = nested_bracket(nested.collect());
+            let mut written = format!("{}{nested}", Written(name));
             if let Stored::Constant(value) = &field.stored {
                 written = format!("{written} = {}", literal(ty, value));
             }

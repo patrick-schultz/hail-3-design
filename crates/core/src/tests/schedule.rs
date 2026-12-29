@@ -1117,14 +1117,14 @@ grids:
 
 R [strip, r : row] {+ at = coord} = read mt@1.R {rid, AF, gene}  cut by strip at [1, 2]
 R1 [strip][r] = R.{rid, AF, gene, at}[strip, r] + { at_rid[strip][r]: ->? genome (1:1, ord) = point(R.rid[strip, r] in genome) }
-V [strip, col, r : row] = read mt@1.V {DP fill NA, present = True fill False}  cut by strip at [1, 2]
-B [strip, col, p : run] = read mt@1.B {DP fill NA, covered = True fill False}  cut by strip at [1, 2]
+V [strip, col] = read mt@1.V {DP[sparse r : row] fill NA, present[sparse r : row] = True fill False}  cut by strip at [1, 2]
+B [strip, col] = read mt@1.B {DP[sparse p : run] fill NA, covered[sparse p : run] = True fill False}  cut by strip at [1, 2]
 R2 = R1 + {
-  DP[strip][r, c] <- first(V.DP[strip, c, R1.at[strip][r]])  where V.present[strip, c, R1.at[strip][r]]
-  exists[strip][r, c] <- first(True)  where V.present[strip, c, R1.at[strip][r]]
+  DP[strip][r, c] <- first(V.DP[strip, c][R1.at[strip][r]])  where V.present[strip, c][R1.at[strip][r]]
+  exists[strip][r, c] <- first(True)  where V.present[strip, c][R1.at[strip][r]]
 
-  DP[strip][r, c] <- first(B.DP[strip, c, R1.at_rid[strip][r]])  where B.covered[strip, c, R1.at_rid[strip][r]]
-  exists[strip][r, c] <- first(True)  where B.covered[strip, c, R1.at_rid[strip][r]]
+  DP[strip][r, c] <- first(B.DP[strip, c][R1.at_rid[strip][r]])  where B.covered[strip, c][R1.at_rid[strip][r]]
+  exists[strip][r, c] <- first(True)  where B.covered[strip, c][R1.at_rid[strip][r]]
 }
 F [row] = {
   DP[R2.at[strip][r]][c] = R2.DP[strip][r, c]

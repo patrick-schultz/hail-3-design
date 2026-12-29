@@ -12,9 +12,11 @@ use datafusion::common::ScalarValue;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::datasource::provider_as_source;
 use datafusion::functions_aggregate::expr_fn::array_agg;
+use datafusion::functions_nested::expr_fn::make_array;
 use datafusion::logical_expr::{
-    Expr as DfExpr, ExprFunctionExt, JoinType, LogicalPlan, LogicalPlanBuilder, lit,
+    Expr as DfExpr, ExprFunctionExt, JoinType, LogicalPlan, LogicalPlanBuilder, cast, lit,
 };
+use datafusion::physical_expr::Partitioning;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use datafusion::physical_plan::empty::EmptyExec;
 use datafusion::physical_plan::{
@@ -35,8 +37,8 @@ use proptest::prelude::*;
 use super::stored::block_on;
 use super::stored::engine;
 use crate::df_ext::{
-    Codec, InTasks, InTasksExec, OrderedUnion, OrderedUnionExec, RangesExec, TILE_OF_FIRST,
-    aggregate_udf, in_row_udf,
+    Codec, InTasks, InTasksExec, OrderedUnion, OrderedUnionExec, PackExec, RangesExec,
+    TILE_OF_FIRST, aggregate_udf, in_row_udf,
 };
 use crate::lower::Step;
 use crate::primitives::{column, unnest};
@@ -822,7 +824,10 @@ fn a_tile_is_given_out_when_its_group_is_done() {
     let table = table.with_sort_order(vec![vec![column("g").sort(true, false)]]);
     let context = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
     let mut args: Vec<DfExpr> = names[1..6].iter().map(|name| column(name)).collect();
-    args.push(datafusion::logical_expr::cast(column("x"), DataType::Int32));
+    args.push(cast(column("x"), DataType::Int32));
+    for i in [0, 1, 5] {
+        args[i] = make_array(vec![args[i].clone()]);
+    }
     let frame = context.read_table(Arc::new(table)).unwrap();
     let frame = frame.aggregate(vec![column("g")], vec![udf.call(args).alias("tile")]);
     let batches = block_on(frame.unwrap().collect()).unwrap();
@@ -840,4 +845,137 @@ fn a_tile_is_given_out_when_its_group_is_done() {
         Value::Array((0..5).map(row).collect())
     });
     assert_eq!(found.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+}
+
+/// Two columns of a key and one that is not, in the order of the key, in batches that end anywhere.
+fn in_batches(choices: &mut Choices) -> (Vec<Row>, Vec<usize>) {
+    let small = |choices: &mut Choices, below: usize| i64::try_from(choices.below(below)).unwrap();
+    let mut rows: Vec<Row> = (0..choices.below(30))
+        .map(|_| {
+            let key = Some(small(choices, 4)).filter(|key| *key < 3);
+            (key, small(choices, 3), small(choices, 100))
+        })
+        .collect();
+    rows.sort_by_key(|(key, other, _)| (key.is_none(), *key, *other));
+    let ends = (0..choices.below(8)).map(|_| choices.below(rows.len() + 1));
+    let mut ends: Vec<usize> = ends.collect();
+    ends.extend([0, rows.len()]);
+    ends.sort_unstable();
+    (rows, ends)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(500))]
+
+    /// The rows of a key are one row, wherever the batches of the input end.
+    #[test]
+    fn stored_rows_are_given_as_lists((rows, ends) in generated(110, in_batches), by_both: bool) {
+        let schema = batches(&rows).0;
+        let parts = ends.windows(2).map(|ends| {
+            let (_, parts) = batches(&rows[ends[0]..ends[1]]);
+            concat_batches(&schema, &parts).unwrap()
+        });
+        let scan = MemorySourceConfig::try_new_exec(&[parts.collect()], Arc::clone(&schema), None);
+        let key = if by_both { vec![0, 1] } else { vec![0] };
+        let at = vec![];
+        let scan = RangesExec::try_new(scan.unwrap(), key.clone(), at).unwrap();
+        let pack = PackExec::try_new(Arc::new(scan), key, 1000).unwrap();
+        let context = SessionContext::new().task_ctx();
+        let found = block_on(collect(Arc::new(pack.clone()), context)).unwrap();
+        prop_assert!(found.iter().all(|batch| batch.num_rows() > 0));
+        let found = concat_batches(&pack.schema(), &found).unwrap();
+
+        let of = |row: &Row| (row.0, by_both.then_some(row.1));
+        let expected: Vec<&[Row]> = rows.chunk_by(|a, b| of(a) == of(b)).collect();
+        prop_assert_eq!(found.num_rows(), expected.len());
+        let int = |value: i64| Value::Int64(value);
+        let list = HailType::array(HailType::Int64);
+        let columns = [HailType::Int64, if by_both { HailType::Int64 } else { list.clone() }, list];
+        let columns = columns.iter().zip(found.columns());
+        let columns: Vec<Vec<Value>> = columns.map(|(ty, column)| from_arrow(ty, column)).collect();
+        for (i, rows) in expected.into_iter().enumerate() {
+            let listed = |of: &dyn Fn(&Row) -> i64| {
+                Value::Array(rows.iter().map(|row| int(of(row))).collect())
+            };
+            let second = if by_both { int(rows[0].1) } else { listed(&|row| row.1) };
+            prop_assert_eq!(&columns[0][i], &rows[0].0.map_or(Value::NA, int));
+            prop_assert_eq!(&columns[1][i], &second);
+            prop_assert_eq!(&columns[2][i], &listed(&|row| row.2));
+        }
+    }
+}
+
+/// The input is asked for batches of 250 rows, whatever the size that the session has. Only the lists that are
+/// in two of those are copied, which are the third and the eighth.
+#[test]
+fn lists_share_the_memory_of_the_rows_they_are_made_of() {
+    let rows: Vec<Row> = (0..1000).map(|i| (Some(i / 100), 0, i)).collect();
+    let (schema, parts) = batches(&rows);
+    let rows = concat_batches(&schema, &parts).unwrap();
+    let scan = MemorySourceConfig::try_new_exec(&[vec![rows.clone()]], schema, None).unwrap();
+    let ranges = RangesExec::try_new(scan, vec![0], vec![]).unwrap();
+    let pack = PackExec::try_new(Arc::new(ranges), vec![0], 250).unwrap();
+    let config = SessionConfig::new().with_batch_size(10);
+    let context = SessionContext::new_with_config(config).task_ctx();
+    let found = block_on(collect(Arc::new(pack), context)).unwrap();
+    let stored = rows.column(2).as_primitive::<Int64Type>().values();
+    let mut copied = Vec::new();
+    for batch in &found {
+        let keys = batch.column(0).as_primitive::<Int64Type>().values();
+        for (key, list) in keys.iter().zip(batch.column(2).as_list::<i32>().iter()) {
+            let list = list.unwrap();
+            let start = list.as_primitive::<Int64Type>().values().as_ptr();
+            if !stored.as_ptr_range().contains(&start) {
+                copied.push(*key);
+            }
+        }
+    }
+    assert_eq!(copied, [2, 7]);
+}
+
+/// The lists are in the ranges that the rows were in if those are of the key, and another process has the
+/// same operator.
+#[test]
+fn lists_keep_the_ranges_of_the_key_and_can_be_sent() {
+    let fields = ["a", "b", "c"].map(|name| Field::new(name, DataType::Int64, name == "c"));
+    let schema = Arc::new(Schema::new(fields.to_vec()));
+    let ranges = |key: Vec<usize>| -> Arc<dyn ExecutionPlan> {
+        let input = Arc::new(EmptyExec::new(Arc::clone(&schema)));
+        let cuts = vec![vec![ScalarValue::from(3_i64)]];
+        Arc::new(RangesExec::try_new(input, key, cuts).unwrap())
+    };
+    let pack = |input, key| PackExec::try_new(input, key, 7).unwrap();
+    let input = ranges(vec![1, 0]);
+    let lists = pack(Arc::clone(&input), vec![1, 0]);
+    assert_eq!(
+        lists.properties().output_partitioning(),
+        input.output_partitioning()
+    );
+    let is_null = lists
+        .schema()
+        .fields()
+        .iter()
+        .map(|field| field.is_nullable())
+        .collect::<Vec<_>>();
+    assert_eq!(is_null, [false, false, true]);
+    let other = pack(input, vec![0]);
+    let unknown = Partitioning::UnknownPartitioning(2);
+    assert_eq!(
+        other.properties().output_partitioning().to_string(),
+        unknown.to_string()
+    );
+    assert!(PackExec::try_new(ranges(vec![0]), vec![], 7).is_err());
+
+    let lists: Arc<dyn ExecutionPlan> = Arc::new(lists);
+    let sent = physical_plan_to_bytes_with_extension_codec(Arc::clone(&lists), &Codec).unwrap();
+    let context = SessionContext::new().task_ctx();
+    let found = physical_plan_from_bytes_with_extension_codec(&sent, &context, &Codec).unwrap();
+    let written = |plan: &Arc<dyn ExecutionPlan>| {
+        let size = plan.downcast_ref::<PackExec>().unwrap().batch_size();
+        let shown = DisplayableExecutionPlan::new(plan.as_ref())
+            .indent(true)
+            .to_string();
+        (shown, size, plan.schema())
+    };
+    assert_eq!(written(&found), written(&lists));
 }

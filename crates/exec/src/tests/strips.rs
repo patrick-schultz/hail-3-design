@@ -12,11 +12,11 @@ use datafusion::logical_expr::LogicalPlanBuilder;
 use datafusion::object_store::memory::InMemory;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use hail_core::expr::Expr;
-use hail_core::frames::{Action, Frame, FrameKind, SourceId};
+use hail_core::frames::{Action, Frame, FrameKind, ScheduledAction, SourceId};
 use hail_core::hail2::{Axis, COVERED, MatrixTable, PRESENT, VariantDataset};
 use hail_core::layout::{Coord, Layout, Rows, Stored, StoredField};
 use hail_core::model::{ModelField, ModelFrame};
-use hail_core::schedule::ScheduleError;
+use hail_core::schedule::{ScheduleError, stored_frame};
 use hail_core::testing::frames::{Dataset, dataset, same};
 use hail_core::testing::hail2::{Method, Named, Reference, annotate, field, keep, pipeline_on};
 use hail_core::testing::stored::{denote, denote_sparse, materialize_sparse};
@@ -28,8 +28,9 @@ use super::distributed::{FATES, SCRATCH, Workers, left_in};
 use super::source::prints_its_stored_plans;
 use super::stored::{PATH, block_on, engine, engine_on, fields, new_dataset, store_tables};
 use crate::engine::{Engine, EngineError, PlanError};
-use crate::lower::{LowerError, Step};
-use crate::storage::{NewDataset, NewSparse, NewStrips, StorageError, StoredDataset};
+use crate::lower::{LowerError, Step, lower};
+use crate::primitives::column;
+use crate::storage::{Datasets, NewDataset, NewSparse, NewStrips, StorageError, StoredDataset};
 
 /// A dataset with calls and reference data, and how to store it.
 #[derive(Clone, Debug)]
@@ -246,8 +247,30 @@ proptest! {
                 }
             }
             let expected = case.data(name);
+            // How many lists there are, and what is in the last column of them.
+            let count = |parts: &[Vec<RecordBatch>]| -> (usize, usize) {
+                let batches = parts.iter().flatten();
+                let of_batch = batches.map(|batch| {
+                    let lists = batch.columns().last().unwrap().as_list::<i32>();
+                    (lists.len(), lists.offsets().lengths().sum::<usize>())
+                });
+                of_batch.fold((0, 0), |all, one| (all.0 + one.0, all.1 + one.1))
+            };
+            let counts = count(&found);
             let found = denote_sparse(&found.concat(), &layout, &expected.extents);
             prop_assert_eq!(found, Ok(expected));
+
+            // They are the same if nothing says which columns they are of, and a filter is of lists.
+            let (_, table) = stored.in_strips(&name.into(), &case.cuts).unwrap();
+            let last = table.schema().fields().len() - 1;
+            let is_list = column(table.schema().field(last).name()).is_not_null();
+            let plan = LogicalPlanBuilder::scan("t", provider_as_source(table), Some(vec![last]));
+            let plan = plan.unwrap();
+            for plan in [plan.clone(), plan.filter(is_list).unwrap()] {
+                let step = Step { plan: plan.build().unwrap(), width: 1 };
+                let found = block_on(engine.frame(&step, None).collect_partitioned()).unwrap();
+                prop_assert_eq!(count(&found), counts);
+            }
         }
         let rows = stored.in_strips(&"row".into(), &case.cuts).unwrap().1;
         let plan = LogicalPlanBuilder::scan("t", provider_as_source(rows), None);
@@ -290,6 +313,7 @@ proptest! {
         let partitions = partitions.min(case.edges.len() + 1);
         let ranges = format!("RangesExec: {partitions} of strip");
         prop_assert_eq!(plan.matches(&ranges).count(), 5, "{}", plan);
+        prop_assert_eq!(plan.matches("PackExec: strip, col").count(), 2, "{}", plan);
         // One for each branch. A join above the tiles would hold many strips at once.
         prop_assert_eq!(plan.matches("SortMergeJoinExec").count(), 2, "{}", plan);
 
@@ -309,6 +333,55 @@ proptest! {
             let expected: Vec<_> = cells.map(|(row, col)| of(&expected[row][col])).collect();
             prop_assert_eq!(found, &expected);
         }
+    }
+}
+
+/// Lists that have only some places can be read by what makes tiles of them, and by nothing else yet.
+#[test]
+fn what_does_not_know_of_missing_places_cannot_read_them() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
+    let (edges, seeds) = (vec![2, 4], vec![0; 8]);
+    let case = Case {
+        dataset,
+        calls,
+        blocks,
+        edges,
+        cuts: vec![],
+        seeds,
+    };
+    let engine = engine(2, 2);
+    let stored = block_on(case.store(&engine)).unwrap();
+    let calls = stored.frame("V").unwrap();
+    let FrameKind::Read { source, .. } = calls.kind() else {
+        unreachable!("it is stored")
+    };
+    let datasets = [source.clone()].into();
+    let datasets = block_on(Datasets::open(&engine, &datasets)).unwrap();
+    let frames = [stored_frame(&datasets, &calls)];
+    let read = format!(
+        "dims:
+  row : key(rid)
+  col : unkeyed
+grids:
+  row = (strip, r) by {path}@{version}.strips
+
+V [strip, col] = read {path}@{version}.V {{DP[sparse r : row] fill NA, present[sparse r : row] = True fill False}}
+",
+        path = format!("`{}`", source.path),
+        version = format!("`{}`", source.version),
+    );
+    for rest in [
+        "collect V",
+        "F [col] = { dp[c] <- mean(V.DP[strip, c][r]) }\ncollect F",
+    ] {
+        let action = ScheduledAction::parse(&format!("{read}{rest}"), &frames).unwrap();
+        let error = lower(&action, &datasets).unwrap_err();
+        let form = "reading lists that have only some places";
+        assert!(
+            matches!(error, LowerError::NotBuilt { form: found, .. } if found == form),
+            "{error}"
+        );
     }
 }
 

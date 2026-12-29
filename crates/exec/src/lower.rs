@@ -6,8 +6,9 @@
 //! A Lookup in a subscript is a left join on the key, and a group on the left is an aggregate by the key.
 //!
 //! Several branches that send to tiles are an ordered union with the frame they extend, and an aggregate
-//! that makes a tile for each of its rows. A subscript through a list of that frame is a join with the row that has
-//! the list, and then a search for the range of places that have the coordinates of an input row.
+//! that makes a tile for each of its rows. A branch reads lists of calls or of runs. A subscript through a list of
+//! the frame is a join with the row that has that list, and then a search in it for the places of each call or
+//! run of an input row.
 //!
 //! A frame that is stored as tiles is a plan that writes them, and its readers scan where they are. A product
 //! of two such frames, which has boxes, is an aggregate over a table of the pairs of tiles that it multiplies.
@@ -38,16 +39,16 @@ use datafusion::logical_expr::{
 use hail_core::aggregators::{over, tile_of_dot, tile_of_first};
 use hail_core::expr::{FieldRef, TypedExpr, TypedKind};
 use hail_core::frames::{
-    Dimension, FieldType, FrameError, Lookup, Places, ReadPart, Scheduled, ScheduledAction,
-    ScheduledBody, ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput,
+    Dimension, FieldType, FrameError, Lookup, Places, ReadPart, ReadStrips, Scheduled,
+    ScheduledAction, ScheduledBody, ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput,
     ScheduledStatement, ScheduledSubscript, Subscript, THIS, Target, Tiles,
 };
 use hail_core::functions::lists::{
-    search, searchsorted, shared, take_place, take_places, transposed,
+    element, search, searchsorted, shared, take_place, take_places, transposed, zip_map,
 };
 use hail_core::functions::literal;
-use hail_core::layout::{COORDINATE, Layout, Stored, index_values, key_column, schema};
-use hail_core::types::{Name, Value};
+use hail_core::layout::{COORDINATE, Layout, Rows, Stored, index_values, key_column, schema};
+use hail_core::types::{HailType, Name, Value};
 
 use crate::df_ext::{
     Expand, InTasks, Materialized, OrderedUnion, Sends, StoreTiles, StoredTiles, TILE_OF_DOT,
@@ -61,6 +62,9 @@ use crate::primitives::{
 pub trait Source {
     /// The relation of a read: its top-level coordinates, sorted, and every place of its fields.
     fn scan(&self, frame: &Scheduled) -> Result<LogicalPlan, DataFusionError>;
+
+    /// How many places a list has on average, in a read whose lists have only some.
+    fn length(&self, read: &ReadStrips) -> usize;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -136,15 +140,19 @@ pub fn lower(action: &ScheduledAction, source: &dyn Source) -> Result<Lowered, L
         materialized: lowering.materialized,
         action: Step {
             plan: plan.build()?,
-            width: width(frame),
+            width: width(frame, source),
         },
         layout: frame.layout(),
     })
 }
 
-/// A frame that has every row, for a reader that does not ask which are missing.
+/// A frame that has every row, and every place in its lists, for a reader that does not ask which are missing.
 fn check_every_row(frame: &Scheduled) -> Result<(), LowerError> {
-    if frame.left_by().is_some() {
+    let layout = frame.layout();
+    if !layout.sparse().is_empty() {
+        return Err(not_built(frame, "reading lists that have only some places"));
+    }
+    if layout.rows == Rows::Some {
         return Err(not_built(frame, "reading rows that can be missing"));
     }
     match frame.kind() {
@@ -160,13 +168,18 @@ fn not_built(frame: &Scheduled, form: &'static str) -> LowerError {
     }
 }
 
-/// The most entries that a row has in the plan of a frame: the places that a stored list has, or the cells of a
-/// tile of a product.
-fn width(frame: &Scheduled) -> usize {
+/// The most entries that a row has in the plan of a frame: the places that a stored list has, which is an average
+/// if they do not all have the same, or the cells of a tile of a product.
+fn width(frame: &Scheduled, source: &dyn Source) -> usize {
+    if let ScheduledKind::Strips(read) = frame.kind()
+        && !read.layout.sparse().is_empty()
+    {
+        return source.length(read);
+    }
     let of_inputs = frame.inputs().into_iter();
     let of_inputs = of_inputs
         .filter(|input| !input.is_materialized())
-        .map(width);
+        .map(|input| width(input, source));
     let read = match frame.kind() {
         ScheduledKind::Read { parts, .. } => &parts[..],
         _ => &[],
@@ -301,7 +314,7 @@ impl<'a> Lowering<'a> {
         filled: Filled,
     ) -> Result<LogicalPlan, LowerError> {
         let name = format!("materialized_{}", self.materialized.len());
-        let width = width(frame);
+        let width = width(frame, self.source);
         self.materialized.push((Step { plan, width }, filled));
         let scan = LogicalPlanBuilder::scan(name, provider_as_source(table), None)?;
         Ok(scan.build()?)
@@ -563,11 +576,11 @@ impl<'l> Lines<'l, '_> {
         if inputs().any(is_numbers) {
             return self.either();
         }
-        inputs().try_for_each(|input| check_every_row(&input.frame))?;
         let mut outputs = self.statement.outputs.iter();
         if outputs.any(|output| matches!(output.body, ScheduledBody::Branches(_))) {
             return self.tiled();
         }
+        inputs().try_for_each(|input| check_every_row(&input.frame))?;
         let mut relations = self
             .statement
             .inputs
@@ -1427,12 +1440,13 @@ impl<'l> Lines<'l, '_> {
     /// γ[block; first(lists of S), tile(first)(from, to, …)](OrderedUnion[block](S, branches))
     /// ```
     ///
-    /// A row of `S` covers no place, and is the first of its block. So every block has a tile, and its row
+    /// An input row is a column of a tile, with lists of `from`, `to` and the values. Those of `S` are empty, and is the first of its block. So every block has a tile, and its row
     /// is done when the block is. A join with `S` after the aggregate would collect a batch of tiles.
     fn tiled(&self) -> Result<LogicalPlan, LowerError> {
         let base = self.statement.extends.as_ref();
         let base = base.ok_or_else(|| self.not_built("branches that extend no frame"))?;
         let base = self.statement.input(base)?;
+        check_every_row(&base.frame)?;
         let ([top], [(block, _)]) = (base.frame.top(), &self.statement.top[..]) else {
             return Err(self.not_built("tiles at two top-level variables"));
         };
@@ -1441,7 +1455,9 @@ impl<'l> Lines<'l, '_> {
         let lists = base.frame.fields();
 
         let mut sites = vec![(Name::from(BLOCK), column(&top.role))];
-        sites.extend([FROM, TO, AT_COL].map(|name| (name.into(), int(0))));
+        let no_places = literal(&HailType::array(COORDINATE), &Value::Array(vec![]));
+        sites.extend([FROM, TO].map(|name| (name.into(), no_places.clone())));
+        sites.push((AT_COL.into(), int(0)));
         let mut columns = vec![(block.clone(), column(BLOCK))];
         let mut aggregates = Vec::new();
         for (i, list) in lists.iter().enumerate() {
@@ -1472,7 +1488,8 @@ impl<'l> Lines<'l, '_> {
                     list.ok_or_else(|| self.not_built("a tile whose rows are not listed"))?;
                 sites.push((LENGTH.into(), length(column(&list.name))));
             }
-            sites.push((sent(i), literal(ty, &Value::NA)));
+            let none = literal(&HailType::array(ty.clone()), &Value::Array(vec![]));
+            sites.push((sent(i), none));
             let args = [FROM, TO, LENGTH, AT_COL].map(column).into_iter();
             let args = args.chain([self.count(col)?, column(&sent(i))]).collect();
             let tile = aggregate_udf(TILE_OF_FIRST.into(), tile, false).call(args);
@@ -1506,14 +1523,15 @@ impl<'l> Lines<'l, '_> {
         Ok(project(tiles, columns)?)
     }
 
-    /// What one branch sends to the tiles: a row for each row of its input, with the places that it covers.
+    /// What one branch sends to the tiles: a row for each row of its input, with lists of the places that each
+    /// of its calls or runs covers, and of the values.
     fn branch(
         &self,
         base: &ScheduledInput,
         block: Option<&Name>,
         i: usize,
     ) -> Result<LogicalPlan, LowerError> {
-        // An input row is there where the flag is true, and only there, so it is not looked at again.
+        // A place is in the lists where the flag is true, and only there, so it is not looked at again.
         let mut found: Option<&ScheduledInput> = None;
         for output in &self.statement.outputs {
             let weight = output
@@ -1535,8 +1553,10 @@ impl<'l> Lines<'l, '_> {
             found = Some(input);
         }
         let input = found.ok_or_else(|| self.not_built("a branch that reads nothing"))?;
-        let [of_block, of_col, along] = input.frame.top() else {
-            return Err(self.not_built("a branch of what is not in strips"));
+        let layout = input.frame.layout();
+        let ([of_block, of_col], [(along, coord)]) = (input.frame.top(), &layout.sparse()[..])
+        else {
+            return Err(self.not_built("a branch of what is not in lists for each strip"));
         };
         let nested = &self.statement.outputs[0].nested;
         let same = self.statement.outputs.iter();
@@ -1546,7 +1566,7 @@ impl<'l> Lines<'l, '_> {
         ) else {
             return Err(self.not_built("tiles that are not over the same two variables"));
         };
-        let at = match input.at.get(&along.role) {
+        let at = match input.at.get(*along) {
             Some(ScheduledSubscript::Through(at))
                 if at.input == base.name
                     && input.var(&of_block.role) == block
@@ -1573,9 +1593,13 @@ impl<'l> Lines<'l, '_> {
             ],
         )?;
         // A coordinate is a stretch of one.
-        let ends = match &along.coord.columns(&along.role)[..] {
-            [(place, _)] => [column(place), column(place) + int(1)],
-            [(lo, _), (hi, _)] => [column(lo), column(hi)],
+        let (ends, listed) = match &coord.columns(along)[..] {
+            [(place, ty)] => {
+                let next = element(0, &ty.arrow()) + int(1);
+                let next = zip_map(vec![column(place)], next);
+                ([column(place), next], column(place))
+            }
+            [(lo, _), (hi, _)] => ([column(lo), column(hi)], column(lo)),
             _ => return Err(self.not_built("a branch with a coordinate of several columns")),
         };
         let [from, to] = ends.map(|end| searchsorted(vec![column(PLACES)], vec![end]));
@@ -1587,10 +1611,11 @@ impl<'l> Lines<'l, '_> {
             (AT_COL.into(), column(&of_col.role)),
         ];
         let mut scope = Scope::default();
+        scope.lengths.insert(row.clone(), length(listed));
         for field in input.frame.fields() {
             let read = Read {
                 expr: stored(&input.frame, field),
-                over: None,
+                over: (field.stored == Stored::Column).then(|| row.clone()),
             };
             let name = FieldRef::new(&input.name, &field.name);
             scope.reads.insert(name, read);
@@ -1606,7 +1631,7 @@ impl<'l> Lines<'l, '_> {
             {
                 return Err(self.not_built("a branch that computes from two inputs"));
             }
-            columns.push((sent(j), scope.value(value)));
+            columns.push((sent(j), scope.list(value, row)));
         }
         let rows = self.lowering.relations[&input.frame].clone();
         let on = (vec![of_block.role.as_ref()], vec![LISTED]);

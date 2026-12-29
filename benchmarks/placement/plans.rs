@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow::array::{AsArray, RecordBatch};
-use arrow::datatypes::{DataType, Float64Type, Int64Type, SchemaRef};
+use arrow::datatypes::{DataType, Field, Float64Type, Int64Type, Schema, SchemaRef};
 use async_trait::async_trait;
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::{Column, JoinType, NullHandling, Result, ScalarValue, UnnestOptions};
@@ -34,17 +34,13 @@ use hail_core::aggregators::{Aggregator, over, resolve, tile_of_first};
 use hail_core::functions::lists::{element, searchsorted, shared, unshared, zip_map};
 use hail_core::types::HailType;
 use hail_exec::df_ext::{
-    BufferLastMerge, ColumnsFirst, MergeSorted, NumberParametersLast, OrderedUnion, Planner,
-    RangesExec, aggregate_udf, in_row_udf, register,
+    BufferLastMerge, ColumnsFirst, ENTRIES_IN_A_BATCH, MergeSorted, NumberParametersLast,
+    OrderedUnion, PackExec, Planner, RangesExec, aggregate_udf, in_row_udf, register,
 };
 use tokio::runtime::Runtime;
 
-use super::kernels::{Scatter, TileOfLists, at, covered, search};
-use super::pack::{PackExec, packed};
+use super::kernels::{Scatter, TileOfRows, at, covered};
 use super::{ROWS, files, loops};
-
-/// The entries of a batch of lists, as in `engine`.
-pub const ENTRIES_IN_A_BATCH: usize = 128_000;
 
 /// The files of a frame, one for each strip, in ranges of strips. It is what the prototype's own scan
 /// makes, for either placement.
@@ -78,10 +74,19 @@ impl Strips {
 #[async_trait]
 impl TableProvider for Strips {
     fn schema(&self) -> SchemaRef {
-        match self.is_packed {
-            true => packed(&self.schema),
-            false => Arc::clone(&self.schema),
+        if !self.is_packed {
+            return Arc::clone(&self.schema);
         }
+        // After the strip and the sample.
+        let fields = self.schema.fields().iter().enumerate();
+        let fields = fields.map(|(i, field)| match i {
+            0 | 1 => field.as_ref().clone(),
+            _ => {
+                let list = DataType::new_list(field.data_type().clone(), true);
+                Field::new(field.name(), list, field.is_nullable())
+            }
+        });
+        Arc::new(Schema::new(fields.collect::<Vec<_>>()))
     }
 
     fn table_type(&self) -> TableType {
@@ -115,6 +120,10 @@ impl TableProvider for Strips {
         if !columns.contains(&0) {
             columns.push(0);
         }
+        // Without the sample, there would be fewer lists.
+        if self.is_packed && !columns.contains(&1) {
+            columns.push(1);
+        }
         let scan = FileScanConfigBuilder::new(url, Arc::new(source))
             .with_file_groups(groups.collect())
             .with_output_partitioning(Some(Partitioning::UnknownPartitioning(ends.len() - 1)))
@@ -125,20 +134,22 @@ impl TableProvider for Strips {
         let key = [of(0), of(1)].into_iter().map_while(|place| place);
         let cuts = self.cuts.iter();
         let cuts = cuts.map(|cut| vec![ScalarValue::Int64(Some(*cut as i64))]);
-        let mut scan: Arc<dyn ExecutionPlan> = DataSourceExec::from_data_source(scan);
+        let scan = DataSourceExec::from_data_source(scan);
+        let key: Vec<usize> = key.collect();
+        let mut ranges: Arc<dyn ExecutionPlan> =
+            Arc::new(RangesExec::try_new(scan, key.clone(), cuts.collect())?);
         if self.is_packed {
-            scan = Arc::new(PackExec::new(scan));
+            ranges = Arc::new(PackExec::try_new(ranges, key, ENTRIES_IN_A_BATCH)?);
         }
-        let ranges = RangesExec::try_new(scan, key.collect(), cuts.collect())?;
         if columns.len() == asked.len() {
-            return Ok(Arc::new(ranges));
+            return Ok(ranges);
         }
         let asked = (0..asked.len()).map(|i| {
             let name = ranges.schema().field(i).name().clone();
             ProjectionExpr::new(Arc::new(PhysicalColumn::new(&name, i)), name)
         });
         let asked: Vec<_> = asked.collect();
-        Ok(Arc::new(ProjectionExec::try_new(asked, Arc::new(ranges))?))
+        Ok(Arc::new(ProjectionExec::try_new(asked, ranges)?))
     }
 }
 
@@ -396,10 +407,7 @@ impl Bench {
                 shared(col(key), &ty).alias("places"),
                 length().alias("height"),
             ])?;
-            let [from, to] = ends.map(|end| match in_lists {
-                true => search(col("places"), end),
-                false => searchsorted(vec![col("places")], vec![end]),
-            });
+            let [from, to] = ends.map(|end| searchsorted(vec![col("places")], vec![end]));
             let on = (vec!["strip"], vec!["of"]);
             let rows = self.scan(form, name);
             let joined = rows.join(places.build()?, JoinType::Inner, on, None)?;
@@ -424,25 +432,17 @@ impl Bench {
         let union = OrderedUnion::try_new(vec![of_sites, calls, blocks], vec!["block".into()])?;
 
         let width = lit(self.samples as i64);
-        let args = |names: [&str; 5]| names.map(col).to_vec();
-        let tile = if in_lists {
-            let mut args = args(["from", "to", "value", "height", "sample"]);
-            args.push(width);
-            let tile = TileOfLists::of_first(&HailType::Int32);
-            aggregate_udf("tile(over(first))".into(), tile, false).call(args)
-        } else {
-            let mut args = args(["from", "to", "height", "sample", "value"]);
-            args.insert(4, width);
-            let tile = tile_of_first(&HailType::Int32).unwrap();
-            aggregate_udf("tile(first)".into(), tile, false).call(args)
+        let mut args = ["from", "to", "height", "sample", "value"]
+            .map(col)
+            .to_vec();
+        args.insert(4, width);
+        let tile = match in_lists {
+            true => tile_of_first(&HailType::Int32).unwrap(),
+            false => TileOfRows::of_first(&HailType::Int32),
         };
-        let view = DataType::ListView(Arc::new(arrow::datatypes::Field::new_list_field(
-            DataType::Int32,
-            true,
-        )));
-        let views = DataType::List(Arc::new(arrow::datatypes::Field::new_list_field(
-            view, true,
-        )));
+        let tile = aggregate_udf("tile(first)".into(), tile, false).call(args);
+        let view = DataType::ListView(Arc::new(Field::new_list_field(DataType::Int32, true)));
+        let views = DataType::List(Arc::new(Field::new_list_field(view, true)));
         let options = UnnestOptions::new().with_null_handling(NullHandling::Drop);
         let mean = function("mean", &[HailType::Int32]);
         let mean = in_row_udf("over(mean)".into(), over(mean), false);

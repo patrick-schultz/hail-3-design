@@ -11,7 +11,8 @@ use datafusion::logical_expr::{LogicalPlan, LogicalPlanBuilder};
 use datafusion::physical_plan::displayable;
 use datafusion::prelude::SessionConfig;
 use hail_core::frames::{
-    Action, Dimension, FieldType, FrameKind, Scheduled, ScheduledAction, ScheduledKind, StoredFrame,
+    Action, Dimension, FieldType, FrameKind, ReadStrips, Scheduled, ScheduledAction, ScheduledKind,
+    StoredFrame,
 };
 use hail_core::layout::{Layout, Level, Rows, Stored, StoredField, schema};
 use hail_core::model::{ModelFrame, OnError, eval, eval_in_blocks};
@@ -36,6 +37,10 @@ pub struct Memory<'a> {
 }
 
 impl Source for Memory<'_> {
+    fn length(&self, _: &ReadStrips) -> usize {
+        unreachable!("nothing is in strips")
+    }
+
     fn scan(&self, frame: &Scheduled) -> Result<LogicalPlan, DataFusionError> {
         let ScheduledKind::Read { parts, .. } = frame.kind() else {
             panic!("only a read is scanned")

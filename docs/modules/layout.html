@@ -50,7 +50,7 @@ pub struct StoredField {
 }
 pub enum Rows   { Every, Some }
 pub enum Coord  { Position, Kept, Key, Flat, Run }  // a number; the same with gaps; the key itself, a column for each field; for a place in a block, its number in the dimension that is cut; or `lo` and `hi`
-pub enum Level  { Dense, Sparse(Coord) }  // `[c]`: a value at every place; `{c}`: only at some
+pub enum Level  { Dense, Sparse(Coord) }  // `[c]`: a value at every place; `[sparse c]`: only at some
 pub enum Stored { Column, Constant(Value), Coordinate, InKey }   // no column of its own if it is the same on every row, or is the row’s coordinate or a field of it
 pub struct DatasetType { pub dimensions: Vec&lt;StoredDimension&gt;, pub frames: Vec&lt;(Name, Layout)&gt; }
 pub struct StoredDimension { pub name: Name, pub key: Vec&lt;Name&gt;, pub continuous: bool, pub strips: Option&lt;Name&gt; }   // the blocks it is cut into, which dimensions can share
@@ -60,6 +60,11 @@ pub struct Cut { pub block: BlockId, pub within: u32 }   // `within` is 0 unless
 pub struct BlockBox { pub ranges: Vec&lt;(Name, Vec&lt;Range&lt;Cut&gt;&gt;)&gt; }   // what one task reads
 pub enum BoxOrder { Blocked, FullWidth }
 
+impl Layout {
+    pub fn sparse(&amp;self) -&gt; Vec&lt;(&amp;Name, &amp;Coord)&gt;;   // the nested variables that have only some places
+    pub fn places(&amp;self) -&gt; Vec&lt;(Name, HailType)&gt;;     // the columns that have those places, as lists
+    pub fn unnested(&amp;self) -&gt; Layout;                  // the same with a row for each place, as a file can hold it
+}
 pub fn validate(layout: &amp;Layout) -&gt; Result&lt;(), LayoutError&gt;;
 pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the frame’s relation</code></pre>
 
@@ -125,7 +130,7 @@ K[][c1]     0  1  2                 # packed: up is the list [1, 3, 4]</code></p
     <pre><code># dense: lists over the columns of a block
 E   [row, cb]                    {GT[c], DP[c]}
 # the calls of a sample in a strip, as lists
-V   [strip, cb, j]               {LGT[sparse v] fill NA, LAD[sparse v] fill NA, present[sparse v] = True fill False}
+V   [strip, cb, j]               {LGT[sparse v : variant] fill NA, present[sparse v : variant] = True fill False}
 # its runs of loci, as lists
 Ref [strip, cb, j]               {DP[sparse p : run] fill NA, GQ[sparse p : run] fill NA}
 # a block-sparse matrix: one row per stored tile
@@ -143,7 +148,8 @@ A   [rb, cb]                     {x[r, c] fill 0.0}</code></pre>
       With one, some may be missing.</li>
       <li><strong>What a missing row reads as.</strong>
       The value after <code>fill</code> is the <a href="../glossary.html#fill">fill</a>: <code>NA</code> or a constant.
-      A nested variable after <code>sparse</code>, as in <code>GT[sparse c]</code>, holds only some places, and the others read as the fill too.</li>
+      A nested variable after <code>sparse</code>, as in <code>GT[sparse c]</code>, holds only some places, and the others read as the fill too.
+      Its places are a list next to the values, and a <code>:</code> says how they are stored if not as places: <code>v : variant</code> is <code>Flat</code>, and <code>p : run</code> is <code>Run</code>.</li>
     </ul>
     <p>
       How a dimension is cut into blocks is not part of the layout.
@@ -227,7 +233,7 @@ runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 
           <tr>
             <td>Variant calls <code>V</code></td>
             <td><code>[st, cb, j]</code></td>
-            <td><code>[sparse v]</code></td>
+            <td><code>[sparse v : variant]</code></td>
             <td><code>NA</code></td>
           </tr>
           <tr>
@@ -308,7 +314,7 @@ col    = (cb, c)</code></pre>
 
 VDS:           G, C
                R   [variant]      {locus, alleles, allele_ids, …}  one row per variant
-               V   [strip, cb, j]  {LA[sparse v] fill NA, LGT[sparse v] fill NA, …}     LA holds allele ids
+               V   [strip, cb, j]  {LA[sparse v : variant] fill NA, LGT[sparse v : variant] fill NA, …}     LA holds allele ids
                Ref [strip, cb, j]  {DP[sparse p : run] fill NA, GQ[sparse p : run] fill NA, …}   runs over the genome
 
 BlockMatrix:   A   [rb, cb]       {x[r, c] fill 0.0}
@@ -649,7 +655,7 @@ Table:         G
       <div class="decision-title">Plans read calls and reference blocks as lists, and each file format chooses how to store them</div>
       <p>
         What a plan costs on sparse entries is mostly per row that DataFusion handles, and a list makes one row of the calls of a sample in a strip.
-        Hand-written plans for the counts of <code>sample_qc</code> took 1.4 to 2.7 times as long on a row for each call or block, and those for dense calls 1.1 to 1.25 times (<a href="storage.html#rows-as-lists">the times</a>).
+        Hand-written plans for the counts of <code>sample_qc</code> took 1.4 to 2.9 times as long on a row for each call or block, and those for dense calls 1.2 to 1.5 times (<a href="storage.html#rows-as-lists">the times</a>).
         How a file stores the lists is a separate choice, because the fastest file for one format need not be for another.
       </p>
       <p>

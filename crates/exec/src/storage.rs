@@ -73,7 +73,7 @@ use hail_core::types::{HailType, Name, Value, from_arrow, key_order, to_arrow};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::df_ext::RangesExec;
+use crate::df_ext::{ENTRIES_IN_A_BATCH, PackExec, RangesExec};
 use crate::lower::Source;
 use crate::primitives::column;
 
@@ -643,7 +643,7 @@ impl StoredDataset {
     }
 }
 
-/// The files of a dimension, read as ranges of its key.
+/// The files of a dimension, read as ranges of its key. The rows can be given as lists.
 #[derive(Debug)]
 struct InRanges {
     /// All of them, in order.
@@ -652,6 +652,16 @@ struct InRanges {
     /// The whole key, with its types. The cuts are by its first fields.
     key: Vec<(Name, HailType)>,
     cuts: Cuts,
+    lists: Option<InLists>,
+}
+
+/// Rows that are given as lists, one for each value of the first fields of their key.
+#[derive(Clone, Debug)]
+struct InLists {
+    /// How many fields those are.
+    by: usize,
+    /// The columns, which are those of the files in the same order.
+    schema: SchemaRef,
 }
 
 impl InRanges {
@@ -705,7 +715,10 @@ impl InRanges {
 #[async_trait]
 impl TableProvider for InRanges {
     fn schema(&self) -> SchemaRef {
-        self.table.schema()
+        match &self.lists {
+            Some(lists) => Arc::clone(&lists.schema),
+            None => self.table.schema(),
+        }
     }
 
     fn table_type(&self) -> TableType {
@@ -716,6 +729,12 @@ impl TableProvider for InRanges {
         &self,
         filters: &[&Expr],
     ) -> DfResult<Vec<TableProviderFilterPushDown>> {
+        if self.lists.is_some() {
+            return Ok(vec![
+                TableProviderFilterPushDown::Unsupported;
+                filters.len()
+            ]);
+        }
         self.table.supports_filters_pushdown(filters)
     }
 
@@ -729,13 +748,16 @@ impl TableProvider for InRanges {
         let schema = self.schema();
         let every: Vec<usize> = (0..schema.fields().len()).collect();
         let asked = projection.unwrap_or(&every);
-        // The fields that are cut by say where a partition ends, whether or not anything else reads them.
+        // The fields that are cut by say where a partition ends, and those that lists are by where a list does,
+        // whether or not anything else reads them. Without the column of a VDS, there would be fewer lists.
+        let by = self.lists.as_ref().map_or(0, |lists| lists.by);
+        let needed = by.max(self.cuts.by.len());
         let mut columns = asked.to_vec();
         let mut key = Vec::new();
         for (i, (name, _)) in self.key.iter().enumerate() {
             let column = schema.index_of(name)?;
             let place = columns.iter().position(|other| *other == column);
-            if place.is_none() && i >= self.cuts.by.len() {
+            if place.is_none() && i >= needed {
                 break;
             }
             key.push(place.unwrap_or_else(|| {
@@ -754,16 +776,25 @@ impl TableProvider for InRanges {
         let cuts = self.cuts.at.iter();
         let cuts = cuts.map(|cut| self.key.iter().zip(cut).map(value).collect());
         let cuts = cuts.collect::<DfResult<_>>()?;
+        let of_lists = key[..by].to_vec();
         let ranges = RangesExec::try_new(self.regrouped(&scan)?, key, cuts)?;
+        let rows: Arc<dyn ExecutionPlan> = match by {
+            0 => Arc::new(ranges),
+            _ => Arc::new(PackExec::try_new(
+                Arc::new(ranges),
+                of_lists,
+                ENTRIES_IN_A_BATCH,
+            )?),
+        };
         if columns.len() == asked.len() {
-            return Ok(Arc::new(ranges));
+            return Ok(rows);
         }
         let asked = (0..asked.len()).map(|i| {
-            let name = ranges.schema().field(i).name().clone();
+            let name = rows.schema().field(i).name().clone();
             ProjectionExpr::new(Arc::new(Column::new(&name, i)), name)
         });
         let asked: Vec<_> = asked.collect();
-        Ok(Arc::new(ProjectionExec::try_new(asked, Arc::new(ranges))?))
+        Ok(Arc::new(ProjectionExec::try_new(asked, rows)?))
     }
 }
 
@@ -843,6 +874,7 @@ impl Datasets {
         let (_, table) = dataset.in_strips(dataset.directory(name), &read.cuts)?;
         let schema = table.schema();
         let coordinates = read.layout.coordinates().into_iter();
+        let coordinates = coordinates.chain(read.layout.places());
         let mut columns: Vec<Name> = coordinates.map(|(name, _)| name).collect();
         let fields = read.layout.fields.iter();
         let fields = fields.filter(|field| field.stored == Stored::Column);
@@ -856,6 +888,11 @@ impl Datasets {
 }
 
 impl Source for Datasets {
+    fn length(&self, read: &ReadStrips) -> usize {
+        let stored = self.stored(&read.frame);
+        stored.map_or(1, |(dataset, name)| dataset.length(name))
+    }
+
     fn scan(&self, frame: &Scheduled) -> Result<LogicalPlan, DataFusionError> {
         let (parts, cuts) = match frame.kind() {
             ScheduledKind::Read { parts, cuts } => (parts, cuts),
@@ -899,6 +936,7 @@ impl Source for Datasets {
                     ends: dataset.ends[dimension].clone(),
                     key: key.cloned().zip(types).collect(),
                     cuts: cuts.clone(),
+                    lists: None,
                 })
             }
         };

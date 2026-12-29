@@ -100,7 +100,7 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       DataFusion makes batches of up to 8,192 rows, however wide they are.
       At 4,000 samples such a batch has 33M entries.
       So this module sets the number of rows for each plan: <strong>128,000 entries, divided by the entries in a row</strong>, and at least one row.
-      The width is that of the lists the plan reads, which <a href="lower.html"><code>lower</code></a> returns with the plan.
+      The width is that of the lists the plan reads, on average if they differ, which <a href="lower.html"><code>lower</code></a> returns with the plan.
     </p>
     <p>
       This is a call rate for each row, over 48M generated entries in 12,000 rows of 4,000, with 12 partitions in one process <em>(run on 56.0.0)</em>:

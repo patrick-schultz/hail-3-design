@@ -821,6 +821,11 @@ struct TileCase {
 /// The group, the five places, the value and the weight.
 type TileRow = (usize, [Value; 5], Value, Value);
 
+/// Whether two of them can be in the lists of one input row, which has one column of one tile, and a weight.
+fn is_one_list(a: &TileRow, b: &TileRow) -> bool {
+    (a.0, &a.1[2..], &a.3) == (b.0, &b.1[2..], &b.3)
+}
+
 fn tile_case(choices: &mut Choices) -> TileCase {
     let types = [
         HailType::Int32,
@@ -835,6 +840,8 @@ fn tile_case(choices: &mut Choices) -> TileCase {
     let sizes: Vec<[usize; 2]> = (0..3).map(|_| size()).collect();
     let weighted = choices.below(2) == 1;
     let int = |i: usize| Value::Int64(i64::try_from(i).unwrap());
+    // With few, a group can have none that says how large its tile is.
+    let count = if choices.one_in(4) { 4 } else { 40 };
     let mut row = || {
         let group = choices.below(3);
         let [rows, cols] = sizes[group];
@@ -852,9 +859,19 @@ fn tile_case(choices: &mut Choices) -> TileCase {
             places[choices.below(5)] = Value::NA;
         }
         let value = values::exact_value(choices, &ty);
-        (group, places, value, weight(choices, WeightType::Bool))
+        let row = (group, places, value, weight(choices, WeightType::Bool));
+        (row, choices.one_in(3))
     };
-    let rows = (0..40).map(|_| row()).collect();
+    let mut rows: Vec<TileRow> = Vec::new();
+    for _ in 0..count {
+        let (mut row, is_alone) = row();
+        // In the lists of the one before it, if they have one group.
+        if let Some(before) = rows.last().filter(|before| !is_alone && before.0 == row.0) {
+            row.1[2..].clone_from_slice(&before.1[2..]);
+            row.3 = before.3.clone();
+        }
+        rows.push(row);
+    }
     TileCase {
         ty,
         sizes,
@@ -868,25 +885,49 @@ impl TileCase {
         State::new(tile_of_first(&self.ty).unwrap(), 3)
     }
 
-    /// Each value is in a list of its own if the aggregator takes lists.
+    /// Each input row is in a list of its own for `over`.
     fn update(&self, state: &mut State, rows: &[TileRow]) {
-        let in_lists = matches!(state.aggregator.signature().args[0], HailType::Array(_));
-        let column = |ty: &HailType, value: &dyn Fn(&TileRow) -> Value| {
-            let values = rows.iter().map(value);
+        let in_lists = state.aggregator.signature().args[2] != HailType::Int64;
+        let lists: Vec<&[TileRow]> = rows.chunk_by(is_one_list).collect();
+        let column = |ty: &HailType, value: &dyn Fn(&[TileRow]) -> Value| {
+            let values = lists.iter().map(|list| value(list));
             if in_lists {
                 let lists: Vec<_> = values.map(|value| Value::Array(vec![value])).collect();
                 return to_arrow(&HailType::array(ty.clone()), &lists);
             }
             to_arrow(ty, &values.collect::<Vec<_>>())
         };
-        let mut args: Vec<ArrayRef> = (0..5)
-            .map(|i| column(&HailType::Int64, &|row| row.1[i].clone()))
-            .collect();
-        args.push(column(&self.ty, &|row| row.2.clone()));
+        let list = |list: &[TileRow], value: &dyn Fn(&TileRow) -> Value| {
+            let is_empty = |row: &TileRow| match &row.1[..2] {
+                [Value::Int64(from), Value::Int64(to)] => from >= to,
+                _ => true,
+            };
+            // If they are sent nowhere, they need not be there.
+            if list.iter().all(is_empty) {
+                return Value::Array(vec![]);
+            }
+            Value::Array(list.iter().map(value).collect())
+        };
+        let ints = HailType::array(HailType::Int64);
+        let [from, to] = [0, 1].map(|i| {
+            column(&ints, &|of| match (i, &of[0].1[2]) {
+                // An input row with no list changes nothing, as one with no size.
+                (1, Value::NA) => Value::NA,
+                _ => list(of, &|row| row.1[i].clone()),
+            })
+        });
+        let size = |of: &[TileRow]| match &of[0].1[2] {
+            Value::NA => Value::Int64(i64::try_from(self.sizes[of[0].0][0]).unwrap()),
+            size => size.clone(),
+        };
+        let mut args: Vec<ArrayRef> = vec![from, to, column(&HailType::Int64, &size)];
+        args.extend([3, 4].map(|i| column(&HailType::Int64, &|of| of[0].1[i].clone())));
+        let values = HailType::array(self.ty.clone());
+        args.push(column(&values, &|of| list(of, &|row| row.2.clone())));
         let weights = self
             .weighted
-            .then(|| column(&HailType::Bool, &|row| row.3.clone()));
-        let groups: Vec<usize> = rows.iter().map(|row| row.0).collect();
+            .then(|| column(&HailType::Bool, &|of| of[0].3.clone()));
+        let groups: Vec<usize> = lists.iter().map(|list| list[0].0).collect();
         let groups = Groups::Explicit(&groups);
         let state = &mut state.state;
         state.update(&args, groups, weights.as_ref(), 3).unwrap();
@@ -894,7 +935,7 @@ impl TileCase {
 
     /// The first value that reaches each cell, looked for one cell at a time.
     fn expected(&self, group: usize) -> Value {
-        let has_places = |places: &[Value; 5]| !places.contains(&Value::NA);
+        let has_places = |places: &[Value; 5]| !places[2..].contains(&Value::NA);
         let own = self.rows.iter().filter(|row| row.0 == group);
         let own: Vec<_> = own.filter(|(_, places, ..)| has_places(places)).collect();
         if own.is_empty() {
@@ -904,7 +945,7 @@ impl TileCase {
             let [row, col] = [row, col].map(|place| i64::try_from(place).unwrap());
             let mut sent = own.iter().filter(|(_, places, _, weight)| {
                 let [Value::Int64(from), Value::Int64(to), _, Value::Int64(at), _] = places else {
-                    unreachable!("none is missing")
+                    return false;
                 };
                 let counts = !self.weighted || *weight == Value::Bool(true);
                 counts && (*from..*to).contains(&row) && *at == col
@@ -933,6 +974,7 @@ proptest! {
 
         // As two states that are merged into other groups.
         let mut merged = case.state();
+        let at = at.min(case.rows.len());
         for rows in [&case.rows[..at], &case.rows[at..]] {
             let mut state = case.state();
             case.update(&mut state, rows);
@@ -965,12 +1007,15 @@ proptest! {
 fn a_tile_rejects_places_it_does_not_have() {
     let update = |rows: &[[i64; 5]]| {
         let tile = tile_of_first(&HailType::Int32).unwrap();
-        let column = |i: usize| {
-            let column: Vec<Value> = rows.iter().map(|row| Value::Int64(row[i])).collect();
-            to_arrow(&HailType::Int64, &column)
+        let column =
+            |i: usize| -> Vec<Value> { rows.iter().map(|row| Value::Int64(row[i])).collect() };
+        let lists = |ty: HailType, column: Vec<Value>| {
+            let lists = column.into_iter().map(|value| Value::Array(vec![value]));
+            to_arrow(&HailType::array(ty), &lists.collect::<Vec<_>>())
         };
-        let mut args: Vec<ArrayRef> = (0..5).map(column).collect();
-        args.push(to_arrow(&HailType::Int32, &vec![Value::NA; rows.len()]));
+        let mut args = [0, 1].map(|i| lists(HailType::Int64, column(i))).to_vec();
+        args.extend([2, 3, 4].map(|i| to_arrow(&HailType::Int64, &column(i))));
+        args.push(lists(HailType::Int32, vec![Value::NA; rows.len()]));
         let groups = vec![0; rows.len()];
         tile.state()
             .update(&args, Groups::Explicit(&groups), None, 1)

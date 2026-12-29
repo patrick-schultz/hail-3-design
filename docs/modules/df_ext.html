@@ -139,16 +139,19 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
     </p>
     <ul>
       <li><strong>DataFusion can make the same lists, at a higher price.</strong>
-      With <code>array_agg</code> by the strip and the sample, a scan took 3 to 4.5 times as long as with this operator <em>(run on 56.0.0)</em>.
+      With <code>array_agg</code> by the strip and the sample, a scan took 3 to 5 times as long as with this operator <em>(run on 56.0.0)</em>.
       For the counts on the calls, that scan alone took longer than the whole plan does with the operator.</li>
       <li><strong>A list that a batch cuts is put back together.</strong>
       The rows of the last key of a batch wait for the next one, and only they are copied.
-      The operator that was timed did not do this yet: it gave a sample two rows there, which no sum notices.</li>
+      So a key has one row, however the batches fall.</li>
       <li><strong>It asks its input for larger batches.</strong>
       <a href="engine.html#rows-in-a-batch">The number of rows in a batch</a> counts lists above it and their elements below it.
       A scan cuts its batches to the size in its context <em>(read: source.rs:462)</em>, so the operator runs its input with a context of its own.</li>
-      <li><strong>A key can have fewer columns.</strong>
-      If a plan does not read the sample, the list is over the strip.</li>
+      <li><strong>The key is what the layout says, whether or not a plan reads it.</strong>
+      Without the sample, a strip would have one row where the frame has one for each sample.
+      So the scan reads the sample all the same, and drops it above the operator.</li>
+      <li><strong>No filter goes through it yet.</strong>
+      A filter on a list has to stay above, but one on the strip or the sample could skip rows of the file.</li>
     </ul>
 
     <h3 id="ordered-union"><code>OrderedUnion</code></h3>

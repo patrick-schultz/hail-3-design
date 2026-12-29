@@ -413,7 +413,7 @@ collect F1</code></pre>
             <td>For each branch its own plan, up to a <code>π</code> that makes the new coordinates, then <code>Union</code>, or <code>OrderedUnion</code> where order is needed.
             With an aggregator, one <code>γ[coordinates; …]</code> on top.
             If the aggregator depends on order, the branch’s number is a column and a sort key.
-            The branches may place a variable differently: for dense calls a call is one row, and a run is one row that covers a range (<a href="../topics/walkthroughs.html#canary-2-standardize">Canary&nbsp;2</a>).
+            The branches may place a variable differently: for dense calls a call is one place, and a run is a range of them (<a href="../topics/walkthroughs.html#canary-2-standardize">Canary&nbsp;2</a>).
             Along concatenated columns held in lists, the <code>π</code> shifts the block number and the lists stay as they are.</td>
           </tr>
           <tr>
@@ -423,7 +423,8 @@ collect F1</code></pre>
           </tr>
           <tr>
             <td>A stored coordinate read through a list, as in <code>V.DP[strip, s, S.up[strip][v1]]</code></td>
-            <td>Join with the frame that has the list, then <code>searchsorted</code> for both ends of the stretch that the stored row covers.
+            <td>Join with the frame that has the list, then <code>searchsorted</code> for both ends of the stretch that each call or run covers.
+            It takes the calls of a sample as one list.
             The list is <a href="../topics/walkthroughs.html#shared-loci">shared between the rows</a>.</td>
           </tr>
           <tr>

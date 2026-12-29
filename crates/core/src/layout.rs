@@ -5,7 +5,7 @@
 //!
 //! A layout does not say that a variable is over blocks or over the places in one. Its [`Dimension`] does.
 //!
-//! Not built yet: nested coordinates that are not dense.
+//! Not built yet: a sparse variable next to another nested one, and dictionaries.
 
 use std::collections::BTreeSet;
 
@@ -89,10 +89,13 @@ pub fn key_column(role: &Name, field: &Name) -> Name {
 }
 
 /// How the places of a nested variable are stored.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Level {
     /// A value at every place there is, which for places in a block are those of the block on the row.
     Dense,
+    /// A value at some of them, which are stored in lists of their own, in order. The fields of a frame have
+    /// values at the same ones, so they share those lists.
+    Sparse(Coord),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,16 +115,64 @@ impl Layout {
         let top = self.top.iter();
         top.flat_map(|(role, coord)| coord.columns(role)).collect()
     }
+
+    /// The nested variables that have only some of their places, each once, and how those are stored.
+    pub fn sparse(&self) -> Vec<(&Name, &Coord)> {
+        let mut sparse: Vec<(&Name, &Coord)> = Vec::new();
+        for (role, level) in self.fields.iter().flat_map(|field| &field.nested) {
+            if let Level::Sparse(coord) = level
+                && sparse.iter().all(|(other, _)| *other != role)
+            {
+                sparse.push((role, coord));
+            }
+        }
+        sparse
+    }
+
+    /// The columns that come after the coordinates, which are lists of the places that a sparse variable has.
+    /// The type is that of a place.
+    pub fn places(&self) -> Vec<(Name, HailType)> {
+        let sparse = self.sparse().into_iter();
+        sparse
+            .flat_map(|(role, coord)| coord.columns(role))
+            .collect()
+    }
+
+    /// The same frame with a row for each place in the lists of a sparse variable.
+    #[must_use]
+    pub fn unnested(&self) -> Layout {
+        let sparse = self.sparse().into_iter();
+        let sparse = sparse.map(|(role, coord)| (role.clone(), coord.clone()));
+        let sparse: Vec<(Name, Coord)> = sparse.collect();
+        let mut fields = self.fields.clone();
+        for field in &mut fields {
+            field.nested.retain(|(_, level)| *level == Level::Dense);
+        }
+        Layout {
+            rows: match sparse.is_empty() {
+                true => self.rows,
+                false => Rows::Some,
+            },
+            top: self.top.iter().cloned().chain(sparse).collect(),
+            fields,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LayoutError {
     #[error("the name {0} is used twice")]
     RepeatedName(Name),
-    #[error("rows can be missing, and {0} does not say what it then reads as")]
+    #[error("not everything is stored, and {0} does not say what it then reads as")]
     NoFill(Name),
     #[error("{0} is stored as runs, and is not the last coordinate")]
     RunNotLast(Name),
+    #[error(
+        "the lists over {0} have only some places, and it is not the only nested variable of {1}"
+    )]
+    SparseNotAlone(Name, Name),
+    #[error("fields have different places of {0}")]
+    TwoLevels(Name),
     #[error("{0} has a fill, and everything is stored")]
     UnusedFill(Name),
     #[error("{value} is not a value of {field}, which has type {ty}")]
@@ -145,7 +196,9 @@ pub fn index_values(into: &Dimension) -> HailType {
 
 pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
     let mut columns = BTreeSet::new();
+    let sparse = layout.sparse();
     let names = layout.top.iter().map(|(name, _)| name);
+    let names = names.chain(sparse.iter().map(|(name, _)| *name));
     for name in names.chain(layout.fields.iter().map(|field| &field.name)) {
         if !columns.insert(name) {
             return Err(LayoutError::RepeatedName(name.clone()));
@@ -165,9 +218,22 @@ pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
                 return Err(LayoutError::RepeatedName(name.clone()));
             }
         }
-        match (layout.rows, &field.fill) {
-            (Rows::Some, None) => return Err(LayoutError::NoFill(field.name.clone())),
-            (Rows::Every, Some(_)) => return Err(LayoutError::UnusedFill(field.name.clone())),
+        let mut is_whole = layout.rows == Rows::Every;
+        for (role, level) in &field.nested {
+            let known = sparse.iter().find(|(name, _)| *name == role);
+            match (level, known) {
+                (Level::Dense, None) => {}
+                (Level::Sparse(_), _) if field.nested.len() > 1 => {
+                    let (role, field) = (role.clone(), field.name.clone());
+                    return Err(LayoutError::SparseNotAlone(role, field));
+                }
+                (Level::Sparse(coord), Some((_, known))) if coord == *known => is_whole = false,
+                _ => return Err(LayoutError::TwoLevels(role.clone())),
+            }
+        }
+        match (is_whole, &field.fill) {
+            (false, None) => return Err(LayoutError::NoFill(field.name.clone())),
+            (true, Some(_)) => return Err(LayoutError::UnusedFill(field.name.clone())),
             _ => {}
         }
         let constant = match &field.stored {
@@ -187,14 +253,17 @@ pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
     Ok(())
 }
 
-/// The relation of a frame with this layout. It does not hold the fills, or whether rows can be
-/// missing.
+/// The relation of a frame with this layout: the coordinates, the places of a sparse variable, and the fields.
+/// It does not hold the fills, or whether rows can be missing.
 pub fn schema(layout: &Layout) -> Schema {
     let coordinates = layout.top.iter().flat_map(|(role, coord)| {
         let is_key = matches!(coord, Coord::Key(_));
         let columns = coord.columns(role).into_iter();
         columns.map(move |(name, ty)| Field::new(name.as_ref(), ty.arrow(), is_key))
     });
+    let places = layout.places().into_iter();
+    let places =
+        places.map(|(name, ty)| Field::new(name.as_ref(), HailType::array(ty).arrow(), false));
     let columns = layout
         .fields
         .iter()
@@ -203,10 +272,8 @@ pub fn schema(layout: &Layout) -> Schema {
             let ty = field
                 .nested
                 .iter()
-                .fold(field.value.clone(), |ty, (_, level)| match level {
-                    Level::Dense => HailType::array(ty),
-                });
+                .fold(field.value.clone(), |ty, _| HailType::array(ty));
             Field::new(field.name.as_ref(), ty.arrow(), true)
         });
-    Schema::new(coordinates.chain(columns).collect::<Vec<_>>())
+    Schema::new(coordinates.chain(places).chain(columns).collect::<Vec<_>>())
 }

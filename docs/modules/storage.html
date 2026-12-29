@@ -168,32 +168,32 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
           <tr>
             <td>The counts of <code>sample_qc</code> on the calls</td>
             <td>80, 75<br />80, 740<br />20, 19</td>
-            <td>0.089<br />0.046<br />0.045</td>
-            <td>0.041<br />0.021<br />0.032</td>
-            <td>0.033<br />0.017<br />0.021</td>
-            <td>0.027<br />0.014<br />0.014</td>
+            <td>0.086<br />0.046<br />0.046</td>
+            <td>0.039<br />0.021<br />0.032</td>
+            <td>0.031<br />0.016<br />0.023</td>
+            <td>0.026<br />0.013<br />0.013</td>
           </tr>
           <tr>
             <td>Its counts on the reference data</td>
             <td>80, 75<br />80, 740<br />20, 19</td>
-            <td>0.044<br />0.194<br />0.025</td>
-            <td>0.034<br />0.132<br />0.026</td>
-            <td>0.027<br />0.117<br />0.018</td>
-            <td>0.031<br />0.150<br />0.018</td>
+            <td>0.041<br />0.184<br />0.024</td>
+            <td>0.032<br />0.126<br />0.026</td>
+            <td>0.024<br />0.104<br />0.017</td>
+            <td>0.031<br />0.142<br />0.017</td>
           </tr>
           <tr>
             <td>Dense calls, and the mean of each row</td>
             <td>80, 75<br />80, 740<br />20, 19</td>
-            <td>0.449<br />0.826<br />0.422</td>
-            <td>0.378<br />0.675<br />0.399</td>
-            <td>0.368<br />0.661<br />0.387</td>
-            <td>0.282<br />0.319<br />0.450</td>
+            <td>0.457<br />0.861<br />0.437</td>
+            <td>0.337<br />0.601<br />0.378</td>
+            <td>0.327<br />0.579<br />0.366</td>
+            <td>0.263<br />0.307<br />0.438</td>
           </tr>
         </tbody>
       </table>
     </div>
     <ul>
-      <li><strong>Reading lists from Parquet took 1.4 to 2.4 times as long as reading rows,</strong> and making lists of the rows added a tenth to a third to the read.
+      <li><strong>Reading lists from Parquet took 1.4 to 2.5 times as long as reading rows,</strong> and making lists of the rows added at most a sixth to the read.
       The files have about the same size.</li>
       <li><strong>We think that is because Parquet has no lists.</strong>
       It stores a small number with each value that says whether it starts a list, and does so again in every column.
@@ -202,7 +202,9 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
       <li><strong>Another format can be the other way around.</strong>
       Vortex, as we understand it, stores the offsets of a list apart from its elements, so its own lists may be as fast or faster.
       <a href="../../issues/vortex-in-the-prototype.md">Storing the prototype’s datasets in Vortex</a> measures it.</li>
-      <li><strong><code>dataset.json</code> says which form a file has.</strong>
+      <li><strong><code>dataset.json</code> has the number of stored calls and blocks.</strong>
+      With the number of columns and strips it gives the average length of a list, which is how <a href="engine.html#rows-in-a-batch">the size of a batch</a> is chosen.</li>
+      <li><strong><code>dataset.json</code> will say which form a file has.</strong>
       The two scans return the same relation, so one suite covers both, and nothing outside this module can tell them apart.</li>
     </ul>
     <p>

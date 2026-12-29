@@ -21,6 +21,7 @@ use datafusion_expr::{
 
 use crate::flat::Flat;
 use crate::tiles::transpose;
+use crate::types::HailType;
 
 /// The value of `body` at each place of some lists, which have one length on each row. `body` reads
 /// element `i` of the lists as `element(i, ..)`, and columns as they are. A row where a list is `NA`
@@ -278,7 +279,7 @@ impl Lists {
     }
 
     /// Where the list of a row starts in the elements, and its length. `None` if it is `NA`.
-    fn places(&self) -> impl Fn(usize) -> Option<(usize, usize)> {
+    fn places(&self) -> impl Fn(usize) -> Option<(usize, usize)> + '_ {
         let (starts, lengths) = match self.lists.as_list_view_opt::<i32>() {
             Some(views) => (&views.offsets()[..], Some(&views.sizes()[..])),
             None => (self.lists.as_list::<i32>().value_offsets(), None),
@@ -609,6 +610,10 @@ pub fn search(keys: Vec<DfExpr>, values: Vec<DfExpr>) -> DfExpr {
 
 /// How many places of the lists of a key are before some values. It takes what [`search`] does, but a key
 /// can repeat. It is `NA` if a value is.
+///
+/// Where the key has one part, there can be a list of values on each row. The result is then a list too, and
+/// has none where there is no list of values. If the values rise, as the places of the calls of a sample do,
+/// the two lists are gone through together.
 pub fn searchsorted(keys: Vec<DfExpr>, values: Vec<DfExpr>) -> DfExpr {
     searchsorted_udf().call(keys.into_iter().chain(values).collect())
 }
@@ -625,6 +630,55 @@ pub(super) fn searchsorted_udf() -> Arc<ScalarUDF> {
 }
 
 const SEARCHSORTED_NAME: &str = "searchsorted";
+
+/// How many elements of a list are before each value.
+fn count_run<T: Copy + PartialOrd>(list: &[T], values: &[T], places: &mut Vec<i64>) {
+    let search = |value: &T| list.partition_point(|element| element < value);
+    // Going along the list looks at each element once, and a search at a few for each value.
+    let steps = list.len().max(2).ilog2() as usize;
+    if values.len() * steps <= 2 * list.len() {
+        places.extend(values.iter().map(|value| search(value) as i64));
+        return;
+    }
+    let (mut place, mut before) = (0, None);
+    places.extend(values.iter().map(|value| {
+        if before.is_some_and(|before| *value < before) {
+            place = search(value);
+        }
+        before = Some(*value);
+        while place < list.len() && list[place] < *value {
+            place += 1;
+        }
+        place as i64
+    }));
+}
+
+/// [`searchsorted`] for lists of values, where no element is `NA`.
+fn count_runs<T: ArrowPrimitiveType>(key: &Lists, values: &Flat) -> Option<Vec<i64>>
+where
+    T::Native: PartialOrd,
+{
+    let elements = key.elements().as_primitive_opt::<T>()?;
+    let asked = values.elements[0].as_primitive_opt::<T>()?;
+    if elements.null_count() + asked.null_count() > 0 {
+        return None;
+    }
+    let at = key.places();
+    let mut places = Vec::with_capacity(asked.len());
+    for (row, ends) in values.offsets.windows(2).enumerate() {
+        let asked =
+            &asked.values()[ends[0].cast_unsigned() as usize..ends[1].cast_unsigned() as usize];
+        if !asked.is_empty() {
+            let (start, length) = at(row)?;
+            count_run(
+                &elements.values()[start..start + length],
+                asked,
+                &mut places,
+            );
+        }
+    }
+    Some(places)
+}
 
 /// Both functions, which are told apart by their names.
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -682,8 +736,14 @@ impl ScalarUDFImpl for Search {
             DataType::List(element) | DataType::ListView(element) => element.data_type() == value,
             _ => false,
         };
+        let name = self.name;
+        if let ([key], [DataType::List(value)]) = (keys, values)
+            && name == SEARCHSORTED_NAME
+            && has((key, value.data_type()))
+        {
+            return Ok(HailType::array(HailType::Int64).arrow());
+        }
         if keys.is_empty() || keys.len() != values.len() || !keys.iter().zip(values).all(has) {
-            let name = self.name;
             return plan_err!("{name} takes a list and a value for each part of a key");
         }
         Ok(DataType::Int64)
@@ -693,23 +753,37 @@ impl ScalarUDFImpl for Search {
         let (rows, is_constant) = rows_of(&args);
         let (keys, values) = args.args.split_at(args.args.len() / 2);
         let keys = keys.iter().map(Lists::new).collect::<Result<Vec<_>>>()?;
+        let values = values.iter().map(|value| value.to_array(rows));
+        let values = values.collect::<Result<Vec<_>>>()?;
+        let places: ArrayRef = match (&keys[..], &values[..]) {
+            ([key], [lists]) if key.elements().data_type() != lists.data_type() => {
+                self.of_lists(key, lists)?
+            }
+            _ => Arc::new(self.places(&keys, &values, rows)?),
+        };
+        returned(places, is_constant)
+    }
+}
+
+impl Search {
+    /// The places of a value on each row.
+    fn places(&self, keys: &[Lists], values: &[ArrayRef], rows: usize) -> Result<Int64Array> {
         let order = SortOptions {
             descending: false,
             nulls_first: false,
         };
-        let mut parts = Vec::with_capacity(keys.len());
-        for (key, value) in keys.iter().zip(values) {
-            let values = value.to_array(rows)?;
-            let compare = make_comparator(key.elements(), &values, order)?;
-            parts.push((key.places(), values, compare));
-        }
         let counts = self.name == SEARCHSORTED_NAME;
         if counts
-            && let ([key], [(_, values, _)]) = (&keys[..], &parts[..])
+            && let ([key], [values]) = (keys, values)
             && let Some(places) = count_before::<Int32Type>(key, values)
                 .or_else(|| count_before::<Int64Type>(key, values))
         {
-            return returned(Arc::new(places), is_constant);
+            return Ok(places);
+        }
+        let mut parts = Vec::with_capacity(keys.len());
+        for (key, values) in keys.iter().zip(values) {
+            let compare = make_comparator(key.elements(), values, order)?;
+            parts.push((key.places(), values, compare));
         }
         let place = |row: usize| -> Result<Option<i64>> {
             let mut starts = Vec::with_capacity(parts.len());
@@ -741,7 +815,33 @@ impl ScalarUDFImpl for Search {
             }
             Ok(i64::try_from(low).ok().filter(|_| counts))
         };
-        let places = (0..rows).map(place).collect::<Result<Int64Array>>()?;
-        returned(Arc::new(places), is_constant)
+        (0..rows).map(place).collect()
+    }
+
+    /// The places of a list of values on each row, as a list.
+    fn of_lists(&self, key: &Lists, lists: &ArrayRef) -> Result<ArrayRef> {
+        let values = Flat::new([lists]).map_err(|error| exec_datafusion_err!("{error}"))?;
+        let places = count_runs::<Int32Type>(key, &values)
+            .or_else(|| count_runs::<Int64Type>(key, &values))
+            .map(Int64Array::from);
+        let places = match places {
+            Some(places) => places,
+            // As a row for each value, which has the list of its row.
+            None => {
+                let keys = match key.is_one {
+                    true => Arc::clone(&key.lists),
+                    false => take(&key.lists, &rows(&values.offsets), None)?,
+                };
+                let keys = Lists {
+                    lists: keys,
+                    is_one: key.is_one,
+                };
+                let count = values.elements[0].len();
+                self.places(&[keys], &values.elements, count)?
+            }
+        };
+        let field = Arc::new(Field::new_list_field(DataType::Int64, true));
+        let lists = ListArray::try_new(field, values.offsets, Arc::new(places), values.nulls)?;
+        Ok(Arc::new(lists))
     }
 }

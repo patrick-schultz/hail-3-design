@@ -3,7 +3,7 @@ use arrow::datatypes::{DataType, Field, Schema};
 use crate::layout::{
     Coord, Layout, LayoutError, Level, Rows, Stored, StoredField, schema, validate,
 };
-use crate::types::{HailType, Value};
+use crate::types::{HailType, Name, Value};
 
 fn field(name: &str, value: HailType, nested: &[&str]) -> StoredField {
     StoredField {
@@ -88,18 +88,20 @@ fn a_constant_field_takes_no_column() {
     assert_eq!(schema(&sparse).fields().len(), 2);
 }
 
-/// `V.{DP, present}[strip, col, row]` and `Ref.{DP, covered}[strip, col, genome]`, with fills.
+/// `V [strip, col] {DP[sparse row : flat] fill NA, present[…] = True fill False}`, and `Ref` with runs.
 #[test]
-fn a_sparse_frame_has_a_row_for_each_call_or_run() {
-    let sparse = |coords: [(&str, Coord); 3], flag: &str| {
+fn a_sparse_frame_has_lists_of_calls_or_runs_and_can_have_a_row_for_each() {
+    let sparse = |along: &str, coord: Coord, flag: &str| {
         let mut layout = layout(
-            &[],
+            &["strip", "col"],
             vec![
                 field("DP", HailType::Int32, &[]),
                 field(flag, HailType::Bool, &[]),
             ],
         );
-        layout.top = coords.map(|(name, coord)| (name.into(), coord)).to_vec();
+        for field in &mut layout.fields {
+            field.nested = vec![(along.into(), Level::Sparse(coord.clone()))];
+        }
         layout.rows = Rows::Some;
         layout.fields[0].fill = Some(Value::NA);
         layout.fields[1].fill = Some(Value::Bool(false));
@@ -114,34 +116,64 @@ fn a_sparse_frame_has_a_row_for_each_call_or_run() {
             .map(|field| (field.name().clone(), field.data_type().clone()))
             .collect()
     };
-    let (block, at) = (("strip", Coord::Position), ("col", Coord::Position));
-    let column = |name: &str, ty: DataType| (name.to_string(), ty);
-    let common = [
-        column("strip", DataType::Int64),
-        column("col", DataType::Int64),
-    ];
-
-    let calls = sparse(
-        [block.clone(), at.clone(), ("row", Coord::Position)],
-        "present",
-    );
+    let calls = sparse("row", Coord::Flat, "present");
+    let runs = sparse("genome", Coord::Run, "covered");
     let own = [
-        column("row", DataType::Int64),
-        column("DP", DataType::Int32),
+        (
+            &calls,
+            vec![("row", DataType::Int64), ("DP", DataType::Int32)],
+        ),
+        (
+            &runs,
+            ["genome lo", "genome hi", "DP"]
+                .map(|name| (name, DataType::Int32))
+                .to_vec(),
+        ),
     ];
-    assert_eq!(columns(&calls), [&common[..], &own].concat());
-    let runs = sparse(
-        [block.clone(), at.clone(), ("genome", Coord::Run)],
-        "covered",
-    );
-    let own = ["genome lo", "genome hi", "DP"].map(|name| column(name, DataType::Int32));
-    assert_eq!(columns(&runs), [&common[..], &own].concat());
+    for (layout, own) in own {
+        let with = |ty: &dyn Fn(&DataType) -> DataType| -> Vec<(String, DataType)> {
+            let own = own.iter().map(|(name, element)| (*name, ty(element)));
+            let top = ["strip", "col"].map(|name| (name, DataType::Int64));
+            let columns = top.into_iter().chain(own);
+            columns.map(|(name, ty)| (name.to_string(), ty)).collect()
+        };
+        let in_lists = with(&|ty| DataType::new_list(ty.clone(), true));
+        assert_eq!(columns(layout), in_lists);
+        assert_eq!(columns(&layout.unnested()), with(&DataType::clone));
+    }
 
-    let turned = sparse([block, ("genome", Coord::Run), at], "covered");
+    let mut turned = runs.unnested();
+    turned.top.swap(1, 2);
     assert_eq!(
         validate(&turned),
         Err(LayoutError::RunNotLast("genome".into()))
     );
+    let rejected = |change: &dyn Fn(&mut Vec<StoredField>)| {
+        let mut layout = calls.clone();
+        change(&mut layout.fields);
+        validate(&layout).unwrap_err()
+    };
+    let (row, dp) = (Name::from("row"), Name::from("DP"));
+    let two_levels = LayoutError::TwoLevels(row.clone());
+    for other in [Level::Dense, Level::Sparse(Coord::Position)] {
+        let other = |fields: &mut Vec<StoredField>| fields[1].nested[0].1 = other.clone();
+        assert_eq!(rejected(&other), two_levels);
+    }
+    let two = |fields: &mut Vec<StoredField>| fields[0].nested.push(("a".into(), Level::Dense));
+    assert_eq!(
+        rejected(&two),
+        LayoutError::SparseNotAlone(row.clone(), dp.clone())
+    );
+    assert_eq!(
+        rejected(&|fields| fields[0].name = "row".into()),
+        LayoutError::RepeatedName(row)
+    );
+    // A place can be missing from a list on a row that is there.
+    let mut every = calls.clone();
+    every.rows = Rows::Every;
+    assert_eq!(validate(&every), Ok(()));
+    every.fields[0].fill = None;
+    assert_eq!(validate(&every), Err(LayoutError::NoFill(dp)));
 }
 
 #[test]

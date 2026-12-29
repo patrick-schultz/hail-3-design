@@ -1,5 +1,5 @@
-//! `first` for each cell of a tile, where an input row is a value for some rows of the tile, one after
-//! another, in one of its columns.
+//! `first` for each cell of a tile, where an input row has values for one column of the tile, in a list. Each
+//! is for some rows of the tile, one after another.
 //!
 //! A tile is held so that those cells are next to each other, and is turned when the result is made. Each
 //! group has its own tile, so that groups can be handed over as they are done.
@@ -17,15 +17,17 @@ use arrow::datatypes::{Float32Type, Float64Type, Int32Type, Int64Type};
 
 use super::first::{PRESENCE, sent};
 use super::{AggError, AggProperties, AggSignature, Aggregator, GroupedState, Groups};
+use crate::flat::Flat;
 use crate::types::{HailType, Value, list_field};
 
 /// The first value that is sent to each cell of a tile, as a list along the columns for each row of it.
 /// A cell that is sent none is `NA`. It is `None` for a type whose values do not all have one size.
 ///
-/// The arguments are `from`, `to`, `rows`, `col`, `cols`, all `int64`, and the value. It is sent to the
-/// rows of the tile from `from` up to `to`, and not that one, in the column `col`. If any of the five is
-/// `NA`, the input row changes nothing. The input rows of a group agree on `rows` and `cols`, which
-/// say how large its tile is.
+/// The arguments are `from`, `to`, `rows`, `col`, `cols`, all of `int64`, and the values. `from`, `to` and the
+/// values are lists of one length. A value is sent to the rows of the tile from its `from` up to its `to`,
+/// and not that one, in the column `col`. If one of its two is `NA`, it is not sent, and an input row where a
+/// list or one of the other three is `NA` changes nothing. The input rows of a group agree on `rows` and
+/// `cols`, which say how large its tile is, also if their lists are empty.
 pub fn tile_of_first(ty: &HailType) -> Option<Arc<dyn Aggregator>> {
     let state: fn(&HailType) -> Box<dyn GroupedState> = match ty {
         HailType::Int32 | HailType::Call => tiles::<i32>,
@@ -36,8 +38,10 @@ pub fn tile_of_first(ty: &HailType) -> Option<Arc<dyn Aggregator>> {
         _ => return None,
     };
     let of = |ty: &HailType| HailType::array(HailType::array(ty.clone()));
-    let mut args = vec![HailType::Int64; 5];
-    args.push(ty.clone());
+    let places = HailType::array(HailType::Int64);
+    let mut args = vec![places.clone(), places];
+    args.extend([const { HailType::Int64 }; 3]);
+    args.push(HailType::array(ty.clone()));
     Some(Arc::new(TileOfFirst {
         state,
         signature: AggSignature {
@@ -46,6 +50,7 @@ pub fn tile_of_first(ty: &HailType) -> Option<Arc<dyn Aggregator>> {
             state: vec![of(ty), of(&HailType::Bool)],
             result: of(ty),
         },
+        ty: ty.clone(),
     }))
 }
 
@@ -53,6 +58,7 @@ pub fn tile_of_first(ty: &HailType) -> Option<Arc<dyn Aggregator>> {
 struct TileOfFirst {
     state: fn(&HailType) -> Box<dyn GroupedState>,
     signature: AggSignature,
+    ty: HailType,
 }
 
 impl Aggregator for TileOfFirst {
@@ -69,7 +75,7 @@ impl Aggregator for TileOfFirst {
     }
 
     fn state(&self) -> Box<dyn GroupedState> {
-        (self.state)(&self.signature.args[5])
+        (self.state)(&self.ty)
     }
 
     fn empty(&self) -> Value {
@@ -358,28 +364,39 @@ impl<T: Cell> GroupedState for Tiles<T> {
         weights: Option<&ArrayRef>,
         num_groups: usize,
     ) -> Result<(), AggError> {
-        let (places, values) = args.split_at(5);
-        let places: Vec<_> = places
-            .iter()
-            .map(|column| column.as_primitive::<Int64Type>())
-            .collect();
-        let (column, values) = (&values[0], T::read(&values[0]));
+        let Flat {
+            elements,
+            offsets,
+            nulls: no_list,
+        } = Flat::new([&args[0], &args[1], &args[5]])?;
+        let [from, to] = from_fn(|i| elements[i].as_primitive::<Int64Type>());
+        let of_row = [2, 3, 4].map(|i| args[i].as_primitive::<Int64Type>());
+        let values = T::read(&elements[2]);
         let is_sent = sent(weights)?;
-        let can_be_na = places.iter().any(|column| column.null_count() > 0);
-        let nulls = column.nulls();
+        let has_no_list = |row| no_list.as_ref().is_some_and(|nulls| nulls.is_null(row));
+        let can_be_na = from.null_count() + to.null_count() > 0;
+        let nulls = elements[2].nulls();
         self.resize(num_groups.max(self.tiles.len()));
-        for (i, &group) in groups.of_each_value().iter().enumerate() {
-            if can_be_na && places.iter().any(|column| column.is_null(i)) {
+        for (row, &group) in groups.of_each_value().iter().enumerate() {
+            if has_no_list(row) || of_row.iter().any(|column| column.is_null(row)) {
                 continue;
             }
-            let [from, to, rows, col, cols] = from_fn(|place| places[place].value(i));
+            let [rows, col, cols] = of_row.map(|column| column.value(row));
             let (rows, cols) = (extent(rows)?, extent(cols)?);
             let tile = self.tile(group, rows, cols)?;
-            if from < to && is_sent(i) {
-                let is_valid = nulls.is_none_or(|nulls| nulls.is_valid(i));
-                let value = is_valid.then(|| values[i]);
-                let range = place(from, rows)?..place(to - 1, rows)? + 1;
-                tile.fill(range, place(col, cols)?, value);
+            if !is_sent(row) {
+                continue;
+            }
+            for i in
+                offsets[row].cast_unsigned() as usize..offsets[row + 1].cast_unsigned() as usize
+            {
+                let (start, end) = (from.values()[i], to.values()[i]);
+                if start < end && !(can_be_na && (from.is_null(i) || to.is_null(i))) {
+                    let is_valid = nulls.is_none_or(|nulls| nulls.is_valid(i));
+                    let value = is_valid.then(|| values[i]);
+                    let range = place(start, rows)?..place(end - 1, rows)? + 1;
+                    tile.fill(range, place(col, cols)?, value);
+                }
             }
         }
         Ok(())

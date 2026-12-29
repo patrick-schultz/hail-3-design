@@ -1,6 +1,7 @@
 //! Storing a model frame in a layout, and reading one back.
 //!
-//! A frame with missing rows has functions of its own, for fields that no nested variable is in.
+//! A frame that does not store everything has functions of its own. They write a row for each place, and read
+//! rows or lists.
 
 use std::collections::BTreeMap;
 
@@ -299,35 +300,25 @@ pub fn materialize_sparse(frame: &ModelFrame, layout: &Layout) -> RecordBatch {
         .expect("the columns have the types of the layout")
 }
 
-/// The fields that some batches hold in a layout where rows can be missing. The rows do not say how many
-/// coordinates there are. A coordinate that has no extent is a block that the others are in, which the fields
+/// The fields that some batches hold in a layout where rows can be missing, or places in a list. They do not
+/// say how many coordinates there are. A coordinate that has no extent is a block that the others are in, which the fields
 /// do not vary along.
 ///
 /// # Errors
 ///
-/// If the rows are not in the order of their coordinates, or two of them cover one cell.
+/// If the rows are not in the order of their coordinates, or two of them cover one cell, or the lists on a row
+/// have different lengths or none. A coordinate that has lists has one row.
 ///
 /// # Panics
 ///
-/// If a field is nested or has no fill, or a coordinate is a key, or is not among those there are.
+/// If a field has dense lists or no fill, or a coordinate is a key, or is not among those there are.
 pub fn denote_sparse(
     batches: &[RecordBatch],
     layout: &Layout,
     extents: &BTreeMap<Name, usize>,
 ) -> Result<ModelFrame, String> {
-    let mut columns = layout.coordinates();
-    let stored = layout.fields.iter();
-    let stored = stored.filter(|field| field.stored == Stored::Column);
-    columns.extend(stored.map(|field| (field.name.clone(), field.value.clone())));
-    let mut rows: Vec<Vec<Value>> = Vec::new();
-    for batch in batches {
-        let columns = columns.iter().zip(batch.columns());
-        let columns: Vec<_> = columns
-            .map(|((_, ty), column)| from_arrow(ty, column.as_ref()))
-            .collect();
-        let row = |i: usize| columns.iter().map(|column| column[i].clone()).collect();
-        rows.extend((0..batch.num_rows()).map(row));
-    }
+    let rows = sparse_rows(batches, layout)?;
+    let layout = &layout.unnested();
     let count = layout.coordinates().len();
     let mut sorted = rows.clone();
     sorted.sort_by(|a, b| key_order(&a[..count], &b[..count]));
@@ -396,4 +387,58 @@ pub fn denote_sparse(
         extents: extents.clone(),
         fields: names.zip(fields).collect(),
     })
+}
+
+/// The rows of some batches, with one for each place in the lists that they have.
+fn sparse_rows(batches: &[RecordBatch], layout: &Layout) -> Result<Vec<Vec<Value>>, String> {
+    let coordinates = layout.coordinates().into_iter();
+    let has_lists = !layout.sparse().is_empty();
+    let count = coordinates.len();
+    let places = layout.places().into_iter();
+    let stored = layout.fields.iter();
+    let stored = stored.filter(|field| field.stored == Stored::Column);
+    let stored = stored.map(|field| (field.name.clone(), field.value.clone()));
+    let listed = places.chain(stored).map(|(name, ty)| match has_lists {
+        true => (name, HailType::array(ty)),
+        false => (name, ty),
+    });
+    let columns: Vec<(Name, HailType)> = coordinates.chain(listed).collect();
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    for batch in batches {
+        let columns = columns.iter().zip(batch.columns());
+        let columns: Vec<_> = columns
+            .map(|((_, ty), column)| from_arrow(ty, column.as_ref()))
+            .collect();
+        let row = |i: usize| columns.iter().map(|column| column[i].clone()).collect();
+        rows.extend((0..batch.num_rows()).map(row));
+    }
+    if !has_lists {
+        return Ok(rows);
+    }
+    if let Some(two) = rows
+        .windows(2)
+        .find(|two| two[0][..count] == two[1][..count])
+    {
+        return Err(format!(
+            "two rows have the coordinates {:?}",
+            &two[0][..count]
+        ));
+    }
+    let mut opened = Vec::new();
+    for row in &rows {
+        let lists = row[count..].iter().map(|list| match list {
+            Value::Array(list) => Ok(list),
+            other => Err(format!("{other} is not a list")),
+        });
+        let lists = lists.collect::<Result<Vec<&Vec<Value>>, String>>()?;
+        let length = lists[0].len();
+        if length == 0 || lists.iter().any(|list| list.len() != length) {
+            return Err(format!("the lists of a row are {lists:?}"));
+        }
+        opened.extend((0..length).map(|i| {
+            let elements = lists.iter().map(|list| list[i].clone());
+            row[..count].iter().cloned().chain(elements).collect()
+        }));
+    }
+    Ok(opened)
 }

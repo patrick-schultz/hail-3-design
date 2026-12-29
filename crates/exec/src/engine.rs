@@ -22,8 +22,8 @@ use hail_core::restrict::restrict;
 use hail_core::schedule::{Limits, ScheduleError, schedule};
 
 use crate::df_ext::{
-    BufferLastMerge, Codec, ColumnsFirst, MergeSorted, NumberParametersLast, Planner, Scratch,
-    register,
+    BufferLastMerge, Codec, ColumnsFirst, ENTRIES_IN_A_BATCH, MergeSorted, NumberParametersLast,
+    Planner, Scratch, register,
 };
 use crate::distributed::processes::answer;
 use crate::distributed::{Cluster, Executor, Task, TaskOutput, Worker, delete, execute};
@@ -56,10 +56,6 @@ pub struct Output {
     pub layout: Layout,
     pub batches: Vec<RecordBatch>,
 }
-
-/// The most entries a batch of rows should have, unless one row has more. A larger batch takes more
-/// memory, and more time once it does not fit in the processor's cache.
-const ENTRIES_IN_A_BATCH: usize = 128_000;
 
 /// A session, which runs in this process unless it is given workers. Paths are of the local file
 /// system, unless a store is added for others.
