@@ -38,6 +38,9 @@
       It is what a Concat makes.</li>
     </ul>
     <p>
+      A dimension can also depend on others, as the alleles of a variant do, and <a href="#ragged-dimensions">a section below</a> covers that.
+    </p>
+    <p>
       The product comes with projections, such as <code>variant × sample → sample</code>, and with diagonals, such as <code>variant → variant × variant</code>.
       Both are used all the time: reading a sample field in an entry expression goes through a projection, and using one variable twice, as in <code>X.x[r, c] * X.x[r, c2]</code>, goes through a diagonal.
       So the category of dimensions and total maps is cartesian and not only monoidal.
@@ -280,6 +283,101 @@ P1 [gene] = { x[g] = S.x[g] * T.score[g] }</code></pre>
       That is why keeping order is one of the facts recorded about an index field.
     </p>
 
+    <h2 id="ragged-dimensions">Ragged dimensions</h2>
+    <p>
+      A <a href="../modules/frames.html#ragged">ragged</a> dimension, such as the alleles of a variant, is a family of sets: <code>allele(r)</code> for each row <em>r</em>.
+      The header of a frame is then a <strong>context</strong>, in which the dimension of a later role can depend on earlier coordinates:
+    </p>
+    <pre><code>[r: row, s: sample, a: allele(r)]        # its points: a row, a sample, and an allele of that row</code></pre>
+    <p>
+      The points of a context are a finite ordered set like any other, the parent first and then the place under it.
+      A statement is still a pull, a body and a push out of such a set, and no law asks that the iteration space is a product.
+      So <strong>the laws hold as they are</strong>, and only the spaces and maps that can be written are more.
+      Headers are closed under products, and also under pullbacks along the maps from a ragged dimension to its parents.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>In the IR</th>
+            <th>In the model</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>A ragged dimension <em>D</em> with parent <em>P</em></td>
+            <td>An object of the slice over <em>P</em></td>
+          </tr>
+          <tr>
+            <td>An index field into <em>D</em>, on a frame with the header <em>Γ</em></td>
+            <td>A term of <code>D(u)</code> in the context <em>Γ</em>, where <em>u</em> is a coordinate of <em>P</em></td>
+          </tr>
+          <tr>
+            <td>The allele on each copy of a call, <code>to[r, s, i]</code> in <code>allele(r)</code></td>
+            <td>A map in the slice over the rows</td>
+          </tr>
+          <tr>
+            <td>Where a merge sends each allele, <code>to[r, a]</code> in <code>allele(R1.to[r])</code></td>
+            <td>A map lying over <code>R1.to</code>, which is the general case</td>
+          </tr>
+          <tr>
+            <td>A reduction over a ragged variable</td>
+            <td>A push along the map from <em>D</em> to its parent</td>
+          </tr>
+          <tr>
+            <td>The elements of an array field, and Collect, which makes one</td>
+            <td>The two directions of <code>Array T = Σₙ Tⁿ</code>.
+            The dimension is the numbers below <em>n</em>, pulled back along the length of the array</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      In the terms of <a href="prior-art.html#algebra-of-fields">algebraic databases</a>, a header is a <code>for</code> with a <code>where</code> in which each equation gives the parent of a new variable.
+      These are the limits that can be listed without a search.
+      Any other equation is a join, which takes a <a href="#constructors">constructor</a>.
+    </p>
+
+    <h3 id="substitution">Substitution</h3>
+    <p>
+      Let <code>R1.up</code> point from filtered rows to rows.
+      Then <code>A.kind[R1.up[r1], a]</code> is an expression with two variables, and <em>a</em> is in <code>allele(R1.up[r1])</code>.
+      To keep a field for it, a header has to hold that dimension:
+    </p>
+    <pre><code>A1 [row1, allele(R1.up)] = { is_alt[r1, a] = A.pos[R1.up[r1], a] &gt; 0 }</code></pre>
+    <p>
+      Headers are closed under this, so <strong>every subexpression can be a field of some frame</strong>.
+      Going through <em>g</em> and then <em>f</em> gives the same dimension as going through their composite, and not only an isomorphic one.
+      So “pulls compose” holds for headers too, and a rewrite that moves a gather substitutes in the header as it does in the body.
+    </p>
+    <p>
+      A subscript of a ragged role is checked by comparing two coordinates of its parent.
+      Only constructors make index fields, and a statement copies or composes them, so each coordinate has a <strong>normal form</strong>: a variable, and the constructors’ index fields that lead away from it.
+      Two coordinates are taken to be the same if their normal forms are.
+      That is sound and not complete: two paths that agree for a reason only the data or the constructors know are rejected, and never confused.
+    </p>
+
+    <h3 id="ragged-laws">What the laws say here</h3>
+    <ul>
+      <li><strong>Substitution commutes with a reduction over the ragged variable.</strong>
+      This is base change, for the square that pulls the family back.
+      <code>D(NA)</code> has no coordinates, so its condition is the one it has: the index is never <code>NA</code>, or the <a href="#empty-is-not-na">empty result</a> is.</li>
+      <li><strong>Cutting the parent into blocks cuts the family.</strong>
+      A family over <code>A + B</code> is one over <em>A</em> and one over <em>B</em>.</li>
+      <li><strong>Reducing the places and then the parents is one reduction,</strong> also for an aggregator that depends on order, because the map to the parent keeps order.</li>
+      <li><strong>The <a href="../modules/frames.html#facts">facts</a> about an index field mean what they did,</strong> with a coordinate of a ragged dimension being its parent and its place together.
+      If the map of the parents is one-to-one, and so is the field under each parent, then the whole is.
+      For keeping order, the map of the parents has to keep order and be one-to-one.</li>
+      <li><strong>A child cannot outlive its parent.</strong>
+      If <em>r</em> is reduced and <em>a</em> in <code>allele(r)</code> is kept, there is no header for the result.
+      Making each pair of a row and an allele one coordinate is a dependent sum, and takes a constructor.</li>
+    </ul>
+    <p>
+      Substitution under a reduction was tested in Python on 20,000 random families, with sums, maxima, <code>collect</code> and <code>first</code>.
+      With an index that may be <code>NA</code> it failed only for the sum and <code>collect</code>, whose empty results are not <code>NA</code>.
+      The rules for one-to-one and for order held in 14,043 random cases, and each failed in some if the map of the parents was not one-to-one.
+    </p>
+
     <h2 id="constructors">The constructors</h2>
     <p>
       Each <a href="../modules/frames.html#lookup-and-join">dimension constructor</a> is a standard construction on finite sets:
@@ -326,8 +424,14 @@ P1 [gene] = { x[g] = S.x[g] * T.score[g] }</code></pre>
       </table>
     </div>
     <p>
-      One standard construction is not on the list: the product as a dimension of its own, with a map to each side.
-      Frames over two dimensions make it unnecessary so far, and <a href="../modules/hail2.html#entries-method"><code>entries()</code></a> is the one method that might want it.
+      Each can also be done under a parent, because subsets, quotients, sums and orders of a family are taken for each parent by itself.
+      Filtering the alleles within a row makes a family over the rows, and so does listing the calls that each sample has.
+      None of these needs a new concept.
+    </p>
+    <p>
+      One standard construction is on the list only in part: the dependent sum of any frame’s header, as a dimension of its own with a map to each side.
+      An Unnest is the sum for the elements of an array.
+      Without dependence the sum is the product, which <a href="../modules/hail2.html#entries-method"><code>entries()</code></a> is the one method that might want.
     </p>
 
     <h2 id="not-covered">What this does not cover</h2>

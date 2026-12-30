@@ -10,13 +10,16 @@ This comes before the storage format, because it decides what `LA` is on disk.
 
 ## The design
 
-The decisions below are agreed, and none is on a page or built yet.
+The decisions below are agreed, and none is built yet.
+The mathematics of ragged dimensions is on `docs/topics/algebra.html#ragged-dimensions`, and the rest is on no page.
 This is `sample_qc` with all of them:
 
 ```
-A  [variant, allele]         {kind, is_alt}
+R  [variant]                 {alleles}
 V  [variant, sample]         {GT, DP}
-C  [variant, sample, copy]   {to: ->? allele} = copies(V.GT in A)
+A0 [variant, allele : range in variant] {elem, pos} = elements(R.alleles)
+A  [variant, allele]         = { is_alt[v, a] = A0.pos[v, a] > 0, kind[v, a] = … }
+C  [variant, sample, copy : range in (variant, sample)] {to: ->? allele} = copies(V.GT in A0)
 F  [variant, allele]         = { ac[v, C.to[v, s, i]] <- count() }
 F1 [sample] = {
   deep[s]         <- count()  where V.DP[v, s] >= 20
@@ -84,7 +87,7 @@ What it costs:
   Its reason was that an index field into `allele` can point to any allele, and `LGT` only to one that the call has.
   That is a fact about storage. `L.allele` is one-to-one within a call, so `local` is a subset of the alleles for each entry, and a field on a subset says the same as one that is `NA` elsewhere, with a `present` field.
   So it can express nothing more, except two local alleles for one allele.
-  If a statement ever needs the subset as a dimension, a filter on `present` within each entry could make it.
+  If a statement ever needs the subset as a dimension, a [filter under each entry](#1-a-ragged-dimension-is-written-with-its-parents) on `present` could make it.
 - **`local` as a dimension only in the scheduled IR.**
   The places in an entry's list would be a ragged role there, as the places in a block are, and `schedule` would write `GT` as an index field into them.
   Then `lower` needs no special form of coordinate: it sees `LAD[strip, s][v, l]` and a gather through `LA`, and which gathers can be skipped is visible in the scheduled frames.
@@ -95,18 +98,45 @@ What it costs:
 
 `F.ac[v, a]`, never `F.ac[a]`: an allele means something only within its variant, and a copy only within a variant and a sample.
 
-- An index field into a ragged dimension is a map over the parents, which is a morphism in the slice category. `C.to` is over (variant, sample), once `allele` is pulled back to them.
-- So its type says that it stays in the same variant, and nobody has to know it or prove it. `lower` sees that `F.ac[v, …]` is in the strip of `v`.
-- The rule is the one for the places in a block: a variable or an index field over a ragged dimension is read under the same parents that it comes from. `Variables::new` in `crates/core/src/frames/scheduled.rs` checks it there, for one parent that is a block.
+- **An index field into a ragged dimension says which parent it lands under.** `C.to[v, s, i]` is an allele of `v`. So nobody has to know or prove that it stays in the same variant, and `lower` sees that `F.ac[v, …]` is in the strip of `v`.
+- **A header can go through an index field.** `allele(R1.up)` is the alleles of the row that a filtered row came from, so an ordinary statement can keep a field on them, and a merge can say where it sends an allele:
+
+  ```
+  R1 [row1] {+ up: -> row} = filter(R, AF > 0.01)
+  A1 [row1, allele(R1.up)] = { is_alt[r1, a] = A0.pos[R1.up[r1], a] > 0 }
+
+  A2 [row, elem] {to: -> allele(R1.to)}                 # a merge, where R1.to goes from input rows to sites
+  AD[R1.to[r], s, A2.to[r, a]] = AD[r, s, a]
+  ```
+
+- **One rule checks reads, writes and the places in a block.** A coordinate in `D(u)` fits a role `D` whose parent has the subscript `t` if `u` and `t` have the same normal form, with copies of index fields taken out. `Place::source` in `crates/core/src/frames/cells.rs` computes it. `Variables::new` in `crates/core/src/frames/scheduled.rs` has the rule for one parent that is a block.
+- **Two paths that only the data make equal are rejected.** Then a Lookup by key has to say it.
+- **The dimension knows the dimensions of its parents, and each frame records the coordinates they are at.** A parent can be ragged itself, so arrays of arrays need no other rule.
+- **A child cannot outlive its parent:** no output keeps `a` in `allele(v)` and reduces `v`.
+- **The facts about an index field do not change.** They are about the parent and the place together.
 - Blocks that `schedule` chooses stay out of the unscheduled IR.
-- Where the elements become the rows of a frame, as in `split_multi` and `explode_rows`, a separate constructor makes one flat coordinate for each pair.
 
-**The alternative** is one flat coordinate for each allele, with an index field to its variant, as `Unnest` makes today.
-Then a statement needs the fact that `C.to` and `v` agree, and a reduction within an entry has to group by the entry.
+**In the text,** a ragged dimension is described once, where it is introduced, next to its key: `allele : range in row`. A stored one has the same words under `dims:`.
+A header names the parent only if it goes through an index field, or if the parent's dimension is at two roles. So `[row, allele]` means `allele(row)`.
 
-To work out: an index field whose parent changes too.
-When datasets merge, an allele of an input row points to an allele of another row, so its type is over `R1.to` and not over the row (`docs/topics/combiner.html#alleles-as-a-dimension`).
-Writing the pair on the left, as in `AD[R1.to[r], s, A1.to[r, a]] = AD[r, s, a]`, is one way, if the type of `A1.to` says that its parent is `R1.to[r]`.
+**What makes one** is `elements(R.alleles)`, over every role of the frame it is given, with the fields `elem` and `pos`.
+Its dimension has a range key under each parent, so `pos` is free, and `copies(V.GT in A0)` can check that the numbers of a call count something numbered. Alleles that were filtered are rejected there.
+
+Not built in this issue:
+
+- **A constructor under a parent,** such as a filter of the alleles within a row, or a group within one. The mathematics is the same for each of them.
+- **`pairs`,** which makes each point of a header one coordinate of a new dimension, for `split_multi` and `explode_rows`. The `unnest` on the pages is `pairs` of `elements`. `entries()` could be `pairs` of a filter under each row, which would replace the decision `docs/modules/hail2.html#entries-is-collect-and-unnest`.
+- **What makes the alleles of a merged site,** and with them `A2.to`. It groups the alleles of all the rows that go to one site.
+
+**The alternatives:**
+
+- **A constructor for a parent that changes,** `A1 [row1, allele1] {+ up: -> allele} = along(A0, R1.up)`.
+  Then a header holds only roles. But naming a subexpression can take a new dimension, and going through two index fields in turn gives another dimension than going through both at once. So what `restrict` makes would depend on the order of its rewrites.
+- **One flat coordinate for each allele,** with an index field to its variant, as `Unnest` has.
+  Then a statement needs the fact that `C.to` and `v` agree, and a reduction within an entry has to group by the entry. A frame over two alleles of one variant, as `PL` is, would need a join.
+- **The parent in every header,** `F [variant, allele(variant)]`. Each line is complete, and there is more to read. It is not done for the places in a block either.
+
+What would reverse the first: many programs whose paths are equal and have different normal forms.
 
 ### 2. A call stays a value, and `copies` is a view of it
 
@@ -116,12 +146,12 @@ So it is treated as an array is (`docs/modules/frames.html#arrays-are-values-dec
 | | Array | Call |
 | --- | --- | --- |
 | Value | `alleles = ['A', 'C', 'T']` | `GT = 0/2` |
-| View | `elements(R.alleles)` | `copies(V.GT in A)` |
+| View | `elements(R.alleles)` | `copies(V.GT in A0)` |
 | Coordinates | 0, 1, 2 | 0, 1 |
 | Field on them | the allele | `to`, an index field into `allele` |
 
 - `copy` is ragged in the variant and the sample: a call can have one copy, as on chrY.
-- `in A` names the dimension that the numbers in the call count. `C.to` is then an ordinary index field.
+- `in A0` names the dimension that the numbers in the call count. `C.to` is then an ordinary index field.
 - `is_het(V.GT[v, s])` and the other functions on whole calls stay.
 - The view is not materialized. The scheduled header marks `copy` as packed in a call, so `lower` reads there that a loop over `copy` runs inside a kernel.
 - A missing call has no copies, and neither has a call of ploidy 0. A statement that has to tell them apart asks `is_defined(V.GT[v, s])`.
@@ -132,7 +162,7 @@ It is a subtle part of the design, and the options below were considered and not
 Record them with the decision when it moves to a page.
 
 - **A call type that names its dimension, `GT: call -> allele`.**
-  `copies(V.GT)` then needs no `in A`, and a call that counts in another dimension is a type error.
+  `copies(V.GT)` then needs no `in A0`, and a call that counts in another dimension is a type error.
   This matters less without `local`, since a call then has only the alleles to count in.
   It would be the first value type with coordinates inside: today a field is a value or an index field (`FieldType` in `crates/core/src/frames.rs`), and `HailType::Call` is plain.
   Every function that takes or returns a call would have to carry the dimension, and a literal such as `call(0, 0)` has none.
@@ -198,8 +228,9 @@ Only `n_singletons`, `n_singletons_of_kind` and `n_of_kind` go, which were made 
 
 Stop after each one to show what it taught us.
 
-1. Ragged dimensions with their parents, in the `frames` module and in the text form.
-   The extent can depend on two roles.
+1. Ragged dimensions in the `frames` module, the text form and `model`, with `elements` as the only constructor.
+   A parent can be a role or go through index fields, in reads, in writes and in headers, and there can be several.
+   `restrict` and `schedule` have an error that names what is not built, until step 3 needs them.
 2. `copies` of a plain `GT`, which `lgt_to_gt` still computes from `LGT` and `LA`.
 3. Rewrite `sample_qc` (`crates/core/src/testing/sparse.rs`), and check it against `crates/core/fixtures/sparse_methods.json`. The results must not change.
    Time it against the functions it replaces. If it takes more than about 1.5 times as long, show that before going further, and look for a special case.
@@ -210,11 +241,12 @@ Stop after each one to show what it taught us.
 Each step moves its part of the design onto the pages:
 
 - `docs/modules/frames.html#ragged` says that only scheduled frames have ragged roles.
-- `docs/modules/frames.html#arrays-are-values-decision` has `Unnest`, which is flat, as the only way from an array to a dimension.
+- `docs/modules/frames.html#arrays-are-values-decision` has `Unnest`, which is flat, as the only way from an array to a dimension. It needs `elements`, and `Unnest` as the pairs of it.
+- `docs/modules/frames.html` needs a decision on headers that go through an index field, with the alternatives above.
 - `docs/modules/layout.html#more-than-two-dimensions` says that the local alleles are a dimension, which this drops. It keys the alleles by their parent, which agrees.
 - `docs/modules/layout.html#coordinates` has no coordinate that is a place in a list of the same entry.
-- `docs/topics/combiner.html#alleles-as-a-dimension` has a flat `allele`, and `LA` as a field in its statements.
-- `docs/topics/notation.html` has no ragged dimension in an unscheduled frame.
+- `docs/topics/combiner.html#alleles-as-a-dimension` has a flat `allele`, where `allele(site)` is meant, and `LA` as a field in its statements.
+- `docs/topics/notation.html` has no ragged dimension in an unscheduled frame, and neither `range in row` nor `allele(R1.up)`.
 - The decision on calls goes on `docs/modules/frames.html`, and the one on local alleles on `docs/modules/layout.html`, each with its alternatives. The open one on `PL` goes on `docs/modules/layout.html`.
 
 ## Done when
