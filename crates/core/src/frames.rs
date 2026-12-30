@@ -9,7 +9,8 @@
 //! Unscheduled frames are here, and scheduled ones in the child `scheduled`. An [`Action`] prints as text
 //! that [`Action::parse`] reads back, and a [`ScheduledAction`] as text that [`ScheduledAction::parse`] does.
 //!
-//! Not built yet: scans; Join, Unnest, Concat and Range; a Lookup of a key that repeats, or of a prefix
+//! Not built yet: a constructor under a parent, such as a filter of the elements within each row; the pairs of
+//! a header as one dimension; scans; Join, Unnest, Concat and Range; a Lookup of a key that repeats, or of a prefix
 //! of a key; a Group of a frame over several dimensions; a statement or a constructor over the points of a
 //! continuous dimension, but to read it through an index field, or to reduce or group it; a measure other than
 //! base pairs, or next to another number; asking whether an index field is `NA`; sorting in descending order, or
@@ -17,6 +18,7 @@
 
 mod cells;
 mod grids;
+mod header;
 mod parse;
 mod parse_scheduled;
 mod print;
@@ -30,7 +32,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
-pub(crate) use cells::{Cell, NO_BLOCKS, Place, Rewrite, rebuild, rebuild_made};
+pub(crate) use cells::{Cell, NO_BLOCKS, NO_RAGGED, Place, Rewrite, rebuild, rebuild_made};
 pub use grids::{BLOCK, Grid, NUMBER};
 pub use parse_scheduled::StoredFrame;
 pub use scheduled::{
@@ -40,6 +42,8 @@ pub use scheduled::{
 };
 pub use statement::{Body, Branch, Clause, Input, Measure, Statement, Subscript, Term};
 
+pub(crate) use header::{Header, Parents};
+
 use crate::aggregators::AggError;
 use crate::expr::{Env, Expr, FieldRef, TypeError, TypedExpr, check};
 use crate::types::{HailType, Name};
@@ -48,6 +52,9 @@ pub use crate::text::ParseError;
 
 /// An ordered list of coordinates. Its label is for printing, and two different dimensions can have
 /// the same one.
+///
+/// A ragged one has a list for each combination of coordinates of its parents, as the elements of an array
+/// have for each row. Its coordinates mean something only with those of its parents.
 ///
 /// Every call of a dimension constructor makes a new dimension, so two are equal if they come from
 /// the same call. A dimension of a stored dataset is the same whenever that dataset is read, and a
@@ -59,6 +66,8 @@ pub struct Dimension(Arc<DimensionNode>);
 struct DimensionNode {
     label: Name,
     kind: DimensionKind,
+    /// Its parents, which only a ragged one has.
+    header: Header,
     /// For a stored dimension, its dataset and its name there.
     stored: Option<(SourceId, Name)>,
     /// For the places in blocks, how the dimension is cut.
@@ -72,6 +81,7 @@ impl DimensionNode {
         DimensionNode {
             label,
             kind,
+            header: Header::default(),
             stored: None,
             grid: None,
             counted: false,
@@ -127,6 +137,20 @@ impl Dimension {
         }))
     }
 
+    /// The same for a ragged dimension, with its parents. Each has the name that the dataset gives it.
+    pub fn read_under(
+        source: &SourceId,
+        name: &str,
+        kind: DimensionKind,
+        parents: BTreeMap<Name, Dimension>,
+    ) -> Result<Dimension, FrameError> {
+        Ok(Dimension(Arc::new(DimensionNode {
+            stored: Some((source.clone(), name.into())),
+            header: Header::direct(parents)?,
+            ..DimensionNode::new(name.into(), kind)
+        })))
+    }
+
     /// The dimension that has every point of a domain.
     pub fn continuous(label: &str, domain: Domain) -> Dimension {
         Dimension::new(label.into(), DimensionKind::Continuous { domain })
@@ -142,6 +166,7 @@ impl Dimension {
         Dimension(Arc::new(DimensionNode {
             label: label.clone(),
             kind: self.0.kind.clone(),
+            header: self.0.header.clone(),
             stored: self.0.stored.clone(),
             grid: self.0.grid.clone(),
             counted: self.0.counted,
@@ -154,6 +179,20 @@ impl Dimension {
 
     pub fn kind(&self) -> &DimensionKind {
         &self.0.kind
+    }
+
+    /// What a ragged dimension has a list of coordinates for each combination of, by the name it has for
+    /// each. There are none for any other.
+    pub fn parents(&self) -> &BTreeMap<Name, Dimension> {
+        &self.0.header.roles
+    }
+
+    pub fn is_ragged(&self) -> bool {
+        !self.parents().is_empty()
+    }
+
+    pub(crate) fn header(&self) -> &Header {
+        &self.0.header
     }
 
     /// The dataset that stores the dimension and its name there, unless it was constructed.
@@ -221,7 +260,7 @@ pub struct IndexType {
 pub struct Frame(Arc<FrameNode>);
 
 struct FrameNode {
-    roles: BTreeMap<Name, Dimension>,
+    header: Header,
     fields: Vec<(Name, FieldType)>,
     kind: FrameKind,
 }
@@ -254,6 +293,11 @@ pub enum FrameKind {
     Group {
         of: Frame,
         by: Vec<Name>,
+    },
+    /// The elements of the array `field`, which are a ragged dimension under every role of `of`.
+    Elements {
+        of: Frame,
+        field: Name,
     },
     /// The fields of `of` over the dimension it has, and `index`, an index field to where the key of
     /// `into` has the values of the fields `at`.
@@ -288,6 +332,10 @@ pub enum Match {
     /// which is not. No two overlap, which a run checks.
     Contains,
 }
+
+/// The fields of the elements of an array: each one, and its position from 0.
+pub const ELEMENT: &str = "elem";
+pub const POSITION: &str = "pos";
 
 /// The name a dimension constructor's expressions have for the frame it is given.
 pub const THIS: &str = "this";
@@ -325,6 +373,28 @@ pub enum FrameError {
         expected: Name,
         found: Name,
     },
+    #[error(
+        "{subscript} is under {found}, and the role {role} of input {input} is under {expected} here"
+    )]
+    WrongParent {
+        subscript: String,
+        input: Name,
+        role: Name,
+        expected: String,
+        found: String,
+    },
+    #[error("the variable {var} is under {parent}, so it has to come after it")]
+    BeforeItsParent { var: Name, parent: Name },
+    #[error("{kept} is kept, and the {parent} that it is under is not")]
+    ParentNotKept { kept: Name, parent: Name },
+    #[error("the role {role} needs the {parent} that it is under, at one role of the frame")]
+    NoParent { role: Name, parent: Name },
+    #[error("{0} is not an array, so it has no elements")]
+    NotAnArray(Name),
+    #[error("{0} is under a parent, and making another dimension from it is not built yet")]
+    UnderAParent(Name),
+    #[error("{0}: running a program that has a ragged dimension is not built yet")]
+    RaggedNotRun(String),
     #[error("input {0} is subscripted through itself")]
     CircularSubscript(Name),
     #[error("no input is subscripted by the variable {0}, so nothing lists its coordinates")]
@@ -461,7 +531,8 @@ fn types(types: &[HailType]) -> String {
 }
 
 impl Frame {
-    /// A frame of a stored dataset.
+    /// A frame of a stored dataset. The parent of a ragged role is at the role of its name, or else at the
+    /// only one over its dimension.
     pub fn read(
         source: &SourceId,
         name: &str,
@@ -476,7 +547,7 @@ impl Frame {
             source: source.clone(),
             name: name.into(),
         };
-        Frame::new(roles, fields, kind)
+        Frame::new(Header::direct(roles)?, fields, kind)
     }
 
     /// The frame that has the points of a continuous dimension, as its key. A Lookup in it gives an
@@ -496,14 +567,61 @@ impl Frame {
             let ty = FieldType::Value(HailType::Int32);
             (name.clone(), ty)
         });
-        let roles = [(role.clone(), dimension.clone())];
-        Frame::new(roles.into(), fields.collect(), FrameKind::Points)
+        let header = Header::alone(role, dimension.clone());
+        Frame::new(header, fields.collect(), FrameKind::Points)
     }
 
     /// The frame an index statement computes.
     pub fn index(statement: Statement<Expr>) -> Result<Frame, FrameError> {
-        let (roles, fields, statement) = statement::check(statement)?;
-        Frame::new(roles, fields, FrameKind::Index(statement))
+        let (header, fields, statement) = statement::check(statement)?;
+        Frame::new(header, fields, FrameKind::Index(statement))
+    }
+
+    /// The elements of an array at every combination of this frame's coordinates, over its dimensions and a
+    /// new one under all of them, with this label and as its role: each element as [`ELEMENT`], and its
+    /// position as [`POSITION`]. An array that is `NA` has none.
+    pub fn elements(&self, field: &str, label: &str) -> Result<Frame, FrameError> {
+        for dimension in self.roles().values() {
+            if dimension.domain().is_some() {
+                return Err(FrameError::AtEachPoint(dimension.label().clone()));
+            }
+        }
+        let element = match self.field(field) {
+            Some(FieldType::Value(HailType::Array(element))) => HailType::clone(element),
+            Some(FieldType::Value(_)) => return Err(FrameError::NotAnArray(field.into())),
+            Some(FieldType::Index(_)) => {
+                return Err(FrameError::IndexFieldAsValue(FieldRef::new(THIS, field)));
+            }
+            None => return Err(TypeError::UnknownField(FieldRef::new(THIS, field)).into()),
+        };
+        let mut header = self.0.header.clone();
+        let label = Name::from(label);
+        let kind = DimensionKind::Discrete {
+            key: Key::Range,
+            ties: false,
+        };
+        let new = Dimension(Arc::new(DimensionNode {
+            header: header.clone(),
+            ..DimensionNode::new(label.clone(), kind)
+        }));
+        // Each parent is at the role that it has here.
+        let own = header.roles.keys().cloned();
+        let own: Parents = own.map(|role| (role.clone(), Place::Var(role))).collect();
+        if !own.is_empty() {
+            header.under.insert(label.clone(), own);
+        }
+        if header.roles.insert(label.clone(), new).is_some() {
+            return Err(FrameError::RepeatedName(label));
+        }
+        let fields = vec![
+            (ELEMENT.into(), FieldType::Value(element)),
+            (POSITION.into(), FieldType::Value(HailType::Int32)),
+        ];
+        let kind = FrameKind::Elements {
+            of: self.clone(),
+            field: field.into(),
+        };
+        Frame::new(header, fields, kind)
     }
 
     /// The coordinates where `keep` is true, in the same order: this frame's fields there, and an
@@ -558,7 +676,7 @@ impl Frame {
             keep,
             index: index.into(),
         };
-        Frame::new([(role.clone(), new)].into(), fields, kind)
+        Frame::new(Header::alone(role, new), fields, kind)
     }
 
     /// The same coordinates in the order of some fields, which become the key: this frame's fields
@@ -605,7 +723,7 @@ impl Frame {
             by: by.to_vec(),
             index: index.into(),
         };
-        Frame::new([(role.clone(), new)].into(), fields, kind)
+        Frame::new(Header::alone(role, new), fields, kind)
     }
 
     /// The type of each of some fields, which have to be ones that a key can have.
@@ -659,7 +777,7 @@ impl Frame {
             by: by.to_vec(),
         };
         let fields = by.iter().cloned().zip(types).collect();
-        Frame::new([(role.clone(), new)].into(), fields, kind)
+        Frame::new(Header::alone(role, new), fields, kind)
     }
 
     /// This frame, with an index field called `index` to where the key of `into` has the values of the
@@ -762,7 +880,7 @@ impl Frame {
             index: index.into(),
             matches,
         };
-        Frame::new(self.0.roles.clone(), fields, kind)
+        Frame::new(self.0.header.clone(), fields, kind)
     }
 
     /// The key of a frame that something can be looked up in, with its types.
@@ -819,18 +937,20 @@ impl Frame {
             | FrameKind::Points
             | FrameKind::Index(_)
             | FrameKind::Group { .. }
+            | FrameKind::Elements { .. }
             | FrameKind::Lookup { .. }
             | FrameKind::Blocks { .. }
             | FrameKind::BlockOf { .. } => None,
         }
     }
 
-    /// The frame that a constructor was given. All of them but a Group and the blocks carry its fields.
+    /// The frame that a constructor was given. Those that add an index field carry its fields.
     pub(crate) fn given(&self) -> Option<&Frame> {
         match self.kind() {
             FrameKind::Filter { of, .. }
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }
+            | FrameKind::Elements { of, .. }
             | FrameKind::Lookup { of, .. }
             | FrameKind::Blocks { of }
             | FrameKind::BlockOf { of, .. } => Some(of),
@@ -849,12 +969,14 @@ impl Frame {
             | FrameKind::Points
             | FrameKind::Index(_)
             | FrameKind::Group { .. }
+            | FrameKind::Elements { .. }
             | FrameKind::Blocks { .. } => None,
         }
     }
 
     /// The fields that a constructor reads of the frame it was given: those of a filter's condition,
-    /// those that a sort or a group is by, or those that are looked up, where one can be there twice.
+    /// those that a sort or a group is by, an array, or those that are looked up, where one can be there
+    /// twice.
     pub(crate) fn made_by(&self) -> Vec<Name> {
         match self.kind() {
             FrameKind::Filter { keep, .. } => {
@@ -862,6 +984,7 @@ impl Frame {
                 read.map(|field| field.field).collect()
             }
             FrameKind::Sort { by, .. } | FrameKind::Group { by, .. } => by.clone(),
+            FrameKind::Elements { field, .. } => vec![field.clone()],
             FrameKind::Lookup { at, .. } => at.clone(),
             FrameKind::Read { .. }
             | FrameKind::Points
@@ -873,6 +996,9 @@ impl Frame {
 
     /// The dimension of a frame that has one, whose coordinates are listed.
     fn listed(&self) -> Result<&Dimension, FrameError> {
+        if let Some(ragged) = self.ragged() {
+            return Err(FrameError::UnderAParent(ragged.label().clone()));
+        }
         let (_, dimension) = self.only_role()?;
         match dimension.domain() {
             Some(_) => Err(FrameError::AtEachPoint(dimension.label().clone())),
@@ -880,17 +1006,22 @@ impl Frame {
         }
     }
 
+    /// A ragged dimension of the frame, if it has one.
+    pub(crate) fn ragged(&self) -> Option<&Dimension> {
+        self.roles().values().find(|over| over.is_ragged())
+    }
+
     /// The role and dimension of a frame that has one.
     pub fn only_role(&self) -> Result<(&Name, &Dimension), FrameError> {
-        let mut roles = self.0.roles.iter();
+        let mut roles = self.roles().iter();
         match (roles.next(), roles.next()) {
             (Some(only), None) => Ok(only),
-            _ => Err(FrameError::NotOneDimension(self.0.roles.len())),
+            _ => Err(FrameError::NotOneDimension(self.roles().len())),
         }
     }
 
     fn new(
-        roles: BTreeMap<Name, Dimension>,
+        header: Header,
         fields: Vec<(Name, FieldType)>,
         kind: FrameKind,
     ) -> Result<Frame, FrameError> {
@@ -900,7 +1031,7 @@ impl Frame {
             }
         }
         Ok(Frame(Arc::new(FrameNode {
-            roles,
+            header,
             fields,
             kind,
         })))
@@ -908,7 +1039,11 @@ impl Frame {
 
     /// The dimensions the frame spans, by role. Nothing depends on an order of roles.
     pub fn roles(&self) -> &BTreeMap<Name, Dimension> {
-        &self.0.roles
+        &self.0.header.roles
+    }
+
+    pub(crate) fn header(&self) -> &Header {
+        &self.0.header
     }
 
     pub fn fields(&self) -> impl Iterator<Item = (&Name, &FieldType)> {
@@ -937,6 +1072,7 @@ impl Frame {
             FrameKind::Filter { of, .. }
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }
+            | FrameKind::Elements { of, .. }
             | FrameKind::Blocks { of } => vec![of],
             FrameKind::Lookup { of, into, .. } | FrameKind::BlockOf { of, into, .. } => {
                 vec![of, into]
@@ -967,6 +1103,14 @@ pub enum Action {
 }
 
 impl Action {
+    /// A frame that has a ragged dimension, or the elements of an array.
+    pub(crate) fn ragged(&self) -> Option<&Frame> {
+        let is_ragged = |frame: &&Frame| {
+            frame.ragged().is_some() || matches!(frame.kind(), FrameKind::Elements { .. })
+        };
+        self.frames().into_iter().find(is_ragged)
+    }
+
     /// Every frame the action needs, each once, and after the frames it is made from.
     pub fn frames(&self) -> Vec<&Frame> {
         fn visit<'a>(frame: &'a Frame, frames: &mut Vec<&'a Frame>) {

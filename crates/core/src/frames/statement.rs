@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use super::{Dimension, FieldType, Frame, FrameError, IndexType};
+use super::{Dimension, FieldType, Frame, FrameError, Header, IndexType};
 use crate::aggregators::{self, AggError, WeightType};
 use crate::expr::{Env, Expr, FieldRef, TypedExpr, check as check_expr};
 use crate::types::{HailType, Name};
@@ -246,6 +246,7 @@ impl<E> Branch<E> {
             }
             self.input_varies(&input.name, &mut vec![])?;
         }
+        self.check_parents()?;
         for (var, _) in &self.clauses {
             self.dimension(&Subscript::Var(var.clone()))?;
         }
@@ -277,14 +278,28 @@ impl<E> Branch<E> {
         Ok(())
     }
 
+    /// The variables that a coordinate tells apart: no two of their values lead to the same one. That of a
+    /// ragged dimension is taken with its parents.
+    fn told_apart(&self, subscript: &Subscript) -> Result<BTreeSet<Name>, FrameError> {
+        let mut told_apart = BTreeSet::new();
+        match subscript {
+            Subscript::Var(var) => {
+                told_apart.insert(var.clone());
+            }
+            Subscript::Through(field) if self.index_type(field)?.one_to_one => {
+                for at in self.input(&field.input)?.at.values() {
+                    told_apart.extend(self.told_apart(at)?);
+                }
+            }
+            Subscript::Through(_) => {}
+        }
+        Ok(told_apart)
+    }
+
     /// Whether a variable is reduced, or only says which group a value goes to.
     fn is_combined(&self, var: &Name) -> Result<bool, FrameError> {
         for subscript in self.to.values() {
-            let tells_apart = match subscript {
-                Subscript::Var(_) => true,
-                Subscript::Through(field) => self.index_type(field)?.one_to_one,
-            };
-            if tells_apart && self.varies(subscript, &mut vec![])?.contains(var) {
+            if self.told_apart(subscript)?.contains(var) {
                 return Ok(false);
             }
         }
@@ -295,16 +310,7 @@ impl<E> Branch<E> {
     fn can_collide(&self) -> Result<bool, FrameError> {
         let mut told_apart = BTreeSet::new();
         for subscript in self.to.values() {
-            match subscript {
-                Subscript::Var(var) => {
-                    told_apart.insert(var.clone());
-                }
-                // A one-to-one field of a frame over one dimension tells its variable apart.
-                Subscript::Through(field) if self.index_type(field)?.one_to_one => {
-                    told_apart.extend(self.varies(subscript, &mut vec![])?);
-                }
-                Subscript::Through(_) => {}
-            }
+            told_apart.extend(self.told_apart(subscript)?);
         }
         Ok(self.vars.iter().any(|(var, _)| !told_apart.contains(var)))
     }
@@ -513,13 +519,14 @@ fn check_index(
     if branch.can_collide()? {
         return Err(FrameError::NeedsAggregator(output.clone()));
     }
+    branch.kept_parents(output, subscript)?;
     branch.holds(subscript)
 }
 
-type Checked = (BTreeMap<Name, Dimension>, Vec<(Name, FieldType)>, Statement);
+type Checked = (Header, Vec<(Name, FieldType)>, Statement);
 
 pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
-    let mut roles: Option<BTreeMap<Name, Dimension>> = None;
+    let mut header: Option<Header> = None;
     if let (true, Some((output, _))) = (
         statement.branches.len() > 1,
         statement.outputs.iter().find(|(_, agg)| agg.is_none()),
@@ -533,12 +540,8 @@ pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
         if branch.values.len() != statement.outputs.len() {
             return Err(FrameError::WrongNumberOfValues);
         }
-        let writes = branch
-            .to
-            .iter()
-            .map(|(role, at)| Ok((role.clone(), branch.dimension(at)?.clone())))
-            .collect::<Result<BTreeMap<_, _>, FrameError>>()?;
-        if *roles.get_or_insert_with(|| writes.clone()) != writes {
+        let writes = branch.header()?;
+        if *header.get_or_insert_with(|| writes.clone()) != writes {
             return Err(FrameError::BranchDimensionsDiffer);
         }
 
@@ -576,7 +579,7 @@ pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
             to: branch.to,
         });
     }
-    let roles = roles.ok_or(FrameError::WrongNumberOfValues)?;
+    let header = header.ok_or(FrameError::WrongNumberOfValues)?;
 
     let statement = Statement {
         branches,
@@ -588,5 +591,5 @@ pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
         .zip(types)
         .map(|((name, _), ty)| (name.clone(), ty))
         .collect();
-    Ok((roles, fields, statement))
+    Ok((header, fields, statement))
 }

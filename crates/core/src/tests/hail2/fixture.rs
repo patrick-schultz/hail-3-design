@@ -123,7 +123,14 @@ impl Fixture {
             let extents = extents.iter();
             let extents = extents.map(|(role, extent)| (Name::from(*role), *extent));
             let extents = extents.collect();
-            (Name::from(name), ModelFrame { extents, fields })
+            (
+                Name::from(name),
+                ModelFrame {
+                    extents,
+                    ragged: vec![],
+                    fields,
+                },
+            )
         };
         let columns = [("s".into(), ModelField::Values(samples))].into();
         let mut data = BTreeMap::from([

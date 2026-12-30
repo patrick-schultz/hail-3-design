@@ -71,7 +71,7 @@ pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the fram
     <h2 id="contract">Contract</h2>
     <ul>
       <li><code>validate</code> accepts exactly the layouts the design allows, such as those where every field has a fill if anything can be missing.
-      That a block is top-level and outside its places is checked by <a href="frames.html#ragged"><code>frames</code></a>, which knows the dimensions.</li>
+      That a block is top-level and outside its places is checked by <a href="frames.html#places-in-blocks"><code>frames</code></a>, which knows the dimensions.</li>
       <li><code>schema</code> is deterministic.
       It does not hold the fills or whether rows are missing; those stay in the layout.</li>
       <li>A field reads the same in every layout.
@@ -283,7 +283,7 @@ runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 
     </p>
     <p>
       A <strong>grid</strong> is an index field from the dimension to its blocks, “block of”, which keeps order.
-      The blocks are a dimension, and so are the places in them, which are <a href="frames.html#ragged">ragged</a> in the blocks (<a href="#blocks-are-dimensions">decision</a>):
+      The blocks are a dimension, and so are the places in them, which are <a href="frames.html#places-in-blocks">ragged</a> in the blocks (<a href="#blocks-are-dimensions">decision</a>):
     </p>
     <pre><code>row    = (st, r)      r: a place in strip st
 genome = (st, p)      the same strips, cut from another dimension
@@ -504,7 +504,7 @@ Table:         G
       </ul>
     </div>
     <ul>
-      <li><strong>The allele dimension is <a href="frames.html#ragged">ragged</a> in the rows</strong>, as only the places in a block are so far: its extent is a function of the row (two alleles at most rows, more at multi-allelic ones).
+      <li><strong>The allele dimension is <a href="frames.html#ragged">ragged</a> in the rows</strong>: its extent is a function of the row (two alleles at most rows, more at multi-allelic ones).
       Its dimension table is keyed by the parent dimension, <code>(rid, a)</code>, and an Arrow list’s offsets carry the ragged extent.</li>
       <li><strong><code>PL</code> and <code>LPL</code> are indexed by genotype</strong> (unordered allele pairs), a dimension derived from the allele dimension.
       Restricting alleles must remap it, as <code>number='G'</code> does in <code>local_to_global</code>.

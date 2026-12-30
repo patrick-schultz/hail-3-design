@@ -7,11 +7,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::print::{DIMENSION_WORDS, facts, needs_order, signature};
+use super::header::{after_needed, only_over};
+use super::print::{DIMENSION_WORDS, facts, is_only, needs_order, signature};
 use super::{
     Action, Body, Branch, Cell, Clause, Dimension, DimensionKind, Domain, FieldType, Frame,
-    FrameError, FrameKind, IndexType, Input, Key, Match, Measure, Place, SourceId, Statement,
-    Subscript, THIS, Term,
+    FrameError, FrameKind, Header, IndexType, Input, Key, Match, Measure, Parents, Place, SourceId,
+    Statement, Subscript, THIS, Term,
 };
 use crate::expr::{Expr, FieldRef, parse as parse_expr};
 use crate::text::{Cursor, ParseError, in_identifier};
@@ -41,6 +42,8 @@ pub(super) struct Parser<'a, F> {
 struct Given<'a> {
     id: Name,
     kind: DimensionKind,
+    /// The dimensions that it is under, if it is ragged.
+    parents: Vec<(Cursor<'a>, Name)>,
     at: Cursor<'a>,
 }
 
@@ -50,6 +53,8 @@ struct Given<'a> {
 pub(super) struct Known {
     pub dimension: Dimension,
     order: (usize, usize),
+    /// What the dimension calls its parents, in the order in which the text has them.
+    parents: Vec<Name>,
 }
 
 #[derive(Clone)]
@@ -67,13 +72,26 @@ struct Left<'a> {
     fields: Option<Fields<'a>>,
 }
 
-/// One dimension of a frame: `[row1]`, `[role: row1]` or `[row1 : key(gene)]`.
+/// One dimension of a frame: `[row1]`, `[role: row1]`, `[row1 : key(gene)]`, `[allele : range in row]` or
+/// `[allele(R1.up)]`.
 #[derive(Clone)]
 struct Slot<'a> {
     at: Cursor<'a>,
     role: Option<Name>,
     id: Name,
+    /// Where its parents are, if the header says so.
+    under: Option<Vec<Spot<'a>>>,
     kind: Option<DimensionKind>,
+    /// The roles that a ragged one is under, after `in`.
+    parents: Vec<(Cursor<'a>, Name)>,
+}
+
+/// A place in a header: a role, or an index field, as `R1.up` or `R1.up[row1]`.
+#[derive(Clone)]
+struct Spot<'a> {
+    at: Cursor<'a>,
+    name: Name,
+    field: Option<(Name, Option<Vec<Spot<'a>>>)>,
 }
 
 /// `{a, b}`, or `{+ up: -> col (1:1, ord)}` for one more than the given frame has.
@@ -86,6 +104,8 @@ struct Fields<'a> {
 pub(super) struct Arrow<'a> {
     pub at: Cursor<'a>,
     into: Name,
+    /// Where the parents of what it points to are, if it says so.
+    under: Option<Vec<Spot<'a>>>,
     never_na: bool,
     /// In the order of [`facts`].
     facts: [bool; 3],
@@ -245,7 +265,26 @@ impl<'a, F: Clone> Parser<'a, F> {
                 .at
                 .error(format!("{id} is known to be {known}"));
         }
-        self.bind(at, id, dimension.clone(), (place, 0))
+        // Its parents, each of which is bound before it.
+        let mut left = dimension.header().in_order();
+        let mut parents = Vec::new();
+        for (at, parent) in &self.given[place].parents {
+            let known = self.dimensions.get(parent).map(|known| &known.dimension);
+            let role = left
+                .iter()
+                .position(|role| known == Some(&dimension.parents()[*role]));
+            let Some(role) = role else {
+                return at.error(format!("{id} is not known to be under {parent}"));
+            };
+            parents.push(left.remove(role).clone());
+        }
+        if let Some(role) = left.first() {
+            let parent = dimension.parents()[*role].label();
+            return self.given[place].at.error(format!(
+                "{id} is known to be in {parent}, which has to be here"
+            ));
+        }
+        self.bind_under(at, id, dimension.clone(), (place, 0), parents)
     }
 
     /// `row : key(rid)`
@@ -258,6 +297,7 @@ impl<'a, F: Clone> Parser<'a, F> {
                 .text
                 .expected("`key`, `unkeyed`, `range` or `continuous`");
         };
+        let parents = self.parents()?;
         if self.given.iter().any(|given| given.id == id) {
             return at.error(format!("the dimension {id} is there twice"));
         }
@@ -265,7 +305,12 @@ impl<'a, F: Clone> Parser<'a, F> {
             let dimension = Dimension::continuous(self.label(&id), domain.clone());
             self.bind(at, &id, dimension, (self.given.len(), 0))?;
         }
-        self.given.push(Given { id, kind, at });
+        self.given.push(Given {
+            id,
+            kind,
+            parents,
+            at,
+        });
         Ok(())
     }
 
@@ -305,6 +350,44 @@ impl<'a, F: Clone> Parser<'a, F> {
             return Ok(Some(DimensionKind::Continuous { domain }));
         }
         Ok(None)
+    }
+
+    /// `in row` or `in (row, col)`, if that is next.
+    fn parents(&mut self) -> Result<Vec<(Cursor<'a>, Name)>> {
+        let mut parents = Vec::new();
+        if self.text.eat_word("in") {
+            let are_several = self.text.eat("(");
+            loop {
+                parents.push((self.text, self.text.name()?));
+                if !are_several || !self.text.eat(",") {
+                    break;
+                }
+            }
+            if are_several {
+                self.text.expect(")")?;
+            }
+        }
+        Ok(parents)
+    }
+
+    /// `(R1.up, col)`, if that is next.
+    fn spots(&mut self, start: &str, end: &str) -> Result<Option<Vec<Spot<'a>>>> {
+        if !self.text.eat(start) {
+            return Ok(None);
+        }
+        let mut spots = Vec::new();
+        while !self.text.eat(end) {
+            if !spots.is_empty() {
+                self.text.expect(",")?;
+            }
+            let (at, name) = (self.text, self.text.name()?);
+            let field = match self.text.eat(".") {
+                true => Some((self.text.name()?, self.spots("[", "]")?)),
+                false => None,
+            };
+            spots.push(Spot { at, name, field });
+        }
+        Ok(Some(spots))
     }
 
     /// Names with commas between them, up to `end`.
@@ -370,6 +453,17 @@ impl<'a, F: Clone> Parser<'a, F> {
         dimension: Dimension,
         order: (usize, usize),
     ) -> Result<()> {
+        self.bind_under(at, id, dimension, order, vec![])
+    }
+
+    fn bind_under(
+        &mut self,
+        at: Cursor,
+        id: &Name,
+        dimension: Dimension,
+        order: (usize, usize),
+        parents: Vec<Name>,
+    ) -> Result<()> {
         if let Some(known) = self.dimensions.get(id) {
             return match known.dimension == dimension {
                 true => Ok(()),
@@ -380,8 +474,12 @@ impl<'a, F: Clone> Parser<'a, F> {
         if let Some((other, _)) = others.find(|(_, known)| known.dimension == dimension) {
             return at.error(format!("this dimension is called {other}"));
         }
-        self.dimensions
-            .insert(id.clone(), Known { dimension, order });
+        let known = Known {
+            dimension,
+            order,
+            parents,
+        };
+        self.dimensions.insert(id.clone(), known);
         Ok(())
     }
 
@@ -397,15 +495,21 @@ impl<'a, F: Clone> Parser<'a, F> {
         self.text.expect(">")?;
         let onto = self.text.eat(">");
         let never_na = !self.text.eat("?");
+        const FACTS: [&str; 3] = ["1:1", "onto", "ord"];
         let into = self.text.name()?;
+        let mut ahead = self.text;
+        let is_fact = ahead.eat("(") && FACTS.iter().any(|fact| ahead.next_is_all(fact));
         let mut arrow = Arrow {
             at,
             into,
+            under: match is_fact {
+                true => None,
+                false => self.spots("(", ")")?,
+            },
             never_na,
             facts: [one_to_one, onto, keeps_order],
         };
         if self.text.eat("(") {
-            const FACTS: [&str; 3] = ["1:1", "onto", "ord"];
             loop {
                 let Some(fact) = FACTS.iter().position(|fact| self.text.eat(fact)) else {
                     return self.text.expected("`1:1`, `onto` or `ord`");
@@ -427,6 +531,9 @@ impl<'a, F: Clone> Parser<'a, F> {
             return arrow
                 .at
                 .error(format!("{name} does not point into {}", arrow.into));
+        }
+        if arrow.under.is_some() && !into.is_ragged() {
+            return arrow.at.error(format!("{} has no parents", arrow.into));
         }
         let known = facts(ty);
         let never_na = [("never NA", ty.never_na)];
@@ -530,13 +637,16 @@ impl<'a> Parser<'a, Built> {
                 at,
                 role: None,
                 id: self.text.name()?,
+                under: self.spots("(", ")")?,
                 kind: None,
+                parents: vec![],
             };
             if self.text.eat(":") {
                 slot.kind = self.kind()?;
-                if slot.kind.is_none() {
+                if slot.kind.is_none() && slot.under.is_none() {
                     slot.role = Some(slot.id);
                     slot.id = self.text.name()?;
+                    slot.under = self.spots("(", ")")?;
                     if self.text.eat(":") {
                         slot.kind = self.kind()?;
                         if slot.kind.is_none() {
@@ -544,6 +654,7 @@ impl<'a> Parser<'a, Built> {
                         }
                     }
                 }
+                slot.parents = self.parents()?;
             }
             slots.push(slot);
         }
@@ -595,9 +706,145 @@ impl<'a> Parser<'a, Built> {
                 frame.roles().len()
             ));
         }
+        self.check_under(left, &frame)?;
         self.frames
             .insert(left.name.clone(), Built { frame, roles });
         Ok(())
+    }
+
+    /// Whether what is written of a frame says where the parents of its ragged dimensions are.
+    fn check_under(&self, left: &Left<'a>, frame: &Frame) -> Result<()> {
+        let header = frame.header();
+        for slot in left.header.iter().flatten() {
+            let known = self.dimension(slot.at, &slot.id)?;
+            let role = slot.role.as_ref().unwrap_or(known.dimension.label());
+            let nothing = Parents::new();
+            let found = header.under.get(role).unwrap_or(&nothing);
+            if slot.parents.is_empty() || slot.under.is_some() {
+                self.is_under(slot.at, &slot.id, slot.under.as_deref(), header, found)?;
+            }
+            if slot.parents.is_empty() {
+                continue;
+            }
+            let listed = slot.parents.iter().map(|(at, name)| {
+                let role = self.role(*at, header, name)?;
+                Ok(Place::Var(role.clone()))
+            });
+            let listed = listed.collect::<Result<Vec<_>>>()?;
+            if !listed
+                .iter()
+                .eq(known.parents.iter().map(|name| &found[name]))
+            {
+                return slot.at.error(format!("{} is in other dimensions", slot.id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the parents of what is over a dimension are where the text says, which are the only roles over
+    /// their dimensions if it does not.
+    fn is_under(
+        &self,
+        at: Cursor,
+        id: &Name,
+        written: Option<&[Spot<'a>]>,
+        header: &Header,
+        found: &Parents,
+    ) -> Result<()> {
+        let known = self.dimension(at, id)?;
+        let Some(written) = written else {
+            for (name, place) in found {
+                let over = &known.dimension.parents()[name];
+                if !is_only(header, place, over) {
+                    let over = over.label();
+                    return at.error(format!("this does not say which {over} {id} is in"));
+                }
+            }
+            return Ok(());
+        };
+        if written.len() != known.parents.len() {
+            let parents = known.parents.len();
+            return at.error(format!(
+                "{id} is in {parents} dimensions, and this has {}",
+                written.len()
+            ));
+        }
+        for (spot, name) in written.iter().zip(&known.parents) {
+            if self.spot(spot, header)?.source() != found[name] {
+                let over = known.dimension.parents()[name].label();
+                return spot.at.error(format!("{id} is in another {over}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The role that a header has under this name: that of its dimension, or its own.
+    fn role<'b>(&self, at: Cursor, header: &'b Header, name: &Name) -> Result<&'b Name> {
+        let mut roles = header.roles.iter();
+        let found = roles.find(|(role, over)| match *role == over.label() {
+            true => self.id_of(over) == Some(name),
+            false => *role == name,
+        });
+        match found {
+            Some((role, _)) => Ok(role),
+            None => at.error(format!("no dimension here is called {name}")),
+        }
+    }
+
+    fn spot(&self, spot: &Spot<'a>, header: &Header) -> Result<Place> {
+        let Some((field, at)) = &spot.field else {
+            let role = self.role(spot.at, header, &spot.name)?;
+            return Ok(Place::Var(role.clone()));
+        };
+        let Some(Built { frame, roles }) = self.frames.get(&spot.name) else {
+            return spot
+                .at
+                .error(format!("no frame before this is called {}", spot.name));
+        };
+        if !matches!(frame.field(field), Some(FieldType::Index(_))) {
+            return spot.at.error(format!("{field} is not an index field"));
+        }
+        let places = match at {
+            Some(at) => at
+                .iter()
+                .map(|spot| self.spot(spot, header))
+                .collect::<Result<Vec<_>>>()?,
+            None => {
+                let only = roles.iter().map(|role| {
+                    let over = &frame.roles()[role];
+                    match only_over(&header.roles, over) {
+                        Some(role) => Ok(Place::Var(role.clone())),
+                        None => spot.at.error(format!(
+                            "{}.{field} needs its subscripts, since no one dimension here is its {}",
+                            spot.name,
+                            over.label()
+                        )),
+                    }
+                });
+                only.collect::<Result<Vec<_>>>()?
+            }
+        };
+        if places.len() != roles.len() {
+            let count = roles.len();
+            return spot.at.error(format!(
+                "this needs a subscript for each of {count} dimensions"
+            ));
+        }
+        let cell = Cell {
+            frame: frame.clone(),
+            at: roles.iter().cloned().zip(places).collect(),
+        };
+        Ok(Place::Through(cell.into(), field.clone()))
+    }
+
+    /// Whether an index field is what its arrow says, and where.
+    fn is_arrow(&self, arrow: &Arrow<'a>, name: &Name, frame: &Frame) -> Result<()> {
+        let Some(FieldType::Index(ty)) = frame.field(name) else {
+            return arrow.at.error(format!("{name} is not an index field"));
+        };
+        self.check_arrow(arrow, name, ty)?;
+        let (written, found) = (arrow.under.as_deref(), frame.lands_under(name));
+        self.is_under(arrow.at, &arrow.into, written, frame.header(), &found)
     }
 
     /// The name of the index field that a constructor adds.
@@ -620,9 +867,9 @@ impl<'a> Parser<'a, Built> {
             unreachable!("the index field was read before");
         };
         let (name, arrow) = &fields[0];
-        match (frame.field(name), arrow) {
-            (Some(FieldType::Index(ty)), Some(arrow)) => self.check_arrow(arrow, name, ty)?,
-            _ => {
+        match arrow {
+            Some(arrow) => self.is_arrow(arrow, name, &frame)?,
+            None => {
                 return left
                     .at
                     .error(format!("{name} is an index field, so it has an arrow"));
@@ -665,7 +912,7 @@ impl<'a> Parser<'a, Built> {
                 self.text.eat_word(word);
                 return self.read(&left);
             }
-            "points" | "filter" | "sort" | "group" | "lookup" if is_called => {
+            "points" | "filter" | "sort" | "group" | "elements" | "lookup" if is_called => {
                 self.text.eat_word(word);
                 self.text.expect("(")?;
             }
@@ -688,6 +935,12 @@ impl<'a> Parser<'a, Built> {
         }
         let given = self.known_frame()?.1.frame;
         match word {
+            "elements" => {
+                self.text.expect(".")?;
+                let field = self.text.name()?;
+                self.text.expect(")")?;
+                self.elements(&left, &given, &field)
+            }
             "filter" => {
                 self.text.expect(",")?;
                 let mut field = |_: &mut Cursor<'a>, name: Name| Ok(Expr::field(THIS, &name));
@@ -773,6 +1026,54 @@ impl<'a> Parser<'a, Built> {
         }
     }
 
+    /// Add the elements of an array. The dimension that is new in the header is theirs, and has the rest of the
+    /// roles after `in`.
+    fn elements(&mut self, left: &Left<'a>, of: &Frame, field: &Name) -> Result<()> {
+        let slots = left.header.iter().flatten();
+        let mut new = slots.filter(|slot| !self.dimensions.contains_key(&slot.id));
+        let (Some(slot), None) = (new.next(), new.next()) else {
+            return left
+                .at
+                .error("this makes one new dimension, as in `elem : range in row`");
+        };
+        let is_range = DimensionKind::Discrete {
+            key: Key::Range,
+            ties: false,
+        };
+        if slot.role.is_some() || slot.under.is_some() || slot.kind != Some(is_range) {
+            let id = &slot.id;
+            return slot.at.error(format!(
+                "a new dimension is written with its key and parents, as in `{id} : range in row`"
+            ));
+        }
+        let frame = match of.elements(field, self.label(&slot.id)) {
+            Ok(frame) => frame,
+            Err(error) => return left.at.error(format!("{}: {error}", left.name)),
+        };
+        let parents = slot.parents.iter();
+        let parents = parents.map(|(at, name)| self.role(*at, of.header(), name).cloned());
+        let parents = parents.collect::<Result<Vec<_>>>()?;
+        if parents.len() != of.roles().len() {
+            let count = of.roles().len();
+            return slot
+                .at
+                .error(format!("{} is in each of {count} dimensions", slot.id));
+        }
+        self.made += 1;
+        let known = of.roles().values().filter_map(|over| {
+            let mut known = self.dimensions.values();
+            known.find(|known| known.dimension == *over)
+        });
+        let order = (
+            known.map(|known| known.order.0).max().unwrap_or(0),
+            self.made,
+        );
+        let new = &frame.roles()[self.label(&slot.id)];
+        self.bind_under(slot.at, &slot.id, new.clone(), order, parents)?;
+        self.are_fields(left, &frame)?;
+        self.add(left, frame)
+    }
+
     /// The fields that a sort or a group is by, up to the end of the call.
     fn by(&mut self) -> Result<Vec<Name>> {
         if self.text.eat(")") {
@@ -823,10 +1124,17 @@ impl<'a> Parser<'a, Built> {
             }
         }
 
-        for slot in left.header.iter().flatten() {
-            let (_, dimension) =
-                self.stored_role(slot.at, &stored, slot.role.as_ref(), &slot.id)?;
-            self.bind_given(slot.at, &slot.id, &dimension)?;
+        let slots = left.header.iter().flatten().map(|slot| {
+            let (_, over) = self.stored_role(slot.at, &stored, slot.role.as_ref(), &slot.id)?;
+            Ok((slot, over))
+        });
+        let slots = slots.collect::<Result<Vec<_>>>()?;
+        let is_under = |(_, over): &(_, Dimension), (_, other): &(_, Dimension)| {
+            let mut parents = over.parents().values();
+            parents.any(|over| over == other)
+        };
+        for (slot, over) in after_needed(slots, is_under) {
+            self.bind_given(slot.at, &slot.id, &over)?;
         }
         let FrameKind::Read { source, name } = stored.kind() else {
             unreachable!("only a read was found");
@@ -1002,11 +1310,9 @@ impl<'a> Parser<'a, Built> {
             }
         }
         for (name, arrow) in &arrows {
-            match frame.field(name) {
-                Some(FieldType::Index(ty)) => self.check_arrow(arrow, name, ty)?,
-                _ => return arrow.at.error(format!("{name} is not an index field")),
-            }
+            self.is_arrow(arrow, name, &frame)?;
         }
+        self.check_under(left, &frame)?;
         let roles = header.into_iter().map(|(role, _)| role).collect::<Vec<_>>();
         if roles.len() != frame.roles().len() {
             return left
@@ -1283,7 +1589,13 @@ impl<'a> Parser<'a, Built> {
             values,
             ..
         } = draft;
-        let to = to.unwrap_or_default();
+        let mut branch = Branch {
+            vars: vec![],
+            inputs,
+            clauses: vec![],
+            values,
+            to: to.unwrap_or_default(),
+        };
         // Those that say where to write, in order.
         let mut kept: Vec<&Name> = Vec::new();
         fn keep<'b>(inputs: &'b [Input], at: &'b Subscript, kept: &mut Vec<&'b Name>) {
@@ -1299,9 +1611,11 @@ impl<'a> Parser<'a, Built> {
             }
         }
         for (role, _) in header {
-            to.get(role)
+            branch
+                .to
+                .get(role)
                 .into_iter()
-                .for_each(|at| keep(&inputs, at, &mut kept));
+                .for_each(|at| keep(&branch.inputs, at, &mut kept));
         }
         let mut reduced: Vec<&Name> = vars
             .iter()
@@ -1315,8 +1629,15 @@ impl<'a> Parser<'a, Built> {
                 .find(|known| known.dimension == *over)
                 .map(|known| known.order)
         };
+        let is_under = |var: &&Name, other: &&Name| {
+            let parents = branch.parents(&Subscript::Var((*var).clone()));
+            let mut parents = parents.values();
+            parents.any(|parent| parent.vars().contains(other))
+        };
         kept.sort_by_key(|var| order(var));
         reduced.sort_by_key(|var| order(var));
+        let kept = after_needed(kept, is_under);
+        let reduced = after_needed(reduced, is_under);
         let mut ordered: Option<&Vec<Name>> = None;
         for (at, names) in &over {
             if let Some(name) = names.iter().find(|name| kept.contains(name)) {
@@ -1338,16 +1659,9 @@ impl<'a> Parser<'a, Built> {
         let vars = in_order
             .filter_map(|var| vars.iter().find(|(other, _)| other == var))
             .cloned();
-        let branch = Branch {
-            vars: vars.collect(),
-            clauses: reduced
-                .iter()
-                .map(|var| (var.clone(), Clause::Reduce))
-                .collect(),
-            inputs,
-            values,
-            to,
-        };
+        branch.vars = vars.collect();
+        let clauses = reduced.iter().map(|var| (var.clone(), Clause::Reduce));
+        branch.clauses = clauses.collect();
         Ok((branch, ordered.is_some()))
     }
 }

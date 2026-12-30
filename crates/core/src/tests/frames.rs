@@ -1,6 +1,7 @@
 //! For each typing rule, a construction it accepts and one it rejects. When two
 //! dimensions are the same. How an action prints.
 
+mod ragged;
 mod scheduled;
 mod text;
 

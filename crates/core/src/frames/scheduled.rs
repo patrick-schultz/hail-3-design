@@ -74,6 +74,14 @@ struct Missing {
     optional: BTreeSet<Name>,
 }
 
+/// Only the places in blocks are ragged in a scheduled frame so far.
+fn not_ragged(frame: &Frame) -> Result<(), FrameError> {
+    match frame.ragged() {
+        Some(_) => Err(FrameError::RaggedNotRun(frame.to_string())),
+        None => Ok(()),
+    }
+}
+
 /// The roles that the extents of others depend on, or the same for variables.
 type Ragged = BTreeMap<Name, Vec<Name>>;
 
@@ -476,6 +484,7 @@ impl Scheduled {
             if !matches!(part.frame.kind(), FrameKind::Read { .. }) {
                 return Err(FrameError::NotStored);
             }
+            not_ragged(&part.frame)?;
             fields.extend(read_part(&top, part)?);
         }
         let over_rows = |part: &&ReadPart| part.frame.roles().len() == top.len();
@@ -489,6 +498,7 @@ impl Scheduled {
 
     /// Read a frame that is stored in strips.
     pub fn strips(read: ReadStrips) -> Result<Scheduled, FrameError> {
+        not_ragged(&read.frame)?;
         let Some(((strip, coord), others)) = read.layout.top.split_first() else {
             return Err(FrameError::NotStored);
         };

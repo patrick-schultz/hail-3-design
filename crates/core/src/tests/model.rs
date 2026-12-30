@@ -1,6 +1,8 @@
 //! Hand-written cases for each form, the laws a statement and a Filter obey, and the tracer's
 //! pipeline against plain loops.
 
+mod ragged;
+
 use std::collections::{BTreeMap, HashMap};
 
 use proptest::prelude::*;
@@ -622,6 +624,7 @@ fn small() -> (Dataset, impl Fn(&Name) -> ModelFrame) {
             ),
         };
         ModelFrame {
+            ragged: vec![],
             extents: extents
                 .into_iter()
                 .map(|(role, n)| (role.into(), n))

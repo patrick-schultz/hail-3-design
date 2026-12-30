@@ -48,6 +48,7 @@ pub enum Key {
 }
 
 impl Dimension {
+    pub fn parents(&amp;self) -&gt; &amp;BTreeMap&lt;Name, Dimension&gt;;   // of a ragged one: it has a list for each combination of their coordinates
     pub fn blocks(label: &amp;str) -&gt; Dimension;    // blocks of any dimensions, made by `schedule`
     pub fn counted(label: &amp;str) -&gt; Dimension;   // the same, but where each one ends depends on the run
     pub fn places(grid: Grid) -&gt; Dimension;     // the places in the blocks of a grid
@@ -78,12 +79,13 @@ pub enum Body { Expr(TypedExpr), Index(Subscript) }   // Index: the output is an
 pub enum Clause { Reduce, Scan }
 pub enum Subscript { Var(Var), Through(FieldRef), Lookup(Lookup) }   // Through: an index field of one of the inputs
 
-// Dimension constructors. Each takes and returns frames over one dimension, except that `group` may be given a frame over several.
+// Dimension constructors. Each takes and returns frames over one dimension, except that `group` and `elements` may be given a frame over several.
 // The index fields it makes are fields of a returned frame.
 pub fn filter(frame: &amp;Frame, keep: &amp;TypedExpr) -&gt; Frame;         // the frame’s fields where `keep` holds, and an index field into the old dimension
 pub fn group(frame: &amp;Frame, by: &amp;[Name]) -&gt; (Frame, Frame);  // the groups, and the given frame with an index field into them
 pub fn join(left: &amp;Frame, right: &amp;Frame, on: Match, kind: JoinKind) -&gt; Frame;   // an index field into each side
 pub fn sort(frame: &amp;Frame, by: &amp;[SortField], rekey: bool) -&gt; Frame;   // the frame’s fields in the new order, and an index field into the old dimension
+pub fn elements(array: FieldRef, label: &amp;str) -&gt; Frame;           // the elements and their positions, over a ragged dimension under every role of the array’s frame
 pub fn unnest(array: FieldRef) -&gt; Frame;                          // the elements, an index field to the parent, and a position field
 pub fn concat(frames: &amp;[Frame]) -&gt; (Frame, Vec&lt;Frame&gt;);           // all their coordinates, and each given frame with an index field into them
 pub fn lookup(from: &amp;Frame, at: &amp;[Name], into: &amp;Frame, on: Match) -&gt; Frame;   // the given frame with an index field into a key of the other, never into one of its ties
@@ -265,7 +267,39 @@ pub struct StoredFrame { pub frame: Frame, pub counts: BTreeMap&lt;Name, usize&g
 
     <h3 id="ragged">Ragged roles</h3>
     <p>
-      A role is <strong>ragged</strong> if how many coordinates it has depends on the coordinates at other roles of the frame.
+      A dimension is <strong>ragged</strong> if it has a list of coordinates for each coordinate of another, its <strong>parent</strong>.
+      The alleles of a variant are one: <code>allele</code> 1 means something only next to the variant it belongs to.
+      A dimension can have several parents, as the copies of a call have a variant and a sample, and a parent can be ragged itself.
+    </p>
+    <pre class="unscheduled"><code>A [row, allele : range in row] {elem, pos} = elements(R.alleles)
+R1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)
+A1 [row1, allele(R1.up)] = {
+  is_alt[r1, a] = A.pos[R1.up[r1], a] &gt; 0
+  old[r1, a]: -&gt; allele(R1.up) = a
+}
+F [row] = { n[r] &lt;- count()  over a in A[r, a] }</code></pre>
+    <ul>
+      <li><strong>It is always written with its parents:</strong> <code>A.pos[r, a]</code>, and never <code>A.pos[a]</code>.
+      An index field into it says which parent it lands under, so nobody has to prove that it stays in the same row.</li>
+      <li><strong>A header can go through an index field.</strong>
+      <code>allele(R1.up)</code> has the alleles of the row that a filtered row came from.
+      So any subexpression can be a field of some frame (<a href="#headers-go-through-index-fields">decision</a>).</li>
+      <li><strong>One rule checks reads and writes.</strong>
+      A coordinate under the parent <em>u</em> fits a role whose parent is at <em>t</em> if <em>u</em> and <em>t</em> have one <a href="../topics/algebra.html#substitution">normal form</a>, in which copies of index fields are taken out.
+      Two paths that only the data make equal are rejected, and a program that needs them says so with a Lookup.</li>
+      <li><strong>A child cannot outlive its parent.</strong>
+      No output keeps <code>a</code> and reduces the row it is in.</li>
+      <li><strong>The facts about an index field are about the parent and the place together.</strong>
+      A merge can send the alleles of its input rows onto those of the merged rows, though no single row’s go to all of them.</li>
+    </ul>
+    <p>
+      The constructors are given frames over one dimension, so a filter, a sort or a group within each row is an error that says it is not built.
+      <a href="../topics/algebra.html#constructors">The mathematics is the same</a> for them.
+    </p>
+
+    <h4 id="places-in-blocks">Places in blocks</h4>
+    <p>
+      The places in a block are ragged too, and <code>schedule</code> chooses the blocks.
       A strip of the variants may hold 4,096 of them, and the last strip fewer:
     </p>
     <pre><code>row          0  1  2  3  4
@@ -277,8 +311,7 @@ block of     0  0  0  1  1        # an index field from the rows to their strips
       The pairs are in the order of the flat dimension.</li>
       <li><strong>The places are a dimension of their own,</strong> and a role over it is ragged.</li>
       <li><strong>A <a href="layout.html#grids">grid</a> is such an index field that storage or the schedule chose.</strong>
-      The outer dimension has the blocks, and the field is “block of”.
-      Elements under their parent and ties under a key have the same structure, which the IR <a href="#one-ragged-structure">does not use for them yet</a>.</li>
+      The outer dimension has the blocks, and the field is “block of”.</li>
     </ul>
     <p>
       Only a scheduled frame is over the places in blocks.
@@ -555,9 +588,14 @@ F [variant, sample] = {
       Two bridges connect arrays to dimensions:
     </p>
     <ul>
-      <li><strong>Unnest</strong> is a dimension constructor: one coordinate per element, with an index field to the parent and a field giving each element’s position.</li>
-      <li><strong>Collect</strong> is the way back: a reduce-by along the parent index with the aggregator that builds an array.</li>
+      <li><strong>Elements</strong> is a dimension constructor: the elements of each array are a <a href="#ragged">ragged</a> dimension under every role of its frame, with a field that has each element and one that has its position.
+      An array that is <code>NA</code> has none.</li>
+      <li><strong>Collect</strong> is the way back: a reduction over the elements, for each parent, with the aggregator that builds an array.</li>
     </ul>
+    <p>
+      <strong>Unnest</strong> makes one flat dimension of a frame and its elements: a coordinate for each pair, with an index field to the parent.
+      It is for a result that has a row for each element, as after <code>explode_rows</code>.
+    </p>
     <p>
       The same idea reads the other way.
       Subscripting only some of a frame’s roles yields the value over the rest: a <a href="../glossary.html#fiber">fiber</a> when one dimension remains, a <a href="../glossary.html#tile">tile</a> when two do.
@@ -611,6 +649,12 @@ F [variant, sample] = {
             Ties keep their old order, and <code>NA</code> is last.
             Strings are compared by their UTF-8 bytes, as in Hail&nbsp;2 <em>(checked: BinaryOrdering.scala)</em> and in DataFusion.
             Fields over other dimensions follow by a gather (<a href="../topics/reordering.html">reordering a dataset</a>).</td>
+          </tr>
+          <tr>
+            <td>Elements</td>
+            <td>A frame over the roles of the given one and a new dimension <a href="#ragged">under all of them</a>, holding each element of an array and its position</td>
+            <td>The only one so far that makes a ragged dimension.
+            Its key is a range under each parent, so the position is free.</td>
           </tr>
           <tr>
             <td>Unnest</td>
@@ -915,7 +959,7 @@ F [variant, sample] = {
     </div>
 
     <div class="decision" id="arrays-are-values-decision">
-      <div class="decision-title">Arrays are values; Unnest and Collect are the bridges</div>
+      <div class="decision-title">Arrays are values; Elements and Collect are the bridges</div>
       <p>
         Arrays stay a value type, with two bridges to dimensions built from what the IR already has.
         The aggregator combinators <code>over</code>, <code>each</code>, <code>by</code> and <code>runs</code> are then reductions over a dimension, and the IR has none of them.
@@ -924,10 +968,35 @@ F [variant, sample] = {
         <strong>Alternatives.</strong>
         No array type: every array-valued field is a field on a child dimension.
         That re-expresses keys, sets and comparisons as dimensions and buys nothing.
+        Unnest as the bridge: a flat dimension with an index field to the parent.
+        Then a statement needs the fact that an element and its parent agree, a reduction within a row has to group by the row, and a frame over two elements of one row needs a join.
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        <code>lower</code> failing to turn “unnest, then reduce by parent” into the in-place nested path.
+        <code>lower</code> failing to turn a reduction over the elements of each row into the in-place nested path.
+      </p>
+    </div>
+
+    <div class="decision" id="headers-go-through-index-fields">
+      <div class="decision-title">The header of a frame can go through an index field</div>
+      <p>
+        <code>A.kind[R1.up[r1], a]</code> has a value for each filtered row and each allele of the row it came from.
+        A frame can hold it only if its header can say <code>[row1, allele(R1.up)]</code>.
+        The type checker works that out from where a statement writes, so a front end states nothing, and the text shows it.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A constructor for a parent that changes, <code>A1 [row1, allele1] {+ up: -&gt; allele} = along(A, R1.up)</code>.
+        Then a header holds only roles.
+        But naming a subexpression can take a new dimension, and going through two index fields in turn gives another dimension than going through both at once, so what <code>restrict</code> makes would depend on the order of its rewrites.
+      </p>
+      <p>
+        The parent in every header, <code>F [row, allele(row)]</code>.
+        Each line is complete, and there is more to read.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Many programs whose paths are equal and have different normal forms.
       </p>
     </div>
 
@@ -1079,12 +1148,11 @@ F [variant, sample] = {
     </div>
 
     <div class="decision open" id="one-ragged-structure">
-      <div class="decision-title">Open: whether ties and the elements of an array are ragged roles too</div>
+      <div class="decision-title">Open: whether everything ragged is recorded in one way</div>
       <p>
-        The places in a block, the ties under a key and the elements of an array are each <a href="#ragged">one index field that keeps order</a>.
-        Only the first are recorded that way.
-        Ties are a flag on the dimension, and the elements of an array are a dimension only once an Unnest has made them one.
-        One treatment would let a scheduled frame hold any of them in its second bracket under the same three rules.
+        The elements of an array are <a href="#ragged">a dimension with parents</a>, and the places in a block are <a href="#places-in-blocks">a dimension with a grid</a>, which has rules of its own in scheduled frames.
+        Ties under a key have the same structure, and are a flag on the dimension.
+        One treatment would let a scheduled frame hold any of them in its second bracket under the same rules.
         It has to show that a list inside a value, as in <code>AD[r][c, i]</code>, needs no rule of its own: its extent depends on two roles, which the record allows and nothing builds yet.
       </p>
     </div>

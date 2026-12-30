@@ -78,7 +78,7 @@ collect C3</code></pre>
       <li><strong>Each kind of bracket has one job.</strong>
       <code>[…]</code> holds dimensions, roles and subscripts.
       <code>{…}</code> holds fields and what defines them, in a frame and in a struct.
-      <code>(…)</code> holds arguments, and what is known about an index field.</li>
+      <code>(…)</code> holds arguments, the parents of a dimension, and what is known about an index field.</li>
       <li><strong>Dimensions have long names, and variables short ones.</strong>
       A header has dimensions, <code>[row1, col]</code>, and a line has the variables over them, <code>[r1, c]</code>.</li>
     </ul>
@@ -124,6 +124,10 @@ Genome [genome] {locus} = points(genome)</code></pre>
             <td><code>pheno : range</code></td>
           </tr>
           <tr>
+            <td>Ragged, with a list for each row, or for each row and sample</td>
+            <td><code>allele : range in row</code>, <code>copy : range in (row, col)</code></td>
+          </tr>
+          <tr>
             <td>Continuous, with its domain</td>
             <td><code>genome : continuous(chr1, 1..248956422)</code>, or <code>continuous(GRCh38)</code> for all contigs</td>
           </tr>
@@ -147,6 +151,25 @@ Genome [genome] {locus} = points(genome)</code></pre>
     </ul>
     <pre class="unscheduled"><code>K [row: col, col] = { x[row: c, col: c2] &lt;- sum(E.DP[r, c] * E.DP[r, c2]) }
 F [col] = { x[c] &lt;- sum(K.x[col: c, row: c2]) }</code></pre>
+    <p id="ragged">
+      <strong>A <a href="../modules/frames.html#ragged">ragged</a> dimension</strong> has its parents after <code>in</code> where it is introduced: under <code>dims:</code>, or in the header of the frame that makes it.
+      After that a header names them only if it has to.
+    </p>
+    <pre class="unscheduled"><code>A [row, allele : range in row] {elem, pos} = elements(R.alleles)
+R1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)
+A1 [row, allele] = { is_alt[r, a] = A.pos[r, a] &gt; 0 }                    # the alleles of row
+A2 [row1, allele(R1.up)] = {                                             # and of the row that row1 came from
+  is_alt[r1, a] = A1.is_alt[R1.up[r1], a]
+  old[r1, a]: -&gt; allele(R1.up) = a
+}
+P [row, row2: row, allele(row2)] = { x[row: r, row2: r2, allele: a] = R.AF[r] * to_float64(A.pos[r2, a]) }</code></pre>
+    <ul>
+      <li><strong><code>allele</code></strong> alone is under the only role over each parent’s dimension.</li>
+      <li><strong><code>allele(R1.up)</code></strong> is where an index field leads.
+      The field has subscripts, <code>allele(R1.up[row1])</code>, if one of its own dimensions is there twice or not at all.</li>
+      <li><strong><code>allele(row2)</code></strong> says which of two roles it is under.</li>
+      <li><strong>An arrow says the same,</strong> <code>-&gt; allele(R1.up)</code>, and what is known comes after it: <code>-&gt; allele(R1.up) (1:1)</code>.</li>
+    </ul>
     <p id="alone">
       A frame alone, as in an error message or a <a href="../modules/layout.html#what-a-layout-says">layout</a>, is a header and fields: <code>[row, col] {GT, DP}</code>.
       A scheduled one has the second bracket on each field: <code>[row] {AF, GT[col]}</code>.

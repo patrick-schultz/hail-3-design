@@ -18,18 +18,22 @@ use std::collections::{BTreeMap, HashMap};
 use crate::aggregators::{self, AggError, GroupedState, Groups};
 use crate::expr::{self, EvalError, TypedExpr};
 use crate::frames::{
-    Action, Body, Branch, Dimension, Domain, FieldType, Frame, FrameKind, Match, SourceId,
-    Statement, Subscript, THIS,
+    self, Action, Body, Branch, Dimension, Domain, ELEMENT, FieldType, Frame, FrameKind, Header,
+    Match, POSITION, Parents, SourceId, Statement, Subscript, THIS,
 };
 use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
 
 /// A frame with the value of each field at every combination of coordinates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelFrame {
-    /// The number of coordinates of each role's dimension.
+    /// The number of coordinates of each role's dimension, but for the ragged ones.
     pub extents: BTreeMap<Name, usize>,
-    /// The cells of each field. The coordinate of the last role, in the order of their names, varies
-    /// fastest.
+    /// For each ragged role, where its coordinates start for each combination of those of the roles before it,
+    /// and where the last of them end. These come after the others, in the order of their names, but each
+    /// after those that its parents are at.
+    pub ragged: Vec<(Name, Vec<usize>)>,
+    /// The cells of each field. The coordinate of the last role varies fastest, with those of `extents` in the
+    /// order of their names.
     pub fields: BTreeMap<Name, ModelField>,
 }
 
@@ -93,14 +97,28 @@ pub fn eval_in_blocks(
         on_error,
         failures: Cell::new(0),
         extents: HashMap::new(),
+        ragged: HashMap::new(),
         frames: HashMap::new(),
     };
     for frame in action.frames() {
         let evaluated = evaluator.frame(frame)?;
-        for (role, dimension) in frame.roles() {
+        for (role, extent) in &evaluated.extents {
+            let dimension = frame.roles()[role].clone();
+            evaluator.extents.insert(dimension, *extent);
+        }
+        if let FrameKind::Read { .. } | FrameKind::Elements { .. } = frame.kind() {
+            for (dimension, parents, extent) in evaluator.lists(frame, &evaluated) {
+                let lists = evaluator.ragged.entry(dimension).or_default();
+                lists.insert(parents, extent);
+            }
+        }
+        if let FrameKind::Read { name, .. } = frame.kind() {
             evaluator
-                .extents
-                .insert(dimension.clone(), evaluated.extents[role]);
+                .check_listed(frame)
+                .map_err(|problem| ModelError::BadSource {
+                    frame: name.clone(),
+                    problem,
+                })?;
         }
         evaluator.frames.insert(frame.clone(), evaluated);
     }
@@ -122,6 +140,7 @@ fn points(frame: &Frame) -> ModelFrame {
     let key = frame.fields().map(|(name, _)| name.clone());
     ModelFrame {
         extents: [(role.clone(), length(domain))].into(),
+        ragged: vec![],
         fields: key.map(|name| (name, points.clone())).collect(),
     }
 }
@@ -155,12 +174,14 @@ struct Evaluator<'a> {
     on_error: OnError,
     /// How many expressions have raised, so that each gets a value of its own.
     failures: Cell<u64>,
-    /// The number of coordinates of each dimension met so far.
+    /// The number of coordinates of each dimension met so far, but for the ragged ones.
     extents: HashMap<Dimension, usize>,
+    /// The same for each ragged one, for each combination of coordinates of its parents.
+    ragged: HashMap<Dimension, HashMap<Vec<usize>, usize>>,
     frames: HashMap<Frame, ModelFrame>,
 }
 
-/// A coordinate for each index variable of a branch.
+/// A coordinate for each index variable of a branch, or for each role of a frame.
 type Place<'a> = BTreeMap<&'a Name, usize>;
 
 impl Evaluator<'_> {
@@ -179,6 +200,7 @@ impl Evaluator<'_> {
             FrameKind::Filter { of, keep, index } => self.filter(of, keep, index),
             FrameKind::Sort { of, by, index } => Ok(self.sort(of, by, index)),
             FrameKind::Group { of, by } => Ok(self.group(of, by)),
+            FrameKind::Elements { of, field } => Ok(self.elements(frame, of, field)),
             FrameKind::Lookup {
                 of,
                 at,
@@ -196,6 +218,7 @@ impl Evaluator<'_> {
                 let fields = frame.fields();
                 Ok(ModelFrame {
                     extents: [(role.clone(), count)].into(),
+                    ragged: vec![],
                     fields: fields
                         .map(|(name, _)| (name.clone(), numbers.clone()))
                         .collect(),
@@ -226,11 +249,17 @@ impl Evaluator<'_> {
     }
 
     fn check_source(&self, frame: &Frame, read: &ModelFrame) -> Result<(), String> {
-        if !read.extents.keys().eq(frame.roles().keys()) {
-            return Err(format!("it has the roles {:?}", read.extents.keys()));
+        let ragged = read.ragged.iter().map(|(role, _)| role);
+        if !read
+            .extents
+            .keys()
+            .chain(ragged)
+            .eq(frame.header().in_order())
+        {
+            return Err(format!("it does not have the roles of {frame} in order"));
         }
-        for (role, dimension) in frame.roles() {
-            let extent = read.extents[role];
+        for (role, extent) in &read.extents {
+            let (dimension, extent) = (&frame.roles()[role], *extent);
             let known = match dimension.domain() {
                 Some(domain) => Some(length(domain)),
                 None => self.extents.get(dimension).copied(),
@@ -242,7 +271,21 @@ impl Evaluator<'_> {
                 ));
             }
         }
-        let cells: usize = read.extents.values().product();
+        let mut cells: usize = read.extents.values().product();
+        for (role, starts) in &read.ragged {
+            if starts.len() != cells + 1 || starts[0] != 0 || !starts.is_sorted() {
+                return Err(format!("{role} does not have {cells} lists"));
+            }
+            cells = starts[cells];
+        }
+        let mut lists = self.ragged.clone();
+        for (dimension, parents, extent) in self.lists(frame, read) {
+            let known = lists.entry(dimension.clone()).or_default();
+            if *known.entry(parents).or_insert(extent) != extent {
+                let label = dimension.label();
+                return Err(format!("{label} has other coordinates in another place"));
+            }
+        }
         for (name, ty) in frame.fields() {
             let (FieldType::Value(ty), Some(ModelField::Values(values))) =
                 (ty, read.fields.get(name))
@@ -251,6 +294,19 @@ impl Evaluator<'_> {
             };
             if values.len() != cells || !values.iter().all(|value| value.has_type(ty)) {
                 return Err(format!("{name} is not {cells} values of type {ty}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether it is known how many coordinates a ragged dimension has under each of its parents. A stored
+    /// frame that is over something else as well may have no cell that says so.
+    fn check_listed(&self, frame: &Frame) -> Result<(), String> {
+        for dimension in frame.roles().values().filter(|over| over.is_ragged()) {
+            let listed = self.ragged.get(dimension).map_or(0, HashMap::len);
+            if listed != self.empty(dimension.header()).cells() {
+                let label = dimension.label();
+                return Err(format!("{label} is not listed under each of its parents"));
             }
         }
         Ok(())
@@ -317,10 +373,114 @@ impl Evaluator<'_> {
                 .keys()
                 .map(|role| (role.clone(), groups.len()))
                 .collect(),
+            ragged: vec![],
             fields: fields
                 .map(|(i, name)| (name.clone(), ModelField::Values(field(i))))
                 .collect(),
         }
+    }
+
+    fn elements(&self, frame: &Frame, of: &Frame, field: &Name) -> ModelFrame {
+        let old = &self.frames[of];
+        let (mut starts, mut positions, mut elements) = (vec![0], Vec::new(), Vec::new());
+        for cell in 0..old.cells() {
+            if let Value::Array(array) = old.value(field, Some(cell)) {
+                let places = i32::try_from(array.len()).expect("an array is short");
+                positions.extend((0..places).map(Value::Int32));
+                elements.extend(array);
+            }
+            starts.push(elements.len());
+        }
+        let mut new = frame.roles().keys();
+        let role = new.find(|role| !of.roles().contains_key(*role));
+        let role = role.expect("it has one more").clone();
+        let (mut extents, mut ragged) = (old.extents.clone(), old.ragged.clone());
+        if of.roles().is_empty() {
+            extents.insert(role, elements.len());
+        } else {
+            ragged.push((role, starts));
+        }
+        let fields = [(ELEMENT, elements), (POSITION, positions)];
+        let fields = fields.map(|(name, values)| (name.into(), ModelField::Values(values)));
+        ModelFrame {
+            extents,
+            ragged,
+            fields: fields.into(),
+        }
+    }
+
+    /// How many coordinates each ragged role of a frame has for each combination of its parents.
+    fn lists(&self, frame: &Frame, read: &ModelFrame) -> Vec<(Dimension, Vec<usize>, usize)> {
+        let mut lists = Vec::new();
+        let mut places = read.places();
+        for (role, starts) in &read.ragged {
+            let parents = &frame.header().under[role];
+            let mut inner = Vec::new();
+            for (place, start) in places.into_iter().zip(starts.windows(2)) {
+                let extent = start[1] - start[0];
+                if let Some(parents) = self.parents(parents, &place) {
+                    lists.push((frame.roles()[role].clone(), parents, extent));
+                }
+                inner.extend((0..extent).map(|coordinate| with(&place, role, coordinate)));
+            }
+            places = inner;
+        }
+        lists
+    }
+
+    /// The coordinates of some parents, or `None` if one is `NA`.
+    fn parents(&self, parents: &Parents, place: &Place) -> Option<Vec<usize>> {
+        let parents = parents.values();
+        parents.map(|parent| self.resolve(parent, place)).collect()
+    }
+
+    /// The coordinate that a place is.
+    fn resolve(&self, at: &frames::Place, place: &Place) -> Option<usize> {
+        match at {
+            frames::Place::Var(var) => Some(place[var]),
+            frames::Place::Through(cell, field) => {
+                let frame = &self.frames[&cell.frame];
+                let coordinate = |role: &Name| self.resolve(&cell.at[role], place);
+                frame.pointed(field, frame.cell(&coordinate))
+            }
+        }
+    }
+
+    /// The number of coordinates of a dimension where its parents are. An `NA` has none under it.
+    fn extent(&self, dimension: &Dimension, parents: &Parents, place: &Place) -> usize {
+        if !dimension.is_ragged() {
+            return self.extents[dimension];
+        }
+        let parents = self.parents(parents, place);
+        parents.map_or(0, |parents| self.ragged[dimension][&parents])
+    }
+
+    /// A frame with the coordinates that the dimensions of a header have, and no fields.
+    fn empty(&self, header: &Header) -> ModelFrame {
+        let flat = header.roles.iter().filter(|(_, over)| !over.is_ragged());
+        let mut empty = ModelFrame {
+            extents: flat
+                .map(|(role, over)| (role.clone(), self.extents[over]))
+                .collect(),
+            ragged: vec![],
+            fields: BTreeMap::new(),
+        };
+        if header.under.is_empty() {
+            return empty;
+        }
+        let flat = empty.clone();
+        let mut places = flat.places();
+        for role in header.in_order().split_off(empty.extents.len()) {
+            let (mut starts, mut inner) = (vec![0], Vec::new());
+            for place in &places {
+                let extent = self.extent(&header.roles[role], &header.under[role], place);
+                inner.extend((0..extent).map(|coordinate| with(place, role, coordinate)));
+                starts.push(inner.len());
+            }
+            empty.ragged.push((role.clone(), starts));
+            places = inner;
+        }
+        empty
     }
 
     fn lookup(
@@ -357,24 +517,21 @@ impl Evaluator<'_> {
     }
 
     fn statement(&self, frame: &Frame, statement: &Statement) -> Result<ModelFrame, ModelError> {
-        let extents: BTreeMap<Name, usize> = frame
-            .roles()
-            .iter()
-            .map(|(role, dimension)| (role.clone(), self.extents[dimension]))
-            .collect();
-        let cells = extents.values().product();
+        let mut evaluated = self.empty(frame.header());
+        let cells = evaluated.cells();
         let mut outputs: Vec<Output> = (0..statement.outputs.len())
             .map(|output| Output::new(statement, output, cells))
             .collect();
         for branch in &statement.branches {
-            let vars: Vec<(&Name, usize)> = branch
-                .vars
-                .iter()
-                .map(|(var, dimension)| (var, self.extents[dimension]))
-                .collect();
-            for_each_place(&vars, &mut |place| {
+            let vars = branch.vars.iter().map(|(var, dimension)| {
+                let parents = branch.parents(&Subscript::Var(var.clone()));
+                (var, dimension, parents)
+            });
+            let vars: Vec<(&Name, &Dimension, Parents)> = vars.collect();
+            self.for_each_place(&vars, &mut Place::new(), &mut |place| {
                 // A value written through an index that is `NA` goes nowhere.
-                let Some(cell) = self.cell(branch, place, &branch.to, &extents) else {
+                let to = |role: &Name| self.coordinate(branch, place, &branch.to[role]);
+                let Some(cell) = evaluated.cell(&to) else {
                     return Ok(());
                 };
                 let field =
@@ -401,13 +558,50 @@ impl Evaluator<'_> {
                 Ok(())
             })?;
         }
-        let fields = statement
+        evaluated.fields = statement
             .outputs
             .iter()
             .zip(outputs)
             .map(|((name, _), output)| (name.clone(), output.finish(cells)))
             .collect();
-        Ok(ModelFrame { extents, fields })
+        self.check_parents(frame, &evaluated);
+        Ok(evaluated)
+    }
+
+    /// The type checker says under which parents the coordinates of an index field are.
+    fn check_parents(&self, frame: &Frame, evaluated: &ModelFrame) {
+        for (name, ty) in frame.fields() {
+            let (FieldType::Index(ty), ModelField::Index(places)) = (ty, &evaluated.fields[name])
+            else {
+                continue;
+            };
+            if !ty.into.is_ragged() {
+                continue;
+            }
+            let parents = frame.lands_under(name);
+            for (place, coordinate) in evaluated.all_places().iter().zip(places) {
+                let extent = self.extent(&ty.into, &parents, place);
+                let is_there = coordinate.is_none_or(|coordinate| coordinate < extent);
+                assert!(is_there, "{name} is under other parents");
+            }
+        }
+    }
+
+    /// Run `body` at every combination of coordinates, the last variable fastest.
+    fn for_each_place<'a>(
+        &self,
+        vars: &[(&'a Name, &Dimension, Parents)],
+        place: &mut Place<'a>,
+        body: &mut dyn FnMut(&Place<'a>) -> Result<(), ModelError>,
+    ) -> Result<(), ModelError> {
+        let Some(((var, dimension, parents), rest)) = vars.split_first() else {
+            return body(place);
+        };
+        for coordinate in 0..self.extent(dimension, parents, place) {
+            place.insert(var, coordinate);
+            self.for_each_place(rest, place, body)?;
+        }
+        Ok(())
     }
 
     /// A field of an input at a place, or `NA` if a subscript is `NA`.
@@ -423,20 +617,8 @@ impl Evaluator<'_> {
             .find(|other| other.name == *input)
             .expect("the type checker found the input");
         let frame = &self.frames[&input.frame];
-        (frame, self.cell(branch, place, &input.at, &frame.extents))
-    }
-
-    /// Which cell of a frame some subscripts name.
-    fn cell(
-        &self,
-        branch: &Branch,
-        place: &Place,
-        at: &BTreeMap<Name, Subscript>,
-        extents: &BTreeMap<Name, usize>,
-    ) -> Option<usize> {
-        extents.iter().try_fold(0, |cell, (role, extent)| {
-            Some(cell * extent + self.coordinate(branch, place, &at[role])?)
-        })
+        let at = |role: &Name| self.coordinate(branch, place, &input.at[role]);
+        (frame, frame.cell(&at))
     }
 
     fn coordinate(&self, branch: &Branch, place: &Place, subscript: &Subscript) -> Option<usize> {
@@ -444,10 +626,7 @@ impl Evaluator<'_> {
             Subscript::Var(var) => Some(place[var]),
             Subscript::Through(field) => {
                 let (frame, cell) = self.input(branch, place, &field.input);
-                match &frame.fields[&field.field] {
-                    ModelField::Index(places) => cell.and_then(|cell| places[cell]),
-                    ModelField::Values(_) => unreachable!("the type checker found an index"),
-                }
+                frame.pointed(&field.field, cell)
             }
         }
     }
@@ -474,12 +653,62 @@ impl ModelFrame {
         let extents = self.extents.keys();
         ModelFrame {
             extents: extents.map(|role| (role.clone(), places.len())).collect(),
+            ragged: vec![],
             fields,
         }
     }
 
-    fn cells(&self) -> usize {
-        self.extents.values().product()
+    /// The number of combinations of coordinates.
+    pub fn cells(&self) -> usize {
+        match self.ragged.last() {
+            Some((_, starts)) => *starts.last().expect("where the last list ends"),
+            None => self.extents.values().product(),
+        }
+    }
+
+    /// Which cell is at some coordinates. There is none if one is `NA`.
+    fn cell(&self, at: &dyn Fn(&Name) -> Option<usize>) -> Option<usize> {
+        let mut extents = self.extents.iter();
+        let flat = extents.try_fold(0, |cell, (role, extent)| Some(cell * extent + at(role)?));
+        let mut ragged = self.ragged.iter();
+        ragged.try_fold(flat?, |cell, (role, starts)| {
+            let (coordinate, list) = (at(role)?, starts[cell]..starts[cell + 1]);
+            assert!(coordinate < list.len(), "{role} is under other parents");
+            Some(list.start + coordinate)
+        })
+    }
+
+    /// Every combination of the coordinates that are not ragged, in the order of the cells.
+    fn places(&self) -> Vec<Place<'_>> {
+        let mut places = vec![Place::new()];
+        for (role, extent) in &self.extents {
+            let inner = places.iter().flat_map(|place| {
+                (0..*extent).map(move |coordinate| with(place, role, coordinate))
+            });
+            places = inner.collect();
+        }
+        places
+    }
+
+    /// Every combination of the coordinates, in the order of the cells.
+    fn all_places(&self) -> Vec<Place<'_>> {
+        let mut places = self.places();
+        for (role, starts) in &self.ragged {
+            let lists = places.iter().zip(starts.windows(2));
+            let inner = lists.flat_map(|(place, start)| {
+                (0..start[1] - start[0]).map(move |coordinate| with(place, role, coordinate))
+            });
+            places = inner.collect();
+        }
+        places
+    }
+
+    /// The coordinate that an index field holds in a cell.
+    fn pointed(&self, field: &Name, cell: Option<usize>) -> Option<usize> {
+        match &self.fields[field] {
+            ModelField::Index(places) => places[cell?],
+            ModelField::Values(_) => unreachable!("the type checker found an index"),
+        }
     }
 
     fn values(&self, fields: &[Name], cell: usize) -> Vec<Value> {
@@ -498,26 +727,11 @@ impl ModelFrame {
     }
 }
 
-/// Run `body` at every combination of coordinates, the last variable fastest.
-fn for_each_place<'a>(
-    vars: &[(&'a Name, usize)],
-    body: &mut dyn FnMut(&Place<'a>) -> Result<(), ModelError>,
-) -> Result<(), ModelError> {
-    fn go<'a>(
-        vars: &[(&'a Name, usize)],
-        place: &mut Place<'a>,
-        body: &mut dyn FnMut(&Place<'a>) -> Result<(), ModelError>,
-    ) -> Result<(), ModelError> {
-        let Some(((var, extent), rest)) = vars.split_first() else {
-            return body(place);
-        };
-        for coordinate in 0..*extent {
-            place.insert(var, coordinate);
-            go(rest, place, body)?;
-        }
-        Ok(())
-    }
-    go(vars, &mut Place::new(), body)
+/// A place with one more coordinate.
+fn with<'a>(place: &Place<'a>, role: &'a Name, coordinate: usize) -> Place<'a> {
+    let mut place = place.clone();
+    place.insert(role, coordinate);
+    place
 }
 
 /// The cells of one output while a statement is evaluated.

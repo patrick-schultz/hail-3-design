@@ -26,7 +26,7 @@
 //! - A frame that two passes need is computed in both.
 //! - A sort is of a small frame, or of a table that has no entries.
 //!
-//! Anything else is an error that names the frame. Not built yet: the blocked order; choosing the shape of
+//! Anything else is an error that names the frame. Not built yet: a program that has a ragged dimension; the blocked order; choosing the shape of
 //! boxes and the size of tiles, which are given, and boxes of anything but a product; dense entries next to
 //! sparse ones; reductions of the rows at two sets of columns in one pass; a lookup in a large table by another key than that of the rows, or from
 //! the columns, or next to dense calls; groups of the columns, a lookup in groups, and reductions by one
@@ -40,8 +40,8 @@ use crate::aggregators;
 use crate::expr::{Expr, FieldRef, TypedExpr, TypedKind};
 use crate::frames::{
     Action, Body, Branch, Cell, Cuts, Dimension, DimensionKind, FieldType, Frame, FrameError,
-    FrameKind, Key, Lookup, Match, NO_BLOCKS, Place, Places, ReadPart, ReadStrips, Scheduled,
-    ScheduledAction, ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement,
+    FrameKind, Key, Lookup, Match, NO_BLOCKS, NO_RAGGED, Place, Places, ReadPart, ReadStrips,
+    Scheduled, ScheduledAction, ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement,
     ScheduledSubscript, Statement, StoredFrame, Subscript, THIS, Target, Term, Tiles,
 };
 use crate::layout::{Coord, Layout};
@@ -131,6 +131,9 @@ pub fn schedule(
     metadata: &dyn Metadata,
     limits: Limits,
 ) -> Result<ScheduledAction> {
+    if let Some(ragged) = action.ragged() {
+        return not_built(ragged, "running a program that has a ragged dimension");
+    }
     if let Some(entries) = sparse::entries(action, metadata) {
         let frame = sparse::schedule(action, &entries, metadata, limits)?;
         return Ok(ScheduledAction::Collect(frame));
@@ -412,6 +415,7 @@ impl<'a> Scheduler<'a> {
                     looked_up.push((frame, into));
                 }
                 FrameKind::Index(_) | FrameKind::Points => {}
+                FrameKind::Elements { .. } => unreachable!("{NO_RAGGED}"),
                 FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => {
                     unreachable!("{NO_BLOCKS}")
                 }
@@ -634,6 +638,7 @@ impl<'a> Scheduler<'a> {
         for &frame in &self.frames {
             match frame.kind() {
                 FrameKind::Read { .. } | FrameKind::Points => {}
+                FrameKind::Elements { .. } => unreachable!("{NO_RAGGED}"),
                 FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => {
                     unreachable!("{NO_BLOCKS}")
                 }

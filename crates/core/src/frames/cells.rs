@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fmt;
 
 use super::{
     Body, Branch, Dimension, Frame, FrameError, FrameKind, Input, Statement, Subscript, THIS, Term,
@@ -12,6 +13,9 @@ use crate::types::Name;
 
 /// Why the passes have nothing to do for blocks.
 pub(crate) const NO_BLOCKS: &str = "only the meaning of a scheduled frame has blocks";
+
+/// Why they have nothing to do for ragged dimensions yet.
+pub(crate) const NO_RAGGED: &str = "a program with a ragged dimension is rejected";
 
 /// One place in a frame, or all of its fields there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,7 +32,7 @@ pub(crate) enum Place {
 }
 
 impl Cell {
-    pub fn of(branch: &Branch, input: &Name) -> Cell {
+    pub fn of<E>(branch: &Branch<E>, input: &Name) -> Cell {
         let input = branch.input(input).expect("the type checker found it");
         let at = input.at.iter();
         Cell {
@@ -225,7 +229,7 @@ impl Cell {
 }
 
 impl Place {
-    pub fn of(branch: &Branch, subscript: &Subscript) -> Place {
+    pub fn of<E>(branch: &Branch<E>, subscript: &Subscript) -> Place {
         match subscript {
             Subscript::Var(var) => Place::Var(var.clone()),
             Subscript::Through(field) => {
@@ -272,10 +276,31 @@ impl Place {
         Place::Through(cell.into(), field.clone())
     }
 
+    /// The variables that decide which it is.
+    pub fn vars(&self) -> Vec<&Name> {
+        match self {
+            Place::Var(var) => vec![var],
+            Place::Through(cell, _) => cell.vars(),
+        }
+    }
+
     fn cells(&self) -> Vec<&Cell> {
         match self {
             Place::Var(_) => vec![],
             Place::Through(cell, _) => cell.all(),
+        }
+    }
+}
+
+impl fmt::Display for Place {
+    /// `up[r1]`, where a frame has no name to print.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Place::Var(var) => write!(f, "{var}"),
+            Place::Through(cell, field) => {
+                let at: Vec<String> = cell.at.values().map(ToString::to_string).collect();
+                write!(f, "{field}[{}]", at.join(", "))
+            }
         }
     }
 }
@@ -442,6 +467,7 @@ pub(crate) fn rebuild_made(frame: &Frame, moves: bool, by: &Rewrite) -> Result<F
         FrameKind::Read { .. } | FrameKind::Points | FrameKind::Index(_) => {
             unreachable!("no constructor made it")
         }
+        FrameKind::Elements { .. } => unreachable!("{NO_RAGGED}"),
         FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => unreachable!("{NO_BLOCKS}"),
     };
     let same = (by.frame)(of);

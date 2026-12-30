@@ -399,6 +399,7 @@ impl Reference {
             (name.clone(), ModelField::Values(values.collect()))
         });
         ModelFrame {
+            ragged: vec![],
             extents: [(role.into(), table.len())].into(),
             fields: fields.collect(),
         }
@@ -440,6 +441,7 @@ impl Reference {
         // The roles are in the order of their names, and the matrix is symmetric.
         let cells = ModelField::Values((0..side * side).map(cell).collect());
         let matrix = ModelFrame {
+            ragged: vec![],
             extents: [("row".into(), side), ("col".into(), side)].into(),
             fields: [("x".into(), cells)].into(),
         };

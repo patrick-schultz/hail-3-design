@@ -115,6 +115,12 @@ impl<'a> Cursor<'a> {
         self.rest().starts_with(symbol)
     }
 
+    /// Whether this is next, and is not the start of a longer word.
+    pub fn next_is_all(mut self, symbol: &str) -> bool {
+        let rest = self.rest().strip_prefix(symbol);
+        rest.is_some_and(|rest| !rest.starts_with(in_identifier))
+    }
+
     pub fn eat(&mut self, symbol: &str) -> bool {
         let is_next = self.next_is(symbol);
         if is_next {

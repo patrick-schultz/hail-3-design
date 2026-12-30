@@ -9,10 +9,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Formatter, from_fn};
 
+use super::header::{after_needed, only_over};
 use super::parse::BASE_PAIRS;
 use super::{
-    Action, Body, Branch, Cell, Dimension, DimensionKind, FieldType, Frame, FrameKind, IndexType,
-    Input, Key, Match, Measure, SourceId, Statement, Subscript, Term,
+    Action, Body, Branch, Cell, Dimension, DimensionKind, FieldType, Frame, FrameKind, Header,
+    IndexType, Input, Key, Match, Measure, Parents, Place, SourceId, Statement, Subscript, Term,
 };
 use crate::aggregators;
 use crate::expr::{FieldRef, TypedExpr, TypedKind};
@@ -20,9 +21,9 @@ use crate::text::{Written, in_identifier, listed};
 use crate::types::{HailType, Name};
 
 /// Words that a line starts with or that follow `=`, so no frame is called one.
-pub(super) const FRAME_WORDS: [&str; 11] = [
-    "read", "filter", "sort", "group", "lookup", "points", "numbers", "collect", "write", "dims",
-    "grids",
+pub(super) const FRAME_WORDS: [&str; 12] = [
+    "read", "filter", "sort", "group", "elements", "lookup", "points", "numbers", "collect",
+    "write", "dims", "grids",
 ];
 
 /// Words that say what a dimension is, so no dimension is called one.
@@ -90,6 +91,21 @@ fn are_members(frame: &Frame, groups: &Frame) -> bool {
     into == groups && of == grouped && at == by
 }
 
+/// The dimension that the elements of an array are over, and the frame that has the array.
+fn elements(frame: &Frame) -> Option<(&Dimension, &Frame)> {
+    let FrameKind::Elements { of, .. } = frame.kind() else {
+        return None;
+    };
+    let mut roles = frame.roles().iter();
+    let (_, new) = roles.find(|(role, _)| !of.roles().contains_key(*role))?;
+    Some((new, of))
+}
+
+/// Whether a place is the only role of a header that is over a dimension, so that it needs no words.
+pub(super) fn is_only(header: &Header, place: &Place, over: &Dimension) -> bool {
+    matches!(place, Place::Var(role) if only_over(&header.roles, over) == Some(role))
+}
+
 /// What the points of a dimension with this label are called.
 pub(super) fn capitalized(label: &str) -> Name {
     let mut chars = label.chars();
@@ -120,6 +136,15 @@ pub(super) fn signature(kind: &DimensionKind) -> String {
     }
 }
 
+/// The parents of a ragged dimension, as after `allele : range`: ` in row` or ` in (row, col)`.
+pub(super) fn in_parents(parents: &[String]) -> String {
+    match parents {
+        [] => String::new(),
+        [only] => format!(" in {only}"),
+        _ => format!(" in ({})", parents.join(", ")),
+    }
+}
+
 /// The source of a read. A version may start with a digit.
 pub(super) fn source(source: &SourceId) -> String {
     let path = Written(&source.path);
@@ -140,9 +165,16 @@ pub(super) fn facts(ty: &IndexType) -> [(&'static str, bool); 3] {
     ]
 }
 
-/// What is known of an index field, and where it points: `-> col (1:1, ord)`.
+/// A name that is first in parentheses after a dimension, where the facts of an index field can be too.
+fn unlike_fact(name: &str) -> String {
+    match name {
+        "onto" | "ord" => format!("`{name}`"),
+        _ => Written(name).to_string(),
+    }
+}
+
+/// What is known of an index field, and where it points: `-> col (1:1, ord)`. The target is as it is written.
 pub(super) fn arrow(ty: &IndexType, target: &str, short: bool) -> String {
-    let target = Written(target);
     let na = if ty.never_na { "" } else { "?" };
     if short {
         let first = if ty.one_to_one { ">" } else { "" };
@@ -471,23 +503,34 @@ impl<'a> Names<'a> {
                         .expect("a constructor is given one dimension");
                     dimension
                 });
-                made.entry(new).or_insert((old, i + 1));
+                made.entry(new).or_insert((vec![old], i + 1));
+            }
+            if let Some((new, of)) = elements(frame) {
+                made.insert(new, (of.roles().values().collect(), i + 1));
             }
         }
-        let root = |dimension: &'a Dimension| {
-            let mut root = dimension;
-            while let Some((of, _)) = made.get(root) {
-                root = of;
+        // The given dimensions that one is made from, or that a stored one is under, and then itself.
+        fn roots<'a>(
+            dimension: &'a Dimension,
+            made: &HashMap<&'a Dimension, (Vec<&'a Dimension>, usize)>,
+        ) -> Vec<&'a Dimension> {
+            let below = |of: &'a Dimension| roots(of, made);
+            match made.get(dimension) {
+                Some((of, _)) => of.iter().flat_map(|of| below(of)).collect(),
+                None => {
+                    let parents = dimension.parents().values().flat_map(below);
+                    parents.chain([dimension]).collect()
+                }
             }
-            root
-        };
+        }
 
         // In the order in which the statements use them, and then any that none does.
         let mut given: Vec<&Dimension> = Vec::new();
         let mut add_given = |dimension: &'a Dimension| {
-            let root = root(dimension);
-            if !given.contains(&root) {
-                given.push(root);
+            for root in roots(dimension, &made) {
+                if !given.contains(&root) {
+                    given.push(root);
+                }
             }
         };
         for frame in &frames {
@@ -525,9 +568,10 @@ impl<'a> Names<'a> {
                 is_free && (*id == **label || !labels.contains(&Name::from(id)))
             });
             ids.insert(id.clone());
-            let first = given.iter().position(|other| *other == root(dimension));
+            let place = |root| given.iter().position(|other| *other == root);
+            let last = roots(dimension, &made).into_iter().filter_map(place).max();
             let order = (
-                first.expect("every root is there"),
+                last.unwrap_or_default(),
                 made.get(dimension).map_or(0, |(_, i)| *i),
             );
             dimensions.insert(dimension, Named { id, label, order });
@@ -557,6 +601,10 @@ impl<'a> Names<'a> {
                         .dimension(frame.roles().values().next().expect("it has one"))
                         .label;
                     capitalized(label)
+                }
+                FrameKind::Elements { .. } => {
+                    let (new, _) = elements(frame).expect("it makes a dimension");
+                    letter(new.label(), false).to_uppercase().into()
                 }
                 FrameKind::Group { .. } => "G".into(),
                 FrameKind::Blocks { .. } => "B".into(),
@@ -594,53 +642,116 @@ impl<'a> Names<'a> {
         let width = ids.iter().map(|id| id.chars().count()).max().unwrap_or(0);
         writeln!(f, "dims:")?;
         for (id, dimension) in ids.iter().zip(&self.given) {
-            writeln!(f, "  {id:width$} : {}", signature(dimension.kind()))?;
+            let parents = self.in_order(dimension.header()).into_iter();
+            let parents = parents.map(|(_, over)| Written(&self.dimension(over).id).to_string());
+            let parents = in_parents(&parents.collect::<Vec<_>>());
+            writeln!(
+                f,
+                "  {id:width$} : {}{parents}",
+                signature(dimension.kind())
+            )?;
         }
         writeln!(f)
     }
 
     /// The roles of a frame in the order they are written in, which the frame itself has none of.
     fn roles<'b>(&self, frame: &'b Frame) -> Vec<(&'b Name, &'b Dimension)> {
-        let mut roles: Vec<_> = frame.roles().iter().collect();
+        self.in_order(frame.header())
+    }
+
+    /// The order of their dimensions, but with each after those that its parents are at.
+    fn in_order<'b>(&self, header: &'b Header) -> Vec<(&'b Name, &'b Dimension)> {
+        let mut roles: Vec<_> = header.roles.iter().collect();
         roles.sort_by_key(|(_, dimension)| self.dimension(dimension).order);
-        roles
+        after_needed(roles, |(role, _), (other, _)| header.needs(role, other))
+    }
+
+    /// What a role is called where its header is written: its dimension, or its name if that is not the
+    /// label of the dimension.
+    fn role(&self, header: &Header, role: &Name) -> String {
+        let named = self.dimension(&header.roles[role]);
+        let is_label = role == named.label;
+        unlike_fact(if is_label { &named.id } else { role })
+    }
+
+    /// A place in a header: a role, or an index field, as `R1.up`. It has its subscripts if one of them is not
+    /// the only role over its dimension.
+    fn place(&self, header: &Header, place: &Place) -> String {
+        let (cell, field) = match place {
+            Place::Var(role) => return self.role(header, role),
+            Place::Through(cell, field) => (cell, field),
+        };
+        let read = format!("{}.{}", unlike_fact(&self.of[&cell.frame]), Written(field));
+        let roles = self.roles(&cell.frame);
+        let mut each = roles.iter();
+        if each.all(|(role, over)| is_only(header, &cell.at[*role], over)) {
+            return read;
+        }
+        let at = roles
+            .iter()
+            .map(|(role, _)| self.place(header, &cell.at[*role]));
+        format!("{read}[{}]", at.collect::<Vec<_>>().join(", "))
+    }
+
+    /// A dimension in a header, with its parents if they are not the only roles over their dimensions:
+    /// `allele(R1.up)`.
+    fn under(&self, header: &Header, over: &Dimension, parents: &Parents) -> String {
+        let id = Written(&self.dimension(over).id);
+        let mut each = parents.iter();
+        if each.all(|(name, place)| is_only(header, place, &over.parents()[name])) {
+            return id.to_string();
+        }
+        let names = self.in_order(over.header()).into_iter();
+        let parents = names.map(|(name, _)| self.place(header, &parents[name]));
+        format!("{id}({})", parents.collect::<Vec<_>>().join(", "))
     }
 
     /// The dimensions of a frame, `[row, col1]`. A role has its name there only if it is not the label of
     /// its dimension, and a dimension that has a new key has the key.
     fn header(&self, frame: &Frame) -> String {
+        let header = frame.header();
+        let new = elements(frame).map(|(new, _)| new);
+        let nothing = Parents::new();
         let has_new_key = matches!(
             frame.kind(),
             FrameKind::Sort { .. } | FrameKind::Group { .. }
         );
         let roles = self.roles(frame).into_iter().map(|(role, dimension)| {
             let named = self.dimension(dimension);
-            let mut written = Written(&named.id).to_string();
+            // A new dimension has them after `in`.
+            let known = header.under.get(role).filter(|_| new != Some(dimension));
+            let parents = known.unwrap_or(&nothing);
+            let mut written = self.under(header, dimension, parents);
             if role != named.label {
                 written = format!("{}: {written}", Written(role));
             }
-            if has_new_key {
-                written = format!("{written} : {}", signature(dimension.kind()));
+            if has_new_key || new == Some(dimension) {
+                let parents = self.in_order(dimension.header()).into_iter();
+                let parents = parents.map(|(role, _)| self.role(header, role));
+                let parents = in_parents(&parents.collect::<Vec<_>>());
+                written = format!("{written} : {}{parents}", signature(dimension.kind()));
             }
             written
         });
         format!("[{}]", roles.collect::<Vec<_>>().join(", "))
     }
 
-    fn arrow(&self, ty: &IndexType) -> String {
-        arrow(ty, &self.dimension(&ty.into).id, self.short)
+    /// What is known of an index field of a frame.
+    fn arrow(&self, frame: &Frame, field: &Name) -> String {
+        let Some(FieldType::Index(ty)) = frame.field(field) else {
+            unreachable!("it is an index field");
+        };
+        let target = self.under(frame.header(), &ty.into, &frame.lands_under(field));
+        arrow(ty, &target, self.short)
     }
 
     /// A field that a constructor adds to those it carries.
     fn added(&self, frame: &Frame, index: &Name) -> String {
-        let Some(FieldType::Index(ty)) = frame.field(index) else {
-            unreachable!("a constructor makes an index field");
-        };
         format!(
             "{} {{+ {}: {}}}",
             self.header(frame),
             Written(index),
-            self.arrow(ty)
+            self.arrow(frame, index)
         )
     }
 
@@ -693,6 +804,16 @@ impl<'a> Names<'a> {
                     write!(f, ", {} {}", name(members), self.added(members, index))?;
                 }
                 writeln!(f, " = group({}{})", name(of), after(by))
+            }
+            FrameKind::Elements { of, field } => {
+                writeln!(
+                    f,
+                    " {} {{{}}} = elements({}.{})",
+                    self.header(frame),
+                    field_names(frame),
+                    name(of),
+                    Written(field)
+                )
             }
             FrameKind::Lookup {
                 of,
@@ -930,13 +1051,10 @@ impl<'a> WrittenBranch<'a> {
         let term = match &self.branch.values[output] {
             Body::Term(term) => term,
             Body::Index(subscript) => {
-                let Some(FieldType::Index(ty)) = self.frame.field(name) else {
-                    unreachable!("a coordinate makes an index field");
-                };
                 let lists = self.over(&[], false);
                 return format!(
                     "{left}: {} = {}{lists}",
-                    self.names.arrow(ty),
+                    self.names.arrow(self.frame, name),
                     self.subscript(subscript)
                 );
             }
@@ -1005,6 +1123,10 @@ impl<'a> WrittenBranch<'a> {
                     .collect(),
             };
             vars.sort_by_key(|var| place(var));
+            vars = after_needed(vars, |var, other| {
+                let parents = self.branch.parents(&Subscript::Var((*var).clone()));
+                parents.values().any(|parent| parent.vars().contains(other))
+            });
             if vars.is_empty() {
                 continue;
             }

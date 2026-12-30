@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use super::{
     Branch, Clause, Dimension, DimensionKind, DimensionNode, FieldType, Frame, FrameError,
-    FrameKind, IndexType, Input, Key, SourceId, Statement, Subscript, THIS,
+    FrameKind, Header, IndexType, Input, Key, SourceId, Statement, Subscript, THIS,
 };
 use crate::types::{HailType, Name};
 
@@ -175,7 +175,7 @@ impl Frame {
         } else {
             vec![number]
         };
-        let blocks = Frame::new([(role.clone(), into.clone())].into(), fields, kind)?;
+        let blocks = Frame::new(Header::alone(role, into.clone()), fields, kind)?;
         let to = IndexType {
             into: into.clone(),
             one_to_one: false,
@@ -190,7 +190,7 @@ impl Frame {
             into: blocks.clone(),
             index: index.into(),
         };
-        let members = Frame::new(self.0.roles.clone(), fields, kind)?;
+        let members = Frame::new(self.0.header.clone(), fields, kind)?;
         Ok((blocks, members))
     }
 }

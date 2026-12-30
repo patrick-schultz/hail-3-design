@@ -477,7 +477,10 @@ impl<'a> Names<'a> {
 
     fn arrow(&self, frame: &Scheduled, index: &Name) -> String {
         match &frame.field(index).expect("the frame has it").ty {
-            FieldType::Index(ty) => arrow(ty, &self.dimensions[&ty.into], self.short),
+            FieldType::Index(ty) => {
+                let target = Written(&self.dimensions[&ty.into]).to_string();
+                arrow(ty, &target, self.short)
+            }
             FieldType::Value(_) => unreachable!("{index} is an index field"),
         }
     }

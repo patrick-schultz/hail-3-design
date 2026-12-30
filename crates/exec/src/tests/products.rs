@@ -96,7 +96,11 @@ fn put_together(batches: &[RecordBatch], layout: &Layout) -> Result<ModelFrame, 
         }
         fields.insert(field.name.clone(), ModelField::Values(matrix.concat()));
     }
-    Ok(ModelFrame { extents, fields })
+    Ok(ModelFrame {
+        extents,
+        ragged: vec![],
+        fields,
+    })
 }
 
 const NO_ROWS: &str = "there are no rows to multiply";

@@ -8,7 +8,7 @@ use super::stored;
 use crate::frames::{Action, Frame, ScheduledAction};
 use crate::model::{ModelField, ModelFrame, OnError, eval};
 use crate::testing::frames::{Dataset, action, dataset, read_back, same};
-use crate::testing::{Choices, generated};
+use crate::testing::{Choices, generated, ragged};
 use crate::text::ParseError;
 use crate::types::{Name, Value};
 
@@ -20,9 +20,18 @@ fn evaluate(action: &Action, dataset: &Dataset) -> ModelFrame {
 /// The index fields of a frame, and the frame without them.
 fn split(frame: ModelFrame) -> (BTreeMap<Name, ModelField>, ModelFrame) {
     let is_index = |field: &ModelField| matches!(field, ModelField::Index(_));
-    let ModelFrame { extents, fields } = frame;
+    let ModelFrame {
+        extents,
+        ragged,
+        fields,
+    } = frame;
     let (index, fields) = fields.into_iter().partition(|(_, field)| is_index(field));
-    (index, ModelFrame { extents, fields })
+    let values = ModelFrame {
+        extents,
+        ragged,
+        fields,
+    };
+    (index, values)
 }
 
 proptest! {
@@ -33,6 +42,25 @@ proptest! {
         (dataset, action) in generated(700, |c| {
             let dataset = dataset(c);
             let action = action(c, &dataset);
+            (dataset, action)
+        })
+    ) {
+        let read = read_back(&action, &dataset.stored()).map_err(TestCaseError::fail)?;
+        let (index, values) = split(evaluate(&action, &dataset));
+        let (read_index, read_values) = split(evaluate(&read, &dataset));
+        same(&values, &read_values).map_err(TestCaseError::fail)?;
+        prop_assert_eq!(index, read_index, "{}", action);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+
+    #[test]
+    fn an_action_with_ragged_dimensions_can_be_read_from_what_it_prints(
+        (dataset, action) in generated(900, |c| {
+            let dataset = dataset(c).with_ragged(c);
+            let action = ragged::action(c, &dataset);
             (dataset, action)
         })
     ) {
@@ -768,4 +796,169 @@ fn a_frame_has_rows_without_a_field_that_has_one_value_for_each() {
         };
         assert_eq!(*x, vec![Value::Int32(2); 4], "{text}");
     }
+}
+
+/// Each header names the parents of a ragged dimension, or does not have to.
+const RAGGED: &str = "\
+dims:
+  row    : key(rid)
+  col    : unkeyed
+  allele : range in row
+
+E [row, col] = read mt@1.E {y}
+F [row, col] = { list[r, c] = if E.y[r, c] > 0.5 then [2.0] else [3.0, 4.0] }
+C [row, col, copy : range in (row, col)] {elem, pos} = elements(F.list)
+R [row] = read mt@1.R {AF}
+R1 [row1] {+ up: -> row (1:1, ord)} = filter(R, AF > 0.5)
+A [row, allele] = read mt@1.A {AC}
+F1 [row1, allele(R1.up)] = {
+  is_alt[r1, a] = A.AC[R1.up[r1], a] > 0
+  old[r1, a]: -> allele(R1.up) = a
+}
+F2 [row1, col, copy(R1.up, col)] = {
+  n[r1, c, c2] <- count()  where C.pos[R1.up[r1], c, c2] < A.AC[R1.up[r1], F1.old[r1, a]]
+}
+F3 [] = { x[] <- sum(F2.n[r1, c, c2]) }
+F4 [row, kept: row1, allele, of: allele(R1.up)] = {
+  x[row: r, kept: r1, allele: a, of: a2] = A.AC[r, a] + A.AC[R1.up[r1], a2]
+}
+F5 [] = { x[] <- sum(F4.x[row: r, kept: r1, allele: a, of: a2]) }
+F6 [row, row2: row, allele(row2)] = {
+  y[row: r, row2: r2, allele: a] = R.AF[r] + to_float64(A.AC[r2, a])
+}
+F7 [kept: row1, row1, allele(R1.up[kept])] = {
+  y[kept: r1, row: r2, allele: a] = F6.y[row: R1.up[r2], row2: R1.up[r1], allele: a]
+}
+F8 [] = { x[] <- sum(F7.y[kept: r1, row: r2, allele: a]) }
+F9 [] = {
+  x[] = F3.x[] + F5.x[]
+  y[] = F8.x[]
+}
+collect F9
+";
+
+fn with_ragged() -> Vec<Frame> {
+    let dataset = stored().with_ragged(&mut Choices::new(vec![1; 40]));
+    dataset.stored()
+}
+
+#[test]
+fn ragged_dimensions_are_written_with_their_parents() {
+    let action = Action::parse(RAGGED, &with_ragged()).unwrap_or_else(|error| panic!("{error}"));
+    // A block has one line if it is short, and this has them in more.
+    let words = |text: &str| {
+        text.split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(words(&action.to_string()), words(RAGGED));
+    read_back(&action, &with_ragged()).unwrap();
+}
+
+/// The filter is made after the elements, and its rows still come first.
+#[test]
+fn a_variable_is_written_after_its_parents() {
+    let text = "\
+dims:
+  row : key(rid)
+
+R [row] = read mt@1.R {AF}
+F [row] = { list[r] = if R.AF[r] > 0.5 then [2.0] else [3.0, 4.0] }
+E [row, elem : range in row] {elem, pos} = elements(F.list)
+R1 [row1] {+ up: -> row (1:1, ord)} = filter(R, AF > 0.5)
+F1 [row1, elem(R1.up)] = { x[r1, e] = E.elem[R1.up[r1], e] }
+F2 [] = {
+  n[] <- count()  over r1, e in F1[r1, e]
+  x[] <- sum(F1.x[r1, e])
+}
+collect F2
+";
+    let action = Action::parse(text, &stored().stored()).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(action.to_string(), text);
+    read_back(&action, &stored().stored()).unwrap();
+}
+
+/// What the text says about a parent is what the type checker finds.
+#[test]
+fn parents_that_are_not_what_the_text_says_are_an_error() {
+    let cases = [
+        (
+            "  allele : range in row\n",
+            "  allele : range\n",
+            "line 4, column 3: allele is known to be in row, which has to be here",
+        ),
+        (
+            "  allele : range in row\n",
+            "  allele : range in col\n",
+            "line 4, column 21: allele is not known to be under col",
+        ),
+        (
+            "copy : range in (row, col)",
+            "copy : range in row",
+            "line 8, column 14: copy is in each of 2 dimensions",
+        ),
+        (
+            "copy : range in (row, col)",
+            "copy",
+            "line 8, column 14: a new dimension is written with its key and parents, as in `copy : range in row`",
+        ),
+        (
+            "F1 [row1, allele(R1.up)]",
+            "F1 [row1, allele]",
+            "line 12, column 11: this does not say which row allele is in",
+        ),
+        (
+            "F1 [row1, allele(R1.up)]",
+            "F1 [row1, allele(row1)]",
+            "line 12, column 18: allele is in another row",
+        ),
+        (
+            "old[r1, a]: -> allele(R1.up)",
+            "old[r1, a]: -> allele",
+            "line 14, column 15: this does not say which row allele is in",
+        ),
+        (
+            "copy(R1.up, col)",
+            "copy(R1.up)",
+            "line 16, column 16: copy is in 2 dimensions, and this has 1",
+        ),
+        (
+            "[row, row2: row, allele(row2)]",
+            "[row, row2: row, allele]",
+            "line 24, column 21: this does not say which row allele is in",
+        ),
+        (
+            "[row, row2: row, allele(row2)]",
+            "[row, row2: row, allele(row)]",
+            "line 24, column 28: allele is in another row",
+        ),
+        (
+            "allele(R1.up[kept])",
+            "allele(R1.up)",
+            "line 27, column 30: R1.up needs its subscripts, since no one dimension here is its row",
+        ),
+        (
+            "allele(R1.up[kept])",
+            "allele(R1.up[row1])",
+            "line 27, column 30: allele is in another row",
+        ),
+        (
+            "A.AC[R1.up[r1], a2]",
+            "A.AC[r, a2]",
+            "line 20, column 1: F4: no input is subscripted by the variable r1, so nothing lists its coordinates",
+        ),
+        (
+            "= A.AC[r, a] +",
+            "= A.AC[r, a2] +",
+            "line 20, column 1: F4: a2 is under r, and the role allele of input A_2 is under up[r1] here",
+        ),
+        (
+            "up: -> row (1:1, ord)",
+            "up: -> row(row1) (1:1, ord)",
+            "line 10, column 18: row has no parents",
+        ),
+    ];
+    check_errors(RAGGED, &cases, |text| {
+        Action::parse(text, &with_ragged()).map(|_| ())
+    });
 }

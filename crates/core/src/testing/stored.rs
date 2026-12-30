@@ -190,7 +190,11 @@ pub fn denote(batches: &[RecordBatch], layout: &Layout) -> Result<ModelFrame, St
             Ok((name, ModelField::Values(values)))
         })
         .collect::<Result<_, _>>()?;
-    Ok(ModelFrame { extents, fields })
+    Ok(ModelFrame {
+        extents,
+        ragged: vec![],
+        fields,
+    })
 }
 
 fn unnest<'a>(
@@ -384,6 +388,7 @@ pub fn denote_sparse(
     let names = layout.fields.iter().map(|field| field.name.clone());
     let fields = fields.into_iter().map(ModelField::Values);
     Ok(ModelFrame {
+        ragged: vec![],
         extents: extents.clone(),
         fields: names.zip(fields).collect(),
     })

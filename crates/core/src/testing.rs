@@ -8,6 +8,7 @@ pub mod choices;
 pub mod exprs;
 pub mod frames;
 pub mod hail2;
+pub mod ragged;
 pub mod scheduled;
 pub mod sparse;
 pub mod stored;

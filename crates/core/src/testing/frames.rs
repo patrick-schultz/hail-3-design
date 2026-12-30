@@ -113,6 +113,8 @@ pub struct Dataset {
     variants: Vec<Frame>,
     /// Intervals of the genome that do not overlap, if there are some.
     intervals: Option<Frame>,
+    /// Frames over a dimension that is ragged in the rows, if there are some.
+    pub(super) ragged: Vec<Frame>,
     data: BTreeMap<Name, ModelFrame>,
 }
 
@@ -134,7 +136,8 @@ impl Dataset {
         let frames = frames
             .into_iter()
             .chain(&self.variants)
-            .chain(&self.intervals);
+            .chain(&self.intervals)
+            .chain(&self.ragged);
         frames.cloned().collect()
     }
 
@@ -296,6 +299,7 @@ pub fn dataset(choices: &mut Choices) -> Dataset {
             .map(|(role, dimension, _)| (role.into(), dimension.clone()))
             .collect();
         let values = ModelFrame {
+            ragged: vec![],
             extents,
             fields: values,
         };
@@ -340,6 +344,7 @@ pub fn dataset(choices: &mut Choices) -> Dataset {
         sites,
         variants: vec![],
         intervals: None,
+        ragged: vec![],
         data,
     }
 }
@@ -391,6 +396,7 @@ impl Dataset {
             ("name".into(), ModelField::Values(names.collect())),
         ];
         let data = ModelFrame {
+            ragged: vec![],
             extents: [("exon".into(), keys.len())].into(),
             fields: fields.into(),
         };
@@ -406,6 +412,68 @@ impl Dataset {
         let frame = frame.expect("the fields have different names");
         self.intervals = Some(frame.clone());
         (self, frame)
+    }
+
+    /// Two frames over the alleles of each row, up to 3 of them: `A` has the row's, and `D` a value for each
+    /// column too, if there is a column.
+    #[must_use]
+    pub fn with_ragged(mut self, choices: &mut Choices) -> Dataset {
+        let source = SourceId {
+            path: "mt".into(),
+            version: "1".into(),
+        };
+        let [row, col] = ["row", "col"].map(|role| dimension(&self.entries, role));
+        let (rows, cols) = (self.extent("row"), self.extent("col"));
+        let kind = DimensionKind::Discrete {
+            key: Key::Range,
+            ties: false,
+        };
+        let parents = [("row".into(), row.clone())];
+        let allele = Dimension::read_under(&source, "allele", kind, parents.into());
+        let allele = allele.expect("the row is there");
+        let counts: Vec<usize> = (0..rows).map(|_| choices.below(4)).collect();
+        let starts = |counts: &mut dyn Iterator<Item = usize>| {
+            let mut starts = vec![0];
+            counts.for_each(|count| starts.push(starts[starts.len() - 1] + count));
+            starts
+        };
+        let a = (
+            "A",
+            vec![("row", row.clone(), rows)],
+            starts(&mut counts.iter().copied()),
+            vec![("AC", HailType::Int32), ("name", HailType::Str)],
+        );
+        // The rows vary fastest among the entries, whose roles are in the order of their names.
+        let d = (
+            "D",
+            vec![("row", row, rows), ("col", col, cols)],
+            starts(&mut (0..cols).flat_map(|_| counts.iter().copied())),
+            vec![("AD", HailType::Float64)],
+        );
+        let count = if cols == 0 { 1 } else { 2 };
+        for (name, flat, starts, fields) in [a, d].into_iter().take(count) {
+            let cells = starts[starts.len() - 1];
+            let values = fields.iter().map(|(field, ty)| {
+                let values = (0..cells).map(|_| values::exact_value(choices, ty));
+                (Name::from(*field), ModelField::Values(values.collect()))
+            });
+            let data = ModelFrame {
+                extents: (flat
+                    .iter()
+                    .map(|(role, _, extent)| (Name::from(*role), *extent)))
+                .collect(),
+                ragged: vec![("allele".into(), starts)],
+                fields: values.collect(),
+            };
+            self.data.insert(name.into(), data);
+            let roles = flat.into_iter().map(|(role, over, _)| (role.into(), over));
+            let roles = roles.chain([("allele".into(), allele.clone())]).collect();
+            let fields = fields.into_iter().map(|(field, ty)| (field.into(), ty));
+            let frame = Frame::read(&source, name, roles, fields.collect());
+            self.ragged
+                .push(frame.expect("the row is one of its roles"));
+        }
+        self
     }
 
     /// Calls at some of the entries, called `V`, and blocks of reference data for each column, called
@@ -429,6 +497,7 @@ impl Dataset {
             let values = fields.into_iter();
             let values = values.map(|(name, _, values)| (name.into(), ModelField::Values(values)));
             let data = ModelFrame {
+                ragged: vec![],
                 extents: roles.map(|(role, _, extent)| (role.into(), extent)).into(),
                 fields: values.collect(),
             };
@@ -648,6 +717,7 @@ fn sites(choices: &mut Choices, data: &mut BTreeMap<Name, ModelFrame>) -> Frame 
         .map(|_| values::exact_value(choices, &HailType::Float64));
     let depths = ModelField::Values(depths.collect());
     let values = ModelFrame {
+        ragged: vec![],
         extents: [("row".into(), keys.len())].into(),
         fields: [
             ("pos".into(), of_key(0)),
@@ -695,6 +765,7 @@ fn table(choices: &mut Choices, data: &mut BTreeMap<Name, ModelFrame>) -> Frame 
         ("name".into(), ModelField::Values(keys.clone())),
     ];
     let values = ModelFrame {
+        ragged: vec![],
         extents: [("row".into(), keys.len())].into(),
         fields: fields.into(),
     };
@@ -787,12 +858,14 @@ fn without_index_fields(frame: &Frame) -> Option<Frame> {
     Some(Frame::index(copied).expect("a copy of some fields"))
 }
 
-const SHAPE: Shape = Shape {
+/// Small expressions that do not raise.
+pub const SHAPE: Shape = Shape {
     depth: 2,
     may_raise: false,
 };
 
-fn value_fields(input: &str, frame: &Frame) -> Vec<(FieldRef, HailType)> {
+/// The fields of a frame that an expression can read, under the name of an input.
+pub fn value_fields(input: &str, frame: &Frame) -> Vec<(FieldRef, HailType)> {
     frame
         .fields()
         .filter_map(|(name, ty)| match ty {
@@ -814,7 +887,7 @@ pub(super) fn sort_key(choices: &mut Choices, fields: &[(Name, HailType)]) -> Ve
 }
 
 /// A filter, or less often a sort.
-fn made(choices: &mut Choices, frames: &[Frame]) -> Frame {
+pub(super) fn made(choices: &mut Choices, frames: &[Frame]) -> Frame {
     let candidates: Vec<&Frame> = frames.iter().filter(|f| f.roles().len() == 1).collect();
     let frame = *recent(choices, &candidates);
     let fields = value_fields(THIS, frame);
@@ -838,7 +911,7 @@ fn key_fields(frame: &Frame) -> Vec<(Name, HailType)> {
 }
 
 /// The groups of a frame, and the frame with an index field into them.
-fn grouped(choices: &mut Choices, frames: &[Frame]) -> Vec<Frame> {
+pub(super) fn grouped(choices: &mut Choices, frames: &[Frame]) -> Vec<Frame> {
     let candidates: Vec<&Frame> = frames.iter().filter(|f| f.roles().len() == 1).collect();
     let frame = *recent(choices, &candidates);
     let by = sort_key(choices, &key_fields(frame));
@@ -927,7 +1000,7 @@ fn found(choices: &mut Choices, asking: &Frame, index: &str, into: &Frame) -> Fr
 }
 
 /// The last one half of the time, so that programs build on what they have.
-fn recent<'a, T>(choices: &mut Choices, items: &'a [T]) -> &'a T {
+pub(super) fn recent<'a, T>(choices: &mut Choices, items: &'a [T]) -> &'a T {
     if choices.below(2) == 1 {
         &items[items.len() - 1]
     } else {
@@ -1182,7 +1255,13 @@ pub fn read_back_scheduled(
 ///
 /// If they are not, saying what differs.
 pub fn same(expected: &ModelFrame, found: &ModelFrame) -> Result<(), String> {
-    let cells: usize = expected.extents.values().product();
+    let cells = expected.cells();
+    if cells > 0 && expected.ragged != found.ragged {
+        return Err(format!(
+            "lists {:?}, and not {:?}",
+            found.ragged, expected.ragged
+        ));
+    }
     if cells > 0 && expected.extents != found.extents {
         return Err(format!(
             "extents {:?}, and not {:?}",

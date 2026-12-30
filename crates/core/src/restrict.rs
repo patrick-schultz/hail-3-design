@@ -5,22 +5,26 @@
 //! dimension. The pass moves those gathers toward the reads, by computing a frame on the filtered
 //! dimension if every reader has it there.
 //!
-//! Not built yet: pruning inside a column; the rules for a reduce-by, a Lookup and a choice, where a
+//! Not built yet: a program that has a ragged dimension; pruning inside a column; the rules for a reduce-by, a Lookup and a choice, where a
 //! filter stops; weights as filters; where a continuous dimension is sampled.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::frames::{
-    Action, Cell, FieldType, Frame, FrameError, FrameKind, NO_BLOCKS, Place, Rewrite, Statement,
-    Subscript, rebuild, rebuild_made,
+    Action, Cell, FieldType, Frame, FrameError, FrameKind, NO_BLOCKS, NO_RAGGED, Place, Rewrite,
+    Statement, Subscript, rebuild, rebuild_made,
 };
 use crate::types::{HailType, Name};
 
 /// # Errors
 ///
-/// None, but for a mistake in this pass: it checks the types of every frame it builds.
+/// If the action has a ragged dimension. Any other is a mistake in this pass, which checks the types of every
+/// frame it builds.
 pub fn restrict(action: &Action) -> Result<Action, FrameError> {
+    if let Some(ragged) = action.ragged() {
+        return Err(FrameError::RaggedNotRun(ragged.to_string()));
+    }
     let whole = carriers(action);
     let sources = Edit {
         read: &|cell, field| cell.source(field),
@@ -115,6 +119,7 @@ impl Edit<'_> {
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }
             | FrameKind::Lookup { of, .. } => rebuild_made(frame, (self.moves)(frame, of), &by),
+            FrameKind::Elements { .. } => unreachable!("{NO_RAGGED}"),
             FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => unreachable!("{NO_BLOCKS}"),
         };
         if let Some(error) = failed.into_inner() {
@@ -150,6 +155,7 @@ fn prune(action: &Action) -> Result<Action, FrameError> {
                     used.extend(key.map(|name| (into.clone(), name)));
                 }
             }
+            FrameKind::Elements { .. } => unreachable!("{NO_RAGGED}"),
             FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => unreachable!("{NO_BLOCKS}"),
             FrameKind::Index(statement) => {
                 for read in reads(statement, &|name| is_used(&used, name)) {
@@ -249,6 +255,7 @@ impl Gather {
                     whole.insert(of);
                 }
                 FrameKind::Lookup { of, into, .. } => whole.extend([of, into]),
+                FrameKind::Elements { .. } => unreachable!("{NO_RAGGED}"),
                 FrameKind::Blocks { .. } | FrameKind::BlockOf { .. } => {
                     unreachable!("{NO_BLOCKS}")
                 }

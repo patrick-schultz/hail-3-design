@@ -414,6 +414,7 @@ fn relatedness_is_what_hail_2_computes() {
     let cells = cells.flat_map(|row| row.as_array().unwrap());
     let cells = cells.map(|cell| Value::Float64(cell.as_f64().unwrap()));
     let expected = ModelFrame {
+        ragged: vec![],
         fields: [("x".into(), ModelField::Values(cells.collect()))].into(),
         extents: found.extents.clone(),
     };
@@ -481,6 +482,7 @@ fn on_sparse_entries(program: &str, expected: impl Fn(&Json) -> Vec<Json>) {
         (name.clone(), ModelField::Values(values.collect()))
     };
     let expected = ModelFrame {
+        ragged: vec![],
         fields: found.fields.iter().map(of_field).collect(),
         extents: found.extents.clone(),
     };
