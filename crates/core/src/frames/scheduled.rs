@@ -74,11 +74,11 @@ struct Missing {
     optional: BTreeSet<Name>,
 }
 
-/// Only the places in blocks are ragged in a scheduled frame so far.
+/// Only the places in blocks are ragged in a scheduled frame so far, and no call holds coordinates.
 fn not_ragged(frame: &Frame) -> Result<(), FrameError> {
-    match frame.ragged() {
-        Some(_) => Err(FrameError::RaggedNotRun(frame.to_string())),
-        None => Ok(()),
+    match frame.ragged().is_some() || !frame.0.held.is_empty() {
+        true => Err(FrameError::RaggedNotRun(frame.to_string())),
+        false => Ok(()),
     }
 }
 

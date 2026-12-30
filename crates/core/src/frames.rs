@@ -9,6 +9,8 @@
 //! Unscheduled frames are here, and scheduled ones in the child `scheduled`. An [`Action`] prints as text
 //! that [`Action::parse`] reads back, and a [`ScheduledAction`] as text that [`ScheduledAction::parse`] does.
 //!
+//! A field of calls can say which dimension their numbers are coordinates of, which is in `held`.
+//!
 //! Not built yet: a constructor under a parent, such as a filter of the elements within each row; the pairs of
 //! a header as one dimension; scans; Join, Unnest, Concat and Range; a Lookup of a key that repeats, or of a prefix
 //! of a key; a Group of a frame over several dimensions; a statement or a constructor over the points of a
@@ -19,6 +21,7 @@
 mod cells;
 mod grids;
 mod header;
+mod held;
 mod parse;
 mod parse_scheduled;
 mod print;
@@ -43,6 +46,7 @@ pub use scheduled::{
 pub use statement::{Body, Branch, Clause, Input, Measure, Statement, Subscript, Term};
 
 pub(crate) use header::{Header, Parents};
+pub(crate) use held::Held;
 
 use crate::aggregators::AggError;
 use crate::expr::{Env, Expr, FieldRef, TypeError, TypedExpr, check};
@@ -262,6 +266,8 @@ pub struct Frame(Arc<FrameNode>);
 struct FrameNode {
     header: Header,
     fields: Vec<(Name, FieldType)>,
+    /// The fields made here whose calls hold coordinates.
+    held: BTreeMap<Name, Held>,
     kind: FrameKind,
 }
 
@@ -272,6 +278,8 @@ pub enum FrameKind {
     Read {
         source: SourceId,
         name: Name,
+        /// The fields whose calls hold coordinates, each with a stored frame that lists them.
+        calls: Vec<(Name, Frame)>,
     },
     /// The key of a continuous dimension.
     Points,
@@ -294,13 +302,13 @@ pub enum FrameKind {
         of: Frame,
         by: Vec<Name>,
     },
-    /// The elements of the array `field`, which are a ragged dimension under every role of `of`.
+    /// The elements of the array or call `field`, which are a ragged dimension under every role of `of`.
     Elements {
         of: Frame,
         field: Name,
     },
     /// The fields of `of` over the dimension it has, and `index`, an index field to where the key of
-    /// `into` has the values of the fields `at`.
+    /// `into` has the values of the fields `at`. If it is by number, `index` is a call that holds coordinates.
     Lookup {
         of: Frame,
         at: Vec<Name>,
@@ -331,6 +339,8 @@ pub enum Match {
     /// The interval that contains the value. The key is where each starts, which is in it, and where it ends,
     /// which is not. No two overlap, which a run checks.
     Contains,
+    /// The coordinates that the numbers in a call count to. There is one for each, which a run checks.
+    Number,
 }
 
 /// The fields of the elements of an array: each one, and its position from 0.
@@ -389,8 +399,21 @@ pub enum FrameError {
     ParentNotKept { kept: Name, parent: Name },
     #[error("the role {role} needs the {parent} that it is under, at one role of the frame")]
     NoParent { role: Name, parent: Name },
-    #[error("{0} is not an array, so it has no elements")]
+    #[error("{0} is not an array or a call, so it has no elements")]
     NotAnArray(Name),
+    #[error("{0} does not say what its numbers count, so its elements are nowhere")]
+    CountsNothing(Name),
+    #[error("{0} is not a call, and looking up the numbers in anything else is not built yet")]
+    NotACall(Name),
+    #[error(
+        "{0} does not list what these calls count: it needs one role over a dimension that they are not \
+         over, and the others in the same place"
+    )]
+    NotOneToCount(String),
+    #[error("the numbers in one call count {0}, and in another {1}")]
+    CallsDiffer(String, String),
+    #[error("a struct that has a call that holds coordinates is not built yet")]
+    HeldInStruct,
     #[error("{0} is under a parent, and making another dimension from it is not built yet")]
     UnderAParent(Name),
     #[error("{0}: running a program that has a ragged dimension is not built yet")]
@@ -539,6 +562,30 @@ impl Frame {
         roles: BTreeMap<Name, Dimension>,
         fields: Vec<(Name, HailType)>,
     ) -> Result<Frame, FrameError> {
+        Frame::read_calls(source, name, roles, fields, vec![])
+    }
+
+    /// The same, where the calls of some fields hold coordinates. Each has a stored frame that lists them, with
+    /// one role over a dimension that this frame does not have.
+    pub fn read_calls(
+        source: &SourceId,
+        name: &str,
+        roles: BTreeMap<Name, Dimension>,
+        fields: Vec<(Name, HailType)>,
+        calls: Vec<(Name, Frame)>,
+    ) -> Result<Frame, FrameError> {
+        let header = Header::direct(roles)?;
+        let mut held = BTreeMap::new();
+        for (field, lists) in &calls {
+            let ty = fields.iter().find(|(name, _)| name == field);
+            if !matches!(ty, Some((_, HailType::Call))) {
+                return Err(FrameError::NotACall(field.clone()));
+            }
+            if !matches!(lists.kind(), FrameKind::Read { .. }) {
+                return Err(FrameError::NotStored);
+            }
+            held.insert(field.clone(), lists.counted_from(&header)?);
+        }
         let fields = fields
             .into_iter()
             .map(|(field, ty)| (field, FieldType::Value(ty)))
@@ -546,8 +593,9 @@ impl Frame {
         let kind = FrameKind::Read {
             source: source.clone(),
             name: name.into(),
+            calls,
         };
-        Frame::new(Header::direct(roles)?, fields, kind)
+        Frame::holding(header, fields, held, kind)
     }
 
     /// The frame that has the points of a continuous dimension, as its key. A Lookup in it gives an
@@ -573,21 +621,43 @@ impl Frame {
 
     /// The frame an index statement computes.
     pub fn index(statement: Statement<Expr>) -> Result<Frame, FrameError> {
-        let (header, fields, statement) = statement::check(statement)?;
-        Frame::new(header, fields, FrameKind::Index(statement))
+        let checked = statement::check(statement)?;
+        let kind = FrameKind::Index(checked.statement);
+        Frame::holding(checked.header, checked.fields, checked.held, kind)
     }
 
     /// The elements of an array at every combination of this frame's coordinates, over its dimensions and a
     /// new one under all of them, with this label and as its role: each element as [`ELEMENT`], and its
     /// position as [`POSITION`]. An array that is `NA` has none.
+    ///
+    /// Those of a call that holds coordinates are index fields. They have no position, because the order in a
+    /// call has a meaning only if it is phased, and then only together with other calls.
     pub fn elements(&self, field: &str, label: &str) -> Result<Frame, FrameError> {
         for dimension in self.roles().values() {
             if dimension.domain().is_some() {
                 return Err(FrameError::AtEachPoint(dimension.label().clone()));
             }
         }
-        let element = match self.field(field) {
-            Some(FieldType::Value(HailType::Array(element))) => HailType::clone(element),
+        let position = (POSITION.into(), FieldType::Value(HailType::Int32));
+        let fields = match self.field(field) {
+            Some(FieldType::Value(HailType::Array(element))) => {
+                let element = FieldType::Value(HailType::clone(element));
+                vec![(ELEMENT.into(), element), position]
+            }
+            Some(FieldType::Value(HailType::Call)) => {
+                let field = Name::from(field);
+                let held = self.held(&field);
+                let held = held.ok_or(FrameError::CountsNothing(field))?;
+                // Both copies can have one allele, and nobody has to have another.
+                let to = IndexType {
+                    into: held.into,
+                    one_to_one: false,
+                    onto: false,
+                    keeps_order: false,
+                    never_na: true,
+                };
+                vec![(ELEMENT.into(), FieldType::Index(to))]
+            }
             Some(FieldType::Value(_)) => return Err(FrameError::NotAnArray(field.into())),
             Some(FieldType::Index(_)) => {
                 return Err(FrameError::IndexFieldAsValue(FieldRef::new(THIS, field)));
@@ -613,10 +683,6 @@ impl Frame {
         if header.roles.insert(label.clone(), new).is_some() {
             return Err(FrameError::RepeatedName(label));
         }
-        let fields = vec![
-            (ELEMENT.into(), FieldType::Value(element)),
-            (POSITION.into(), FieldType::Value(HailType::Int32)),
-        ];
         let kind = FrameKind::Elements {
             of: self.clone(),
             field: field.into(),
@@ -652,6 +718,7 @@ impl Frame {
             }
         }
         let keep = check(keep, &env)?;
+        held::Numbers::of(&keep, &|field| self.held(&field.field))?;
         if *keep.ty() != HailType::Bool {
             return Err(FrameError::BadCondition(keep.ty().clone()));
         }
@@ -799,6 +866,34 @@ impl Frame {
     ) -> Result<Frame, FrameError> {
         into.unique_key()?;
         self.lookup_matching(std::slice::from_ref(at), into, index, Match::Contains)
+    }
+
+    /// This frame, with a call called `name` that has the numbers of the call `field`, as coordinates that they
+    /// count from 0. `into` lists those: it has one role over a dimension that this frame does not have, and any
+    /// other is in the same place as here. A number with no coordinate is an error of the run.
+    pub fn lookup_number(
+        &self,
+        field: &Name,
+        into: &Frame,
+        name: &str,
+    ) -> Result<Frame, FrameError> {
+        match self.field(field) {
+            Some(FieldType::Value(HailType::Call)) => {}
+            Some(_) => return Err(FrameError::NotACall(field.clone())),
+            None => return Err(TypeError::UnknownField(FieldRef::new(THIS, field)).into()),
+        }
+        let held = into.counted_from(self.header())?;
+        let mut fields = self.0.fields.clone();
+        fields.push((name.into(), FieldType::Value(HailType::Call)));
+        let kind = FrameKind::Lookup {
+            of: self.clone(),
+            at: vec![field.clone()],
+            into: into.clone(),
+            index: name.into(),
+            matches: Match::Number,
+        };
+        let held = [(name.into(), held)].into();
+        Frame::holding(self.0.header.clone(), fields, held, kind)
     }
 
     fn lookup_matching(
@@ -1025,6 +1120,15 @@ impl Frame {
         fields: Vec<(Name, FieldType)>,
         kind: FrameKind,
     ) -> Result<Frame, FrameError> {
+        Frame::holding(header, fields, BTreeMap::new(), kind)
+    }
+
+    fn holding(
+        header: Header,
+        fields: Vec<(Name, FieldType)>,
+        held: BTreeMap<Name, Held>,
+        kind: FrameKind,
+    ) -> Result<Frame, FrameError> {
         for (i, (name, _)) in fields.iter().enumerate() {
             if fields[..i].iter().any(|(other, _)| other == name) {
                 return Err(FrameError::RepeatedName(name.clone()));
@@ -1033,6 +1137,7 @@ impl Frame {
         Ok(Frame(Arc::new(FrameNode {
             header,
             fields,
+            held,
             kind,
         })))
     }
@@ -1063,7 +1168,8 @@ impl Frame {
     /// The frames this one is made from.
     pub fn inputs(&self) -> Vec<&Frame> {
         match self.kind() {
-            FrameKind::Read { .. } | FrameKind::Points => vec![],
+            FrameKind::Read { calls, .. } => calls.iter().map(|(_, lists)| lists).collect(),
+            FrameKind::Points => vec![],
             FrameKind::Index(statement) => statement
                 .branches
                 .iter()
@@ -1103,10 +1209,11 @@ pub enum Action {
 }
 
 impl Action {
-    /// A frame that has a ragged dimension, or the elements of an array.
+    /// A frame that has a ragged dimension, the elements of an array, or calls that hold coordinates.
     pub(crate) fn ragged(&self) -> Option<&Frame> {
         let is_ragged = |frame: &&Frame| {
-            frame.ragged().is_some() || matches!(frame.kind(), FrameKind::Elements { .. })
+            let has_elements = matches!(frame.kind(), FrameKind::Elements { .. });
+            has_elements || frame.ragged().is_some() || !frame.0.held.is_empty()
         };
         self.frames().into_iter().find(is_ragged)
     }

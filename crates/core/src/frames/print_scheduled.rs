@@ -591,7 +591,10 @@ fn source_of(from: &SourceId) -> String {
 
 /// `mt@1.E`
 fn stored_name(frame: &super::Frame) -> String {
-    let FrameKind::Read { source: from, name } = frame.kind() else {
+    let FrameKind::Read {
+        source: from, name, ..
+    } = frame.kind()
+    else {
         unreachable!("only stored frames are read")
     };
     format!("{}.{}", source_of(from), Written(name))

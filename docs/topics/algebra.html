@@ -313,7 +313,7 @@ P1 [gene] = { x[g] = S.x[g] * T.score[g] }</code></pre>
             <td>A term of <code>D(u)</code> in the context <em>Γ</em>, where <em>u</em> is a coordinate of <em>P</em></td>
           </tr>
           <tr>
-            <td>The allele on each copy of a call, <code>to[r, s, i]</code> in <code>allele(r)</code></td>
+            <td>The allele on each copy of a call, <code>elem[r, s, i]</code> in <code>allele(r)</code></td>
             <td>A map in the slice over the rows</td>
           </tr>
           <tr>
@@ -328,6 +328,11 @@ P1 [gene] = { x[g] = S.x[g] * T.score[g] }</code></pre>
             <td>The elements of an array field, and Collect, which makes one</td>
             <td>The two directions of <code>Array T = Σₙ Tⁿ</code>.
             The dimension is the numbers below <em>n</em>, pulled back along the length of the array</td>
+          </tr>
+          <tr>
+            <td>A field of calls that hold the alleles of their row, and its elements</td>
+            <td>A map into <code>Call D = Σₛ Dˢ</code>, where <em>s</em> is no place, one or two, and the same data as its places with a map to <em>D</em>.
+            If the order does not count, two places are an unordered pair</td>
           </tr>
         </tbody>
       </table>

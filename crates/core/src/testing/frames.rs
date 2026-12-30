@@ -415,7 +415,8 @@ impl Dataset {
     }
 
     /// Two frames over the alleles of each row, up to 3 of them: `A` has the row's, and `D` a value for each
-    /// column too, if there is a column.
+    /// column too, if there is a column. And calls of them for each entry, called `G`: `GT` holds the alleles,
+    /// and `num` has numbers that count them, and does not say so.
     #[must_use]
     pub fn with_ragged(mut self, choices: &mut Choices) -> Dataset {
         let source = SourceId {
@@ -473,6 +474,32 @@ impl Dataset {
             self.ragged
                 .push(frame.expect("the row is one of its roles"));
         }
+
+        let mut calls = || {
+            let cells = (0..cols).flat_map(|_| counts.iter());
+            let cells = cells.map(|count| match (choices.below(6), *count) {
+                (5, _) => Value::NA,
+                (ploidy, count) => {
+                    let ploidy = if count == 0 { 0 } else { 2 - ploidy / 3 };
+                    let numbers = (0..ploidy).map(|_| choices.below(count));
+                    let numbers = numbers.map(|number| u32::try_from(number).expect("small"));
+                    let call = call::pack(&numbers.collect::<Vec<_>>(), choices.one_in(3));
+                    Value::Call(call.expect("they are small"))
+                }
+            });
+            ModelField::Values(cells.collect())
+        };
+        let data = ModelFrame {
+            extents: [("row".into(), rows), ("col".into(), cols)].into(),
+            ragged: vec![],
+            fields: [("GT".into(), calls()), ("num".into(), calls())].into(),
+        };
+        self.data.insert("G".into(), data);
+        let roles = self.entries.roles().clone();
+        let types = ["GT", "num"].map(|field| (field.into(), HailType::Call));
+        let holds = vec![("GT".into(), self.ragged[0].clone())];
+        let frame = Frame::read_calls(&source, "G", roles, types.into(), holds);
+        self.ragged.push(frame.expect("only the alleles are new"));
         self
     }
 
@@ -864,13 +891,16 @@ pub const SHAPE: Shape = Shape {
     may_raise: false,
 };
 
-/// The fields of a frame that an expression can read, under the name of an input.
+/// The fields of a frame that any expression can read, under the name of an input. One that holds coordinates
+/// cannot be in a struct, or next to a call that does not.
 pub fn value_fields(input: &str, frame: &Frame) -> Vec<(FieldRef, HailType)> {
     frame
         .fields()
         .filter_map(|(name, ty)| match ty {
-            FieldType::Value(ty) => Some((FieldRef::new(input, name), ty.clone())),
-            FieldType::Index(_) => None,
+            FieldType::Value(ty) if frame.held(name).is_none() => {
+                Some((FieldRef::new(input, name), ty.clone()))
+            }
+            _ => None,
         })
         .collect()
 }

@@ -56,7 +56,7 @@ impl Source for Memory<'_> {
         };
         let mut columns = Vec::new();
         for part in parts {
-            let FrameKind::Read { source, name } = part.frame.kind() else {
+            let FrameKind::Read { source, name, .. } = part.frame.kind() else {
                 panic!("only stored frames are read")
             };
             let nested = part
@@ -162,7 +162,7 @@ pub async fn prints_its_stored_plans(engine: &Engine, action: &Action) -> Result
             _ => vec![],
         });
     for frame in reads {
-        if let FrameKind::Read { source, name } = frame.kind() {
+        if let FrameKind::Read { source, name, .. } = frame.kind() {
             let dataset = StoredDataset::open(engine, &source.path).await.unwrap();
             let frame = dataset.frame(name).unwrap();
             let known = (source.clone(), name.clone());

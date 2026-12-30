@@ -21,7 +21,7 @@ use crate::frames::{
     self, Action, Body, Branch, Dimension, Domain, ELEMENT, FieldType, Frame, FrameKind, Header,
     Match, POSITION, Parents, SourceId, Statement, Subscript, THIS,
 };
-use crate::types::{HailType, Name, Value, from_arrow, to_arrow};
+use crate::types::{HailType, Name, Value, call, from_arrow, to_arrow};
 
 /// A frame with the value of each field at every combination of coordinates.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +64,14 @@ pub enum ModelError {
     BadSource { frame: Name, problem: String },
     #[error("the intervals from {} and from {} overlap", .0.0, .0.1)]
     Overlap(Box<(Value, Value)>),
+    /// A call that holds coordinates has a number that counts to none.
+    #[error("{field} has {call}, and there are {extent} of {counted}")]
+    NoCoordinate {
+        field: Name,
+        call: Value,
+        counted: Name,
+        extent: usize,
+    },
 }
 
 /// Where each block but the first starts, for a dimension, the blocks it is cut into, and the number of
@@ -112,13 +120,16 @@ pub fn eval_in_blocks(
                 lists.insert(parents, extent);
             }
         }
+        let calls = evaluator.check_calls(frame, &evaluated);
         if let FrameKind::Read { name, .. } = frame.kind() {
-            evaluator
-                .check_listed(frame)
-                .map_err(|problem| ModelError::BadSource {
-                    frame: name.clone(),
-                    problem,
-                })?;
+            let checked = evaluator.check_listed(frame);
+            let checked = checked.and(calls.map_err(|error| error.to_string()));
+            checked.map_err(|problem| ModelError::BadSource {
+                frame: name.clone(),
+                problem,
+            })?;
+        } else {
+            calls?;
         }
         evaluator.frames.insert(frame.clone(), evaluated);
     }
@@ -168,6 +179,11 @@ fn check_disjoint(intervals: &[Vec<Value>]) -> Result<(), ModelError> {
     }
 }
 
+/// The numbers in a packed call.
+fn numbers(call: i32) -> impl Iterator<Item = usize> {
+    call::alleles(call).map(|number| number as usize)
+}
+
 struct Evaluator<'a> {
     source: &'a dyn Fn(&SourceId, &Name) -> ModelFrame,
     split: Split<'a>,
@@ -187,7 +203,7 @@ type Place<'a> = BTreeMap<&'a Name, usize>;
 impl Evaluator<'_> {
     fn frame(&self, frame: &Frame) -> Result<ModelFrame, ModelError> {
         match frame.kind() {
-            FrameKind::Read { source, name } => {
+            FrameKind::Read { source, name, .. } => {
                 let read = (self.source)(source, name);
                 self.check_source(frame, &read)
                     .map_err(|problem| ModelError::BadSource {
@@ -201,6 +217,19 @@ impl Evaluator<'_> {
             FrameKind::Sort { of, by, index } => Ok(self.sort(of, by, index)),
             FrameKind::Group { of, by } => Ok(self.group(of, by)),
             FrameKind::Elements { of, field } => Ok(self.elements(frame, of, field)),
+            FrameKind::Lookup {
+                of,
+                at,
+                into,
+                index,
+                matches,
+            } if *matches == Match::Number => {
+                // They are the same calls, and are checked for what they hold.
+                let mut found = self.frames[of].clone();
+                let calls = found.fields[&at[0]].clone();
+                found.fields.insert(index.clone(), calls);
+                Ok(found)
+            }
             FrameKind::Lookup {
                 of,
                 at,
@@ -383,30 +412,69 @@ impl Evaluator<'_> {
     fn elements(&self, frame: &Frame, of: &Frame, field: &Name) -> ModelFrame {
         let old = &self.frames[of];
         let (mut starts, mut positions, mut elements) = (vec![0], Vec::new(), Vec::new());
+        // The same for the numbers in a call.
+        let mut held = Vec::new();
         for cell in 0..old.cells() {
-            if let Value::Array(array) = old.value(field, Some(cell)) {
-                let places = i32::try_from(array.len()).expect("an array is short");
-                positions.extend((0..places).map(Value::Int32));
-                elements.extend(array);
+            match old.value(field, Some(cell)) {
+                Value::Array(array) => {
+                    let places = i32::try_from(array.len()).expect("an array is short");
+                    positions.extend((0..places).map(Value::Int32));
+                    elements.extend(array);
+                }
+                Value::Call(call) => held.extend(numbers(call).map(Some)),
+                _ => {}
             }
-            starts.push(elements.len());
+            starts.push(elements.len() + held.len());
         }
+        let last = elements.len() + held.len();
         let mut new = frame.roles().keys();
         let role = new.find(|role| !of.roles().contains_key(*role));
         let role = role.expect("it has one more").clone();
         let (mut extents, mut ragged) = (old.extents.clone(), old.ragged.clone());
         if of.roles().is_empty() {
-            extents.insert(role, elements.len());
+            extents.insert(role, last);
         } else {
             ragged.push((role, starts));
         }
-        let fields = [(ELEMENT, elements), (POSITION, positions)];
-        let fields = fields.map(|(name, values)| (name.into(), ModelField::Values(values)));
+        let values = [(ELEMENT, elements), (POSITION, positions)];
+        let values = values.map(|(name, values)| (name.into(), ModelField::Values(values)));
+        let fields = match frame.field(ELEMENT) {
+            Some(FieldType::Index(_)) => [(ELEMENT.into(), ModelField::Index(held))].into(),
+            _ => values.into(),
+        };
         ModelFrame {
             extents,
             ragged,
-            fields: fields.into(),
+            fields,
         }
+    }
+
+    /// Whether the numbers in the calls of a frame that hold coordinates count to one each.
+    fn check_calls(&self, frame: &Frame, evaluated: &ModelFrame) -> Result<(), ModelError> {
+        for (name, _) in frame.fields() {
+            let (Some(held), ModelField::Values(calls)) =
+                (frame.held(name), &evaluated.fields[name])
+            else {
+                continue;
+            };
+            if frame.own_index().is_some_and(|own| own != name) {
+                // It carries them, and they were checked where they are from.
+                continue;
+            }
+            for (place, call) in evaluated.all_places().iter().zip(calls) {
+                let Value::Call(packed) = call else { continue };
+                let extent = self.extent(&held.into, &held.under, place);
+                if numbers(*packed).any(|number| number >= extent) {
+                    return Err(ModelError::NoCoordinate {
+                        field: name.clone(),
+                        call: call.clone(),
+                        counted: held.into.label().clone(),
+                        extent,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// How many coordinates each ragged role of a frame has for each combination of its parents.
@@ -507,6 +575,7 @@ impl Evaluator<'_> {
             keys.iter().position(|key| match matches {
                 Match::Equal | Match::Group => *key == values,
                 Match::Contains => contains(key, &values[0]),
+                Match::Number => unreachable!("it finds one for each number"),
             })
         };
         let places = (0..found.cells()).map(find).collect();

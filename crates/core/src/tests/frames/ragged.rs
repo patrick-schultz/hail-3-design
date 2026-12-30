@@ -5,13 +5,15 @@ use std::collections::BTreeMap;
 use super::{rejected, stored};
 use crate::expr::Expr;
 use crate::frames::{
-    Action, Body, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError, Input, Key,
-    ReadPart, Scheduled, SourceId, Statement, Subscript,
+    Action, Body, Clause, Dimension, DimensionKind, Domain, FieldType, Frame, FrameError, Input,
+    Key, ReadPart, Scheduled, SourceId, Statement, Subscript,
 };
 use crate::restrict::restrict;
 use crate::schedule::{Limits, schedule};
 use crate::testing::Choices;
-use crate::testing::frames::{Dataset, at, dimension, input, statement, term, through, var};
+use crate::testing::frames::{
+    Dataset, at, dimension, input, statement, term, through, var, weighted,
+};
 use crate::types::{HailType, Name, Value};
 
 /// The rows, the alleles of each, and a filter of the rows.
@@ -369,4 +371,441 @@ fn two_rows_that_go_to_one_place_collide() {
         [("AF", None, term([Expr::field("R", "AF")]))],
     );
     assert_eq!(rejected(written), FrameError::NeedsAggregator("AF".into()));
+}
+
+/// The calls of each entry, `GT` that holds the alleles and `num` that does not say what it counts.
+fn calls(dataset: &Dataset) -> Frame {
+    let mut stored = dataset.stored().into_iter();
+    let calls = stored.find(|frame| frame.field("GT").is_some() && frame.field("num").is_some());
+    calls.unwrap()
+}
+
+/// Some values at each entry, for a row that an input has.
+fn at_each(
+    calls: &Frame,
+    rows: &Frame,
+    row: Subscript,
+    outputs: [(&str, Option<&str>, Body<Expr>); 1],
+) -> Statement<Expr> {
+    statement(
+        [
+            ("r1", dimension(rows, "row")),
+            ("c", dimension(calls, "col")),
+        ],
+        vec![
+            input("R1", rows, [("row", var("r1"))]),
+            input("G", calls, [("row", row), ("col", var("c"))]),
+        ],
+        at([("row", var("r1")), ("col", var("c"))]),
+        outputs,
+    )
+}
+
+#[test]
+fn a_call_that_moves_holds_the_same_alleles() {
+    let (dataset, _, alleles, kept) = frames();
+    let calls = calls(&dataset);
+    let gt = || [("GT", None, term([Expr::field("G", "GT")]))];
+    let moved = index(at_each(&calls, &kept, through("R1", "up"), gt()));
+    let copies = moved.elements("GT", "copy").unwrap();
+    let Some(FieldType::Index(to)) = copies.field("elem") else {
+        panic!("it points to an allele")
+    };
+    assert_eq!(to.into, dimension(&alleles, "allele"));
+    assert!(to.never_na && !to.one_to_one && !to.onto && !to.keeps_order);
+    assert_eq!(copies.fields().count(), 1);
+
+    // It is read where the call came from, and nowhere else.
+    let read = |row| {
+        statement(
+            [
+                ("r1", dimension(&copies, "row")),
+                ("c", dimension(&copies, "col")),
+                ("i", dimension(&copies, "copy")),
+            ],
+            vec![
+                input("R1", &kept, [("row", var("r1"))]),
+                input(
+                    "C",
+                    &copies,
+                    [("row", var("r1")), ("col", var("c")), ("copy", var("i"))],
+                ),
+                input(
+                    "A",
+                    &alleles,
+                    [("row", row), ("allele", through("C", "elem"))],
+                ),
+            ],
+            at([("col", var("c"))]),
+            [("n", Some("sum"), term([Expr::field("A", "AC")]))],
+        )
+    };
+    assert!(Frame::index(read(through("R1", "up"))).is_ok());
+    let found = kept.lookup(&["rid".into()], &dataset.rows, "at").unwrap();
+    let mut other = read(through("L", "at"));
+    let lookup = input("L", &found, [("row", var("r1"))]);
+    other.branches[0].inputs.push(lookup);
+    assert!(matches!(rejected(other), FrameError::WrongParent { .. }));
+}
+
+/// A filter carries it, and then the row is the one that was filtered.
+#[test]
+fn a_filter_carries_what_a_call_holds() {
+    let (dataset, rows, alleles, _) = frames();
+    let calls = calls(&dataset);
+    let first = index(statement(
+        [
+            ("r", dimension(&rows, "row")),
+            ("c", dimension(&calls, "col")),
+        ],
+        vec![input("G", &calls, [("row", var("r")), ("col", var("c"))])],
+        at([("row", var("r"))]),
+        [
+            ("GT", Some("first"), term([Expr::field("G", "GT")])),
+            ("n", Some("count"), term([])),
+        ],
+    ));
+    let is_het = Expr::apply("is_het", [Expr::field("this", "GT")]);
+    let kept = first.filter(&is_het, "up").unwrap();
+    let held = kept.held(&"GT".into()).unwrap();
+    assert_eq!(held.into, dimension(&alleles, "allele"));
+    assert_eq!(held.under["row"].to_string(), "up[row]");
+    let copies = kept.elements("GT", "copy").unwrap();
+    let read = statement(
+        [
+            ("r1", dimension(&kept, "row")),
+            ("i", dimension(&copies, "copy")),
+        ],
+        vec![
+            input("K", &kept, [("row", var("r1"))]),
+            input("C", &copies, [("row", var("r1")), ("copy", var("i"))]),
+            input(
+                "A",
+                &alleles,
+                [
+                    ("row", through("K", "up")),
+                    ("allele", through("C", "elem")),
+                ],
+            ),
+        ],
+        at([]),
+        [("n", Some("sum"), term([Expr::field("A", "AC")]))],
+    );
+    assert!(Frame::index(read).is_ok());
+}
+
+#[test]
+fn a_call_does_not_outlive_the_row_of_its_alleles() {
+    let (dataset, rows, ..) = frames();
+    let calls = calls(&dataset);
+    let mut by_column = at_each(
+        &calls,
+        &rows,
+        var("r1"),
+        [("GT", Some("first"), term([Expr::field("G", "GT")]))],
+    );
+    by_column.branches[0].to.remove("row");
+    by_column.branches[0].clauses = vec![("r1".into(), Clause::Reduce)];
+    let expected = FrameError::ParentNotKept {
+        kept: "GT".into(),
+        parent: "row".into(),
+    };
+    assert_eq!(rejected(by_column.clone()), expected);
+    // One that holds nothing can.
+    by_column.branches[0].values = vec![term([Expr::field("G", "num")])];
+    let plain = Frame::index(by_column).unwrap();
+    assert!(plain.held(&"GT".into()).is_none());
+}
+
+#[test]
+fn calls_that_are_used_together_hold_the_same() {
+    let (dataset, rows, ..) = frames();
+    let calls = calls(&dataset);
+    let made = |value: Expr| {
+        let at = at_each(&calls, &rows, var("r1"), [("x", None, term([value]))]);
+        Frame::index(at).map(|frame| frame.held(&"x".into()).is_some())
+    };
+    let [gt, num] = ["GT", "num"].map(|field| Expr::field("G", field));
+    let hom_ref = Expr::Literal(HailType::Call, Value::Call(4));
+    let differ = FrameError::CallsDiffer("allele of r1".into(), "no dimension".into());
+    let equal = |a: &Expr, b: &Expr| made(Expr::apply("==", [a.clone(), b.clone()]));
+    assert_eq!(equal(&gt, &gt), Ok(false));
+    assert_eq!(equal(&gt, &hom_ref), Ok(false));
+    assert_eq!(equal(&gt, &num), Err(differ.clone()));
+    let either = |a: &Expr, b: &Expr| {
+        let is_known = Expr::apply("is_defined", [a.clone()]);
+        made(Expr::if_else(is_known, a.clone(), b.clone()))
+    };
+    assert_eq!(either(&gt, &hom_ref), Ok(true));
+    assert_eq!(either(&hom_ref, &gt), Ok(true));
+    assert_eq!(either(&hom_ref, &hom_ref), Ok(false));
+    assert_eq!(either(&gt, &num), Err(differ.clone()));
+    assert_eq!(
+        made(Expr::apply("coalesce", [gt.clone(), num])),
+        Err(differ)
+    );
+    assert_eq!(made(Expr::apply("n_alt_alleles", [gt.clone()])), Ok(false));
+
+    let list = HailType::array(HailType::Int32);
+    let list = Expr::Literal(list, Value::Array(vec![Value::Int32(0)]));
+    let renumbered = made(Expr::apply("lgt_to_gt", [gt.clone(), list]));
+    assert!(matches!(renumbered, Err(FrameError::CallsDiffer(..))));
+    let inside = Expr::Struct(vec![("a".into(), gt)]);
+    assert_eq!(made(inside), Err(FrameError::HeldInStruct));
+}
+
+#[test]
+fn a_call_is_looked_up_in_what_its_numbers_count() {
+    let (dataset, rows, alleles, kept) = frames();
+    let calls = calls(&dataset);
+    let num = Name::from("num");
+    let same = calls.lookup_number(&num, &alleles, "to").unwrap();
+    assert_eq!(same.held(&"to".into()), calls.held(&"GT".into()));
+    assert!(same.held(&num).is_none());
+    // Something else that is over the same dimensions does as well.
+    let source = SourceId {
+        path: "mt".into(),
+        version: "1".into(),
+    };
+    let mut roles = calls.roles().clone();
+    roles.insert("allele".into(), dimension(&alleles, "allele"));
+    let depths = Frame::read(&source, "D", roles, vec![]).unwrap();
+    let found = calls.lookup_number(&num, &depths, "to").unwrap();
+    assert_eq!(found.held(&"to".into()), calls.held(&"GT".into()));
+    // The calls are over the columns, and the numbers count those here.
+    let first = index(statement(
+        [
+            ("r", dimension(&rows, "row")),
+            ("c", dimension(&calls, "col")),
+        ],
+        vec![input("G", &calls, [("row", var("r")), ("col", var("c"))])],
+        at([("row", var("r"))]),
+        [("num", Some("first"), term([Expr::field("G", "num")]))],
+    ));
+    let columns = first.lookup_number(&num, &dataset.cols, "to").unwrap();
+    let held = columns.held(&"to".into()).unwrap();
+    assert_eq!(held.into, dimension(&calls, "col"));
+    assert!(held.under.is_empty());
+
+    let error = |calls: &Frame, into: &Frame| calls.lookup_number(&num, into, "to").unwrap_err();
+    let not_one = |into: &Frame| FrameError::NotOneToCount(into.to_string());
+    // Nothing is new, two are, and one is under another row.
+    assert_eq!(error(&calls, &rows), not_one(&rows));
+    assert_eq!(error(&first, &depths), not_one(&depths));
+    let gathered = index(gathered(
+        [
+            ("r1", dimension(&kept, "row")),
+            ("a", dimension(&alleles, "allele")),
+        ],
+        vec![input("R1", &kept, [("row", var("r1"))])],
+        &alleles,
+        through("R1", "up"),
+    ));
+    assert_eq!(error(&calls, &gathered), not_one(&gathered));
+    let gt = [("num", None, term([Expr::field("G", "num")]))];
+    let moved = index(at_each(&calls, &kept, through("R1", "up"), gt));
+    let held = moved.lookup_number(&num, &gathered, "to").unwrap();
+    let held = held.held(&"to".into()).unwrap();
+    assert_eq!(held.under, gathered.header().under["allele"]);
+    assert_eq!(error(&moved, &alleles), not_one(&alleles));
+
+    let entries = &dataset.entries;
+    let field = entries.lookup_number(&"DP".into(), &alleles, "to");
+    assert_eq!(field.unwrap_err(), FrameError::NotACall("DP".into()));
+    let plain = calls.elements("num", "copy").unwrap_err();
+    assert_eq!(plain, FrameError::CountsNothing(num));
+}
+
+/// Even if nothing of it is ragged, a program with such a call does not run yet.
+#[test]
+fn what_is_not_built_for_calls_is_an_error() {
+    let (dataset, rows, ..) = frames();
+    let calls = calls(&dataset);
+    let first = index(statement(
+        [
+            ("r", dimension(&rows, "row")),
+            ("c", dimension(&calls, "col")),
+        ],
+        vec![input("G", &calls, [("row", var("r")), ("col", var("c"))])],
+        at([("row", var("r"))]),
+        [("num", Some("first"), term([Expr::field("G", "num")]))],
+    ));
+    let columns = first.lookup_number(&"num".into(), &dataset.cols, "to");
+    let action = Action::Collect(columns.unwrap());
+    let error = restrict(&action).unwrap_err();
+    assert!(matches!(error, FrameError::RaggedNotRun(_)));
+    assert!(schedule(&action, &dataset, Limits::default()).is_err());
+    let part = ReadPart {
+        frame: calls,
+        fields: vec!["GT".into()],
+        nested: vec![],
+    };
+    let error = Scheduled::read(&["row", "col"], vec![part]).unwrap_err();
+    assert!(matches!(error, FrameError::RaggedNotRun(_)));
+}
+
+/// A frame that lists what calls count has every other role where they have it.
+#[test]
+fn what_calls_count_is_listed_in_the_same_place() {
+    let (dataset, rows, alleles, _) = frames();
+    let source = SourceId {
+        path: "mt".into(),
+        version: "1".into(),
+    };
+    let (row, col) = (dimension(&rows, "row"), dimension(&dataset.cols, "col"));
+    let allele = dimension(&alleles, "allele");
+    let read = |roles: &[(&str, &Dimension)]| {
+        let roles = roles
+            .iter()
+            .map(|(role, over)| (Name::from(*role), (*over).clone()));
+        Frame::read(&source, "X", roles.collect(), vec![]).unwrap()
+    };
+    let hom_ref = || Expr::Literal(HailType::Call, Value::Call(4));
+    let num = Name::from("num");
+
+    // The alleles of the second row, where the other frame has those of the first.
+    let under = |parent: &str| {
+        index(statement(
+            [
+                ("r", row.clone()),
+                ("r2", row.clone()),
+                ("a", allele.clone()),
+            ],
+            vec![
+                input("R", &rows, [("row", var("r"))]),
+                input("R2", &rows, [("row", var("r2"))]),
+                input("A", &alleles, [("row", var(parent)), ("allele", var("a"))]),
+            ],
+            at([("row", var("r")), ("row2", var("r2")), ("allele", var("a"))]),
+            [("num", None, term([hom_ref()]))],
+        ))
+    };
+    let columns = read(&[
+        ("row", &row),
+        ("row2", &row),
+        ("allele", &allele),
+        ("col", &col),
+    ]);
+    let not_one = |into: &Frame| Err(FrameError::NotOneToCount(into.to_string()));
+    let looked_up = |calls: &Frame, into: &Frame| calls.lookup_number(&num, into, "to").map(|_| ());
+    assert_eq!(looked_up(&under("r"), &columns), Ok(()));
+    assert_eq!(looked_up(&under("r2"), &columns), not_one(&columns));
+
+    // Two rows of it would be the one here.
+    let calls = calls(&dataset);
+    let twice = read(&[("row", &row), ("other", &row), ("allele", &allele)]);
+    assert_eq!(looked_up(&calls, &twice), not_one(&twice));
+
+    // Another role is under what they count, and here it is under an allele that a call has.
+    let kind = DimensionKind::Discrete {
+        key: Key::Range,
+        ties: false,
+    };
+    let parents = [
+        ("row".into(), row.clone()),
+        ("allele".into(), allele.clone()),
+    ];
+    let inner = Dimension::read_under(&source, "inner", kind, parents.into()).unwrap();
+    let inside = read(&[("row", &row), ("allele", &allele), ("inner", &inner)]);
+    let copies = calls.elements("GT", "copy").unwrap();
+    let of_copies = index(statement(
+        [
+            ("r", row.clone()),
+            ("c", col.clone()),
+            ("i", dimension(&copies, "copy")),
+            ("k", inner),
+        ],
+        vec![
+            input(
+                "C",
+                &copies,
+                [("row", var("r")), ("col", var("c")), ("copy", var("i"))],
+            ),
+            input(
+                "X",
+                &inside,
+                [
+                    ("row", var("r")),
+                    ("allele", through("C", "elem")),
+                    ("inner", var("k")),
+                ],
+            ),
+        ],
+        at([
+            ("row", var("r")),
+            ("col", var("c")),
+            ("copy", var("i")),
+            ("inner", var("k")),
+        ]),
+        [("num", None, term([hom_ref()]))],
+    ));
+    assert_eq!(looked_up(&of_copies, &inside), not_one(&inside));
+
+    // The points of a genome are not listed.
+    let domain = Domain {
+        contig: "chr1".into(),
+        length: 9,
+    };
+    let genome = Dimension::continuous("genome", domain);
+    let points = Frame::points(&genome).unwrap();
+    let at_each_point = FrameError::AtEachPoint("genome".into());
+    assert_eq!(looked_up(&calls, &points), Err(at_each_point));
+
+    let read_calls = |ty: HailType, lists: &Frame| {
+        let holds = vec![("GT".into(), lists.clone())];
+        let fields = vec![("GT".into(), ty)];
+        let roles = calls.roles().clone();
+        Frame::read_calls(&source, "G", roles, fields, holds).map(|_| ())
+    };
+    assert_eq!(read_calls(HailType::Call, &alleles), Ok(()));
+    let no_call = FrameError::NotACall("GT".into());
+    assert_eq!(read_calls(HailType::Int32, &alleles), Err(no_call));
+    let copied = index(statement(
+        [("r", row), ("a", allele)],
+        vec![input(
+            "A",
+            &alleles,
+            [("row", var("r")), ("allele", var("a"))],
+        )],
+        at([("row", var("r")), ("allele", var("a"))]),
+        [("AC", None, term([Expr::field("A", "AC")]))],
+    ));
+    let stored = read_calls(HailType::Call, &copied);
+    assert_eq!(stored, Err(FrameError::NotStored));
+}
+
+/// Wherever an expression is, and in every branch.
+#[test]
+fn every_expression_is_checked_for_what_its_calls_hold() {
+    let (dataset, rows, alleles, _) = frames();
+    let calls = calls(&dataset);
+    let same = |input: &str| {
+        let fields = ["GT", "num"].map(|field| Expr::field(input, field));
+        Expr::apply("==", fields)
+    };
+    let counted = [("n", Some("count"), weighted([], same("G")))];
+    let error = rejected(at_each(&calls, &rows, var("r1"), counted));
+    assert!(matches!(error, FrameError::CallsDiffer(..)));
+
+    let first = |field| [("GT", Some("first"), term([Expr::field("G", field)]))];
+    let mut two = at_each(&calls, &rows, var("r1"), first("GT"));
+    let other = at_each(&calls, &rows, var("r1"), first("num"));
+    two.branches.extend(other.branches);
+    assert!(matches!(rejected(two), FrameError::CallsDiffer(..)));
+    let mut two = at_each(&calls, &rows, var("r1"), first("GT"));
+    two.branches.push(two.branches[0].clone());
+    let held = index(two).held(&"GT".into());
+    assert_eq!(held.unwrap().into, dimension(&alleles, "allele"));
+
+    let by_row = index(statement(
+        [
+            ("r", dimension(&rows, "row")),
+            ("c", dimension(&calls, "col")),
+        ],
+        vec![input("G", &calls, [("row", var("r")), ("col", var("c"))])],
+        at([("row", var("r"))]),
+        ["GT", "num"].map(|field| (field, Some("first"), term([Expr::field("G", field)]))),
+    ));
+    let error = by_row.filter(&same("this"), "up").unwrap_err();
+    assert!(matches!(error, FrameError::CallsDiffer(..)));
 }

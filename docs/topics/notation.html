@@ -170,6 +170,22 @@ P [row, row2: row, allele(row2)] = { x[row: r, row2: r2, allele: a] = R.AF[r] * 
       <li><strong><code>allele(row2)</code></strong> says which of two roles it is under.</li>
       <li><strong>An arrow says the same,</strong> <code>-&gt; allele(R1.up)</code>, and what is known comes after it: <code>-&gt; allele(R1.up) (1:1)</code>.</li>
     </ul>
+    <p id="calls">
+      <strong>A call that <a href="../modules/frames.html#calls-hold-coordinates">holds coordinates</a></strong> is written with its dimension where it is read, looked up or computed:
+    </p>
+    <pre class="unscheduled"><code>dims:
+  row    : key(locus, alleles)
+  col    : unkeyed
+  allele : range in row
+
+A [row, allele] = read data@1.A {kind}
+G [row, col] = read data@1.G {GT: call -&gt; allele in A, num}             # A lists the alleles
+G1 [row, col] {+ to: call -&gt; allele} = lookup(G.{num} in A, number)      # num does not say what it counts
+R [row] = read data@1.R {AF}
+R1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)
+F [row1, col] = { GT[r1, c]: call -&gt; allele(R1.up) = coalesce(G.GT[R1.up[r1], c], call(0, 0)) }
+C [row1, col, copy : range in (row1, col)] {elem: -&gt; allele(R1.up)} = elements(F.GT)
+collect F</code></pre>
     <p id="alone">
       A frame alone, as in an error message or a <a href="../modules/layout.html#what-a-layout-says">layout</a>, is a header and fields: <code>[row, col] {GT, DP}</code>.
       A scheduled one has the second bracket on each field: <code>[row] {AF, GT[col]}</code>.
@@ -239,7 +255,7 @@ R6 [row2 : key*(gene)] {+ up_2: -&gt; row1 (1:1, onto)} = sort(R5, gene)</code><
       A filter keeps the key it was given.</li>
       <li><strong>A version can be left out,</strong> and then any one matches.</li>
       <li><strong><code>group</code></strong> makes the groups, and also the given frame with an index field into them if a second frame is on the left.
-      A <code>lookup</code> with <code>group</code> always finds the group, also of an <code>NA</code>.</li>
+      A <code>lookup</code> with <code>group</code> always finds the group, also of an <code>NA</code>, and one by <code>number</code> is of <a href="#calls">a call</a>.</li>
       <li><strong><code>points(genome)</code></strong> is the frame of a continuous dimension.
       Its field is the key, and nothing is stored for it.</li>
     </ul>

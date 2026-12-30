@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use super::{Dimension, FieldType, Frame, FrameError, Header, IndexType};
+use super::held::Numbers;
+use super::{Dimension, FieldType, Frame, FrameError, Header, Held, IndexType};
 use crate::aggregators::{self, AggError, WeightType};
 use crate::expr::{Env, Expr, FieldRef, TypedExpr, check as check_expr};
 use crate::types::{HailType, Name};
@@ -401,13 +402,14 @@ pub(crate) fn weight_type(ty: &HailType) -> Option<WeightType> {
     }
 }
 
-/// Check the value a branch sends to one output, and find the output's type.
+/// Check the value a branch sends to one output, and find the output's type, with what it holds if it is a
+/// call.
 fn check_term(
     branch: &Branch<Expr>,
     env: &Env,
     output: &(Name, Option<Name>),
     term: &Term<Expr>,
-) -> Result<(Term, HailType), FrameError> {
+) -> Result<(Term, HailType, Numbers), FrameError> {
     let typed = |expr: &Expr| -> Result<TypedExpr, FrameError> {
         if let Some(field) = index_field_read(branch, expr) {
             return Err(FrameError::IndexFieldAsValue(field));
@@ -417,6 +419,10 @@ fn check_term(
     let args = term.args.iter().map(typed).collect::<Result<Vec<_>, _>>()?;
     let weight = term.weight.as_ref().map(typed).transpose()?;
     check_points(branch, term, args.iter().chain(&weight))?;
+    let numbers = |expr: &TypedExpr| Numbers::of(expr, &|field| branch.held(field));
+    let each = args.iter().map(numbers);
+    let numbers_of_args = each.collect::<Result<Vec<_>, _>>()?;
+    weight.as_ref().map(numbers).transpose()?;
     let (output, aggregator) = output;
     let ty = if let Some(name) = aggregator {
         let types: Vec<HailType> = args.iter().map(|arg| arg.ty().clone()).collect();
@@ -457,7 +463,19 @@ fn check_term(
         weight,
         measure,
     };
-    Ok((term, ty))
+    // What gives a call gives one that it got.
+    let numbers = match ty {
+        HailType::Call => numbers_of_args.into_iter().next(),
+        _ => None,
+    };
+    let numbers = match numbers.unwrap_or(Numbers::None) {
+        Numbers::Of(Held { into, under }) => Numbers::Of(Held {
+            under: branch.kept(output, &into, under)?,
+            into,
+        }),
+        numbers => numbers,
+    };
+    Ok((term, ty, numbers))
 }
 
 /// Whether what is sent for each point of a continuous dimension is the same all along a stretch, and says
@@ -523,7 +541,13 @@ fn check_index(
     branch.holds(subscript)
 }
 
-type Checked = (Header, Vec<(Name, FieldType)>, Statement);
+/// A statement, and what the frame that it computes is.
+pub(super) struct Checked {
+    pub header: Header,
+    pub fields: Vec<(Name, FieldType)>,
+    pub held: BTreeMap<Name, Held>,
+    pub statement: Statement,
+}
 
 pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
     let mut header: Option<Header> = None;
@@ -534,6 +558,7 @@ pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
         return Err(FrameError::NeedsAggregator(output.clone()));
     }
     let mut types: Vec<FieldType> = Vec::new();
+    let mut numbers = vec![Numbers::None; statement.outputs.len()];
     let mut branches = Vec::new();
     for branch in statement.branches {
         branch.check_indexing()?;
@@ -550,7 +575,8 @@ pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
         for (i, (output, body)) in statement.outputs.iter().zip(&branch.values).enumerate() {
             let (body, ty) = match body {
                 Body::Term(term) => {
-                    let (term, ty) = check_term(&branch, &env, output, term)?;
+                    let (term, ty, held) = check_term(&branch, &env, output, term)?;
+                    numbers[i] = numbers[i].clone().with(held)?;
                     (Body::Term(term), FieldType::Value(ty))
                 }
                 Body::Index(subscript) => {
@@ -585,11 +611,14 @@ pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
         branches,
         outputs: statement.outputs,
     };
-    let fields = statement
-        .outputs
-        .iter()
-        .zip(types)
-        .map(|((name, _), ty)| (name.clone(), ty))
-        .collect();
-    Ok((header, fields, statement))
+    let names = statement.outputs.iter().map(|(name, _)| name.clone());
+    let fields = names.clone().zip(types).collect();
+    let held = names.zip(numbers);
+    let held = held.filter_map(|(name, numbers)| Some((name, numbers.held()?)));
+    Ok(Checked {
+        header,
+        fields,
+        held: held.collect(),
+        statement,
+    })
 }

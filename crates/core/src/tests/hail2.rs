@@ -440,7 +440,7 @@ fn on_sparse_entries(program: &str, expected: impl Fn(&Json) -> Vec<Json>) {
     let frames: Vec<Frame> = fixture.frames().into_values().collect();
     let mut text = program.to_owned();
     for frame in &frames {
-        let FrameKind::Read { source, name } = frame.kind() else {
+        let FrameKind::Read { source, name, .. } = frame.kind() else {
             unreachable!("it is stored")
         };
         let stored = format!("`{}`@`{}`.{name}", source.path, source.version);

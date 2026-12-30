@@ -11,20 +11,20 @@ This comes before the storage format, because it decides what `LA` is on disk.
 ## The design
 
 The decisions below are agreed.
-Ragged dimensions are built and on the pages, and the rest is neither.
+Ragged dimensions and calls that hold coordinates are built and on the pages, and the rest is neither.
 This is `sample_qc` with all of them:
 
 ```
 R  [variant]                 {alleles}
-V  [variant, sample]         {GT, DP}
 A0 [variant, allele : range in variant] {elem, pos} = elements(R.alleles)
+V  [variant, sample]         {GT: call -> allele, DP}
 A  [variant, allele]         = { is_alt[v, a] = A0.pos[v, a] > 0, kind[v, a] = … }
-C  [variant, sample, copy : range in (variant, sample)] {to: ->? allele} = copies(V.GT in A0)
-F  [variant, allele]         = { ac[v, C.to[v, s, i]] <- count() }
+C  [variant, sample, copy : range in (variant, sample)] {elem: -> allele} = elements(V.GT)
+F  [variant, allele]         = { ac[v, C.elem[v, s, i]] <- count() }
 F1 [sample] = {
   deep[s]         <- count()  where V.DP[v, s] >= 20
-  n_singleton[s]  <- count()  where F.ac[v, C.to[v, s, i]] == 1 and A.is_alt[v, C.to[v, s, i]]
-  n_transition[s] <- count()  where A.kind[v, C.to[v, s, i]] == 'ti'
+  n_singleton[s]  <- count()  where F.ac[v, C.elem[v, s, i]] == 1 and A.is_alt[v, C.elem[v, s, i]]
+  n_transition[s] <- count()  where A.kind[v, C.elem[v, s, i]] == 'ti'
 }
 ```
 
@@ -36,7 +36,7 @@ An example of one call, at a variant with the alleles `[A, C, T]`:
 GT = 0/2            # A on the first copy, T on the second
 AD = [12, NA, 9]
 
-copy i   C.to
+copy i   C.elem
 0        0  (A)
 1        2  (T)
 ```
@@ -80,8 +80,9 @@ What it costs:
 
   ```
   L  [variant, sample, local] {allele: ->? allele, LAD}          # allele is LA
-  C  [variant, sample, copy]  {to: ->? local} = copies(V.LGT in L)
-  GT [variant, sample, copy]  = { to[v, s, i] = L.allele[v, s, C.to[v, s, i]] }
+  V  [variant, sample]        {LGT: call -> local}
+  C  [variant, sample, copy]  {elem: -> local} = elements(V.LGT)
+  GT [variant, sample, copy]  = { to[v, s, i] = L.allele[v, s, C.elem[v, s, i]] }
   ```
 
   Its reason was that an index field into `allele` can point to any allele, and `LGT` only to one that the call has.
@@ -106,42 +107,27 @@ Not part of this issue:
 - **`pairs`,** which makes each point of a header one coordinate of a new dimension, for `split_multi` and `explode_rows`. The `unnest` on the pages is `pairs` of `elements`. `entries()` could be `pairs` of a filter under each row, which would replace the decision `docs/modules/hail2.html#entries-is-collect-and-unnest`.
 - **What makes the alleles of a merged site,** and the field `to: -> allele(R1.to)` that says where each allele of an input row goes. It groups the alleles of all the rows that go to one site.
 
-### 2. A call stays a value, and `copies` is a view of it
+### 2. A call says which dimension its numbers count
 
-A call is a short array of allele numbers with a phasing bit, packed into one `int32`.
-So it is treated as an array is (`docs/modules/frames.html#arrays-are-values-decision`): the value for a question about the whole call, and a view as a dimension to reduce over its parts.
+`docs/modules/frames.html#calls-hold-coordinates` has the design, with its decision and the alternatives, and `docs/topics/notation.html#calls` the text.
+The frames, the text and `model` have it.
+`restrict` and `schedule` reject a program with such a call.
 
-| | Array | Call |
-| --- | --- | --- |
-| Value | `alleles = ['A', 'C', 'T']` | `GT = 0/2` |
-| View | `elements(R.alleles)` | `copies(V.GT in A0)` |
-| Coordinates | 0, 1, 2 | 0, 1 |
-| Field on them | the allele | `to`, an index field into `allele` |
+Still to decide or to build:
 
-- `copy` is ragged in the variant and the sample: a call can have one copy, as on chrY.
-- `in A0` names the dimension that the numbers in the call count. `C.to` is then an ordinary index field.
-- `is_het(V.GT[v, s])` and the other functions on whole calls stay.
-- The view is not materialized. The scheduled header marks `copy` as packed in a call, so `lower` reads there that a loop over `copy` runs inside a kernel.
-- A missing call has no copies, and neither has a call of ploidy 0. A statement that has to tell them apart asks `is_defined(V.GT[v, s])`.
-- The copies of an unphased call have no meaningful order, so an aggregator that depends on the order, such as `first`, should not be used over them. Phasing is read from the value.
+- **`V.GT` is read as a `call -> allele`, and `allele` is made from `R.alleles`.** A stored field can only hold coordinates of a dimension that is stored too. So a VDS has a frame over `[variant, allele]`, and the array `alleles` is how one of its fields is stored. The other way is a lookup of a plain `GT` by number.
+- **The view is not materialized.** The scheduled header marks `copy` as packed in a call, so `lower` reads there that a loop over `copy` runs inside a kernel.
+- **Other values that hold coordinates,** such as `LA` as an `array -> allele`, and a call inside a struct. The rule is the same for each.
+- **Phasing** (`docs/modules/frames.html#phasing`), as an index field from a copy to a haplotype of its phase set:
 
-**We expect to revisit this.**
-It is a subtle part of the design, and the options below were considered and not chosen.
-Record them with the decision when it moves to a page.
+  ```
+  C [variant, sample, copy] {elem: -> allele, hap: ->? hap(set, sample)}
+  ```
 
-- **A call type that names its dimension, `GT: call -> allele`.**
-  `copies(V.GT)` then needs no `in A0`, and a call that counts in another dimension is a type error.
-  This matters less without `local`, since a call then has only the alleles to count in.
-  It would be the first value type with coordinates inside: today a field is a value or an index field (`FieldType` in `crates/core/src/frames.rs`), and `HailType::Call` is plain.
-  Every function that takes or returns a call would have to carry the dimension, and a literal such as `call(0, 0)` has none.
-- **No call value: `GT` is only a field over `copy`, and one number is its layout.**
-  This is closest to "a layout is not in the expressions".
-  But `is_het` becomes a reduction nested in a `where`, and the phasing and whether the call is missing need fields of their own over (variant, sample).
-- **Only functions on whole calls, as now.**
-  Each question about the alleles of a call needs a function of its own, or lambdas.
-
-What the choice costs: naming the wrong dimension is not caught, as when a script's `LGT` is read as a `GT`.
-What would reverse it: that mistake being made in practice, a second value type that holds coordinates, or a computed call whose dimension is hard to name.
+  In VCF, a phase set is "a set of phased genotypes" of one sample, and does not have to be a range of positions: calls that are not phased can lie between its members.
+  So "the calls in this interval are phased together" is a layout for `hap`, which is good when the sets are long, with the exceptions stored next to it.
+  `phase_by_transmission` in Hail 2 gives calls whose first allele is the father's, so there the order means something in one call alone.
+  Nothing in this issue needs it.
 
 ### 3. General kernels, with special cases where they pay
 
@@ -196,20 +182,20 @@ Only `n_singletons`, `n_singletons_of_kind` and `n_of_kind` go, which were made 
 
 Stop after each one to show what it taught us.
 
-1. `copies` of a plain `GT`, which `lgt_to_gt` still computes from `LGT` and `LA`.
-   Of an index field on a frame over several dimensions, the type checker knows only whether it is never `NA`. `copies` is the first constructor that makes one, so it has to say what else is known.
-2. Rewrite `sample_qc` (`crates/core/src/testing/sparse.rs`), and check it against `crates/core/fixtures/sparse_methods.json`. The results must not change.
+1. Rewrite `sample_qc` (`crates/core/src/testing/sparse.rs`), and check it against `crates/core/fixtures/sparse_methods.json`. The results must not change.
+   `V.GT` is still computed by `lgt_to_gt` from `LGT` and `LA`, and then looked up by number.
+   First decide how the scheduled IR writes a call that holds coordinates, and which frame lists the alleles.
    Time it against the functions it replaces. If it takes more than about 1.5 times as long, show that before going further, and look for a special case.
-3. Local alleles as layout: the sparse level over `allele`, `GT` stored by place in it, and the rule for `is_het`. The program then reads `GT`, and `lgt_to_gt` is gone from it.
+2. Local alleles as layout: the sparse level over `allele`, `GT` stored by place in it, and the rule for `is_het`. The program then reads `GT`, and `lgt_to_gt` is gone from it.
    First settle the notation, and whether `local` is better as a role of the scheduled IR.
-4. Read `LA` as ids, and measure the lookup, with and without a dictionary for each block.
+3. Read `LA` as ids, and measure the lookup, with and without a dictionary for each block.
 
 Each step moves its part of the design onto the pages:
 
 - `docs/modules/layout.html#more-than-two-dimensions` says that the local alleles are a dimension, which this drops. It keys the alleles by their parent, which agrees.
 - `docs/modules/layout.html#coordinates` has no coordinate that is a place in a list of the same entry.
 - `docs/topics/combiner.html#alleles-as-a-dimension` has a flat `allele`, where `allele(site)` is meant, and `LA` as a field in its statements.
-- The decision on calls goes on `docs/modules/frames.html`, and the one on local alleles on `docs/modules/layout.html`, each with its alternatives. The open one on `PL` goes on `docs/modules/layout.html`.
+- The decision on local alleles goes on `docs/modules/layout.html`, with its alternatives. The open one on `PL` goes on `docs/modules/layout.html`.
 
 ## Done when
 

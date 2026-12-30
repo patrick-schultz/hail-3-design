@@ -846,7 +846,7 @@ impl Metadata for Datasets {
     }
 
     fn bytes(&self, frame: &Frame, field: &Name) -> u64 {
-        let FrameKind::Read { source, name } = frame.kind() else {
+        let FrameKind::Read { source, name, .. } = frame.kind() else {
             panic!("only a stored frame has a size")
         };
         let description = &self.0[source].description;
@@ -869,7 +869,7 @@ impl Metadata for Datasets {
 impl Datasets {
     /// The stored dataset of a frame, and the name it has there.
     fn stored<'a>(&'a self, frame: &'a Frame) -> Option<(&'a StoredDataset, &'a Name)> {
-        let FrameKind::Read { source, name } = frame.kind() else {
+        let FrameKind::Read { source, name, .. } = frame.kind() else {
             return None;
         };
         Some((&self.0[source], name))

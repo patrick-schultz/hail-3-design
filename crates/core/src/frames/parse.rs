@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::header::{after_needed, only_over};
-use super::print::{DIMENSION_WORDS, facts, is_only, needs_order, signature};
+use super::print::{CALL, DIMENSION_WORDS, facts, is_only, needs_order, signature};
 use super::{
     Action, Body, Branch, Cell, Clause, Dimension, DimensionKind, Domain, FieldType, Frame,
     FrameError, FrameKind, Header, IndexType, Input, Key, Match, Measure, Parents, Place, SourceId,
@@ -100,9 +100,10 @@ struct Fields<'a> {
     fields: Vec<(Name, Option<Arrow<'a>>)>,
 }
 
-/// What is said of an index field.
+/// What is said of an index field, or of a call that holds coordinates.
 pub(super) struct Arrow<'a> {
     pub at: Cursor<'a>,
+    is_call: bool,
     into: Name,
     /// Where the parents of what it points to are, if it says so.
     under: Option<Vec<Spot<'a>>>,
@@ -213,6 +214,7 @@ impl<'a, F: Clone> Parser<'a, F> {
             FrameKind::Read {
                 source,
                 name: stored,
+                ..
             } => is_source(source, &path, version.as_ref()) && *stored == name,
             _ => false,
         };
@@ -397,14 +399,19 @@ impl<'a, F: Clone> Parser<'a, F> {
             if !names.is_empty() {
                 self.text.expect(",")?;
             }
-            names.push(self.text.name()?);
-            if self.text.next_is(".") {
-                return self
-                    .text
-                    .error("reading some fields of a struct is not built yet");
-            }
+            names.push(self.field_name()?);
         }
         Ok(names)
+    }
+
+    fn field_name(&mut self) -> Result<Name> {
+        let name = self.text.name()?;
+        match self.text.next_is(".") {
+            true => self
+                .text
+                .error("reading some fields of a struct is not built yet"),
+            false => Ok(name),
+        }
     }
 
     pub fn known_frame(&mut self) -> Result<(Name, F)> {
@@ -501,6 +508,7 @@ impl<'a, F: Clone> Parser<'a, F> {
         let is_fact = ahead.eat("(") && FACTS.iter().any(|fact| ahead.next_is_all(fact));
         let mut arrow = Arrow {
             at,
+            is_call: false,
             into,
             under: match is_fact {
                 true => None,
@@ -522,6 +530,21 @@ impl<'a, F: Clone> Parser<'a, F> {
             }
         }
         Ok(arrow)
+    }
+
+    /// The same, or `call -> allele`.
+    fn field_arrow(&mut self) -> Result<Arrow<'a>> {
+        let at = self.text;
+        let is_call = self.text.eat_word(CALL);
+        let arrow = self.arrow()?;
+        if is_call && (!arrow.never_na || arrow.facts.contains(&true)) {
+            return at.error("a call that holds coordinates is written `call -> allele`");
+        }
+        Ok(Arrow {
+            at,
+            is_call,
+            ..arrow
+        })
     }
 
     /// An index field is what the text says it is.
@@ -670,7 +693,7 @@ impl<'a> Parser<'a, Built> {
             }
             let name = self.text.name()?;
             let arrow = if self.text.eat(":") {
-                Some(self.arrow()?)
+                Some(self.field_arrow()?)
             } else {
                 None
             };
@@ -837,8 +860,44 @@ impl<'a> Parser<'a, Built> {
         Ok(Place::Through(cell.into(), field.clone()))
     }
 
-    /// Whether an index field is what its arrow says, and where.
+    /// Whether a field is what its arrow says, and where, or needs none.
+    fn has_arrow(
+        &self,
+        at: Cursor<'a>,
+        arrow: Option<&Arrow<'a>>,
+        name: &Name,
+        frame: &Frame,
+    ) -> Result<()> {
+        let is_index = matches!(frame.field(name), Some(FieldType::Index(_)));
+        match arrow {
+            Some(arrow) => self.is_arrow(arrow, name, frame),
+            None if is_index => at.error(format!("{name} is an index field, so it has an arrow")),
+            None if frame.held(name).is_some() => at.error(format!(
+                "{name} holds coordinates, so it is written `{name}: call -> …`"
+            )),
+            None => Ok(()),
+        }
+    }
+
     fn is_arrow(&self, arrow: &Arrow<'a>, name: &Name, frame: &Frame) -> Result<()> {
+        if arrow.is_call {
+            let Some(held) = frame.held(name) else {
+                return arrow
+                    .at
+                    .error(format!("{name} is not a call that holds coordinates"));
+            };
+            if self.dimension(arrow.at, &arrow.into)?.dimension != held.into {
+                let into = &arrow.into;
+                return arrow
+                    .at
+                    .error(format!("the numbers in {name} do not count {into}"));
+            }
+            if arrow.under.is_some() && !held.into.is_ragged() {
+                return arrow.at.error(format!("{} has no parents", arrow.into));
+            }
+            let written = arrow.under.as_deref();
+            return self.is_under(arrow.at, &arrow.into, written, frame.header(), &held.under);
+        }
         let Some(FieldType::Index(ty)) = frame.field(name) else {
             return arrow.at.error(format!("{name} is not an index field"));
         };
@@ -867,14 +926,7 @@ impl<'a> Parser<'a, Built> {
             unreachable!("the index field was read before");
         };
         let (name, arrow) = &fields[0];
-        match arrow {
-            Some(arrow) => self.is_arrow(arrow, name, &frame)?,
-            None => {
-                return left
-                    .at
-                    .error(format!("{name} is an index field, so it has an arrow"));
-            }
-        }
+        self.has_arrow(left.at, arrow.as_ref(), name, &frame)?;
         self.add(left, frame)
     }
 
@@ -1000,9 +1052,12 @@ impl<'a> Parser<'a, Built> {
                         Match::Group
                     } else if self.text.eat_word("contains") {
                         Match::Contains
+                    } else if self.text.eat_word("number") {
+                        Match::Number
                     } else {
                         return self.text.error(
-                            "a lookup is by equal keys, in a `group`, or in what `contains` the value",
+                            "a lookup is by equal keys, in a `group`, in what `contains` the value, or by \
+                             `number`",
                         );
                     };
                 }
@@ -1019,6 +1074,10 @@ impl<'a> Parser<'a, Built> {
                     Match::Contains => match &at[..] {
                         [at] => given.lookup_containing(at, &into, &index),
                         _ => return left.at.error("an interval contains one value"),
+                    },
+                    Match::Number => match &at[..] {
+                        [at] => given.lookup_number(at, &into, &index),
+                        _ => return left.at.error("one call is looked up by its numbers"),
                     },
                 };
                 self.add_with_index(&left, frame.map_err(of)?)
@@ -1092,15 +1151,17 @@ impl<'a> Parser<'a, Built> {
     /// Whether the text has the names of the frame's fields.
     fn are_fields(&self, left: &Left<'a>, frame: &Frame) -> Result<()> {
         let found = left.fields.iter().filter(|fields| !fields.are_added);
-        let found = found
-            .flat_map(|fields| &fields.fields)
-            .map(|(name, _)| name);
-        match found.eq(frame.fields().map(|(name, _)| name)) {
-            true => Ok(()),
-            false => left
+        let found: Vec<_> = found.flat_map(|fields| &fields.fields).collect();
+        let names = found.iter().map(|(name, _)| name);
+        if !names.eq(frame.fields().map(|(name, _)| name)) {
+            return left
                 .at
-                .error(format!("{} has other fields: {frame}", left.name)),
+                .error(format!("{} has other fields: {frame}", left.name));
         }
+        for (name, arrow) in found {
+            self.has_arrow(left.at, arrow.as_ref(), name, frame)?;
+        }
+        Ok(())
     }
 
     /// `mt@1.R {rid, AF}`
@@ -1112,14 +1173,34 @@ impl<'a> Parser<'a, Built> {
             _ => unreachable!("only a read is stored"),
         };
         self.text.expect("{")?;
-        let names = self.names("}")?;
+        let mut names = Vec::new();
+        let mut arrows = Vec::new();
+        let mut calls = Vec::new();
+        while !self.text.eat("}") {
+            if !names.is_empty() {
+                self.text.expect(",")?;
+            }
+            let field = self.field_name()?;
+            let mut arrow = None;
+            if self.text.eat(":") {
+                arrow = Some(self.field_arrow()?);
+                if !self.text.eat_word("in") {
+                    return self
+                        .text
+                        .expected("`in` and the frame that lists what the calls count");
+                }
+                calls.push((field.clone(), self.known_frame()?.1.frame));
+            }
+            names.push(field);
+            arrows.push(arrow);
+        }
         if self.text.word() == "where" {
             return self.text.error("a read of some intervals is not built yet");
         }
         let mut fields = Vec::new();
-        for field in names {
-            match stored.field(&field) {
-                Some(FieldType::Value(ty)) => fields.push((field, ty.clone())),
+        for field in &names {
+            match stored.field(field) {
+                Some(FieldType::Value(ty)) => fields.push((field.clone(), ty.clone())),
                 _ => return at.error(format!("{name} has no field {field}")),
             }
         }
@@ -1136,13 +1217,20 @@ impl<'a> Parser<'a, Built> {
         for (slot, over) in after_needed(slots, is_under) {
             self.bind_given(slot.at, &slot.id, &over)?;
         }
-        let FrameKind::Read { source, name } = stored.kind() else {
+        let FrameKind::Read { source, name, .. } = stored.kind() else {
             unreachable!("only a read was found");
         };
-        match Frame::read(source, name, stored.roles().clone(), fields) {
-            Ok(frame) => self.add(left, frame),
-            Err(error) => at.error(error.to_string()),
+        let frame = match Frame::read_calls(source, name, stored.roles().clone(), fields, calls) {
+            Ok(frame) => frame,
+            Err(error) => return at.error(error.to_string()),
+        };
+        self.add(left, frame.clone())?;
+        for (field, arrow) in names.iter().zip(&arrows) {
+            // The dataset says what they hold.
+            self.has_arrow(at, arrow.as_ref(), field, &stored)?;
+            self.has_arrow(at, arrow.as_ref(), field, &frame)?;
         }
+        Ok(())
     }
 
     /// `{ … }`, `F1.{a, b}[r, c]`, or both with a `+` between them.
@@ -1171,7 +1259,7 @@ impl<'a> Parser<'a, Built> {
             }
         };
         let mut outputs: Vec<(Name, Option<Name>)> = Vec::new();
-        let mut arrows: Vec<(Name, Arrow)> = Vec::new();
+        let mut arrows: Vec<(Cursor, Name, Option<Arrow>)> = Vec::new();
         let mut branches = vec![Draft::default()];
         let mut has_lines = true;
         if !self.text.next_is("{") {
@@ -1309,8 +1397,8 @@ impl<'a> Parser<'a, Built> {
                 }
             }
         }
-        for (name, arrow) in &arrows {
-            self.is_arrow(arrow, name, &frame)?;
+        for (at, name, arrow) in &arrows {
+            self.has_arrow(*at, arrow.as_ref(), name, &frame)?;
         }
         self.check_under(left, &frame)?;
         let roles = header.into_iter().map(|(role, _)| role).collect::<Vec<_>>();
@@ -1330,7 +1418,7 @@ impl<'a> Parser<'a, Built> {
         header: &[(Name, Dimension)],
         branches: &mut Vec<Draft<'a>>,
         outputs: &mut Vec<(Name, Option<Name>)>,
-        arrows: &mut Vec<(Name, Arrow<'a>)>,
+        arrows: &mut Vec<(Cursor<'a>, Name, Option<Arrow<'a>>)>,
     ) -> Result<()> {
         let at = self.text;
         if self.text.next_is("[") {
@@ -1369,7 +1457,7 @@ impl<'a> Parser<'a, Built> {
         }
         let mut arrow = None;
         if self.text.eat(":") {
-            arrow = Some(self.arrow()?);
+            arrow = Some(self.field_arrow()?);
         }
         let mut aggregator = None;
         let value = if self.text.eat("<-") {
@@ -1389,14 +1477,12 @@ impl<'a> Parser<'a, Built> {
             if self.text.word() == "scan" {
                 return self.text.error("a scan is not built yet");
             }
-            match &arrow {
-                Some(_) => Body::Index(self.subscript(draft, None)?),
-                None => Body::Term(Term::value(self.expr(draft)?)),
+            match arrow.as_ref().is_some_and(|arrow| !arrow.is_call) {
+                true => Body::Index(self.subscript(draft, None)?),
+                false => Body::Term(Term::value(self.expr(draft)?)),
             }
         };
-        if let Some(arrow) = arrow {
-            arrows.push((name.clone(), arrow));
-        }
+        arrows.push((at, name.clone(), arrow));
         let value = self.clauses(draft, value)?;
         if is_first {
             outputs.push((name.clone(), aggregator));

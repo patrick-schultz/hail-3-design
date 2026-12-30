@@ -119,6 +119,21 @@ impl Example {
                 vec![("DP", Int32), ("GQ", Int32), ("covered", Bool)],
             ),
         ];
+        // Those whose calls hold the alleles of their row.
+        let by_place = DimensionKind::Discrete {
+            key: Key::Range,
+            ties: false,
+        };
+        let parents = [("row".into(), row.clone())].into();
+        let allele = Dimension::read_under(&data, "allele", by_place, parents).unwrap();
+        let roles = [("row".into(), row.clone()), ("allele".into(), allele)].into();
+        let kinds = vec![("kind".into(), Str)];
+        let of_alleles = Frame::read(&data, "A", roles, kinds).unwrap();
+        let roles = [("row".into(), row.clone()), ("col".into(), col.clone())].into();
+        let types = ["GT", "num"].map(|name| (name.into(), Call)).into();
+        let holds = vec![("GT".into(), of_alleles.clone())];
+        let of_calls = Frame::read_calls(&data, "G", roles, types, holds).unwrap();
+
         let frames = frames.map(|(source, name, over, fields)| {
             let roles = over
                 .into_iter()
@@ -127,7 +142,7 @@ impl Example {
             Frame::read(source, name, roles.collect(), fields.collect()).unwrap()
         });
         Example {
-            frames: frames.into(),
+            frames: frames.into_iter().chain([of_alleles, of_calls]).collect(),
         }
     }
 }
@@ -165,7 +180,7 @@ impl Metadata for Example {
     }
 
     fn strips(&self, frame: &Frame) -> Option<(Layout, usize)> {
-        let FrameKind::Read { source, name } = frame.kind() else {
+        let FrameKind::Read { source, name, .. } = frame.kind() else {
             return None;
         };
         let sample = ("sample", Coord::Position);

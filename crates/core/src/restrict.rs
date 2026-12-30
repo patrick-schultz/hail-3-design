@@ -104,7 +104,7 @@ impl Edit<'_> {
             },
         };
         let new = match frame.kind() {
-            FrameKind::Read { source, name } => {
+            FrameKind::Read { source, name, .. } => {
                 let fields = frame.fields().filter(|(name, _)| (self.keeps)(frame, name));
                 let fields = fields.filter_map(|(name, ty)| match ty {
                     FieldType::Value(ty) => Some((name.clone(), ty.clone())),

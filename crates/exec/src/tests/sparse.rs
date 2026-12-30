@@ -49,7 +49,7 @@ async fn parsed_with(
         frames.push(stored.frame("rows").unwrap());
     }
     let name = |frame: Option<&Frame>| match frame.map(Frame::kind) {
-        Some(FrameKind::Read { source, name }) => {
+        Some(FrameKind::Read { source, name, .. }) => {
             format!("`{}`@`{}`.{name}", source.path, source.version)
         }
         _ => String::new(),

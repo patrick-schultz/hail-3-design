@@ -113,7 +113,7 @@ pub(super) fn after_needed<T>(mut items: Vec<T>, needs: impl Fn(&T, &T) -> bool)
 }
 
 /// The same parents with a place for each variable, in their normal form.
-fn moved(parents: &Parents, var: &dyn Fn(&Name) -> Place) -> Parents {
+pub(super) fn moved(parents: &Parents, var: &dyn Fn(&Name) -> Place) -> Parents {
     let parents = parents.iter();
     parents
         .map(|(name, place)| (name.clone(), place.substitute(var).source()))
@@ -137,10 +137,16 @@ impl Frame {
             Some(FieldType::Index(ty)) if ty.into.is_ragged() => {}
             _ => return Parents::new(),
         }
-        // A constructor is given a frame over one dimension, which cannot have such a field: the coordinates in
-        // it come from a variable over the ragged dimension, and that is kept.
-        let FrameKind::Index(statement) = self.kind() else {
-            unreachable!("only a statement makes an index field into a ragged dimension")
+        let statement = match self.kind() {
+            FrameKind::Index(statement) => statement,
+            FrameKind::Elements { of, field } => {
+                let held = of.held(field);
+                return held.expect("only a call has elements that point").under;
+            }
+            FrameKind::Lookup { of, .. } => return of.lands_under(field),
+            // A constructor that makes a dimension is given a frame over one, which cannot have such a field:
+            // the coordinates in it come from a variable over the ragged dimension, and that is kept.
+            _ => unreachable!("no other frame has an index field into a ragged dimension"),
         };
         let place = statement.outputs.iter().position(|(name, _)| name == field);
         let branch = &statement.branches[0];
@@ -189,7 +195,16 @@ impl<E> Branch<E> {
         kept: &Name,
         subscript: &Subscript,
     ) -> Result<Parents, FrameError> {
-        let parents = self.parents(subscript);
+        self.kept(kept, self.dimension(subscript)?, self.parents(subscript))
+    }
+
+    /// Parents of a dimension in the header that the branch writes to.
+    pub(super) fn kept(
+        &self,
+        kept: &Name,
+        over: &Dimension,
+        parents: Parents,
+    ) -> Result<Parents, FrameError> {
         if parents.is_empty() {
             return Ok(parents);
         }
@@ -197,7 +212,6 @@ impl<E> Branch<E> {
         let to: Vec<(&Name, Place)> = to
             .map(|(role, at)| (role, Place::of(self, at).source()))
             .collect();
-        let over = self.dimension(subscript)?;
         let parents = parents.into_iter().map(|(name, place)| {
             let Some(written) = written(&place, &to) else {
                 return Err(FrameError::ParentNotKept {

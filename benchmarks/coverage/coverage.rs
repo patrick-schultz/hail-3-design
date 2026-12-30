@@ -40,7 +40,7 @@ fn exons(count: i32, length: i32) -> Vec<(i32, i32)> {
 }
 
 fn name(frame: &Frame) -> String {
-    let FrameKind::Read { source, name } = frame.kind() else {
+    let FrameKind::Read { source, name, .. } = frame.kind() else {
         panic!("it is stored")
     };
     format!("`{}`@`{}`.{name}", source.path, source.version)

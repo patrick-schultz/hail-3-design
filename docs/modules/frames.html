@@ -85,7 +85,7 @@ pub fn filter(frame: &amp;Frame, keep: &amp;TypedExpr) -&gt; Frame;         // t
 pub fn group(frame: &amp;Frame, by: &amp;[Name]) -&gt; (Frame, Frame);  // the groups, and the given frame with an index field into them
 pub fn join(left: &amp;Frame, right: &amp;Frame, on: Match, kind: JoinKind) -&gt; Frame;   // an index field into each side
 pub fn sort(frame: &amp;Frame, by: &amp;[SortField], rekey: bool) -&gt; Frame;   // the frame’s fields in the new order, and an index field into the old dimension
-pub fn elements(array: FieldRef, label: &amp;str) -&gt; Frame;           // the elements and their positions, over a ragged dimension under every role of the array’s frame
+pub fn elements(list: FieldRef, label: &amp;str) -&gt; Frame;            // the elements of an array or a call, over a ragged dimension under every role of its frame
 pub fn unnest(array: FieldRef) -&gt; Frame;                          // the elements, an index field to the parent, and a position field
 pub fn concat(frames: &amp;[Frame]) -&gt; (Frame, Vec&lt;Frame&gt;);           // all their coordinates, and each given frame with an index field into them
 pub fn lookup(from: &amp;Frame, at: &amp;[Name], into: &amp;Frame, on: Match) -&gt; Frame;   // the given frame with an index field into a key of the other, never into one of its ties
@@ -603,6 +603,55 @@ F [variant, sample] = {
       A scheduled statement writes the remaining dimensions in <a href="schedule.html#two-brackets">a second bracket</a>, so <code>E[r, cb][c]</code> is one entry, inside the value on row <code>(r, cb)</code>.
     </p>
 
+    <h3 id="calls-hold-coordinates">Calls hold coordinates</h3>
+    <p>
+      A call is a list of up to two numbers, and <code>0/2</code> means something only if we know what they count.
+      So a field of calls says which dimension its numbers are coordinates of, with its parents:
+    </p>
+    <pre class="unscheduled"><code>dims:
+  row    : key(locus, alleles)
+  col    : unkeyed
+  allele : range in row
+
+A [row, allele] = read data@1.A {kind}
+G [row, col] = read data@1.G {GT: call -&gt; allele in A}
+C [row, col, copy : range in (row, col)] {elem: -&gt; allele} = elements(G.GT)
+F [row, allele] = { ac[r, C.elem[r, c, i]] &lt;- count() }
+F1 [col] = {
+  n_het[c] &lt;- count()  where is_het(G.GT[r, c])
+  n_transition[c] &lt;- count()  where A.kind[r, C.elem[r, c, i]] == 'ti'
+}
+collect F1</code></pre>
+    <ul>
+      <li><strong>The call is the value</strong> for a question about all of it, such as <code>is_het</code>.
+      Its values are the same as those of a call that does not say what it counts.</li>
+      <li><strong><code>elements</code> gives a dimension for its parts,</strong> as it does for an array.
+      There is a coordinate for each copy, and an index field from it to the allele.
+      A missing call has no copies.</li>
+      <li><strong>Statements carry what a call holds,</strong> and <a href="#ragged">the rules for parents</a> are those of an index field.
+      <code>G.GT[R1.up[r1], c]</code> has the type <code>call -&gt; allele(R1.up)</code>.
+      To keep one call per column and reduce the rows is an error, because its alleles are those of some row.</li>
+      <li><strong>Calls that are compared, or are two choices for one value, hold the same.</strong>
+      A literal such as <code>call(0, 1)</code> takes the dimension of the calls that it is used with.</li>
+      <li><strong>There is a coordinate for every number.</strong>
+      One with none is an error when the plan runs, so <code>elem</code> is never <code>NA</code>.
+      It is found where a call gets its dimension: when a dataset is written, in the lookup below, and where a literal becomes the value of a field.
+      As for <a href="expr.html#error-contract">other errors</a>, a call can be made <code>NA</code> first, with a conditional.</li>
+    </ul>
+    <p>
+      A dataset says what its calls hold, and the read names a frame that lists it, because a run has to know how many there are.
+      A call that says nothing, as in a Hail&nbsp;2 script, is looked up by its numbers: <code>lookup(G.{num} in A, number)</code>.
+      <code>A</code> has one role over a dimension that <code>G</code> does not have, which is what the numbers count, and its other roles are in the same place as in <code>G</code>.
+    </p>
+    <p id="phasing">
+      <strong>The copies have no order.</strong>
+      A phased call has one, but it means something only together with other calls of the sample that are in the same phase set.
+      So a phase set is not a property of a call, and <code>elements</code> gives no position.
+      The planned form is an index field from a copy to the haplotype it is on, which is one of two for each phase set and sample, and is <code>NA</code> if the call is not phased.
+      Where the order has a meaning of its own, as when a trio is phased, the two haplotypes have names.
+      Until then the bit that says whether a call is phased stays in its value, where Hail&nbsp;2 has it.
+    </p>
+
     <h3 id="lookup-and-join">Lookup, Join and the other dimension constructors</h3>
     <div class="table-wrap">
       <table>
@@ -634,7 +683,8 @@ F [variant, sample] = {
             <td>The asking frame with an index field, pointing at a key of the other dimension</td>
             <td>At most one match.
             <code>NA</code> where there is none, or where part of the asking key is <code>NA</code>, as in Hail&nbsp;2 <em>(run on 0.2.139)</em>; whether to keep that is <a href="hail2.html#missing-keys">open</a>.
-            The asking dimension is unchanged.</td>
+            The asking dimension is unchanged.
+            A lookup by <a href="#calls-hold-coordinates">the numbers of a call</a> gives a call that holds coordinates, and one that is not there is an error.</td>
           </tr>
           <tr>
             <td>Join</td>
@@ -652,7 +702,7 @@ F [variant, sample] = {
           </tr>
           <tr>
             <td>Elements</td>
-            <td>A frame over the roles of the given one and a new dimension <a href="#ragged">under all of them</a>, holding each element of an array and its position</td>
+            <td>A frame over the roles of the given one and a new dimension <a href="#ragged">under all of them</a>, holding each element of an array and its position, or an index field to <a href="#calls-hold-coordinates">what a call holds</a></td>
             <td>The only one so far that makes a ragged dimension.
             Its key is a range under each parent, so the position is free.</td>
           </tr>
@@ -955,6 +1005,29 @@ F [variant, sample] = {
       <p>
         <strong>Would reverse it.</strong>
         The table of shapes <code>lower</code> recognizes becoming harder to read than a list of node kinds.
+      </p>
+    </div>
+
+    <div class="decision" id="calls-hold-coordinates-decision">
+      <div class="decision-title">A call says which dimension its numbers count</div>
+      <p>
+        A field of calls holds coordinates of a dimension, such as the alleles of its row, and <code>elements</code> gives an index field to them.
+        This is part of the type and not of the use, so a call cannot be read with the alleles of another variant, or an <code>LGT</code> as a <code>GT</code>.
+        It adds nothing that a dimension of copies with an index field does not express: a map from <em>I</em> to the lists over <em>D</em> is a family of places over <em>I</em> with a map to <em>D</em>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A constructor that names the dimension wherever a call is taken apart, <code>copies(V.GT in A)</code>.
+        Then each use can name the wrong frame, and the result looks right.
+        No call value: <code>GT</code> is only a field over the copies, and one number is its layout.
+        Then <code>is_het</code> is a reduction inside a condition, and whether a call is missing needs a field of its own.
+        Only functions of whole calls, which need a new one for each question about the alleles.
+        <code>NA</code> for a number that counts to nothing, which leaves the copy out of a count without a word.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Many calls whose dimension is hard to name, so that most programs start with lookups.
+        If other values come to hold coordinates, as <code>LA</code> would as an array, the rule extends to them.
       </p>
     </div>
 

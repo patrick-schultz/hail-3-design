@@ -37,6 +37,9 @@ pub(super) const DIMENSION_WORDS: [&str; 7] = [
     "grids",
 ];
 
+/// What an arrow has before it if it is of a call that holds coordinates, and not of an index field.
+pub(super) const CALL: &str = "call";
+
 /// The longest line that a block is put on.
 pub(super) const LINE: usize = 100;
 
@@ -736,13 +739,36 @@ impl<'a> Names<'a> {
         format!("[{}]", roles.collect::<Vec<_>>().join(", "))
     }
 
-    /// What is known of an index field of a frame.
-    fn arrow(&self, frame: &Frame, field: &Name) -> String {
+    /// What is known of an index field of a frame, or `call -> allele` for a call that holds coordinates.
+    fn arrow(&self, frame: &Frame, field: &Name) -> Option<String> {
+        if let Some(held) = frame.held(field) {
+            let target = self.under(frame.header(), &held.into, &held.under);
+            return Some(format!("{CALL} -> {target}"));
+        }
         let Some(FieldType::Index(ty)) = frame.field(field) else {
-            unreachable!("it is an index field");
+            return None;
         };
         let target = self.under(frame.header(), &ty.into, &frame.lands_under(field));
-        arrow(ty, &target, self.short)
+        Some(arrow(ty, &target, self.short))
+    }
+
+    /// The fields of a frame, each with its arrow if it has one.
+    fn fields(&self, frame: &Frame) -> String {
+        let lists = match frame.kind() {
+            FrameKind::Read { calls, .. } => &calls[..],
+            _ => &[],
+        };
+        let fields = frame.fields().map(|(name, _)| {
+            let written = Written(name);
+            let Some(arrow) = self.arrow(frame, name) else {
+                return written.to_string();
+            };
+            match lists.iter().find(|(field, _)| field == name) {
+                Some((_, lists)) => format!("{written}: {arrow} in {}", Written(&self.of[lists])),
+                None => format!("{written}: {arrow}"),
+            }
+        });
+        fields.collect::<Vec<_>>().join(", ")
     }
 
     /// A field that a constructor adds to those it carries.
@@ -751,7 +777,7 @@ impl<'a> Names<'a> {
             "{} {{+ {}: {}}}",
             self.header(frame),
             Written(index),
-            self.arrow(frame, index)
+            self.arrow(frame, index).expect("a constructor adds one")
         )
     }
 
@@ -768,13 +794,15 @@ impl<'a> Names<'a> {
             false => format!(", {}", listed(by)),
         };
         match frame.kind() {
-            FrameKind::Read { source: from, name } => {
+            FrameKind::Read {
+                source: from, name, ..
+            } => {
                 let (from, name) = (source(from), Written(name));
                 writeln!(
                     f,
                     " {} = read {from}.{name} {{{}}}",
                     self.header(frame),
-                    field_names(frame)
+                    self.fields(frame)
                 )
             }
             FrameKind::Points => {
@@ -810,7 +838,7 @@ impl<'a> Names<'a> {
                     f,
                     " {} {{{}}} = elements({}.{})",
                     self.header(frame),
-                    field_names(frame),
+                    self.fields(frame),
                     name(of),
                     Written(field)
                 )
@@ -827,6 +855,7 @@ impl<'a> Names<'a> {
                     Match::Equal => "",
                     Match::Group => ", group",
                     Match::Contains => ", contains",
+                    Match::Number => ", number",
                 };
                 writeln!(
                     f,
@@ -1054,11 +1083,13 @@ impl<'a> WrittenBranch<'a> {
                 let lists = self.over(&[], false);
                 return format!(
                     "{left}: {} = {}{lists}",
-                    self.names.arrow(self.frame, name),
+                    self.names.arrow(self.frame, name).expect("an index field"),
                     self.subscript(subscript)
                 );
             }
         };
+        let holds = self.names.arrow(self.frame, name);
+        let holds = holds.map_or_else(String::new, |arrow| format!(": {arrow}"));
         let args: Vec<String> = term.args.iter().map(|arg| self.expr(arg)).collect();
         let args = args.join(", ");
         let value = match aggregator {
@@ -1085,7 +1116,7 @@ impl<'a> WrittenBranch<'a> {
             .as_ref()
             .map(|Measure::BasePairs(var)| format!("  weight {BASE_PAIRS}({})", self.vars[var]));
         let [weight, measure] = [weight, measure].map(Option::unwrap_or_default);
-        format!("{left} {value}{over}{weight}{measure}")
+        format!("{left}{holds} {value}{over}{weight}{measure}")
     }
 
     /// Which variables a line reduces, if its value does not say so, and the frames that list the

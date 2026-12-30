@@ -98,7 +98,7 @@ async fn action(engine: &Engine, directory: &Path, method: &str) -> Action {
 }
 
 fn printed(frame: &Frame) -> String {
-    let FrameKind::Read { source, name } = frame.kind() else {
+    let FrameKind::Read { source, name, .. } = frame.kind() else {
         panic!("it is stored")
     };
     format!("`{}`@`{}`.{name}", source.path, source.version)

@@ -1,13 +1,13 @@
-//! Generated programs that have ragged dimensions: the elements of arrays, and stored ones.
+//! Generated programs that have ragged dimensions: the elements of arrays and calls, and stored ones.
 
 use std::collections::BTreeMap;
 
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
-    Action, Body, Branch, Clause, Dimension, FieldType, Frame, FrameError, Input, Parents,
-    Statement, Subscript, Term,
+    Action, Body, Branch, Clause, Dimension, FieldType, Frame, FrameError, FrameKind, Held, Input,
+    Parents, Statement, Subscript, Term,
 };
-use crate::types::{HailType, Name};
+use crate::types::{HailType, Name, Value};
 
 use super::frames::{Dataset, SHAPE, grouped, made, recent, term, value_fields};
 use super::{Choices, exprs};
@@ -22,10 +22,11 @@ pub fn action(choices: &mut Choices, dataset: &Dataset) -> Action {
     ];
     frames.extend(dataset.ragged.iter().cloned());
     for _ in 0..=choices.below(8) {
-        match choices.below(8) {
+        match choices.below(10) {
             0 | 1 => frames.extend(elements(choices, &frames)),
             2 => frames.push(made(choices, &frames)),
             3 => frames.extend(grouped(choices, &frames)),
+            4 | 5 => frames.extend(copies(choices, &frames)),
             _ => frames.push(computed(choices, &frames)),
         }
     }
@@ -48,6 +49,28 @@ fn elements(choices: &mut Choices, frames: &[Frame]) -> Vec<Frame> {
     let label = labels.find(|label| !frame.roles().contains_key(*label));
     let made = label.map(|label| lists.elements("list", label).expect("an array"));
     [lists].into_iter().chain(made).collect()
+}
+
+/// The elements of the calls of some frame that hold coordinates, or the calls that do not, looked up.
+fn copies(choices: &mut Choices, frames: &[Frame]) -> Option<Frame> {
+    let calls = frames.iter().flat_map(|frame| {
+        let fields = frame.fields().map(|(name, _)| name);
+        let held = fields.filter(|name| frame.held(name).is_some());
+        held.map(move |name| (frame, name))
+    });
+    let calls: Vec<(&Frame, &Name)> = calls.collect();
+    let (frame, name) = *choices.pick(&calls);
+    let stored = &calls[0].0;
+    if choices.one_in(3) {
+        let FrameKind::Read { calls, .. } = stored.kind() else {
+            unreachable!("the first is stored")
+        };
+        let looked_up = stored.lookup_number(&"num".into(), &calls[0].1, "to");
+        return Some(looked_up.expect("the alleles of the same rows"));
+    }
+    let mut labels = ["copy", "of", "onto"].into_iter();
+    let label = labels.find(|label| !frame.roles().contains_key(*label))?;
+    Some(frame.elements(name, label).expect("a call"))
 }
 
 /// The inputs and variables of a branch, as they are chosen.
@@ -74,6 +97,23 @@ impl Draft {
         inputs
             .flat_map(|input| value_fields(&input.name, &input.frame))
             .collect()
+    }
+
+    /// Calls that hold the same coordinates, if some input has one.
+    fn calls(&self, choices: &mut Choices) -> Option<(Held, Vec<FieldRef>)> {
+        let branch = self.branch();
+        let fields = self.inputs.iter().flat_map(|input| {
+            let fields = input.frame.fields();
+            fields.map(|(field, _)| FieldRef::new(&input.name, field))
+        });
+        let calls = fields.filter_map(|field| Some((branch.held(&field)?, field)));
+        let mut calls: Vec<(Held, FieldRef)> = calls.collect();
+        if calls.is_empty() {
+            return None;
+        }
+        let held = choices.pick(&calls).0.clone();
+        calls.retain(|(other, _)| *other == held);
+        Some((held, calls.into_iter().map(|(_, field)| field).collect()))
     }
 
     fn input(&mut self, frame: &Frame, at: BTreeMap<Name, Subscript>) -> Name {
@@ -190,6 +230,10 @@ impl Draft {
     }
 }
 
+fn literal(value: i32) -> Expr {
+    Expr::Literal(HailType::Int32, Value::Int32(value))
+}
+
 fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
     let mut draft = Draft::default();
     let main = recent(choices, frames);
@@ -273,6 +317,33 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
             values.push(Body::Index(choices.pick(&subscripts).clone()));
         }
     }
+    if let Some((held, calls)) = draft.calls(choices) {
+        let mut call = || Expr::Field(choices.pick(&calls).clone());
+        let (one, other) = (call(), call());
+        let is_same = Expr::apply("==", [one.clone(), other.clone()]);
+        let count = match choices.below(3) {
+            0 => Expr::if_else(is_same, literal(1), literal(0)),
+            _ => Expr::apply("n_alt_alleles", [one.clone()]),
+        };
+        outputs.push(("n".into(), combines.then(|| "sum".into())));
+        values.push(term([count]));
+        let mut parents = held.under.values().flat_map(|place| place.vars());
+        let is_kept = !parents.any(|var| clauses.iter().any(|(other, _)| other == var));
+        if is_kept && choices.below(3) > 0 {
+            let call = match choices.below(3) {
+                0 => {
+                    let ty = HailType::Bool;
+                    let condition = exprs::expr(choices, &fields, &ty, SHAPE);
+                    let none = Expr::Literal(HailType::Call, Value::NA);
+                    Expr::if_else(condition, one, if choices.one_in(3) { none } else { other })
+                }
+                1 => Expr::apply("coalesce", [one, other]),
+                _ => one,
+            };
+            outputs.push(("call".into(), combines.then(|| "first".into())));
+            values.push(term([call]));
+        }
+    }
     let written = draft.clone();
     let made = written.statement(clauses.clone(), values.clone(), to, outputs.clone());
     match made {
@@ -283,6 +354,11 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
             let kept = vars.filter(|var| !clauses.iter().any(|(other, _)| other == *var));
             let to = kept.map(|var| (var.clone(), Subscript::Var(var.clone())));
             let to = to.collect();
+            let is_call = |(name, _): &(Name, Option<Name>)| **name == *"call";
+            if outputs.last().is_some_and(is_call) {
+                outputs.pop();
+                values.pop();
+            }
             let made = draft.statement(clauses, values, to, outputs);
             made.expect("a well-typed statement")
         }

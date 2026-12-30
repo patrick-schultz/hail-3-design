@@ -962,3 +962,130 @@ fn parents_that_are_not_what_the_text_says_are_an_error() {
         Action::parse(text, &with_ragged()).map(|_| ())
     });
 }
+
+/// A call that holds coordinates says which, wherever its frame is made.
+const CALLS: &str = "\
+dims:
+  row    : key(rid)
+  col    : unkeyed
+  allele : range in row
+
+A [row, allele] = read mt@1.A {AC}
+G [row, col] = read mt@1.G {GT: call -> allele in A, num}
+R [row] = read mt@1.R {AF}
+R1 [row1] {+ up: -> row (1:1, ord)} = filter(R, AF > 0.5)
+F [row1, col] = {
+  GT[r1, c]: call -> allele(R1.up) = coalesce(G.GT[R1.up[r1], c], call(0, 0))
+  num[r1, c] = G.num[R1.up[r1], c]
+}
+A1 [row1, allele(R1.up)] = A.{AC}[R1.up[r1], a]
+F1 [row1, col] {+ to: call -> allele(R1.up)} = lookup(F.{num} in A1, number)
+C [row1, col, copy : range in (row1, col)] {elem: -> allele(R1.up)} = elements(F1.to)
+F2 [row1, allele(R1.up)] = { ac[r1, C.elem[r1, c, c2]] <- count() }
+F3 [row1] = {
+  GT[r1]: call -> allele(R1.up) <- first(F.GT[r1, c])
+  is_het[r1] <- count()  where is_het(F.GT[r1, c]) & (F.GT[r1, c] == call(0, 1))
+}
+F4 [] = {
+  x[] <- sum(F2.ac[r1, a])
+  y[] <- sum(F3.is_het[r1])  over a in F2[r1, a]
+}
+collect F4
+";
+
+#[test]
+fn a_call_that_holds_coordinates_says_which() {
+    let parsed = Action::parse(CALLS, &with_ragged());
+    let action = parsed.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(action.to_string(), CALLS);
+    read_back(&action, &with_ragged()).unwrap();
+}
+
+#[test]
+fn what_a_call_does_not_hold_is_an_error() {
+    let cases = [
+        (
+            "{GT: call -> allele in A, num}",
+            "{GT, num}",
+            "line 7, column 21: GT holds coordinates, so it is written `GT: call -> …`",
+        ),
+        (
+            "{GT: call -> allele in A, num}",
+            "{GT: call -> row in A, num}",
+            "line 7, column 33: the numbers in GT do not count row",
+        ),
+        (
+            "{GT: call -> allele in A, num}",
+            "{GT: -> allele in A, num}",
+            "line 7, column 33: GT is not an index field",
+        ),
+        (
+            "{GT: call -> allele in A, num}",
+            "{GT: call -> allele, num}",
+            "line 7, column 47: expected `in` and the frame that lists what the calls count, and found `,`",
+        ),
+        (
+            "allele in A, num}",
+            "allele in A, num: call -> allele in A}",
+            "line 7, column 59: num is not a call that holds coordinates",
+        ),
+        (
+            "GT[r1, c]: call -> allele(R1.up) =",
+            "GT[r1, c] =",
+            "line 11, column 3: GT holds coordinates, so it is written `GT: call -> …`",
+        ),
+        (
+            "GT[r1, c]: call -> allele(R1.up) =",
+            "GT[r1, c]: call -> allele =",
+            "line 11, column 14: this does not say which row allele is in",
+        ),
+        (
+            "GT[r1, c]: call -> allele(R1.up) =",
+            "GT[r1, c]: call ->? allele(R1.up) =",
+            "line 11, column 14: a call that holds coordinates is written `call -> allele`",
+        ),
+        (
+            "  num[r1, c] =",
+            "  num[r1, c]: call -> allele(R1.up) =",
+            "line 12, column 15: num is not a call that holds coordinates",
+        ),
+        (
+            "{+ to: call -> allele(R1.up)}",
+            "{+ to: -> allele(R1.up)}",
+            "line 15, column 23: to is not an index field",
+        ),
+        (
+            "{+ to: call -> allele(R1.up)}",
+            "{+ to}",
+            "line 15, column 1: to holds coordinates, so it is written `to: call -> …`",
+        ),
+        (
+            "in A1, number)",
+            "in A, number)",
+            "line 15, column 1: F1: [allele, row] {AC} does not list what these calls count: it needs one role over a dimension that they are not over, and the others in the same place",
+        ),
+        (
+            "in A1, number)",
+            "in A1, place)",
+            "line 15, column 70: a lookup is by equal keys, in a `group`, in what `contains` the value, or by `number`",
+        ),
+        (
+            "{elem: -> allele(R1.up)}",
+            "{elem}",
+            "line 16, column 1: elem is an index field, so it has an arrow",
+        ),
+        (
+            "elements(F1.to)",
+            "elements(F1.num)",
+            "line 16, column 1: C: num does not say what its numbers count, so its elements are nowhere",
+        ),
+        (
+            "coalesce(G.GT[R1.up[r1], c], call(0, 0))",
+            "coalesce(G.GT[R1.up[r1], c], G.num[R1.up[r1], c])",
+            "line 10, column 1: F: the numbers in one call count allele of up[r1], and in another no dimension",
+        ),
+    ];
+    check_errors(CALLS, &cases, |text| {
+        Action::parse(text, &with_ragged()).map(|_| ())
+    });
+}
