@@ -17,7 +17,7 @@ In order. Each step adds as few new parts as it can, so that a failure points at
 1. **Alleles as a dimension:** `issues/alleles-as-a-dimension.md`.
    This is the first ragged dimension that is not the places in a block.
    It comes before storage, because it decides what a VDS stores for `LA`.
-   - Would change the design: a call that cannot stay one number, or that is much slower to go through as two alleles.
+   - Would change the design: a fast way to go through the alleles of a call that `lower` cannot recognise from the statement and its headers.
 2. **No choice left in `lower`:** `issues/make-lower-local.md`.
    `lower` still makes three choices of its own, such as the size of a batch.
    It comes before the second loop order, which gives `schedule` its first real choice, so that by then every choice has one place.
