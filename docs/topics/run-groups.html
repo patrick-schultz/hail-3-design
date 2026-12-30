@@ -96,7 +96,7 @@
       <li><strong>Inside a measure aggregate, the expression may read only run-group fields, column fields, and globals.</strong>
       A row field or a field of <code>V</code> has no value between rows.</li>
       <li><strong>Sampling is one-way.</strong>
-      A sampled group is still run-encoded, one DataFusion row per block, but it has values only at rows, so measure aggregates no longer apply to it.
+      A sampled group is still a list of runs, one for each block, but it has values only at rows, so measure aggregates no longer apply to it.
       Whole-entry <code>filter_entries</code> is the main case: its predicate usually varies by row, so the run groups are sampled before entries are removed.</li>
     </ol>
 
@@ -111,7 +111,7 @@
       <li><strong>Sampling at rows is a change of coordinates, with no row per site.</strong>
       Given the sorted loci of the rows of <code>R</code> in a genomic strip (broadcast per strip), <code>site_lo = searchsorted(sites, lo)</code> and <code>site_hi = searchsorted(sites, hi)</code> turn every reference block into a run <code>[site_lo, site_hi)</code> over row positions.
       Rows that share a locus fall in the same range.
-      It is still one DataFusion row per block.
+      There is still one run for each block.
       An additive aggregator wrapped in <code>runs(A)</code> then updates a per-strip <strong>difference array</strong> in <em>O</em>(1) per block and recovers all <em>V</em> per-row results in one prefix sum: <strong><em>O</em>(#ref + #var + <em>V</em>)</strong> total work.
       Converting to a dense tile is the same aggregate with “write value” as its monoid.</li>
       <li><strong>Unobservable cuts give the VDS a cheap presence group.</strong>
@@ -159,7 +159,7 @@
 
           <!-- Step 3: Change of coordinates -->
           <rect x="20" y="148" width="356" height="122" rx="8" fill="rgba(13,148,136,0.08)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
-          <text x="34" y="170" font-size="11.5" font-weight="700" fill="var(--chart-2, #0d9488)">3. searchsorted(S, lo / hi) — 1 row per block!</text>
+          <text x="34" y="170" font-size="11.5" font-weight="700" fill="var(--chart-2, #0d9488)">3. searchsorted(S, lo / hi) — 1 run per block!</text>
           <text x="34" y="191" class="mono" font-size="10" fill="var(--foreground, #1e293b)">Block 1 [1000, 5000)  → site run [0, 3)  DP=30</text>
           <text x="34" y="209" class="mono" font-size="10" fill="var(--foreground, #1e293b)">Block 2 [6500, 14000) → site run [4, 6)  DP=24</text>
           <text x="34" y="233" font-size="10.5" fill="var(--muted-foreground, #475569)">Zero rows materialized per site! Even a 100 kb</text>

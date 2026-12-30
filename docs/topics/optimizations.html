@@ -219,15 +219,15 @@
       <div class="opt-card-head">
         <h3 class="opt-card-title">Opt 6.
         Fused Physical Sweep Operator for Run-to-Dense Conversion</h3>
-        <span class="pill pill-v">VDS Win: 2–4× on Densification</span>
+        <span class="pill pill-v">VDS Win: At Most 1.4–1.8× on Densification</span>
       </div>
       <div class="opt-meta">
         <span><strong>Applies to:</strong> <a href="run-groups.html">Run Groups</a> &amp; <a href="../modules/lower.html#design-detail">Canary 2</a></span>
         <span><strong>Cost:</strong> 1 physical substitution rule + 1 fused sweep Exec</span>
       </div>
       <p>
-        <strong>Baseline trade-off:</strong> The generic conversion from the call and reference-block groups to dense tiles (<code>searchsorted Projection → Union → scatter Aggregate</code>, <a href="run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a>) moves run-form rows through intermediate Arrow batches before scattering into the output tile.
-        A hand-written sweep was <a href="walkthroughs.html#dense-calls-against-a-sweep">2 to 4 times as fast</a>, more so the fewer rows a run covers.
+        <strong>Baseline trade-off:</strong> The generic conversion from the call and reference-block groups to dense tiles (<code>searchsorted Projection → Union → scatter Aggregate</code>, <a href="run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a>) moves the lists of calls and runs through intermediate Arrow batches before scattering into the output tile.
+        A hand-written sweep was <a href="walkthroughs.html#dense-calls-against-a-sweep">1.4 to 1.8 times as fast</a>, more so the fewer rows a run covers.
       </p>
       <p>
         <strong>Incremental fix:</strong> Add one physical optimizer rule that recognizes that conversion subplan and substitutes a single <strong>fused sweep operator</strong> reading compressed column-major strips directly into the dense tile buffer.
@@ -294,8 +294,11 @@
         A writer counts stored entries per tile as it writes, so a sink or an exchange can choose dense or sparse for what it writes, and the manifest carries the counts to the next stage’s scan.
         Nothing is estimated.</li>
         <li><strong>Mid-plan, from estimates.</strong>
-        For a top-level level the number of stored entries is a row count, so DataFusion’s cardinality estimates are sparsity estimates: an intersection is a join size, a union is a union, and an aggregate is a distinct projection (the correspondence the Galley optimizer is built on).
-        Lowering compares the estimate against fixed density cutoffs.</li>
+        DataFusion’s row counts do not say how sparse the entries are, because <a href="../modules/layout.html#vds-placement">they are in lists</a>: a row is a sample in a strip, however few calls it has.
+        The estimate starts from the number of stored entries in <a href="../modules/storage.html#rows-as-lists"><code>dataset.json</code></a>, and <code>schedule</code> has to follow it through the statements itself.
+        The Galley optimizer has the rules: lining up two sparse inputs is a join size, a union is a union, and a reduction is a distinct projection.
+        What a filter on the entries keeps is only a guess, so step&nbsp;1 comes first.
+        <code>schedule</code> compares the estimate against fixed cutoffs, and writes the conversion as a statement.</li>
       </ol>
       <p>
         <strong>Open questions:</strong> The cutoffs have to be measured; Galley picks its own by hand.
@@ -389,7 +392,7 @@
           <tr>
             <td><a href="#opt-6"><strong>Opt 6</strong></a></td>
             <td>Generic batch overhead converting run and sparse groups to dense tiles</td>
-            <td><span class="mid">2–4× on VDS densify</span></td>
+            <td><span class="mid">At most 1.4–1.8× on VDS densify</span></td>
             <td>1 physical rule + sweep Exec</td>
           </tr>
           <tr>

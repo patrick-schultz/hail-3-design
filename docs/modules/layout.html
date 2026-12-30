@@ -535,14 +535,10 @@ Table:         G
       <li><strong>Counting the stored entries of a VDS may read every run.</strong>
       <code>hl.agg.count()</code> on one asks where <code>present</code> or <code>covered</code> is true.
       A coarser frame of covered regions would make that cheap, and its exact definition is still open (<a href="../topics/run-groups.html">run groups</a>).</li>
-      <li><strong>Sparse fibers ship with a small set of kernels.</strong>
-      Intersections walk one list and look up in the other, and unions use the fallback.
-      Neither is measured, and a two-way merge kernel is the likely next addition.</li>
-      <li><strong>Runs in lists have not been through a scheduled frame.</strong>
-      The plans that were timed are hand-written, on generated rows with two alleles, so with no <code>LA</code>.
-      Finding the exons that a run meets was not among them: it gives a list for each run, which has to be opened.
-      <a href="../../issues/sparse-entries-in-the-prototype.md">Running pipelines on sparse entries</a> covers both.
-      The fallback is to unnest the frame that a statement cannot take as lists.</li>
+      <li><strong>Only some layouts line up with each other.</strong>
+      <a href="align.html#which-lists-line-up"><code>align</code></a> lists the pairs.
+      Two sparse lists do not, and a statement that needs it is an error.
+      The remedy is one more kernel, or an <code>Unnest</code> of both and a join.</li>
       <li><strong>More than two dimensions is planned, not built.</strong>
       Ragged dimensions that are not places in a block, and genotype-indexed fields (<a href="#more-than-two-dimensions">above</a>) are undesigned, and the Python surface for a third dimension is an open API question.</li>
     </ul>

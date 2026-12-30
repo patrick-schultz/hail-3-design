@@ -567,32 +567,35 @@ x[row_cb: cb, col_cb: cb2][row: s, col: s2] &lt;- dot(G.z[st, cb][v, s], G.z[st,
         <thead>
           <tr>
             <th>Aggregate</th>
-            <th>Dense entries <code>E</code> (row-major, columns nested)</th>
-            <th>Variant calls <code>V</code> (column-major, both levels top-level)</th>
-            <th>Reference blocks <code>Ref</code> (column-major, run level)</th>
+            <th>Dense entries <code>E</code>: a list of samples for each row</th>
+            <th>Variant calls <code>V</code>: a sparse list of variants for each sample in a strip</th>
+            <th>Reference blocks <code>Ref</code>: a list of runs for each sample in a strip</th>
           </tr>
         </thead>
         <tbody>
           <tr>
             <td>One result per row or locus</td>
             <td>Along: <code>over(A)</code></td>
-            <td>Across: <code>γ[locus; A]</code></td>
-            <td>Across: <code>runs(A)</code> after sampling at rows</td>
+            <td>Across: <code>scatter(A)</code>, at the place of each call in the strip</td>
+            <td>Across: <code>runs(A)</code>, over the places in the strip that each run covers</td>
           </tr>
           <tr>
             <td>One result per column (sample)</td>
             <td>Across: <code>each(A)</code></td>
-            <td>Along: <code>γ[cb, j; A]</code></td>
-            <td>Along: <code>γ[cb, j; A]</code> with a weight per run</td>
+            <td>Along: <code>over(A)</code></td>
+            <td>Along: <code>over(A)</code>, with a weight for each run</td>
           </tr>
         </tbody>
       </table>
     </div>
     <ul>
       <li><strong>State size.</strong>
-      Reducing along a fiber needs one state per fiber.
-      Reducing across fibers needs an array of states one block wide (4,096 states for a column block).
+      Reducing along lists needs one state for each result.
+      Reducing across them needs an array of states: one for each column of a block, or for each variant of a strip.
       This is why nested levels are bounded by the tile grid.</li>
+      <li><strong>Calls and blocks are reduced as they are read.</strong>
+      Both directions work on the lists, with no <code>Unnest</code> and no sort by variant.
+      Only a result for each <em>interval</em> and sample needs a row for <a href="lower.html#runs-that-meet">each run and interval that meet</a>, and its aggregate is <code>at(A)</code>.</li>
       <li><strong>Coordinates a field does not store cost nothing when its fill is <code>NA</code>.</strong>
       An aggregate that skips <code>NA</code> touches only what is stored: <code>hl.agg.sum(mt.LAD[0])</code> scans the variant-level fields alone.
       An aggregator that counts coordinates, such as <code>hl.agg.count()</code>, is a sum of its weight.

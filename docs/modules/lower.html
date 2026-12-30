@@ -487,10 +487,10 @@ collect F1</code></pre>
             Its rows send nothing to the aggregate, but give every coordinate a row and carry the columns of <code>F</code> (<a href="../topics/walkthroughs.html#frame-in-the-union">why not a join</a>)</td>
           </tr>
           <tr>
-            <td>A stored coordinate read through a list, as in <code>V.DP[strip, s, S.up[strip][v1]]</code></td>
+            <td>A stored coordinate read through a list, as in <code>V.DP[strip, s][S.up[strip][v1]]</code></td>
             <td>Join with the frame that has the list, then <code>searchsorted</code> for both ends of the stretch that each call or run covers.
-            It takes the calls of a sample as one list.
-            The list is <a href="../topics/walkthroughs.html#shared-loci">shared between the rows</a>.</td>
+            The calls or runs of a sample become lists of those ends.
+            The list they are searched for in is <a href="../topics/walkthroughs.html#shared-loci">shared between the samples</a>.</td>
           </tr>
           <tr>
             <td>A <a href="../topics/matrix-products.html#small-products">small product</a>, <code>x[][a, b] &lt;- dot(F.x[r][a], F.y[r][b])</code></td>
@@ -553,6 +553,10 @@ collect F1</code></pre>
       Every join in the plans was a Lookup, an index field in a subscript, or two inputs read at the same variable <em>(run on generated actions)</em>.
       Still a bet is a reduction with <code>for every</code>, and the rest is in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
+      <li><strong>Entries that stay sparse hold in the forms that three methods need.</strong>
+      These are a reduction of calls to each sample or to each variant, one that also reads a field of the variants, a reduction of runs with a measure, runs that are grouped by the intervals they meet, and dense calls <em>(run on generated actions)</em>.
+      Any other form is an error, such as two sparse lists that are lined up with each other, or sparse calls after a filter on the variants.
+      The first needs <a href="align.html#risks">a kernel that is not built</a>, and we expect the second to need only the search that dense calls use.</li>
       <li><strong>Matrix products strain the dispatch most.</strong>
       A product in boxes and the mirrored half of a symmetric one are about a fifth of this module, and most of our own operators exist for them.
       If another operation asks for as much, products become a node of their own, which changes <code>frames</code> and <code>schedule</code> too.</li>

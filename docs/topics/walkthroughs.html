@@ -199,7 +199,8 @@ hl.ld_matrix(mt.LGT.n_alt_alleles(), mt.locus, radius=1e6).write(…)       # (c
     <p>
       The stored dataset has the fields on <a href="continuous-dimensions.html#a-vds-as-fields">continuous dimensions</a>: <code>R</code> over <code>variant</code>, <code>C</code> over <code>sample</code>, the calls <code>V</code> over both, and the reference data <code>Ref</code> over <code>genome</code> and <code>sample</code>.
       <code>X</code> is the table of exons, which are disjoint, as Hail&nbsp;2 requires here.
-      The entries are stored in blocks, one per <a href="combiner.html#strip-edges">genomic strip</a> and column block, sorted by sample and then locus, and no run crosses a strip.
+      The entries are cut into <a href="combiner.html#strip-edges">genomic strips</a>, and no run crosses from one to the next.
+      A plan reads <a href="../modules/layout.html#vds-placement">a row for each sample in a strip</a>, with a list of its calls or of its runs.
     </p>
     <p>
       Everything below was lowered by hand.
@@ -453,16 +454,19 @@ S [strip][v1 : kept] = R2.{up}[strip, v1] + {
   at[strip][v1]: -&gt;? genome (ord) = point(R2.locus[strip, v1] in genome)
 }
 
-V [strip, sample, v : variant] = read vds.V {LGT fill NA, present = True fill False}
-  cut by strip at [8, 16]
-Ref [strip, sample, p : run] = read vds.Ref {covered = True fill False}
+V [strip, sample] = read vds.V {
+  LGT[sparse v : variant] fill NA,
+  present[sparse v : variant] = True fill False
+}  cut by strip at [8, 16]
+Ref [strip, sample] = read vds.Ref {covered[sparse p : run] = True fill False}
   cut by strip at [8, 16]
 T = S + {
-  # a row is one call
-  g[strip][v1, s] &lt;- first(n_alt_alleles(V.LGT[strip, s, S.up[strip][v1]]))
-    where V.present[strip, s, S.up[strip][v1]]
-  # a row is one run
-  g[strip][v1, s] &lt;- first(0)  where Ref.covered[strip, s, S.at[strip][v1]]
+  # the calls of a sample
+  g[strip][v1, s] &lt;- first(n_alt_alleles(V.LGT[strip, s][S.up[strip][v1]]))
+    where V.present[strip, s][S.up[strip][v1]]
+
+  # its runs
+  g[strip][v1, s] &lt;- first(0)  where Ref.covered[strip, s][S.at[strip][v1]]
 }
 
 # out of the strips, and then as in Canary 1
@@ -487,22 +491,23 @@ M [st] = {
 }</code></pre>
 <pre><code>-- up is v, the number before the filter, and so is the number that S keeps of v1
 S   = γ[strip; v, at = array_agg(… ORDER BY v)](σ[in_intervals(locus, X1)](R))
--- from = to: writes nothing
-A   = π[strip, from, to = searchsorted(shared(S.v), v | v + 1), s, g = n_alt(LGT)](V ⋈[strip] S)
-B   = π[strip, from, to = searchsorted(shared(S.at), lo | hi), s, g = 0](Ref ⋈[strip] S)
--- a row of S covers nothing
-T   = γ[strip; first(v, …), tile(first)(from .. to, s, g)](OrderedUnion[strip](S, A, B))
+-- from, to and g are lists, with an element for each call or run of the sample
+A   = π[strip, s, from, to = searchsorted(shared(S.v), V.v | V.v + 1), g = n_alt(LGT)](V ⋈[strip] S)
+B   = π[strip, s, from, to = searchsorted(shared(S.at), Ref.lo | Ref.hi), g = zeros](Ref ⋈[strip] S)
+-- in a row of S these lists are empty
+T   = γ[strip; first(v, …), tile(first)(from, to, s, g)](OrderedUnion[strip](S, A, B))
 F   = Unnest[v](T)   -- no call and no run in the strip: all NA
 F4  = σ[len &gt; 0.1](π[…, over(…)(g), mean, len](F))
 G, M = Write(F4; g as tiles by (st, cb), mean and len as lists by st)</code></pre>
     <ul>
       <li><strong>Each branch reads only what is stored.</strong>
       A cell where <code>present</code> or <code>covered</code> is false sends nothing, so neither branch needs an outer join, and the two sparse inputs are never aligned with each other.
-      Both fields are true on every stored row, so <a href="../modules/layout.html#stored-constants">they take no column</a>.</li>
+      Both fields are true wherever something is stored, so <a href="../modules/layout.html#stored-constants">they take no column</a>.</li>
       <li><strong>Calls and runs find their variants in the same way.</strong>
       Each covers a stretch of a coordinate, and a search for its two ends gives the range of variants in it.
       A call covers a stretch of one variant number, a run a stretch of loci.
-      The range is one row until the tile is written, and an empty one writes nothing.</li>
+      So the lists of a sample become lists of ranges, and are never unnested.
+      The range of a call whose variant was filtered out is empty, and writes nothing.</li>
       <li id="frame-in-the-union"><strong>Every strip of <code>S</code> is in <code>T</code>,</strong> because <code>S</code> is an input of the union.
       A strip can have variants and no data for any sample, and those variants still belong in the matrix.
       A left join of <code>S</code> with the tiles would give the same rows, but DataFusion’s merge join collects its output into full batches, and here a row is a whole strip.
@@ -515,11 +520,9 @@ G, M = Write(F4; g as tiles by (st, cb), mean and len as lists by st)</code></pr
       Without the order the aggregate would hold every strip of the box at once.</li>
       <li>After <code>F</code> every step is one that Canary&nbsp;1 has.
       <code>g</code> is computed once: its aggregates and the filter on them are in <a href="../modules/schedule.html#what-shares-a-relation">one frame</a>.</li>
-      <li id="shared-loci"><strong>The runs of a strip share its list of loci.</strong>
-      An ordinary Arrow list would be copied to every run by the join: with 4,096 loci, 16&nbsp;kB for a row of a few numbers.
+      <li id="shared-loci"><strong>The samples of a strip share its lists of variants and loci.</strong>
+      The join would copy an ordinary Arrow list to every sample: 16&nbsp;kB for 4,096 loci, next to the few runs of that sample.
       <code>shared</code> casts it to a <code>ListView</code>, where a row holds only where its list is.
-      With copied lists, making the tiles took more than twice as long.
-      With positions computed and no list at all it was only a tenth faster <em>(run on 56.0.0)</em>.
       It depends on how the merge join and Arrow’s kernels build their output, so a test in <code>df_ext</code> checks that the lists are not copied.</li>
       <li>The plan reads <code>S</code> three times, in the union and in each branch, and computes it each time, from the row fields only.</li>
       <li>Nothing crosses strips, so there is no exchange.
