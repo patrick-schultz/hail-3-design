@@ -243,7 +243,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
       <p>
         The prototype uses <code>faer</code>, a Rust library with a safe interface that needs nothing installed.
         Libraries with the CBLAS interface are faster where the processor has instructions for matrices, and one adapter for it would cover OpenBLAS, MKL and Apple’s Accelerate.
-        To settle it, time them on an x86 server and a Graviton server, with one product on every core, which is <a href="#threads">how we call them</a>.
+        To settle it, time them on an x86 server, a Google Cloud N4, with one product on every core, which is <a href="#threads">how we call them</a>.
         If OpenBLAS wins there, releases use it and <code>faer</code> is the fallback.
       </p>
       <p>
@@ -286,6 +286,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
       <p>
         No server was measured.
         The gap is probably smaller there, because this machine’s matrix unit does the work for the last two.
+        The runs are in the issue <a href="../../issues/benchmarks-on-a-server.md">run the benchmarks on a server</a>.
       </p>
     </div>
 
