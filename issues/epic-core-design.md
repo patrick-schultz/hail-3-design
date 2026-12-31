@@ -21,12 +21,12 @@ In order. Each step adds as few new parts as it can, so that a failure points at
    - Would change the design: a fast way to go through the alleles of a call that `lower` cannot recognise from the statement and its headers.
 2. **No choice left in `lower`:** `issues/make-lower-local.md`.
    `lower` still makes three choices of its own, such as the size of a batch.
-   It comes before the second loop order, which gives `schedule` its first real choice, so that by then every choice has one place.
+   It comes before boxes cut along the columns, which give `schedule` its first real choice, so that by then every choice has one place.
    - Would change the design: a choice that cannot be written as a mark on the scheduled frames.
-3. **A second loop order:** `issues/full-width-or-blocked.md`.
+3. **Boxes cut along the columns:** `issues/full-width-or-blocked.md`.
    `schedule` has had nothing to choose so far, and this is its first choice.
-   It comes before storage because it decides whether dense entries are stored in column blocks.
-   - Would change the design: the blocked order not being worth it, which leaves one order (`docs/modules/schedule.html#risks`).
+   It comes before storage because it decides the size of the column blocks and how they are packed into files.
+   - Would change the design: column blocks making plans that need whole rows much slower to read (`docs/modules/schedule.html#why-cut-the-columns`).
 4. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
    This comes last because the steps before it show what the format has to support.
    It is measured on an object store too, where nothing has run yet.

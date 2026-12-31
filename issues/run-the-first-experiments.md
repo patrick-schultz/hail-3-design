@@ -2,7 +2,7 @@
 
 Several choices rest on performance we have not measured (`docs/topics/risks.html`).
 Most need layouts or kernels that the prototype does not have yet, and can run on hand-built plans before it does.
-One more has an issue of its own, because the plan waits for it: `issues/full-width-or-blocked.md` compares the loop orders.
+One more has an issue of its own, because the plan waits for it: `issues/full-width-or-blocked.md` compares the shapes of a task.
 Cheapest and highest signal first:
 
 1. **The rest of Canary 1 on a dense MatrixTable**, against Hail 2 and a hand-written Rust loop.

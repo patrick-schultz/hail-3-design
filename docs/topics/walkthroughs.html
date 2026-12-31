@@ -180,7 +180,7 @@ C4  = Sort[s](Unnest(π[K.s, K.cohort, …, pad(sqc, len(K.s))](S)))</code></pre
       <a class="opt-ref" href="optimizations.html#opt-5">Opt 5 →</a>
       <a class="opt-ref" href="optimizations.html#opt-2">Opt 2 →</a>
       <span>At <em>N</em> = 1M samples, a full-width row of <code>int32</code> is 4&nbsp;MB (spilling L2 between steps).
-      <strong>Opt&nbsp;5</strong> switches the default to cache-sized blocked strips using a streaming partitioned window.
+      <strong>Opt&nbsp;5</strong> updates the statistics of each sample from 16 rows at a time, in tiles that fit in the cache.
       When the entries are written, <strong>Opt&nbsp;2</strong> avoids reading fields such as <code>PL</code> for rows that <code>qc['A'].AN &gt; 100</code> drops.</span>
     </div>
 

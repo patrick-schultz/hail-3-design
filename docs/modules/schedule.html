@@ -296,6 +296,142 @@ F4 = F3 + { mean_dp[cb, x][j] = F3.sum_dp[cb, x][j] / X1.size[][x] }</code></pre
       The pass takes it for a row aggregate that is used with the entries again, as in the example, and for a gather across column blocks.</li>
     </ul>
 
+    <h4 id="order-measured">The two orders in a box that spans every column</h4>
+    <p>
+      A box that spans every column can use either order.
+      Both were run on 200 million generated entries in memory, as loops and as hand-written plans.
+      The work is two means for each sample, and the same after a filter on a count in each row, which are the entry steps of <a href="../topics/walkthroughs.html#canary-1-chained-multi-dimension-qc">Canary 1</a> without its groups.
+      These are nanoseconds per entry on each of 18 threads, which are tasks of their own <em>(run on 56.0.0, Apple M5 Max)</em>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Work</th>
+            <th></th>
+            <th>Full-width, 10,000 samples</th>
+            <th>100,000</th>
+            <th>1,000,000</th>
+            <th>Blocked, 10,000 samples</th>
+            <th>100,000</th>
+            <th>1,000,000</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Statistics per sample</td>
+            <td>Loop</td>
+            <td>0.65</td>
+            <td>1.20</td>
+            <td>2.62</td>
+            <td>0.67</td>
+            <td>0.74</td>
+            <td>0.99</td>
+          </tr>
+          <tr>
+            <td></td>
+            <td>Loop, whole rows in tiles</td>
+            <td>0.69</td>
+            <td>0.83</td>
+            <td>1.02</td>
+            <td></td>
+            <td></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td></td>
+            <td>Plan</td>
+            <td>3.46</td>
+            <td>4.23</td>
+            <td>5.94</td>
+            <td>3.60</td>
+            <td>3.65</td>
+            <td>4.07</td>
+          </tr>
+          <tr>
+            <td>The same after a row filter</td>
+            <td>Loop</td>
+            <td>1.00</td>
+            <td>1.63</td>
+            <td>2.46</td>
+            <td>1.16</td>
+            <td>1.28</td>
+            <td>1.31</td>
+          </tr>
+          <tr>
+            <td></td>
+            <td>Loop, whole rows in tiles</td>
+            <td>1.00</td>
+            <td>1.16</td>
+            <td>1.25</td>
+            <td></td>
+            <td></td>
+            <td></td>
+          </tr>
+          <tr>
+            <td></td>
+            <td>Plan</td>
+            <td>5.52</td>
+            <td>5.51</td>
+            <td>6.21</td>
+            <td>6.55</td>
+            <td>6.52</td>
+            <td>6.50</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>On one thread the order does not matter,</strong> even at a million samples.
+      The loops and the plans for the first work are within 3% of each other.</li>
+      <li><strong>With every core at work, whole rows run out of memory bandwidth.</strong>
+      The states for a million samples are 32&nbsp;MB, and every row reads and writes all of them.
+      The full-width plan then takes 1.5 times as long as the blocked one.</li>
+      <li><strong>A row filter turns this around.</strong>
+      Which rows are kept is known after all their blocks, so the blocked plan goes through the entries twice.
+      It is 5 to 20% slower on 18 threads and a quarter slower on one, before counting that it also reads twice.</li>
+      <li><strong>In such a box, most of the gain needs no second order.</strong>
+      A loop over 16 whole rows at a time, which goes through their samples in tiles of 4,096, is about as fast as the blocked one.
+      With the <code>each</code> kernel changed to do the same, the first plan took 4.6&nbsp;ns at a million samples, against 5.9 before and 3.8 for the blocked plan.
+      What is left is probably the lists between the steps, which do not fit in the cache.</li>
+      <li><strong>Reading costs more than either.</strong>
+      Decoding the two fields from Parquet takes 6.1&nbsp;ns per entry on one thread, in both orders, where the plans take 2.4 to 4.2.</li>
+    </ul>
+    <p>
+      <strong>This is not a test of cutting the columns.</strong>
+      Every box here spans all of them, keeps only 32 bytes for each sample, and reads no fields of the samples.
+    </p>
+
+    <p>
+      The scripts are in <code>benchmarks/loop_order</code>.
+      This machine has more cache for each core than a cloud server, so there the difference could be larger.
+    </p>
+
+    <h4 id="why-cut-the-columns">Why boxes are also cut along the columns</h4>
+    <p>
+      A box that is cut along the columns uses the blocked order, and reads only its own column blocks if they are stored that way.
+      What it gains does not depend on the order of the loops <em>(sizes computed, not run)</em>:
+    </p>
+    <ul>
+      <li><strong>It holds less for each column.</strong>
+      A task needs the fields and the states of every sample in its box.
+      For 500,000 samples, 1,000 phenotypes of 4 bytes are 2&nbsp;GB, and for one column block they are 16&nbsp;MB.
+      The tasks of one worker can share the fields, but each has its own states.</li>
+      <li><strong>It sends less for a result per column.</strong>
+      With only the rows cut, every task sends a state for every sample, which is <a href="distributed.html#risks">8&nbsp;GB for one mean and 1,000 tasks</a>.
+      A box of one column block and every strip sends nothing.</li>
+      <li><strong>It reads less after a filter on the columns.</strong>
+      A block with no kept sample is not read, where a list over all samples is <a href="storage.html">decoded whole</a>.</li>
+      <li><strong>Some work is only possible in blocks.</strong>
+      <a href="../topics/matrix-products.html">Matrix products</a> multiply tiles, and <a href="../topics/reordering.html">reordering</a> holds many strips of a few column blocks.</li>
+    </ul>
+    <p>
+      A result per row pulls the other way, because each column block then sends its part of every row.
+      In a regression on 1,000 phenotypes and 500,000 samples, one sum of 8 bytes for each phenotype from each of 123 blocks is 1&nbsp;MB per variant, and the genotypes are 0.5&nbsp;MB at a byte each.
+      So neither shape serves every statement, and <a href="#tasks-are-boxes">the box rule</a> chooses.
+      Entries stored in column blocks can be read in either shape.
+      What that costs a box that needs whole rows is not measured (<a href="../../issues/full-width-or-blocked.md">the issue</a>).
+    </p>
     <h4 id="what-shares-a-relation">What shares a relation</h4>
     <p>
       In the example <code>cr</code> is computed from the entries it filters.
@@ -934,7 +1070,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       <li><strong>The heuristics are untried.</strong>
       The order of decisions and the sharing of one box between statements were worked out on paper, and no plan was run with them.
       Only the full-width order has run, so the pass has had nothing to choose, except which frames are small and whether a product is cut into boxes.
-      The first choice to build is between that and the blocked order, once <a href="../../issues/full-width-or-blocked.md">a comparison</a> says when each is better.
+      The next choice to build is a box cut along the columns, once <a href="../../issues/full-width-or-blocked.md">a comparison</a> says when it is better than one cut along the rows.
       The box rule was tried in a small simulation on products and on statistics per row and per column.
       For the product above it found the best of all boxes of its volume, at each of the three input sizes.
       The default limits are not chosen, and need the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>

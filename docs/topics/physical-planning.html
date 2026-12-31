@@ -166,7 +166,7 @@ joined on k:   (1, 10, 100), (1, 10, 200), (1, 20, 100), (1, 20, 200)      # dec
       <a class="opt-ref" href="optimizations.html#opt-4">Opt 4 →</a>
       <a class="opt-ref" href="optimizations.html#opt-5">Opt 5 →</a>
       <span>Our scan provider should configure Vortex’s <code>SplitBy::RowCount</code> for 256-row window decoding (<strong>Opt&nbsp;4</strong>).
-      And for multi-step entry chains at <em>N</em> = 1M where full-width rows exceed L2, <strong>Opt&nbsp;5</strong> adds a streaming partitioned window so the blocked order serves them too, and stays in cache.</span>
+      At a million samples the state for each sample does not fit in the cache, and <strong>Opt&nbsp;5</strong> updates it from several whole rows at a time.</span>
     </div>
 
     <h3 id="declaring-ranges">What a scan declares</h3>

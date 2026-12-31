@@ -1,26 +1,33 @@
-# Compare the full-width and the blocked order
+# Compare boxes cut along the rows and along the columns
 
 ## The question
 
-Entries can be read as one row for each variant, or as one row for each variant and block of 4,096 columns (`docs/modules/schedule.html#order-inside-a-box`).
-The prototype has only the first, so `schedule` has never had an order to choose.
-We do not know at how many samples the second is worth having, or whether it is at all.
+A task on dense entries can take some rows and every sample, or some blocks of 4,096 samples and many rows.
+The prototype has only the first.
+`docs/modules/schedule.html#why-cut-the-columns` says why the design has both, from sizes that were computed and not run.
+We do not know where one shape becomes better than the other, or what storing entries in column blocks costs a plan that needs whole rows.
 
-The answer comes before the storage format, because the blocked order is the main reason to store dense entries in column blocks (`docs/modules/storage.html#rows-and-entries-in-one-file`).
+`docs/modules/schedule.html#order-measured` answers a smaller question: in a box that spans every column, the order of the loops matters little.
+There a task kept 32 bytes for each sample and read no phenotypes.
+
+The storage format waits for the answer, because it sets the size of the column blocks and how many of them share a file.
 
 ## Steps
 
-1. On generated data, run the entry steps of Canary 1 with hand-written plans in both orders, at 10,000, 100,000 and 1,000,000 samples.
-   At the last, use only as many rows as a run of about a minute allows.
-   Its row aggregate is used with the entries again, which the blocked order can do with a join, or with the operator of `docs/topics/optimizations.html#opt-5`. Time both, against a plain loop in each order.
-   This tests that page's claim about the cache.
-2. Run a statistic per column with boxes of different heights and widths, to see what cutting a dimension costs, in time and in memory for the merge.
-3. Write the rule for the choice on `docs/modules/schedule.html#order-inside-a-box`, with the sizes it rests on.
-4. If the blocked order is better at sizes we target, build it in `schedule` and `lower`, with the rule.
-   If it is not, take it out of the design: the pages on `schedule`, `layout` and `lower`, and Opt 5.
+Use generated data and hand-written plans, and measure time, the memory each task holds, and the bytes sent between tasks.
+
+1. A statistic for each sample, at 100,000 and 1,000,000 samples, in tasks cut along the rows and in tasks cut along the columns.
+2. A linear regression with 1, 10, 100 and 1,000 phenotypes, in the same two shapes.
+   Its result is for each variant, so tasks cut along the columns have to merge.
+3. Reading from files: whole rows, against column blocks with one and with several blocks in a file.
+   Time a filter that keeps a few samples, and the entry steps of Canary 1, which need whole rows.
+4. Run `benchmarks/loop_order` on a server (`issues/benchmarks-on-a-server.md`), whose cores have less cache.
+   It decides whether a box that spans every column uses the blocked order, or the loop in tiles of `docs/topics/optimizations.html#opt-5`.
+   For the loop in tiles, also measure what batches of 16 rows cost in memory.
+5. Write the rule for the choice on `docs/modules/schedule.html#tasks-are-boxes`, with the sizes it rests on, and build it in `schedule` and `lower`.
 
 ## Done when
 
 - The rule is on the page, with the measurements and the release.
-- The prototype makes the choice, or the design has one order.
+- The prototype makes the choice.
 - `docs/modules/storage.html#rows-and-entries-in-one-file` says what this means for column blocks.
