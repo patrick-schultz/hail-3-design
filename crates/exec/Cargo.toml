@@ -51,6 +51,10 @@ name = "placement"
 path = "../../benchmarks/placement/placement.rs"
 
 [[example]]
+name = "task_shape"
+path = "../../benchmarks/task_shape/task_shape.rs"
+
+[[example]]
 name = "vds_methods"
 path = "../../benchmarks/vds_methods/vds_methods.rs"
 

@@ -99,8 +99,9 @@ Res [row, pheno] = { res[r, p] = f(…) }</code></pre>
       <li><strong>The mean is added after the sums.</strong>
       Hail&nbsp;2 replaces a missing genotype by the row’s mean and then takes the sums, which needs every sample in one row.
       The mean’s share of each sum is the mean times a sum over the missing entries, so it can be added at the end.</li>
-      <li><strong>So the pass runs in ordinary column blocks.</strong>
-      It is one aggregate per variant, with no join, and each block sends a few dozen numbers.</li>
+      <li><strong>So the pass can go through column blocks.</strong>
+      It is one aggregate per variant, with no join.
+      A task should still take every block, so that it sends nothing: with tasks of one block each, <a href="../modules/schedule.html#why-cut-the-columns">1,000 phenotypes sent four times the genotypes</a>.</li>
       <li><strong>A batch of rows is multiplied at once.</strong>
       <code>q0</code> is a <a href="../modules/aggregators.html#tiles-as-state"><code>dot</code></a> of a batch of rows with one small matrix, which is what Hail&nbsp;2’s <code>block_size</code> arranges by hand.</li>
       <li><strong><code>Q</code> comes from <code>qr</code> on the whole matrix.</strong>

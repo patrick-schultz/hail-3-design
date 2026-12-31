@@ -26,7 +26,7 @@ Its vCPUs are half a core each, so give the number of cores with every result.
    A build for a newer processor does not start on an older one, so say which machines the choice leaves out.
 3. Run every comparison with Hail 2, on Java 11, with that build.
 4. Look for a loop of the aggregators that is much slower than on ARM.
-5. Run `benchmarks/loop_order`, for `issues/full-width-or-blocked.md`.
+5. Run `benchmarks/loop_order` and `benchmarks/task_shape`, for `issues/full-width-or-blocked.md`.
 6. Time the libraries of the open decision, with one product on every core.
 7. Delete the VM.
 

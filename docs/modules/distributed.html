@@ -547,7 +547,8 @@ from the worker:  {"Ok":{"bytes":[48216]}}   or   {"Err":"Arrow error: Divide by
       That is not a local change, so it is recorded under <a href="../topics/risks.html">cross-cutting risks</a>.</li>
       <li><strong>One merge can be too large.</strong>
       A mean for each of 500,000 samples is 8&nbsp;MB of partial states from each task, so 1,000 tasks send 8&nbsp;GB through one merge.
-      Cutting the columns into <a href="schedule.html#tasks-are-boxes">boxes</a> as well divides it.</li>
+      With as much from 256 tasks, the merge held 5 to 6&nbsp;GB at once <em>(run)</em>.
+      <a href="schedule.html#why-cut-the-columns">Boxes of one column block</a> avoid it, and a state for each column block divides it.</li>
       <li><strong>An exchange by key writes many files.</strong>
       With 1,000 tasks on each side it is up to a million, most of them small, and a task holds a batch for each of its 1,000.
       The remedy is <a href="#one-file-per-task">one file for each task</a>.</li>

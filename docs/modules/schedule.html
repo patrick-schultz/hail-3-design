@@ -407,31 +407,148 @@ F4 = F3 + { mean_dp[cb, x][j] = F3.sum_dp[cb, x][j] / X1.size[][x] }</code></pre
       This machine has more cache for each core than a cloud server, so there the difference could be larger.
     </p>
 
-    <h4 id="why-cut-the-columns">Why boxes are also cut along the columns</h4>
+    <h4 id="why-cut-the-columns">Boxes cut along the rows or along the columns</h4>
     <p>
-      A box that is cut along the columns uses the blocked order, and reads only its own column blocks if they are stored that way.
-      What it gains does not depend on the order of the loops <em>(sizes computed, not run)</em>:
+      A box can have some rows and every column, or one column block and many rows.
+      Two pieces of work were run in both shapes, with 18 tasks at once that exchange files on a local disk <em>(run on 56.0.0, Apple M5 Max)</em>.
+      The entries were generated and in memory, so no time here includes reading them.
     </p>
+    <p>
+      <strong>A result per column wants boxes cut along the columns.</strong>
+      This is two means for each of a million samples, over 16,384 rows, in about 250 tasks:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Box</th>
+            <th>Time</th>
+            <th>Sent</th>
+            <th>Most memory, all tasks</th>
+            <th>Most memory, merge</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Some rows, every column; one merge</td>
+            <td>6.2&nbsp;s</td>
+            <td>8.2&nbsp;GB</td>
+            <td>0.8&nbsp;GB</td>
+            <td>5.8&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>The same, with a state for each column block, and 18 merges</td>
+            <td>5.3&nbsp;s</td>
+            <td>8.2&nbsp;GB</td>
+            <td>0.8&nbsp;GB</td>
+            <td>At most 0.8&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>One column block, every row</td>
+            <td>3.9&nbsp;s</td>
+            <td>Nothing</td>
+            <td>0.02&nbsp;GB</td>
+            <td>No merge</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     <ul>
-      <li><strong>It holds less for each column.</strong>
-      A task needs the fields and the states of every sample in its box.
-      For 500,000 samples, 1,000 phenotypes of 4 bytes are 2&nbsp;GB, and for one column block they are 16&nbsp;MB.
-      The tasks of one worker can share the fields, but each has its own states.</li>
-      <li><strong>It sends less for a result per column.</strong>
-      With only the rows cut, every task sends a state for every sample, which is <a href="distributed.html#risks">8&nbsp;GB for one mean and 1,000 tasks</a>.
-      A box of one column block and every strip sends nothing.</li>
-      <li><strong>It reads less after a filter on the columns.</strong>
-      A block with no kept sample is not read, where a list over all samples is <a href="storage.html">decoded whole</a>.</li>
-      <li><strong>Some work is only possible in blocks.</strong>
-      <a href="../topics/matrix-products.html">Matrix products</a> multiply tiles, and <a href="../topics/reordering.html">reordering</a> holds many strips of a few column blocks.</li>
+      <li>A task that spans every column sends 32&nbsp;MB, however few rows it has.</li>
+      <li>One merge held most of what it was sent at once, because the scan of an Arrow file <a href="distributed.html#risks">reads all of it</a>.
+      So we expect it to need more memory with more tasks.</li>
+      <li>Most of the difference in time is in the tasks: 6.3&nbsp;ns per entry on each core against 4.2, mostly the cache, as <a href="#order-measured">above</a>.
+      The merges took half a second.
+      These tasks have 64 rows, so in tasks of a minute the merges are a smaller part of the time.</li>
+      <li>At 100,000 samples the times were 4.8, 4.4 and 3.9&nbsp;s for as many entries.</li>
     </ul>
     <p>
-      A result per row pulls the other way, because each column block then sends its part of every row.
-      In a regression on 1,000 phenotypes and 500,000 samples, one sum of 8 bytes for each phenotype from each of 123 blocks is 1&nbsp;MB per variant, and the genotypes are 0.5&nbsp;MB at a byte each.
-      So neither shape serves every statement, and <a href="#tasks-are-boxes">the box rule</a> chooses.
+      <strong>A result per row wants boxes that span the columns.</strong>
+      This is the two sums that a <a href="../topics/statistical-methods.html">linear regression</a> needs for each variant and phenotype, for 500,000 samples.
+      Both shapes take 128 rows in a batch, and the same kernel multiplies 512 samples at a time:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Phenotypes</th>
+            <th>Rows</th>
+            <th>Time, every column</th>
+            <th>Time, one column block</th>
+            <th>Sent, one column block</th>
+            <th>Phenotypes held, every column</th>
+            <th>Phenotypes held, one column block</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>1</td>
+            <td>9,216</td>
+            <td>0.7&nbsp;s</td>
+            <td>1.4&nbsp;s</td>
+            <td>0.04&nbsp;GB</td>
+            <td>4&nbsp;MB</td>
+            <td>1&nbsp;MB</td>
+          </tr>
+          <tr>
+            <td>10</td>
+            <td>9,216</td>
+            <td>1.1&nbsp;s</td>
+            <td>1.7&nbsp;s</td>
+            <td>0.2&nbsp;GB</td>
+            <td>40&nbsp;MB</td>
+            <td>6&nbsp;MB</td>
+          </tr>
+          <tr>
+            <td>100</td>
+            <td>4,608</td>
+            <td>2.0&nbsp;s</td>
+            <td>2.7&nbsp;s</td>
+            <td>0.9&nbsp;GB</td>
+            <td>400&nbsp;MB</td>
+            <td>59&nbsp;MB</td>
+          </tr>
+          <tr>
+            <td>1,000</td>
+            <td>2,304</td>
+            <td>8.1&nbsp;s</td>
+            <td>9.2&nbsp;s</td>
+            <td>4.5&nbsp;GB</td>
+            <td>4&nbsp;GB</td>
+            <td>0.6&nbsp;GB</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li>A box that spans the columns sends nothing.
+      A box of one column block sends two sums for each row and phenotype, and with 1,000 phenotypes that is four times the genotypes at a byte each.</li>
+      <li>The tasks themselves take about as long in both shapes, and the exchange adds about 0.7&nbsp;s.
+      That hardly grew with the sums, so on a local disk most of it is for the 4,500 files.
+      An object store is slower, and was not tried.</li>
+      <li>What cutting the columns saves is memory for the phenotypes.
+      They are held once for the 18 tasks of a worker, or as one block for each task <em>(computed)</em>.</li>
+      <li>If the phenotypes do not fit, it may be better to cut them than the samples.
+      Then nothing is sent, and the entries are read again for each part.
+      With 1,000 phenotypes, multiplying takes about 125&nbsp;ns per entry on a core, which is far more than <a href="#order-measured">reading</a>.
+      This was not run.</li>
+      <li>Many phenotypes need many rows in a batch.
+      With 1,000 of them, batches of 16 rows took 14.5&nbsp;s, of 64 rows 8.9 and of 128 rows 8.1.
+      A batch of 128 whole rows is 64&nbsp;MB for each task at a byte per entry.
+      With 1 or 10 phenotypes the smaller batches were faster, by up to a quarter.</li>
+    </ul>
+    <p>
+      So neither shape serves every statement, and <a href="#tasks-are-boxes">the box rule</a> picks the better one in both cases, because it looks at what is sent.
+      Cutting the columns has two more uses that these runs do not show.
+      A filter that keeps few samples can leave out whole column blocks, where a list over all samples is <a href="storage.html">decoded whole</a>.
+      And <a href="../topics/matrix-products.html">matrix products</a> and <a href="../topics/reordering.html">reordering</a> work on tiles.
+    </p>
+    <p>
       Entries stored in column blocks can be read in either shape.
       What that costs a box that needs whole rows is not measured (<a href="../../issues/full-width-or-blocked.md">the issue</a>).
+      The scripts are in <code>benchmarks/task_shape</code>.
     </p>
+
     <h4 id="what-shares-a-relation">What shares a relation</h4>
     <p>
       In the example <code>cr</code> is computed from the entries it filters.
@@ -1070,7 +1187,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       <li><strong>The heuristics are untried.</strong>
       The order of decisions and the sharing of one box between statements were worked out on paper, and no plan was run with them.
       Only the full-width order has run, so the pass has had nothing to choose, except which frames are small and whether a product is cut into boxes.
-      The next choice to build is a box cut along the columns, once <a href="../../issues/full-width-or-blocked.md">a comparison</a> says when it is better than one cut along the rows.
+      The next choice to build is a box cut along the columns, which <a href="#why-cut-the-columns">was better for results per column</a> in hand-written plans.
       The box rule was tried in a small simulation on products and on statistics per row and per column.
       For the product above it found the best of all boxes of its volume, at each of the three input sizes.
       The default limits are not chosen, and need the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>
