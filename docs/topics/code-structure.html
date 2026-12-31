@@ -307,13 +307,28 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
         <code>core</code> rebuilds its tests in about two seconds and runs them in one.
       </p>
     </div>
-    <div class="decision open" id="not-placed">
-      <div class="decision-title">Open: where import and export, and the one-action methods go</div>
+    <div class="decision" id="not-placed">
+      <div class="decision-title">Library methods are in Python, and file formats behind <code>storage</code></div>
       <p>
-        Methods that run several actions, such as PCA, <a href="../modules/hail-python.html#loops-in-python">are written in Python</a>.
-        Those that are one action, such as linear regression and SKAT, could be Python over the bridge or methods of <code>hail2</code>.
-        Import and export formats other than gVCF are not placed either: each is a library method, or a new source and sink behind <code>storage</code>’s interface.
-        The VDS combiner shows one way to divide it: <a href="combiner.html#combiner-is-a-method">the method is in <code>hail2</code>, and the gVCF reader in <code>storage</code></a>.
+        A method that is one action, such as linear regression or SKAT, is a Python function over the public operations, as <a href="../modules/hail-python.html#loops-in-python">one that runs several actions</a> is.
+        It is easier to write and to read there.
+        A method is in <code>hail2</code> only if those operations cannot express it: <code>to_dense_mt</code> needs the genome as a dimension.
+      </p>
+      <p>
+        A format to import or export, such as VCF, BGEN or PLINK, is a source or a sink behind <code>storage</code>’s interface.
+        Its files have to be split among tasks, and fields that nobody uses skipped, which only a scan can do.
+        The VDS combiner follows both rules: <a href="combiner.html#combiner-is-a-method">the method is in <code>hail2</code>, and the gVCF reader in <code>storage</code></a>.
+      </p>
+      <p>
+        Whether the numeric functions of these methods can be Python too is <a href="../modules/functions.html#python-functions">open</a>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One-action methods in <code>hail2</code>, where a front end in another language could use them.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Such a front end.
       </p>
     </div>
   </article>

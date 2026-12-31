@@ -115,7 +115,8 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       It works through a batch a few rows at a time, because the state of a loop can be much larger than the row it started from.</li>
       <li id="solvers"><strong>Solvers and other numerical kernels:</strong> <code>logistic_fit</code>, <code>poisson_fit</code> and their Firth forms, <code>qr</code>, <code>eigenvalues</code>, <code>pgenchisq</code>, <code>ld_prune_local</code> and <code>independent_set</code>.
       They take whole rows or small matrices as values (<a href="../topics/statistical-methods.html">statistical methods as frames</a>).
-      Written as expressions, a regression would copy the covariates once for every row of a batch.</li>
+      Written as expressions, a regression would copy the covariates once for every row of a batch.
+      Whether some of them can call SciPy instead of being ours is <a href="#python-functions">open</a>.</li>
       <li><strong>Genomics &amp; utility scalars:</strong> <code>searchsorted(sorted_list, x)</code>, whose lists can be <a href="../topics/walkthroughs.html#shared-loci">shared between rows</a>, band/rectangle masks, <code>min_rep</code>, <code>lgt_to_gt</code>, <code>local_to_global</code>, liftover, and FASTA lookups—all plain scalar functions backed by a worker-side registry of reference genomes and external assets.</li>
     </ul>
 
@@ -197,13 +198,46 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       </p>
     </div>
 
-    <div class="decision open" id="other-lookups">
-      <div class="decision-title">Open: whether other failed lookups are missing</div>
+    <div class="decision" id="other-lookups">
+      <div class="decision-title">Other failed lookups raise</div>
       <p>
-        <code>dict[key]</code> with an absent key raises in Hail&nbsp;2, and <code>dict.get(key)</code> returns <code>NA</code>.
-        The reason for making an array index missing applies here too, but a user who writes <code>[key]</code> and not <code>.get</code> may want the error.
-        Indexing a string, a call or an ndarray raises the same question.
-        Until it is decided they raise.
+        <code>dict[key]</code> with an absent key raises, as in Hail&nbsp;2, and so does an index out of bounds into a string, a call or an ndarray.
+        A user who wants <code>NA</code> has <code>dict.get(key)</code>.
+        Until there are <a href="expr.html#error-values">error values</a>, this can raise for a row that a filter removes, which is why <a href="#index-out-of-bounds">an array index</a> is missing instead.
+        We accept that here, because error values come before the first release, and raising is then what we want.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        <code>NA</code>, as for an array.
+        It is consistent, and it hides a mistyped key.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A release without error values.
+      </p>
+    </div>
+
+    <div class="decision open" id="python-functions">
+      <div class="decision-title">Open: whether a function in a plan can be written in Python</div>
+      <p>
+        The <a href="../topics/statistical-methods.html">statistical methods</a> need numeric functions, such as the tails of distributions and a solver for logistic regression.
+        If a plan could call a Python function on a whole Arrow batch, the library could use SciPy for them, and we would not maintain our own.
+        Workers are Python processes already, so each has an interpreter.
+        We lean toward this.
+      </p>
+      <p>
+        To find out:
+      </p>
+      <ul>
+        <li>what a call costs next to a Rust kernel, for a function of a few numbers per variant and for one that reads a whole row of entries;</li>
+        <li>whether the threads of a worker wait for each other’s interpreter lock, and whether more and smaller workers are the answer;</li>
+        <li>how a function reaches a worker: by its name for one of the library, or as pickled code for a user’s;</li>
+        <li>how it declares what the registry asks of every function, such as what it does with <code>NA</code>, and what a Python exception becomes.</li>
+      </ul>
+      <p>
+        <strong>Alternatives.</strong>
+        Rust kernels, from a library where there is a good one.
+        They stay an option for a single function that is too slow in Python.
       </p>
     </div>
 

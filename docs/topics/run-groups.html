@@ -117,7 +117,7 @@
       <li><strong>Unobservable cuts give the VDS a cheap presence group.</strong>
       Short of <code>blocks()</code>, no query can observe where equal runs are cut, so the VDS can carry a second, much coarser run group: <code>Called(strip, cb, j, lo, hi)</code>, the loci where the sample has an entry at all, meaning <code>V</code> or <code>Ref</code> stores one.
       It is the presence group of <a href="../modules/combine.html#design-detail">fills and combining</a>.
-      When the <code>gt_missing_intervals</code> sidecar (~0.1% of <code>Ref</code>) exists on disk, <code>Called</code> scans its complement within each strip (optionally carrying a <code>GQ &lt; 20</code> state column); otherwise it is derived from <code>Ref</code> and <code>V</code>.
+      When a VDS stores <a href="continuous-dimensions.html#what-covered-stores">the loci with neither a block nor a call</a>, <code>Called</code> scans the complement of that list within each strip; otherwise it is derived from <code>Ref</code> and <code>V</code>.
       A query that only reads <code>GT</code> has zero live fields in the <code>Ref</code> group and gets entry presence from <code>Called</code>, so the <a href="../modules/restrict.html#design-detail">demand pass</a> <strong>never emits the <code>Ref</code> scan</strong>.</li>
     </ol>
 
@@ -272,10 +272,6 @@ dense = mt.select_entries(
         Removing single rows from a run means splitting it.
         The baseline converts the sampled group to dense tiles first; splitting runs in place is a later option.
         No <code>hl.vds</code> method needs this, because they filter <code>V</code> alone with a per-group filter.</li>
-        <li><strong><code>Called</code> is not yet defined precisely.</strong>
-        As a presence group it must mean “some group stores the entry”.
-        The <code>gt_missing_intervals</code> sidecar was designed as “<code>GT</code> is missing”, which differs wherever a stored call has <code>LGT = NA</code>.
-        The two have to be reconciled before the sidecar is used for presence.</li>
         <li><strong>The Python surface is open.</strong>
         How to name the two <code>DP</code> fields (<code>mt.V.DP</code> and <code>mt.Ref.DP</code> here are notation), how an aggregate names a measure, how a per-group filter is spelled, and whether a <code>VariantDataset</code> class remains as a wrapper are library questions.
         The planner sees only MatrixTable nodes either way.</li>
@@ -296,7 +292,7 @@ dense = mt.select_entries(
 
     <h2 id="decisions">Decisions</h2>
     <p>
-      The open question about what the reader presents is on <a href="continuous-dimensions.html#what-covered-stores">continuous dimensions</a>.
+      What the reader presents, and what a VDS stores for it, is on <a href="continuous-dimensions.html#what-covered-stores">continuous dimensions</a>.
     </p>
 
   </article>

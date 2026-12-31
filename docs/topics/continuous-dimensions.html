@@ -273,24 +273,54 @@ R2 [variant1] {+ up: -&gt; variant (1:1, ord)} = filter(R1, is_defined(at))</cod
       </p>
     </div>
 
-    <div class="decision open" id="joining-genomes">
-      <div class="decision-title">Open: how <code>union_rows</code> knows that its parts do not overlap</div>
+    <div class="decision" id="joining-genomes">
+      <div class="decision-title">A VDS records which part of the genome it covers</div>
       <p>
         <code>VariantDataset.union_rows</code> joins datasets with the same samples and different parts of the genome.
-        Its lines are a plain union of runs only if no locus is covered twice.
+        Its lines are a plain union of runs only if no locus is covered twice; otherwise a statistic counts that locus twice.
         Hail&nbsp;2 documents that and does not check it <em>(checked: variant_dataset.py:428)</em>.
-        The lean is that a VDS records which part of the genome it covers, so that an overlap is an error before anything runs.
+        With the record, an overlap is an error before anything runs.
+      </p>
+      <p>
         A Hail&nbsp;2 VDS has no such record.
-        There the sink could raise when two runs of one sample overlap, which it sees because it writes them in order.
+        There the sink raises when two runs of one sample overlap, which it sees because it writes them in order.
+        A pipeline that writes no VDS has no such check.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Datasets that overlap on purpose, which would need a rule for the loci they share.
       </p>
     </div>
 
-    <div class="decision open" id="what-covered-stores">
-      <div class="decision-title">Open: which fields the VDS reader presents, and what <code>covered</code> means</div>
+    <div class="decision" id="what-covered-stores">
+      <div class="decision-title">A VDS can list the loci with neither a block nor a call, and the IR sees only <code>covered</code></div>
       <p>
-        <code>covered</code> has to mean “a reference block covers this locus”.
-        The <code>gt_missing_intervals</code> sidecar in the storage design records “GT is missing”, which differs wherever a stored call has <code>LGT = NA</code>.
-        The two have to be reconciled before the sidecar can serve <code>covered</code> without reading the reference data.
+        <code>covered</code> means that a reference block covers the locus, and the reader presents it next to the fields of the blocks.
+        A query that needs only genotypes reads the blocks just for that, and they are most of a VDS.
+        So a VDS can also store, for each sample, the runs of loci with <strong>no block and no stored call</strong>.
+        Where no call is stored, <code>covered</code> is the opposite of that list.
+        So the list can replace the blocks in a statement that uses <code>covered</code> only where there is no call, as dense calls do.
+        The list is a layout, chosen by <code>schedule</code>, and not a field.
+      </p>
+      <pre><code>loci     1–99   100   101–499   500–599   600–999
+stored   block  call  block     nothing   block
+listed                          500–599</code></pre>
+      <p>
+        The runs and the calls never share a locus, so an aggregation can go through each by itself.
+        The samples with no genotype at a variant are the runs that cover it, plus the stored calls that are <code>NA</code>.
+        Whether a block can lie under a call does not matter for the list.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        List the loci with no block, whether or not there is a call.
+        Blocks stop at a call, so nearly every call would add a run.
+        Or leave the list undefined where a call is stored, so that a run can go on across it.
+        That saves at most one run for each call in an empty stretch, and to count the missing genotypes each call then has to be looked up in the runs.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A real VDS with so many calls in empty stretches that they decide the size of the list.
+        Neither the sizes nor the time saved are measured.
       </p>
     </div>
 

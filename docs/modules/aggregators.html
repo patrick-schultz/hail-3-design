@@ -833,13 +833,16 @@ x[row_cb: cb, col_cb: cb2][row: s, col: s2] &lt;- dot(G.z[st, cb][v, s], G.z[st,
       </p>
     </div>
 
-    <div class="decision open" id="order-across-two-dimensions">
-      <div class="decision-title">Open: the order an order-sensitive aggregator sees across two dimensions</div>
+    <div class="decision" id="order-across-two-dimensions">
+      <div class="decision-title">An aggregation over two dimensions promises no order</div>
       <p>
         Over one dimension, <code>collect</code> sees that dimension’s order, and the statement’s loop order is pinned to it.
-        Over two dimensions, as in <code>aggregate_entries(hl.agg.collect(…))</code>, a promised row-major order cannot be kept cheaply when tasks are split by column block: every block’s partial result would have to be interleaved row by row.
-        The lean is to document such a result as unordered across two dimensions.
-        Not checked: what Hail&nbsp;2 documents here, and whether any pipeline relies on it.
+        Over two, as in <code>aggregate_entries(hl.agg.collect(…))</code>, a promise of row-major order would be expensive when tasks are split by column block: every block’s partial result would have to be interleaved row by row.
+        Hail&nbsp;2 promises no order for <code>collect</code> at all <em>(read: aggregators.py:516)</em>.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Pipelines that rely on the order Hail&nbsp;2 gives in practice.
       </p>
     </div>
 

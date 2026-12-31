@@ -123,7 +123,7 @@ Res [row, pheno] = { res[r, p] = f(…) }</code></pre>
     <p>
       This needs <a href="../modules/schedule.html#order-inside-a-box">full-width</a> rows, and a row is at most 8&nbsp;MB, even for a million samples.
       The loop is inside a value, so the IR does not see it.
-      <a href="../modules/functions.html#solvers">The solver is a Rust kernel</a>.
+      <a href="../modules/functions.html#solvers">The solver is one function</a>, in Rust, or <a href="../modules/functions.html#python-functions">in Python with SciPy</a>.
       Poisson regression has the same shape.
     </p>
 

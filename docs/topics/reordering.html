@@ -191,7 +191,7 @@ E1 = Write(Sort[w](Scan(Y)))      -- w is stored with Y</code></pre>
       A table has no entries to leave behind, so none of this applies to it.
       It is sorted by DataFusion, whole.
       <code>W</code> itself is sorted that way: 100M rows at an assumed 50 bytes each are 5&nbsp;GB, which one machine can sort.
-      Sorting a table too large for that is an <a href="../modules/distributed.html#sort-across-tasks">open decision</a>.
+      For a table too large for that, <a href="../modules/distributed.html#sort-across-tasks">the sort by ranges</a> would have to be built.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>

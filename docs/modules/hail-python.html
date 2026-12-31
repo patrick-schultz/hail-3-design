@@ -92,7 +92,7 @@ grm.to_numpy()</code></pre>
     <h2 id="suite">Suite</h2>
     <p>
       Needs no cluster on either backend: the DataFusion backend runs in process, and the model backend builds no plans.
-      Which tests run on which is <a href="#python-tests-backend">open</a>.
+      <a href="#python-tests-backend">The tests run on both</a>, unless their data is too large for the model.
       The tests of pipelines run both in one process and with workers.
       Methods that exist in Hail 2 are compared with checked-in fixtures computed by Hail 2.
       Each fixture is written once, checked in, and read by both the Rust and the Python suites through their real loading code, so the two cannot drift apart.
@@ -154,11 +154,16 @@ for i in range(max_iter):
         A front end in another language that needs these methods, or loops that have to go on without a client.
       </p>
     </div>
-    <div class="decision open" id="python-tests-backend">
-      <div class="decision-title">Open: which Python tests run on the model backend</div>
+    <div class="decision" id="python-tests-backend">
+      <div class="decision-title">The Python tests run on both backends</div>
       <p>
-        Both backends run with no cluster.
-        Whether the Python library’s tests run on the model, on DataFusion in process, or on both is not decided.
+        Neither backend needs a cluster.
+        A test that fails on both shows that we misread Hail&nbsp;2, and one that fails only on DataFusion shows a bug in planning or execution.
+        A test whose data is too large for the model is marked, and runs on DataFusion alone.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A suite that takes too long, with few failures that only the model explains.
       </p>
     </div>
     <div class="decision open" id="python-surface">

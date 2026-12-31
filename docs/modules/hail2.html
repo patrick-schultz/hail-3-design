@@ -396,7 +396,7 @@ Ref [genome, all] = {
   DP[G2.up[p2], C2a.to_d[s2]] = Ref2.DP[p2, s2]
 }</code></pre>
     <p>
-      How the layer knows that the parts do not overlap is <a href="../topics/continuous-dimensions.html#joining-genomes">open</a>.
+      The layer knows that the parts do not overlap because <a href="../topics/continuous-dimensions.html#joining-genomes">a VDS records which part of the genome it covers</a>.
     </p>
     <p>
       <strong><code>hl.vds.new_combiner</code></strong> is a <code>union_cols</code> whose rows are matched by locus and whose alleles are merged.
@@ -620,8 +620,8 @@ Ref [genome, all] = {
       </p>
     </div>
 
-    <div class="decision open" id="missing-keys">
-      <div class="decision-title">Open: whether missing keys behave exactly as in Hail 2</div>
+    <div class="decision" id="missing-keys">
+      <div class="decision-title">Missing keys behave exactly as in Hail 2</div>
       <p>
         Hail&nbsp;2 treats a missing key in two ways <em>(run on 0.2.139)</em>.
         A lookup by <code>NA</code> finds nothing, even in a table that has an <code>NA</code> key.
@@ -630,9 +630,19 @@ Ref [genome, all] = {
         <code>hl.is_defined(table[key])</code> depends on this: it asks whether the key of the row that was found is defined.
       </p>
       <p>
-        SQL makes the same distinction between a join and <code>GROUP BY</code>, and the prototype follows Hail&nbsp;2.
-        The IR can express either: <a href="frames.html#lookup-and-join">Lookup</a> has a match rule that includes <code>NA</code>, which Group uses.
-        Still to decide is whether this is what users should get, or whether a lookup should be able to match <code>NA</code>, or grouping to leave it out.
+        We keep both, so that a script gives the same result as before.
+        SQL makes the same distinction between a join and <code>GROUP BY</code>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A lookup that matches <code>NA</code>, or a grouping that leaves it out.
+        Either is more consistent, and changes results without an error.
+        The IR can express both: <a href="frames.html#lookup-and-join">Lookup</a> has a match rule that includes <code>NA</code>, which Group uses.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing for this layer.
+        A library not bound to Hail&nbsp;2 can choose again.
       </p>
     </div>
 

@@ -599,13 +599,21 @@ from the worker:  {"Ok":{"bytes":[48216]}}   or   {"Err":"Arrow error: Divide by
       </p>
     </div>
 
-    <div class="decision open" id="sort-across-tasks">
-      <div class="decision-title">Open: how a large table is sorted across tasks</div>
+    <div class="decision" id="sort-across-tasks">
+      <div class="decision-title">A table is sorted in parts, and one task merges them</div>
       <p>
         <a href="../topics/reordering.html">Reordering a dataset</a> sorts only the rows of a MatrixTable, but a table is sorted whole.
-        DataFusion 56.0.0 sorts each partition and merges them in one task <em>(run)</em>, which is enough until that task is too slow or its disk too small.
-        The candidate after that is to sample split points, exchange by range, and sort each range.
+        DataFusion 56.0.0 sorts each partition and merges them in one task <em>(run)</em>, and we add nothing to that.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Sample split points, exchange by range, and sort each range in a task of its own.
         DataFusion 56 has an exchange by range; Hail&nbsp;2’s iterative sort is the other model.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A table for which the last task is too slow or its disk too small.
+        The first alternative is then the one to build.
       </p>
     </div>
 

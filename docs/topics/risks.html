@@ -56,7 +56,7 @@
       <li><strong>Fill tracking is new logic:</strong> a plan-time evaluator and a small declaration table (<a href="../modules/combine.html#design-detail">fills and combining</a>).
       Missing declarations are safe; a wrong one silently gives wrong values on sparse data, so the table needs property tests against the dense layout.
       None of it is built.</li>
-      <li><strong>Continuous-dimension rules:</strong> which statement forms accept a continuous variable is not yet written out as typing rules (<a href="continuous-dimensions.html#risks">continuous dimensions</a>); what the <code>covered</code> field means is <a href="continuous-dimensions.html#what-covered-stores">open</a>; and anything that exposes where runs start must either define a canonical cut (merge adjacent equal runs) or explicitly document storage dependence.
+      <li><strong>Continuous-dimension rules:</strong> which statement forms accept a continuous variable is not yet written out as typing rules (<a href="continuous-dimensions.html#risks">continuous dimensions</a>); and anything that exposes where runs start must either define a canonical cut (merge adjacent equal runs) or explicitly document storage dependence.
       The rules touch <code>frames</code>, <code>model</code> and <code>hail2</code>.</li>
       <li><strong>Lambda evaluation overhead:</strong> <code>zip_map</code> is the entry hot path; it must slice inputs to cache size and avoid copying captured columns (mitigated incrementally by <a href="optimizations.html#opt-3">Opt&nbsp;3</a>).
       It is not measured by itself.</li>

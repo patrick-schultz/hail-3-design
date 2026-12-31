@@ -558,7 +558,7 @@ F2 [row, grp] = { ac[r, C1.to[c]] &lt;- sum(n_alt_alleles(E.GT[r, c])) }   # a r
       A scan is exclusive, uses the dimension’s order, and is allowed over one discrete dimension at a time.</li>
       <li><strong>The reduced variables are an ordered list.</strong>
       An aggregator that is only associative pins the loop order to the one written.
-      Whether that promise survives for two dimensions is <a href="aggregators.html#order-across-two-dimensions">open</a>.</li>
+      Over two dimensions there is <a href="aggregators.html#order-across-two-dimensions">no such promise</a>.</li>
     </ul>
 
     <h3 id="lines">Several lines for one field</h3>
@@ -699,7 +699,7 @@ collect F1</code></pre>
             <td>Lookup</td>
             <td>The asking frame with an index field, pointing at a key of the other dimension</td>
             <td>At most one match.
-            <code>NA</code> where there is none, or where part of the asking key is <code>NA</code>, as in Hail&nbsp;2 <em>(run on 0.2.139)</em>; whether to keep that is <a href="hail2.html#missing-keys">open</a>.
+            <code>NA</code> where there is none, or where part of the asking key is <code>NA</code>, <a href="hail2.html#missing-keys">as in Hail&nbsp;2</a>.
             The asking dimension is unchanged.
             A lookup by <a href="#calls-hold-coordinates">the numbers of a call</a> gives a call that holds coordinates, and one that is not there is an error.</td>
           </tr>
@@ -1266,12 +1266,18 @@ collect F1</code></pre>
       </p>
     </div>
 
-    <div class="decision open" id="index-field-physical-form">
-      <div class="decision-title">Open: the physical form of a stored index field</div>
+    <div class="decision" id="index-field-physical-form">
+      <div class="decision-title">An index field is stored only if a coordinate of its dimension can be</div>
       <p>
-        An index field holds <a href="layout.html#coordinates">the coordinate</a> of the dimension it points into.
-        What that is for a stored dimension with ties and no row id is not decided; the <a href="hail2.html">Hail 2 layer</a> never produces one.
-        For alleles it is decided: <a href="../topics/combiner.html#la-stores-ids"><code>LA</code> stores keys</a>.
+        A stored index field holds <a href="layout.html#coordinates">the coordinate</a> of the dimension it points into, such as its key.
+        If the key repeats and the dimension has no row id, a key does not say which row is meant.
+        To store such an index field is an error that names it, since no method of the <a href="hail2.html">Hail 2 layer</a> produces one.
+        For alleles, <a href="../topics/combiner.html#la-stores-ids"><code>LA</code> stores keys</a>.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A pipeline that needs one.
+        The writer would then add a row id to the dimension.
       </p>
     </div>
 
@@ -1302,7 +1308,7 @@ collect F1</code></pre>
       </p>
       <p>
         A rewrite that is correct only for an aggregator that skips <code>NA</code> <a href="../topics/algebra.html#skipping-na">asks for that</a>.
-        What users of the Hail 2 layer see for a missing key is a <a href="hail2.html#missing-keys">question of its own</a>.
+        Users of the Hail 2 layer see <a href="hail2.html#missing-keys">what they see in Hail&nbsp;2</a> for a missing key.
       </p>
       <p>
         <strong>Alternatives.</strong>

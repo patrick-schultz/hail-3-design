@@ -73,7 +73,7 @@ pub fn schedule(action: &amp;Action, metadata: &amp;dyn Metadata, limits: &amp;T
     <ul>
       <li>The scheduled action evaluates to the same result as the unscheduled one under the model.
       One exception is the last digits of a floating-point sum, since the pass chooses the order.
-      The other is an order-sensitive aggregator over two dimensions, if that order is left unspecified (<a href="aggregators.html#order-across-two-dimensions">open</a>).</li>
+      The other is an order-sensitive aggregator over two dimensions, which <a href="aggregators.html#order-across-two-dimensions">promises no order</a>.</li>
       <li>Every stored input can be read in the order written, or an explicit layout conversion stands in front of it.</li>
       <li>The boxes of a statement cover each block combination it needs exactly once.</li>
       <li>Which variables are cut can change the logical plan.
@@ -693,7 +693,7 @@ collect F1</code></pre>
       The cuts are keys that files start with, on the side that has the entries, so no entries are read twice.
       If the rows are joined to one table by <code>locus</code> and to another by <code>locus, alleles</code>, all three reads are cut by <code>locus</code>, the part that the keys share.</li>
       <li><strong>The fields asked for have to start the key that the rows are stored by.</strong>
-      Any other lookup needs <a href="distributed.html#sort-across-tasks">a sort across tasks</a>, and is an error until that is decided.</li>
+      Any other lookup needs <a href="distributed.html#sort-across-tasks">a sort across tasks</a>, which is not built, so it is an error.</li>
     </ul>
     <p>
       Rows that have entries are always a relation, however few they are.
