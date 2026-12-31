@@ -35,6 +35,7 @@ Built so far, for dense data, dense calls from a VDS, and relatedness matrices o
 - `benchmarks/vds_methods`: `sample_qc` and `interval_coverage` on a VDS, against Hail 2.
 - `benchmarks/loop_order`: whole rows of dense entries against blocks of samples.
 - `benchmarks/task_shape`: tasks that take some rows against tasks that take a block of samples.
+- `benchmarks/vortex`: Vortex files next to the prototype's Parquet.
 - `benchmarks/matrix_product`: a relatedness matrix, against a loop that calls the same library.
 
 To try it, with [uv](https://docs.astral.sh/uv/):

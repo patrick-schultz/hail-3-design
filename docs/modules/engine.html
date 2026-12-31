@@ -232,7 +232,8 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       The prototype takes 3 to 5% longer than the loop on one thread, and 14 to 20% longer on 18.</li>
       <li><strong>It is 2.5 to 4 times as fast as Hail&nbsp;2 on one thread,</strong> and 4 to 7 times on 18.</li>
       <li><strong>What is left is reading.</strong>
-      On one thread the loop spends more than 90% of its time decoding Parquet, so a faster pipeline needs a faster format, not a better plan.</li>
+      On one thread the loop spends more than 90% of its time decoding Parquet, so a faster pipeline needs a faster format, not a better plan.
+      <a href="storage.html#vortex">Vortex read such entries four times as fast</a>, but these pipelines have not run on it.</li>
       <li><strong>Reading unused fields explains little of the difference.</strong>
       Hail&nbsp;2 reads every entry field from disk, but the call rate still took 0.30&nbsp;s on a dataset with <code>GT</code> alone.</li>
     </ul>

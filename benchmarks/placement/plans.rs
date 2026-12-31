@@ -13,7 +13,9 @@ use datafusion::common::{Column, JoinType, NullHandling, Result, ScalarValue, Un
 use datafusion::config::TableParquetOptions;
 use datafusion::datasource::listing::PartitionedFile;
 use datafusion::datasource::object_store::ObjectStoreUrl;
-use datafusion::datasource::physical_plan::{FileGroup, FileScanConfigBuilder, ParquetSource};
+use datafusion::datasource::physical_plan::{
+    FileGroup, FileScanConfigBuilder, FileSource, ParquetSource,
+};
 use datafusion::datasource::provider_as_source;
 use datafusion::datasource::source::DataSourceExec;
 use datafusion::execution::SessionStateBuilder;
@@ -23,8 +25,8 @@ use datafusion::logical_expr::{
     Expr, ExprFunctionExt, LogicalPlan, LogicalPlanBuilder, TableType, cast, col, lit,
 };
 use datafusion::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use datafusion::physical_expr::Partitioning;
 use datafusion::physical_expr::expressions::Column as PhysicalColumn;
+use datafusion::physical_expr::{LexOrdering, Partitioning, PhysicalSortExpr};
 use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
@@ -42,6 +44,24 @@ use tokio::runtime::Runtime;
 use super::kernels::{Scatter, TileOfRows, at, covered};
 use super::{ROWS, files, loops};
 
+/// What the files are, so that `benchmarks/vortex` can run the same plans on others.
+#[derive(Clone, Copy, Debug)]
+pub struct Format {
+    /// After the name of a directory.
+    pub suffix: &'static str,
+    pub source: fn(&SchemaRef) -> Arc<dyn FileSource>,
+}
+
+pub const PARQUET: Format = Format {
+    suffix: "",
+    source: |schema| {
+        let mut parquet = TableParquetOptions::default();
+        parquet.global.pushdown_filters = true;
+        let source = ParquetSource::new(Arc::clone(schema)).with_table_parquet_options(parquet);
+        Arc::new(source)
+    },
+};
+
 /// The files of a frame, one for each strip, in ranges of strips. It is what the prototype's own scan
 /// makes, for either placement.
 #[derive(Debug)]
@@ -52,14 +72,16 @@ struct Strips {
     cuts: Vec<usize>,
     /// Whether rows are given as lists.
     is_packed: bool,
+    format: Format,
 }
 
 impl Strips {
-    fn new(dir: &Path, threads: usize, is_packed: bool) -> Strips {
-        let files = files(dir);
-        let first = fs::File::open(&files[0]).unwrap();
+    fn new(dir: &Path, name: &str, threads: usize, is_packed: bool, format: Format) -> Strips {
+        // Files of any format are written from the ones of Parquet, and have their schema.
+        let first = fs::File::open(&files(&dir.join(name))[0]).unwrap();
         let schema = ParquetRecordBatchReaderBuilder::try_new(first).unwrap();
         let schema = Arc::clone(schema.schema());
+        let files = files(&dir.join(format!("{name}{}", format.suffix)));
         let parts = threads.min(files.len());
         let cuts = (1..parts).map(|i| i * files.len() / parts).collect();
         Strips {
@@ -67,6 +89,7 @@ impl Strips {
             schema,
             cuts,
             is_packed,
+            format,
         }
     }
 }
@@ -108,10 +131,7 @@ impl TableProvider for Strips {
             });
             FileGroup::new(files.collect())
         });
-        let mut parquet = TableParquetOptions::default();
-        parquet.global.pushdown_filters = true;
-        let source =
-            ParquetSource::new(Arc::clone(&self.schema)).with_table_parquet_options(parquet);
+        let source = (self.format.source)(&self.schema);
         let url = ObjectStoreUrl::local_filesystem();
         let every: Vec<usize> = (0..self.schema.fields().len()).collect();
         let asked = projection.unwrap_or(&every);
@@ -124,8 +144,14 @@ impl TableProvider for Strips {
         if self.is_packed && !columns.contains(&1) {
             columns.push(1);
         }
-        let scan = FileScanConfigBuilder::new(url, Arc::new(source))
+        // Vortex gives the pieces of a file in any order unless it is told that the order matters.
+        let sorted_by = self.schema.fields().iter().take(2).enumerate();
+        let sorted_by = sorted_by.map(|(i, field)| {
+            PhysicalSortExpr::new_default(Arc::new(PhysicalColumn::new(field.name(), i))).asc()
+        });
+        let scan = FileScanConfigBuilder::new(url, source)
             .with_file_groups(groups.collect())
+            .with_output_ordering(LexOrdering::new(sorted_by).into_iter().collect())
             .with_output_partitioning(Some(Partitioning::UnknownPartitioning(ends.len() - 1)))
             .with_projection_indices(Some(columns.clone()))?
             .build();
@@ -169,6 +195,7 @@ pub struct Bench {
     dir: PathBuf,
     threads: usize,
     samples: usize,
+    format: Format,
 }
 
 impl fmt::Debug for Bench {
@@ -212,7 +239,7 @@ fn field(name: &str) -> Expr {
 const COUNTS: [&str; 4] = ["n_singleton", "any", "over_20", "over_60"];
 
 impl Bench {
-    pub fn new(dir: &Path, threads: usize) -> Bench {
+    pub fn new(dir: &Path, threads: usize, format: Format) -> Bench {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(threads)
             .enable_all()
@@ -226,6 +253,7 @@ impl Bench {
             dir: dir.canonicalize().unwrap(),
             threads,
             samples: samples as usize,
+            format,
         }
     }
 
@@ -268,8 +296,9 @@ impl Bench {
 
     fn scan(&self, form: Form, name: &str) -> LogicalPlanBuilder {
         let directory = if form == Form::Lists { "lists" } else { "rows" };
-        let directory = self.dir.join(directory).join(name);
-        let table = Strips::new(&directory, self.threads, form == Form::Packed);
+        let directory = self.dir.join(directory);
+        let is_packed = form == Form::Packed;
+        let table = Strips::new(&directory, name, self.threads, is_packed, self.format);
         let source = provider_as_source(Arc::new(table));
         LogicalPlanBuilder::scan(name, source, None).unwrap()
     }

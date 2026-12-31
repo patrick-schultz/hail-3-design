@@ -24,8 +24,9 @@ Both also decide more of what we can say about the design.
 ## The work
 
 1. **The shape of a task:** `issues/full-width-or-blocked.md`, step 2, with the other runs on the server.
-   Step 1 goes with Vortex if there is time, and the rest can wait until after Tuesday.
-2. **Vortex:** `issues/vortex-in-the-prototype.md`, steps 1 to 3.
+   The rest can wait until after Tuesday.
+2. **Vortex:** `issues/vortex-in-the-prototype.md`, step 1.
+   Most of the time of the dense pipelines is reading, so this may change the comparison with Hail 2 the most.
    It stops on Friday evening, however far it is. What does not work yet is a result too.
 3. **Comparisons with Hail 2:** `issues/more-comparisons-with-hail-2.md`, then `issues/benchmarks-on-a-server.md`.
    Monday depends on these.
@@ -47,8 +48,7 @@ Each of these can be dropped without harm to the two talks.
 
 | Day | Work |
 | --- | --- |
-| Thursday 31 December | Whether Vortex builds with our releases. |
-| Friday | The comparison with Vortex. The new comparisons with Hail 2, on this machine. Error values and random numbers. |
+| Friday | The prototype's pipelines on Vortex. The new comparisons with Hail 2, on this machine. Error values and random numbers. |
 | Saturday | The runs on a server. The outdated pages. An outline of Tuesday's talk. |
 | Sunday | The final numbers, and Monday's slides. Then what is under "If there is time". |
 | Monday | The short talk. Tuesday's slides, and a rehearsal. No changes to the code. |

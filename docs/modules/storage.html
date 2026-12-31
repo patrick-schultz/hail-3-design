@@ -200,8 +200,7 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
       As rows, the same is said once, by <code>col</code>, which is long runs of one number.
       That would explain the times, but it was not tested by itself.</li>
       <li><strong>Another format can be the other way around.</strong>
-      Vortex, as we understand it, stores the offsets of a list apart from its elements, so its own lists may be as fast or faster.
-      <a href="../../issues/vortex-in-the-prototype.md">Storing the prototype’s datasets in Vortex</a> measures it.</li>
+      <a href="#vortex">In Vortex</a> lists were as fast as rows or faster.</li>
       <li><strong><code>dataset.json</code> has the number of stored calls and blocks.</strong>
       With the number of columns and strips it gives the average length of a list, which is how <a href="engine.html#rows-in-a-batch">the size of a batch</a> is chosen.</li>
       <li><strong><code>dataset.json</code> will say which form a file has.</strong>
@@ -210,6 +209,197 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
     <p>
       The order is the same on four threads.
       <code>benchmarks/placement</code> runs the comparison again <em>(run on 56.0.0, on an Apple M5 Max)</em>.
+    </p>
+
+    <h3 id="vortex">Vortex next to Parquet</h3>
+    <p>
+      The same generated data was written as Vortex files, and read by the same plans.
+      Vortex’s own integration with DataFusion does the reading, with no change to either <em>(run on Vortex 0.99.0 and DataFusion 56.0.0, Apple M5 Max, with the files in the page cache)</em>.
+      The prototype itself still reads Parquet.
+    </p>
+    <p>
+      <strong>Vortex reads dense entries about four times as fast,</strong> from files that are 12% larger.
+      These are 16,384 rows by 4,000 samples:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Seconds on one thread</th>
+            <th>Parquet</th>
+            <th>Parquet, no Zstd</th>
+            <th>Vortex</th>
+            <th>Vortex, compact</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>One field</td>
+            <td>0.228</td>
+            <td>0.195</td>
+            <td>0.057</td>
+            <td>0.238</td>
+          </tr>
+          <tr>
+            <td>Three fields</td>
+            <td>0.667</td>
+            <td>0.590</td>
+            <td>0.156</td>
+            <td>0.689</td>
+          </tr>
+          <tr>
+            <td>One field, for one row in ten, spread over the file</td>
+            <td>0.222</td>
+            <td>0.191</td>
+            <td>0.014</td>
+            <td>0.165</td>
+          </tr>
+          <tr>
+            <td>The same, in one stretch of each file</td>
+            <td>0.026</td>
+            <td>0.021</td>
+            <td>0.010</td>
+            <td>0.027</td>
+          </tr>
+          <tr>
+            <td>The same stretch, by a function Vortex does not have</td>
+            <td>0.025</td>
+            <td>0.020</td>
+            <td>0.036</td>
+            <td>0.225</td>
+          </tr>
+          <tr>
+            <td>One field, from blocks of 500 samples</td>
+            <td>0.247</td>
+            <td>0.215</td>
+            <td>0.057</td>
+            <td>0.235</td>
+          </tr>
+          <tr>
+            <td>The same, one block of eight</td>
+            <td>0.030</td>
+            <td>0.026</td>
+            <td>0.008</td>
+            <td>0.031</td>
+          </tr>
+          <tr>
+            <td>128 tiles of 512 by 512 doubles</td>
+            <td>0.269</td>
+            <td>0.079</td>
+            <td>0.038</td>
+            <td>0.076</td>
+          </tr>
+          <tr>
+            <td>Size of the three fields as whole rows, MB</td>
+            <td>102</td>
+            <td>126</td>
+            <td>115</td>
+            <td>84</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>Zstd is not what makes Parquet slow.</strong>
+      Without it a read takes 11 to 15% less, for files that are 23% larger.
+      Only the tiles, which are doubles with no pattern, gain much.</li>
+      <li><strong>When a filter keeps rows here and there, Vortex decodes little else, and Parquet decodes everything.</strong>
+      Both read the same bytes, because every piece has a row that is kept.
+      If the rows are together, Parquet saves too.</li>
+      <li><strong>A filter that Vortex cannot evaluate saves nothing.</strong>
+      It knows comparisons, <code>and</code>, <code>or</code>, <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code> and a few functions of DataFusion.
+      With <code>%</code>, or a function of ours, it decodes every column of every row and filters after <em>(checked: <code>vortex-datafusion/src/persistent/opener.rs</code>, <code>residual_filters</code>)</em>.
+      We can add rules for our functions, or evaluate the filter on the row fields first and give the scan the rows to keep, which it takes as a <code>VortexAccessPlan</code>.</li>
+      <li><strong>Blocks of samples cost nothing when every sample is read,</strong> in time or in size.
+      A plan that needs whole rows still has to put the blocks together, which was not timed.</li>
+      <li><strong>A scan cannot read a part of each list,</strong> in either format.
+      Vortex reads the elements from the first list it needs to the last <em>(checked: <code>vortex-layout/src/layouts/list/reader.rs:219</code>)</em>.
+      So reading a few samples needs column blocks, and with them it reads only the block.</li>
+      <li><strong>The compact form is the smallest, and mostly as slow as Parquet.</strong>
+      It uses Pco and Zstd, and could suit data that is stored for long and read rarely.</li>
+    </ul>
+    <p>
+      The files of a VDS are the ones <a href="#rows-as-lists">above</a>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Seconds on one thread</th>
+            <th>Calls, blocks in a list</th>
+            <th>Parquet, rows made into lists</th>
+            <th>Vortex, rows made into lists</th>
+            <th>Vortex, lists</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Only reading the calls</td>
+            <td>80, 75<br />80, 740<br />20, 19</td>
+            <td>0.0127<br />0.0065<br />0.0071</td>
+            <td>0.0056<br />0.0029<br />0.0036</td>
+            <td>0.0039<br />0.0020<br />0.0020</td>
+          </tr>
+          <tr>
+            <td>Only reading the blocks</td>
+            <td>80, 75<br />80, 740<br />20, 19</td>
+            <td>0.0191<br />0.0878<br />0.0121</td>
+            <td>0.0052<br />0.0191<br />0.0036</td>
+            <td>0.0034<br />0.0109<br />0.0019</td>
+          </tr>
+          <tr>
+            <td>The counts of <code>sample_qc</code> on the calls</td>
+            <td>80, 75<br />80, 740<br />20, 19</td>
+            <td>0.032<br />0.017<br />0.023</td>
+            <td>0.019<br />0.011<br />0.016</td>
+            <td>0.017<br />0.009<br />0.014</td>
+          </tr>
+          <tr>
+            <td>Its counts on the reference data</td>
+            <td>80, 75<br />80, 740<br />20, 19</td>
+            <td>0.025<br />0.109<br />0.018</td>
+            <td>0.010<br />0.034<br />0.008</td>
+            <td>0.009<br />0.031<br />0.008</td>
+          </tr>
+          <tr>
+            <td>Dense calls, and the mean of each row</td>
+            <td>80, 75<br />80, 740<br />20, 19</td>
+            <td>0.339<br />0.596<br />0.378</td>
+            <td>0.319<br />0.526<br />0.366</td>
+            <td>0.317<br />0.510<br />0.363</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>In Vortex, lists are as fast as rows or faster,</strong> so its files would hold the lists of the plan, and the scan would need no <code>PackExec</code>.
+      Reading them took less than a third of what Parquet’s rows take, and less than a fifth for the blocks.</li>
+      <li><strong>A plan gains as much as it reads.</strong>
+      The counts took 0.3 to 0.6 of the time, but dense calls gained only 4 to 15%, because most of that plan is making the tile.</li>
+      <li><strong>The blocks took a quarter to a third less space,</strong> and the calls 4 to 11% more.</li>
+    </ul>
+    <p>
+      On four threads the dense entries were read three times as fast as from Parquet, and lists in Vortex were still the fastest form of a VDS.
+      What a scan of Vortex files needs from us:
+    </p>
+    <ul>
+      <li><strong>It has to declare its order, even when an operator above it does.</strong>
+      Otherwise the pieces of a file come in the order they are ready.
+      Without it a few samples had their calls in two lists instead of one, and nothing failed.
+      Parquet files come in order either way, so a test on Parquet does not find this.</li>
+      <li><strong>Our codec has to send it to workers,</strong> because Vortex has no code for that.
+      It is about 50 lines, and a filter that the scan had taken was still in the scan of each task.</li>
+      <li><strong>A row group’s size has to be chosen by its entries.</strong>
+      A piece has 8,192 rows by default, which is 33 million entries for 4,000 samples.
+      The files here have 64.</li>
+      <li><strong>It holds more memory.</strong>
+      Reading three fields held up to 190&nbsp;MB on one thread, where Parquet held 41.
+      Reading one piece ahead instead of several made it 72&nbsp;MB, and no slower on a local disk.</li>
+      <li><strong>Its layout for lists is not worth turning on.</strong>
+      <code>vortex.list</code> keeps offsets apart from elements, is marked experimental, and took 1.5 times as long on dense entries.</li>
+    </ul>
+    <p>
+      The scripts are in <code>benchmarks/vortex</code>.
     </p>
 
     <h3 id="small-strips">Small strips after a filter</h3>
@@ -235,6 +425,10 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
+      <li><strong>Vortex was tried on a local disk only,</strong> and by hand-written plans.
+      Each piece of a file is a request, or shares one with its neighbours, and what that costs in an object store is <a href="../../issues/vortex-in-the-prototype.md">not measured</a>.
+      Its releases are frequent, and each one works with one release of DataFusion, so an upgrade of either waits for the other.
+      The fallback is to stay with Parquet, which only this module would notice.</li>
       <li><strong>Joining strips was tested for its result only.</strong>
       On 20,000 random cases, in Python, it kept to its bound.
       No plan was built with it.</li>

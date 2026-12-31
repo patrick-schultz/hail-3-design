@@ -246,7 +246,7 @@ fn bench(dir: &Path, threads: usize, only: &str) {
         let [rows, lists] = ["rows", "lists"].map(|form| size(form) as f64 / 1e6);
         println!("{name}: {rows:.1} MB as rows, {lists:.1} MB as lists");
     }
-    let bench = plans::Bench::new(dir, threads);
+    let bench = plans::Bench::new(dir, threads, plans::PARQUET);
     if std::env::var_os("EXPLAIN").is_some() {
         bench.explain(only);
         return;
