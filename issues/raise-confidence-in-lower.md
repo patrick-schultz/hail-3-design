@@ -54,7 +54,7 @@ A question for the passes before `lower`:
 
 1. **Repeated sample ids.**
    In Hail 2 `trio_matrix` silently uses the last sample with an id, and `concordance` refuses repeated ids.
-   A Lookup points at all of them.
+   A Lookup needs a key without ties (`docs/modules/frames.html#lookup-into-unique-keys`), so the front end has to say what happens.
 
 ## Found while writing down missing rows
 

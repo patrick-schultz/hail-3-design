@@ -96,7 +96,7 @@ pub fn sort(frame: &amp;Frame, by: &amp;[SortField], rekey: bool) -&gt; Frame;  
 pub fn elements(list: FieldRef, label: &amp;str) -&gt; Frame;            // the elements of an array or a call, over a ragged dimension under every role of its frame
 pub fn unnest(array: FieldRef) -&gt; Frame;                          // the elements, an index field to the parent, and a position field
 pub fn concat(frames: &amp;[Frame]) -&gt; (Frame, Vec&lt;Frame&gt;);           // all their coordinates, and each given frame with an index field into them
-pub fn lookup(from: &amp;Frame, at: &amp;[Name], into: &amp;Frame, on: Match) -&gt; Frame;   // the given frame with an index field into a key of the other, never into one of its ties
+pub fn lookup(from: &amp;Frame, at: &amp;[Name], into: &amp;Frame, on: Match) -&gt; Frame;   // the given frame with an index field into the other, whose key has no ties
 pub fn range(n: usize) -&gt; Frame;                                  // the integers 0..n, as a range key
 
 pub enum Action { Collect(Frame), Write { frames: Vec&lt;Frame&gt;, target: WriteTarget }, /* … */ }
@@ -226,7 +226,7 @@ pub struct StoredFrame { pub frame: Frame, pub counts: BTreeMap&lt;Name, usize&g
     </p>
     <ul>
       <li>A <strong>key</strong> is fields whose values name coordinates.
-      The distinct keys are unique and sorted, and they are what Lookup and Join match on.</li>
+      The distinct keys are unique and sorted, and they are what a Join matches on, and a Lookup if there are no ties.</li>
       <li><strong>Ties</strong> are the coordinates that share one key.
       They are told apart only by their order, and they form an anonymous <a href="#ragged">ragged</a> dimension under the key.</li>
     </ul>
@@ -697,7 +697,7 @@ collect F1</code></pre>
           </tr>
           <tr>
             <td>Lookup</td>
-            <td>The asking frame with an index field, pointing at a key of the other dimension</td>
+            <td>The asking frame with an index field into the other dimension, whose <a href="#lookup-into-unique-keys">key has no ties</a></td>
             <td>At most one match.
             <code>NA</code> where there is none, or where part of the asking key is <code>NA</code>, <a href="hail2.html#missing-keys">as in Hail&nbsp;2</a>.
             The asking dimension is unchanged.
@@ -757,9 +757,7 @@ collect F1</code></pre>
       A Join would give every match, and allow that.
     </p>
     <p>
-      Because Lookup matches a key and never one of its ties, repeated keys need no rule about which match wins.
-      A field gathered from a dimension with ties still spans the ties, so its value per asking coordinate is the fiber of matches.
-      A Group by the key could replace this rule (<a href="#lookup-into-unique-keys">open</a>).
+      If the key of a table has ties, the front end <a href="#lookup-into-unique-keys">groups it by the key first</a>, and says with an aggregator what becomes of the matches.
     </p>
     <div class="table-wrap">
       <table>
@@ -772,11 +770,11 @@ collect F1</code></pre>
         <tbody>
           <tr>
             <td><code>ht[key].x</code></td>
-            <td>Lookup, gather; reduced over the ties with <code>first</code> if the key repeats</td>
+            <td>Lookup, gather; if the key repeats, in a Group by the key, reduced with <code>first</code></td>
           </tr>
           <tr>
             <td><code>all_matches=True</code></td>
-            <td>Lookup, gather; the fiber of matches is the array</td>
+            <td>The same, reduced with <code>collect</code></td>
           </tr>
           <tr>
             <td><code>group_by(key).aggregate(…)</code>, <code>distinct()</code></td>
@@ -1261,6 +1259,7 @@ collect F1</code></pre>
       <p>
         The elements of an array are <a href="#ragged">a dimension with parents</a>, and the places in a block are <a href="#places-in-blocks">a dimension with a grid</a>, which has rules of its own in scheduled frames.
         Ties under a key have the same structure, and are a flag on the dimension.
+        A <a href="#lookup-into-unique-keys">lookup</a> reduces over them, so there the flag already costs a Group that only gives the keys a name.
         One treatment would let a scheduled frame hold any of them in its second bracket under the same rules.
         It has to show that a list inside a value, as in <code>AD[r][c, i]</code>, needs no rule of its own: its extent depends on two roles, which the record allows and nothing builds yet.
       </p>
@@ -1324,22 +1323,38 @@ collect F1</code></pre>
       </p>
     </div>
 
-    <div class="decision open" id="lookup-into-unique-keys">
-      <div class="decision-title">Open: whether a Lookup only ever needs a unique key</div>
+    <div class="decision" id="lookup-into-unique-keys">
+      <div class="decision-title">A Lookup points at a coordinate, so a key with ties is grouped first</div>
       <p>
-        A lookup in a table whose key repeats can be built from forms we have.
-        Group the table by its key, reduce each group with <code>first</code>, or with <code>collect</code> for <code>all_matches</code>, and look up in the groups:
+        <a href="#keys-and-ties">Keys are unique, also in a table with ties</a>, but there the keys are not a dimension with a name.
+        A coordinate of the table is a key and a place among its ties, so an index field has nothing to point to that means the key alone.
+        A Group by the key gives the keys a name, with an index field from each row to its key.
+        It finds no new groups, since they are the keys the table already has.
+        The front end then says with an aggregator what becomes of the ties: <code>first</code>, or <code>collect</code> for <code>all_matches</code>.
       </p>
       <pre><code>G [grp : key(gene)] {gene}, T1 [t] {+ to: -&gt; grp (onto, ord)} = group(T, gene)
 G1 [grp] = { score[T1.to[t]] &lt;- first(T.score[t]) }
 R1 [row] {+ at: -&gt;? grp} = lookup(R.{gene} in G)
 R2 [row] = { score[r] = G1.score[R1.at[r]] }</code></pre>
       <p>
-        Lookup would then require a unique key, and the rule that it points into a key and never into one of its ties could go.
-        A lookup by a prefix of the key should work the same way, with a Group by the prefix.
-        The table is sorted by its key, so the Group needs no sort.
-        We lean toward this.
-        It needs the <code>first</code> aggregator in the prototype, and a check that <code>lower</code> gets one pass over the table from it.
+        A table stored by its key is read once, by an aggregate that needs no sort and no exchange below the merge join.
+        This was checked on a plan with the aggregate put in by hand, in one partition and in three <em>(run on 56.0.0)</em>.
+        <code>schedule</code> does not accept a lookup in groups yet.
+      </p>
+      <p>
+        A lookup by the first fields of a longer key works the same way, with a Group by those fields.
+        That was not run.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A Lookup that points at a key and never at one of its ties, so that a field read through it is a list of the matches.
+        It says the same with fewer frames, but the index field then points at something that is not a coordinate, and every pass has to know that.
+        Or the keys and the ties as two roles of every table with ties, as for other <a href="#ragged">ragged dimensions</a>.
+        A Lookup would need no Group, and every operation on rows would have to name both.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A table that is not stored by the key it is looked up by, if grouping it costs more than a join that allows repeats.
       </p>
     </div>
 
