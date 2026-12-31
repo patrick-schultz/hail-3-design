@@ -10,9 +10,9 @@ use std::collections::{BTreeMap, HashMap};
 use super::header::{after_needed, only_over};
 use super::print::{CALL, DIMENSION_WORDS, facts, is_only, needs_order, signature};
 use super::{
-    Action, Body, Branch, Cell, Clause, Dimension, DimensionKind, Domain, FieldType, Frame,
-    FrameError, FrameKind, Header, IndexType, Input, Key, Match, Measure, Parents, Place, SourceId,
-    Statement, Subscript, THIS, Term,
+    Action, Body, Cell, Clause, Dimension, DimensionKind, Domain, FieldType, Frame, FrameError,
+    FrameKind, Header, IndexType, Input, Key, Line, Loop, Match, Measure, Output, Parents, Place,
+    SourceId, Statement, Subscript, THIS, Term,
 };
 use crate::expr::{Expr, FieldRef, parse as parse_expr};
 use crate::text::{Cursor, ParseError, in_identifier};
@@ -112,16 +112,26 @@ pub(super) struct Arrow<'a> {
     facts: [bool; 3],
 }
 
-/// The branch of a statement that is being read.
+/// The loop of a line that is being read.
 #[derive(Default)]
 struct Draft<'a> {
     vars: Vec<(Name, Dimension)>,
     inputs: Vec<Input>,
-    to: Option<BTreeMap<Name, Subscript>>,
-    names: Vec<Name>,
-    values: Vec<Body<Expr>>,
-    /// The variables that a line has after `over`.
+    to: BTreeMap<Name, Subscript>,
+    /// The variables that the line has after `over`.
     over: Vec<(Cursor<'a>, Vec<Name>)>,
+}
+
+/// The lines of a statement that is being read.
+#[derive(Default)]
+struct Lines<'a> {
+    outputs: Vec<Output<Expr>>,
+    /// Where a line is, the field it is for, and what it says that this points to.
+    arrows: Vec<(Cursor<'a>, Name, Option<Arrow<'a>>)>,
+    bare: Option<Loop>,
+    /// The lines that do not say in which order their variables are: where it is, its field, and which of the
+    /// lines of that it is.
+    unordered: Vec<(Cursor<'a>, Name, usize)>,
 }
 
 /// What the measure of base pairs is called.
@@ -1258,9 +1268,7 @@ impl<'a> Parser<'a, Built> {
                 Some(header)
             }
         };
-        let mut outputs: Vec<(Name, Option<Name>)> = Vec::new();
-        let mut arrows: Vec<(Cursor, Name, Option<Arrow>)> = Vec::new();
-        let mut branches = vec![Draft::default()];
+        let mut lines = Lines::default();
         let mut has_lines = true;
         if !self.text.next_is("{") {
             let (name, base) = self.known_frame()?;
@@ -1271,7 +1279,7 @@ impl<'a> Parser<'a, Built> {
                 }
                 false => base.frame.fields().map(|(name, _)| name.clone()).collect(),
             };
-            let draft = &mut branches[0];
+            let draft = &mut Draft::default();
             let is_elsewhere = self.text.next_is("[");
             if !is_elsewhere {
                 let own = base
@@ -1297,7 +1305,7 @@ impl<'a> Parser<'a, Built> {
                     };
                     to.insert(role.clone(), Subscript::Var(var.clone()));
                 }
-                draft.to = Some(to);
+                draft.to = to;
                 input
             } else {
                 // The lines say what the variables are called, and without any it does not matter.
@@ -1330,21 +1338,20 @@ impl<'a> Parser<'a, Built> {
                     frame: base.frame.clone(),
                     at: at.clone(),
                 });
-                draft.to = Some(at);
+                draft.to = at;
                 name.clone()
             };
-            for field in fields {
-                let read = FieldRef {
-                    input: input.clone(),
-                    field: field.clone(),
-                };
-                draft.values.push(match base.frame.field(&field) {
+            let (over, _) = self.finish(std::mem::take(draft), header)?;
+            let copies = fields.into_iter().map(|field| {
+                let read = FieldRef::new(&input, &field);
+                let value = match base.frame.field(&field) {
                     Some(FieldType::Index(_)) => Body::Index(Subscript::Through(read)),
                     _ => Body::Term(Term::value(Expr::Field(read))),
-                });
-                draft.names.push(field.clone());
-                outputs.push((field, None));
-            }
+                };
+                (field, None, value)
+            });
+            let copied = Statement::over(over, copies.collect());
+            (lines.outputs, lines.bare) = (copied.outputs, copied.bare);
             has_lines = self.text.eat("+");
         }
         let Some(header) = header else {
@@ -1355,46 +1362,35 @@ impl<'a> Parser<'a, Built> {
         if has_lines {
             self.text.expect("{")?;
             while !self.text.eat("}") {
-                self.line(&header, &mut branches, &mut outputs, &mut arrows)?;
+                self.line(&header, &mut lines)?;
             }
         }
 
-        let mut orders = Vec::new();
-        let mut finished = Vec::new();
-        for draft in branches {
-            if draft.to.is_none() {
-                return left.at.error(format!("{} has no line", left.name));
-            }
-            if draft.values.len() != outputs.len() {
-                return left.at.error(format!(
-                    "each branch of {} has a line for every field",
-                    left.name
-                ));
-            }
-            let (branch, order) = self.finish(draft, &header)?;
-            finished.push(branch);
-            orders.push(order);
-        }
-        let frame = match Frame::index(Statement {
-            branches: finished,
+        let Lines {
             outputs,
-        }) {
+            arrows,
+            bare,
+            unordered,
+        } = lines;
+        if outputs.is_empty() && bare.is_none() {
+            return left.at.error(format!("{} has no line", left.name));
+        }
+        let frame = match Frame::index(Statement { outputs, bare }) {
             Ok(frame) => frame,
             Err(error) => return left.at.error(format!("{}: {error}", left.name)),
         };
         let FrameKind::Index(statement) = frame.kind() else {
             unreachable!("a statement was built");
         };
-        for (branch, has_order) in statement.branches.iter().zip(orders) {
-            for ((name, aggregator), value) in statement.outputs.iter().zip(&branch.values) {
-                if let Body::Term(term) = value
-                    && !has_order
-                    && needs_order(branch, aggregator.as_ref(), term)
-                {
-                    return left.at.error(format!(
-                        "what {name} gets depends on the order of its variables, so they have to be after `over`"
-                    ));
-                }
+        for (at, name, line) in unordered {
+            let output = statement.output(&name).expect("it has a line");
+            let Line { over, value } = &output.lines[line];
+            if let Body::Term(term) = value
+                && needs_order(over, output.aggregator.as_ref(), term)
+            {
+                return at.error(format!(
+                    "what {name} gets depends on the order of its variables, so they have to be after `over`"
+                ));
             }
         }
         for (at, name, arrow) in &arrows {
@@ -1413,48 +1409,21 @@ impl<'a> Parser<'a, Built> {
     }
 
     /// `x[r] <- mean(E.DP[r, c])  over …  for …  where …`
-    fn line(
-        &mut self,
-        header: &[(Name, Dimension)],
-        branches: &mut Vec<Draft<'a>>,
-        outputs: &mut Vec<(Name, Option<Name>)>,
-        arrows: &mut Vec<(Cursor<'a>, Name, Option<Arrow<'a>>)>,
-    ) -> Result<()> {
+    fn line(&mut self, header: &[(Name, Dimension)], lines: &mut Lines<'a>) -> Result<()> {
         let at = self.text;
+        let mut draft = Draft::default();
         if self.text.next_is("[") {
             // Only a place that is written to, in a frame without fields.
-            if !outputs.is_empty() {
+            if !lines.outputs.is_empty() || lines.bare.is_some() {
                 return self.text.expected("the name of a field");
             }
-            if branches.last().is_some_and(|draft| draft.to.is_some()) {
-                branches.push(Draft::default());
-            }
-            let draft = branches.last_mut().expect("there is one");
-            draft.to = Some(self.subscripts(draft, header)?);
-            let nothing = Body::Term(Term::of(vec![]));
-            return self.clauses(draft, nothing).map(|_| ());
+            draft.to = self.subscripts(&mut draft, header)?;
+            self.clauses(&mut draft, Body::Term(Term::of(vec![])))?;
+            lines.bare = Some(self.finish(draft, header)?.0);
+            return Ok(());
         }
         let name = self.text.name()?;
-        if branches
-            .last()
-            .is_some_and(|draft| draft.names.contains(&name))
-        {
-            branches.push(Draft::default());
-        }
-        let is_first = branches.len() == 1;
-        let draft = branches.last_mut().expect("there is one");
-        let place = draft.names.len();
-        if !is_first && outputs.get(place).is_none_or(|(first, _)| *first != name) {
-            return at.error("every branch has the same fields in one order");
-        }
-        let to = self.subscripts(draft, header)?;
-        match &draft.to {
-            None => draft.to = Some(to),
-            Some(first) if *first != to => {
-                return at.error("the lines of a branch write to one place, and this is another");
-            }
-            Some(_) => {}
-        }
+        draft.to = self.subscripts(&mut draft, header)?;
         let mut arrow = None;
         if self.text.eat(":") {
             arrow = Some(self.field_arrow()?);
@@ -1468,7 +1437,7 @@ impl<'a> Parser<'a, Built> {
                 if !args.is_empty() {
                     self.text.expect(",")?;
                 }
-                args.push(self.expr(draft)?);
+                args.push(self.expr(&mut draft)?);
             }
             aggregator = Some(function);
             Body::Term(Term::of(args))
@@ -1478,19 +1447,36 @@ impl<'a> Parser<'a, Built> {
                 return self.text.error("a scan is not built yet");
             }
             match arrow.as_ref().is_some_and(|arrow| !arrow.is_call) {
-                true => Body::Index(self.subscript(draft, None)?),
-                false => Body::Term(Term::value(self.expr(draft)?)),
+                true => Body::Index(self.subscript(&mut draft, None)?),
+                false => Body::Term(Term::value(self.expr(&mut draft)?)),
             }
         };
-        arrows.push((at, name.clone(), arrow));
-        let value = self.clauses(draft, value)?;
-        if is_first {
-            outputs.push((name.clone(), aggregator));
-        } else if outputs[place].1 != aggregator {
-            return at.error(format!("{name} has another aggregator in the first branch"));
+        lines.arrows.push((at, name.clone(), arrow));
+        let value = self.clauses(&mut draft, value)?;
+        let (over, has_order) = self.finish(draft, header)?;
+        // A frame that starts with none of the fields of another has these.
+        lines.bare = None;
+        let mut known = lines.outputs.iter_mut();
+        let output = match known.find(|output| output.name == name) {
+            Some(output) if output.aggregator != aggregator => {
+                return at.error(format!(
+                    "the first line of {name} combines its values in another way"
+                ));
+            }
+            Some(output) => output,
+            None => {
+                lines.outputs.push(Output {
+                    name: name.clone(),
+                    aggregator,
+                    lines: vec![],
+                });
+                lines.outputs.last_mut().expect("it was added")
+            }
+        };
+        if !has_order {
+            lines.unordered.push((at, name, output.lines.len()));
         }
-        draft.names.push(name);
-        draft.values.push(value);
+        output.lines.push(Line { over, value });
         Ok(())
     }
 
@@ -1582,8 +1568,7 @@ impl<'a> Parser<'a, Built> {
         })
     }
 
-    /// Read the subscripts of a frame, and add an input that is read there. Returns what the branch calls
-    /// it.
+    /// Read the subscripts of a frame, and add an input that is read there. Returns what the loop calls it.
     fn input(&mut self, draft: &mut Draft<'a>, name: &Name) -> Result<Name> {
         let Built { frame, roles } = self.frames[name].clone();
         // Before those that its subscripts go through.
@@ -1661,26 +1646,19 @@ impl<'a> Parser<'a, Built> {
         Ok(Subscript::Var(name))
     }
 
-    /// A branch, and whether it says in which order its reduced variables are.
-    fn finish(
-        &self,
-        draft: Draft<'a>,
-        header: &[(Name, Dimension)],
-    ) -> Result<(Branch<Expr>, bool)> {
+    /// A loop, and whether it says in which order its reduced variables are.
+    fn finish(&self, draft: Draft<'a>, header: &[(Name, Dimension)]) -> Result<(Loop, bool)> {
         let Draft {
             vars,
             inputs,
             to,
             over,
-            values,
-            ..
         } = draft;
-        let mut branch = Branch {
+        let mut found = Loop {
             vars: vec![],
             inputs,
             clauses: vec![],
-            values,
-            to: to.unwrap_or_default(),
+            to,
         };
         // Those that say where to write, in order.
         let mut kept: Vec<&Name> = Vec::new();
@@ -1697,11 +1675,11 @@ impl<'a> Parser<'a, Built> {
             }
         }
         for (role, _) in header {
-            branch
+            found
                 .to
                 .get(role)
                 .into_iter()
-                .for_each(|at| keep(&branch.inputs, at, &mut kept));
+                .for_each(|at| keep(&found.inputs, at, &mut kept));
         }
         let mut reduced: Vec<&Name> = vars
             .iter()
@@ -1716,7 +1694,7 @@ impl<'a> Parser<'a, Built> {
                 .map(|known| known.order)
         };
         let is_under = |var: &&Name, other: &&Name| {
-            let parents = branch.parents(&Subscript::Var((*var).clone()));
+            let parents = found.parents(&Subscript::Var((*var).clone()));
             let mut parents = parents.values();
             parents.any(|parent| parent.vars().contains(other))
         };
@@ -1733,7 +1711,7 @@ impl<'a> Parser<'a, Built> {
                 continue;
             }
             if ordered.is_some_and(|first| first != names) {
-                return at.error("another line of this branch has its variables in another order");
+                return at.error("this line has its variables in another order before");
             }
             ordered = Some(names);
         }
@@ -1745,10 +1723,10 @@ impl<'a> Parser<'a, Built> {
         let vars = in_order
             .filter_map(|var| vars.iter().find(|(other, _)| other == var))
             .cloned();
-        branch.vars = vars.collect();
+        found.vars = vars.collect();
         let clauses = reduced.iter().map(|var| (var.clone(), Clause::Reduce));
-        branch.clauses = clauses.collect();
-        Ok((branch, ordered.is_some()))
+        found.clauses = clauses.collect();
+        Ok((found, ordered.is_some()))
     }
 }
 

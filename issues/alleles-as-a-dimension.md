@@ -1,5 +1,7 @@
 # Make alleles a dimension
 
+Blocked by: `issues/group-the-lines-of-a-statement.md`
+
 ## The problem
 
 The design says that `LA` holds coordinates of an allele dimension (`docs/topics/combiner.html#alleles-as-a-dimension`), and that a named allele dimension is the first extension beyond two (`docs/modules/layout.html#more-than-two-dimensions`).
@@ -23,10 +25,12 @@ C  [variant, sample, copy : range in (variant, sample)] {elem: -> allele} = elem
 F  [variant, allele]         = { ac[v, C.elem[v, s, i]] <- count() }
 F1 [sample] = {
   deep[s]         <- count()  where V.DP[v, s] >= 20
-  n_singleton[s]  <- count()  where F.ac[v, C.elem[v, s, i]] == 1 and A.is_alt[v, C.elem[v, s, i]]
+  n_singleton[s]  <- count()  where (F.ac[v, C.elem[v, s, i]] == 1) & A.is_alt[v, C.elem[v, s, i]]
   n_transition[s] <- count()  where A.kind[v, C.elem[v, s, i]] == 'ti'
 }
 ```
+
+The lines of `F1` go over different variables: `deep` over the calls, and the others over the copies in them (`docs/modules/frames.html#lines-decision`).
 
 The depths are `AD[v, s, a]`, over `[variant, sample, allele]`.
 
@@ -115,8 +119,20 @@ The frames, the text and `model` have it.
 
 Still to decide or to build:
 
-- **`V.GT` is read as a `call -> allele`, and `allele` is made from `R.alleles`.** A stored field can only hold coordinates of a dimension that is stored too. So a VDS has a frame over `[variant, allele]`, and the array `alleles` is how one of its fields is stored. The other way is a lookup of a plain `GT` by number.
-- **The view is not materialized.** The scheduled header marks `copy` as packed in a call, so `lower` reads there that a loop over `copy` runs inside a kernel.
+- **`elements(R.alleles)` lists the alleles** (agreed). The array stays, because it is in the row key and scripts read it. When `GT` is stored as a `call -> allele`, its read names that frame as what lists `allele`, so a read has to accept the elements of a stored array there. Fields such as `AF` can later be stored over the same dimension.
+  The alternative is a stored frame over `[variant, allele]`, with the array as the layout of one of its fields.
+- **In the scheduled IR `elem` is a field of the calls' own relation that takes no column** (agreed), and so are the elements of `R.alleles`:
+
+  ```
+  C = G + { elem[strip, c][sparse r : row, i]: -> allele = elements(G.GT[strip, c][r]) }
+  ```
+
+  So a loop over the copies is a loop over places inside a value, and expressions are the same as in the unscheduled form.
+  The alternatives: a real column, which is about twice as long as the calls. Or the copy as a subscript, `G.GT[strip, c][r][i]`: then erasing the schedule has to invent the frame `C`, and every reader depends on how the call is stored.
+- **A number with no allele is found in the kernels that read or write at an allele** (agreed), so that the lookup by number costs nothing.
+  The catch: a bad call that is only asked `is_het` raises no error, though `model` raises one. A page has to state this exception.
+  The alternative is a check in the lookup, which takes one more join.
+- **The kind of an allele** should be a function of two strings, `allele_kind(ref, alt)`, in place of `allele_kinds(R.alleles[r])[pos]`.
 - **Other values that hold coordinates,** such as `LA` as an `array -> allele`, and a call inside a struct. The rule is the same for each.
 - **Phasing** (`docs/modules/frames.html#phasing`), as an index field from a copy to a haplotype of its phase set:
 
@@ -184,7 +200,8 @@ Stop after each one to show what it taught us.
 
 1. Rewrite `sample_qc` (`crates/core/src/testing/sparse.rs`), and check it against `crates/core/fixtures/sparse_methods.json`. The results must not change.
    `V.GT` is still computed by `lgt_to_gt` from `LGT` and `LA`, and then looked up by number.
-   First decide how the scheduled IR writes a call that holds coordinates, and which frame lists the alleles.
+   The program is there, as `SAMPLE_QC_OVER_ALLELES`, and agrees with Hail 2 in `model`.
+   What is missing is the copies in `restrict`, `schedule` and `lower`.
    Time it against the functions it replaces. If it takes more than about 1.5 times as long, show that before going further, and look for a special case.
 2. Local alleles as layout: the sparse level over `allele`, `GT` stored by place in it, and the rule for `is_het`. The program then reads `GT`, and `lgt_to_gt` is gone from it.
    First settle the notation, and whether `local` is better as a role of the scheduled IR.

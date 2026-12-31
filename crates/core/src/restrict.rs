@@ -12,8 +12,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::frames::{
-    Action, Cell, FieldType, Frame, FrameError, FrameKind, NO_BLOCKS, NO_RAGGED, Place, Rewrite,
-    Statement, Subscript, rebuild, rebuild_made,
+    Action, Body, Cell, FieldType, Frame, FrameError, FrameKind, Loop, NO_BLOCKS, NO_RAGGED, Place,
+    Rewrite, Statement, Subscript, rebuild, rebuild_line, rebuild_lines, rebuild_made,
 };
 use crate::types::{HailType, Name};
 
@@ -187,20 +187,27 @@ fn carried_by<'a>(
 /// The fields a statement reads for some of its outputs, index fields included.
 fn reads(statement: &Statement, output: &dyn Fn(&Name) -> bool) -> Vec<(Frame, Name)> {
     let mut reads = Vec::new();
-    for branch in &statement.branches {
-        let frame = |input: &Name| Cell::of(branch, input).frame;
-        for ((name, _), body) in statement.outputs.iter().zip(&branch.values) {
-            if output(name) {
-                let fields = body.fields_read().into_iter();
-                reads.extend(fields.map(|field| (frame(&field.input), field.field)));
-            }
-        }
-        let inputs = branch.inputs.iter().flat_map(|input| input.at.values());
-        for at in inputs.chain(branch.to.values()) {
+    let mut add = |over: &Loop, value: Option<&Body>| {
+        let frame = |input: &Name| Cell::of(over, input).frame;
+        let fields = value.into_iter().flat_map(Body::fields_read);
+        reads.extend(fields.map(|field| (frame(&field.input), field.field)));
+        let inputs = over.inputs.iter().flat_map(|input| input.at.values());
+        for at in inputs.chain(over.to.values()) {
             if let Subscript::Through(field) = at {
                 reads.push((frame(&field.input), field.field.clone()));
             }
         }
+    };
+    let mut is_bare = true;
+    for of in statement.outputs.iter().filter(|of| output(&of.name)) {
+        is_bare = false;
+        for line in &of.lines {
+            add(&line.over, Some(&line.value));
+        }
+    }
+    // The coordinates are needed all the same.
+    if let (true, Some(over)) = (is_bare, statement.loops().next()) {
+        add(over, None);
     }
     reads
 }
@@ -260,9 +267,9 @@ impl Gather {
                     unreachable!("{NO_BLOCKS}")
                 }
                 FrameKind::Index(statement) => {
-                    for branch in &statement.branches {
-                        for input in &branch.inputs {
-                            let cell = Cell::of(branch, &input.name);
+                    for over in statement.loops() {
+                        for input in &over.inputs {
+                            let cell = Cell::of(over, &input.name);
                             readers.entry(cell.frame.clone()).or_default().push(cell);
                         }
                     }
@@ -307,22 +314,21 @@ impl Gather {
         else {
             unreachable!("a computed frame moves through a filter")
         };
-        let Subscript::Var(var) = &statement.branches[0].to[&self.role] else {
-            unreachable!("it writes to its own variables")
-        };
         let (_, new) = self.filter.only_role()?;
-        // What it read at the old coordinate is now at the one the new coordinate came from.
-        let old = |name: &Name| {
-            let at = Place::Var(name.clone());
-            if name == var {
-                Place::Through(Cell::alone(&self.filter, at).into(), index.clone())
-            } else {
-                at
-            }
-        };
-        rebuild(
-            statement,
-            &Rewrite {
+        rebuild_lines(statement, &|_| true, &|over, value| {
+            let Subscript::Var(var) = &over.to[&self.role] else {
+                unreachable!("it writes to its own variables")
+            };
+            // What it read at the old coordinate is now at the one the new coordinate came from.
+            let old = |name: &Name| {
+                let at = Place::Var(name.clone());
+                if name == var {
+                    Place::Through(Cell::alone(&self.filter, at).into(), index.clone())
+                } else {
+                    at
+                }
+            };
+            let by = Rewrite {
                 keeps: &|_| true,
                 over: &|name, over| {
                     if name == var {
@@ -342,8 +348,9 @@ impl Gather {
                     }
                 },
                 frame: &Frame::clone,
-            },
-        )
+            };
+            rebuild_line(over, value, &by)
+        })
     }
 
     fn instead(&self, cell: &Cell, moved: &Frame) -> Cell {
@@ -396,18 +403,20 @@ fn are_copies(frame: &Frame) -> bool {
         return frame.given().is_some_and(are_copies);
     };
     let mut outputs = statement.outputs.iter();
-    outputs.all(|(name, _)| {
+    outputs.all(|output| {
         let (role, _) = frame.only_role().expect("what a filter is made from");
         let cell = Cell::alone(frame, Place::Var(role.clone()));
-        cell.source(name).0.frame != *frame
+        cell.source(&output.name).0.frame != *frame
     })
 }
 
-/// Whether a frame is computed by one branch that writes to its own variables.
+/// Whether each field of a frame is computed by one line, and that writes to its own variables.
 fn is_over_its_variables(frame: &Frame) -> bool {
     let FrameKind::Index(statement) = frame.kind() else {
         return false;
     };
     let is_var = |at: &Subscript| matches!(at, Subscript::Var(_));
-    matches!(&statement.branches[..], [branch] if branch.to.values().all(is_var))
+    let mut lines = statement.outputs.iter().map(|output| output.lines.len());
+    let mut loops = statement.loops();
+    lines.all(|lines| lines == 1) && loops.all(|over| over.to.values().all(is_var))
 }

@@ -12,8 +12,8 @@ use std::fmt::{self, Formatter, from_fn};
 use super::header::{after_needed, only_over};
 use super::parse::BASE_PAIRS;
 use super::{
-    Action, Body, Branch, Cell, Dimension, DimensionKind, FieldType, Frame, FrameKind, Header,
-    IndexType, Input, Key, Match, Measure, Parents, Place, SourceId, Statement, Subscript, Term,
+    Action, Body, Cell, Dimension, DimensionKind, FieldType, Frame, FrameKind, Header, IndexType,
+    Input, Key, Loop, Match, Measure, Output, Parents, Place, SourceId, Statement, Subscript, Term,
 };
 use crate::aggregators;
 use crate::expr::{FieldRef, TypedExpr, TypedKind};
@@ -233,8 +233,8 @@ pub(super) fn block(f: &mut Formatter<'_>, branches: &[Vec<String>]) -> fmt::Res
 }
 
 /// Whether what an output gets depends on the order of several reduced variables.
-pub(super) fn needs_order(branch: &Branch, aggregator: Option<&Name>, term: &Term) -> bool {
-    branch.clauses.len() > 1 && is_ordered(aggregator, term)
+pub(super) fn needs_order(over: &Loop, aggregator: Option<&Name>, term: &Term) -> bool {
+    over.clauses.len() > 1 && is_ordered(aggregator, term)
 }
 
 /// Whether what an aggregator gives depends on the order of what it is given.
@@ -262,7 +262,7 @@ struct Named<'a> {
     order: (usize, usize),
 }
 
-/// The inputs of a branch, in the order in which the text first reads them.
+/// The inputs of a loop, in the order in which the text first reads them.
 struct Inputs<'a> {
     /// Those that a value is read from, or a coordinate to write to.
     read: Vec<&'a Input>,
@@ -271,36 +271,36 @@ struct Inputs<'a> {
 }
 
 impl<'a> Inputs<'a> {
-    fn new(statement: &'a Statement, branch: &'a Branch) -> Inputs<'a> {
+    /// Those of a line with this value, or of a loop that has none.
+    fn new(over: &'a Loop, value: Option<&'a Body>) -> Inputs<'a> {
         let mut read = Vec::new();
-        if statement.outputs.is_empty()
-            && let Some(copied) = Copied::new(statement)
+        if value.is_none()
+            && let Some(input) = same_coordinates(over)
         {
             return Inputs {
-                read: vec![copied.input],
+                read: vec![input],
                 listing: vec![],
             };
         }
-        for to in branch.to.values() {
-            add_subscript(branch, to, &mut read);
+        for to in over.to.values() {
+            add_subscript(over, to, &mut read);
         }
-        for value in &branch.values {
-            match value {
-                Body::Term(term) => {
-                    each_field(term, &mut |field| add(branch, &field.input, &mut read))
-                }
-                Body::Index(subscript) => add_subscript(branch, subscript, &mut read),
+        match value {
+            Some(Body::Term(term)) => {
+                each_field(term, &mut |field| add(over, &field.input, &mut read));
             }
+            Some(Body::Index(subscript)) => add_subscript(over, subscript, &mut read),
+            None => {}
         }
         let unlisted = |is_reduced: bool| {
-            let vars = branch.vars.iter().map(|(var, _)| var);
-            let vars = vars.filter(move |var| branch.is_reduced(var) == is_reduced);
+            let vars = over.vars.iter().map(|(var, _)| var);
+            let vars = vars.filter(move |var| over.is_reduced(var) == is_reduced);
             vars.filter(|var| !read.iter().any(|input| lists(input, var)))
                 .collect()
         };
-        let all: Vec<&Input> = branch.inputs.iter().collect();
-        let [over, kept] = listing(branch, &all, unlisted(true), unlisted(false));
-        let listing = [over, kept]
+        let all: Vec<&Input> = over.inputs.iter().collect();
+        let [reduced, kept] = listing(over, &all, unlisted(true), unlisted(false));
+        let listing = [reduced, kept]
             .concat()
             .into_iter()
             .map(|(input, _)| input)
@@ -309,10 +309,10 @@ impl<'a> Inputs<'a> {
     }
 
     /// All of them, with those that a subscript of one goes through.
-    fn all(&self, branch: &'a Branch) -> Vec<&'a Input> {
+    fn all(&self, over: &'a Loop) -> Vec<&'a Input> {
         let mut all = self.read.clone();
         for input in &self.listing {
-            add(branch, &input.name, &mut all);
+            add(over, &input.name, &mut all);
         }
         all
     }
@@ -331,14 +331,14 @@ type Listed<'a> = Vec<(&'a Input, Vec<&'a Name>)>;
 /// The inputs that are needed to list some variables: those that list a reduced one, and then those that
 /// list a kept one that none of the first does. What a subscript goes through lists variables too.
 fn listing<'a>(
-    branch: &'a Branch,
+    over: &'a Loop,
     inputs: &[&'a Input],
     reduced: Vec<&'a Name>,
     mut kept: Vec<&'a Name>,
 ) -> [Listed<'a>; 2] {
     let with_its_own = |input: &Input| {
         let mut all = Vec::new();
-        add(branch, &input.name, &mut all);
+        add(over, &input.name, &mut all);
         all
     };
     let is_in = |input: &Input, var: &Name| {
@@ -356,10 +356,10 @@ fn listing<'a>(
         }
         needed
     };
-    let over = needed(reduced);
-    kept.retain(|var| !over.iter().any(|(input, _)| is_in(input, var)));
+    let reduced = needed(reduced);
+    kept.retain(|var| !reduced.iter().any(|(input, _)| is_in(input, var)));
     let kept = needed(kept);
-    [over, kept]
+    [reduced, kept]
 }
 
 fn each_field<'a>(term: &'a Term, visit: &mut dyn FnMut(&'a FieldRef)) {
@@ -377,25 +377,37 @@ fn each_field<'a>(term: &'a Term, visit: &mut dyn FnMut(&'a FieldRef)) {
 }
 
 /// Add an input and what its subscripts go through. Two that read the same cells are one.
-fn add<'a>(branch: &'a Branch, name: &Name, inputs: &mut Vec<&'a Input>) {
-    let cell = Cell::of(branch, name);
+fn add<'a>(over: &'a Loop, name: &Name, inputs: &mut Vec<&'a Input>) {
+    let cell = Cell::of(over, name);
     if inputs
         .iter()
-        .any(|input| Cell::of(branch, &input.name) == cell)
+        .any(|input| Cell::of(over, &input.name) == cell)
     {
         return;
     }
-    let input = branch.input(name).expect("the type checker found it");
+    let input = over.input(name).expect("the type checker found it");
     inputs.push(input);
     for at in input.at.values() {
-        add_subscript(branch, at, inputs);
+        add_subscript(over, at, inputs);
     }
 }
 
-fn add_subscript<'a>(branch: &'a Branch, subscript: &Subscript, inputs: &mut Vec<&'a Input>) {
+fn add_subscript<'a>(over: &'a Loop, subscript: &Subscript, inputs: &mut Vec<&'a Input>) {
     if let Subscript::Through(field) = subscript {
-        add(branch, &field.input, inputs);
+        add(over, &field.input, inputs);
     }
+}
+
+/// The loops of a statement, each with the value of its line.
+fn lines(statement: &Statement) -> impl Iterator<Item = (&Loop, Option<&Body>)> {
+    let lines = statement.outputs.iter().flat_map(|output| &output.lines);
+    let lines = lines.map(|line| (&line.over, Some(&line.value)));
+    lines.chain(statement.bare.iter().map(|over| (over, None)))
+}
+
+/// An input that has the coordinates that a loop writes to.
+fn same_coordinates(over: &Loop) -> Option<&Input> {
+    over.inputs.iter().find(|input| input.at == over.to)
 }
 
 fn frames(action: &Action) -> Vec<&Frame> {
@@ -405,8 +417,8 @@ fn frames(action: &Action) -> Vec<&Frame> {
         }
         let inputs = match frame.kind() {
             FrameKind::Index(statement) => {
-                let branches = statement.branches.iter();
-                let inputs = branches.flat_map(|branch| Inputs::new(statement, branch).all(branch));
+                let inputs = lines(statement);
+                let inputs = inputs.flat_map(|(over, value)| Inputs::new(over, value).all(over));
                 inputs.map(|input| &input.frame).collect()
             }
             _ => frame.inputs(),
@@ -425,6 +437,7 @@ fn frames(action: &Action) -> Vec<&Frame> {
 /// The outputs that a statement starts with which are fields of one input under their own names, all
 /// read at one place.
 struct Copied<'a> {
+    over: &'a Loop,
     input: &'a Input,
     count: usize,
     /// Whether they are read at the coordinates that they are written to.
@@ -433,12 +446,17 @@ struct Copied<'a> {
 
 impl<'a> Copied<'a> {
     fn new(statement: &'a Statement) -> Option<Copied<'a>> {
-        let [branch] = &statement.branches[..] else {
-            return None;
-        };
-        let copied = |i: usize| {
-            let (name, aggregator) = &statement.outputs[i];
-            let field = match &branch.values[i] {
+        if let Some(over) = &statement.bare {
+            return Some(Copied {
+                over,
+                input: same_coordinates(over)?,
+                count: 0,
+                is_same_place: true,
+            });
+        }
+        let copied = |output: &'a Output| {
+            let line = output.only_line()?;
+            let field = match &line.value {
                 Body::Term(Term { args, .. }) => match args.first()?.kind() {
                     TypedKind::Field(field) => field,
                     _ => return None,
@@ -446,44 +464,40 @@ impl<'a> Copied<'a> {
                 Body::Index(Subscript::Through(field)) => field,
                 Body::Index(Subscript::Var(_)) => return None,
             };
-            (aggregator.is_none() && field.field == *name).then_some(&field.input)
+            let is_copy = output.aggregator.is_none() && field.field == output.name;
+            is_copy.then_some((&line.over, &field.input))
         };
-        if statement.outputs.is_empty() {
-            // Any input will do that has the same coordinates.
-            let input = branch.inputs.iter().find(|input| input.at == branch.to)?;
-            return Some(Copied {
-                input,
-                count: 0,
-                is_same_place: true,
-            });
-        }
-        let input = branch.input(copied(0)?).ok()?;
-        let cell = Cell::of(branch, &input.name);
-        let is_there = |name: &Name| *name == input.name || Cell::of(branch, name) == cell;
-        let count = (0..statement.outputs.len())
-            .take_while(|i| copied(*i).is_some_and(is_there))
+        let (over, name) = copied(&statement.outputs[0])?;
+        let input = over.input(name).ok()?;
+        let cell = Cell::of(over, &input.name);
+        let is_there =
+            |(other, name): (&Loop, &Name)| other.to == over.to && Cell::of(other, name) == cell;
+        let outputs = statement.outputs.iter();
+        let count = outputs
+            .take_while(|output| copied(output).is_some_and(is_there))
             .count();
 
         let own = |at: &Subscript| match at {
             Subscript::Var(var) => Some(var.clone()),
             Subscript::Through(_) => None,
         };
-        let vars: Vec<Name> = branch.to.values().map(own).collect::<Option<_>>()?;
+        let vars: Vec<Name> = over.to.values().map(own).collect::<Option<_>>()?;
         if vars.iter().collect::<HashSet<_>>().len() < vars.len() {
             return None;
         }
-        let is_same_place = input.at == branch.to;
+        let is_same_place = input.at == over.to;
         if !is_same_place {
             // Then the dimensions say which variable is written where.
             let mut read = Vec::new();
-            add(branch, &input.name, &mut read);
-            let over: HashSet<&Dimension> = branch.vars.iter().map(|(_, over)| over).collect();
+            add(over, &input.name, &mut read);
+            let dimensions: HashSet<&Dimension> = over.vars.iter().map(|(_, of)| of).collect();
             let is_read = |var: &Name| read.iter().any(|input| lists(input, var));
-            if over.len() < branch.vars.len() || !vars.iter().all(is_read) {
+            if dimensions.len() < over.vars.len() || !vars.iter().all(is_read) {
                 return None;
             }
         }
         Some(Copied {
+            over,
             input,
             count,
             is_same_place,
@@ -538,11 +552,10 @@ impl<'a> Names<'a> {
         };
         for frame in &frames {
             if let FrameKind::Index(statement) = frame.kind() {
-                for branch in &statement.branches {
-                    let (reduced, kept): (Vec<_>, Vec<_>) = branch
-                        .vars
-                        .iter()
-                        .partition(|(var, _)| branch.is_reduced(var));
+                for over in statement.loops() {
+                    let vars = over.vars.iter();
+                    let (reduced, kept): (Vec<_>, Vec<_>) =
+                        vars.partition(|(var, _)| over.is_reduced(var));
                     kept.iter()
                         .chain(&reduced)
                         .for_each(|(_, over)| add_given(over));
@@ -891,79 +904,69 @@ impl<'a> Names<'a> {
             write!(f, " {}", self.header(frame))?;
         }
         f.write_str(" = ")?;
-        let mut lines: Vec<Vec<String>> = Vec::new();
-        for branch in &statement.branches {
-            let written = WrittenBranch::new(self, frame, statement, branch);
-            let first = copied.as_ref().map_or(0, |copied| copied.count);
-            let outputs = first..statement.outputs.len();
-            lines.push(match copied.is_none() && outputs.is_empty() {
-                true => vec![written.place()],
-                false => outputs.map(|i| written.line(i)).collect(),
-            });
-            if let Some(Copied {
-                input,
-                count,
-                is_same_place,
-            }) = &copied
-            {
-                write!(f, "{}", Written(&self.of[&input.frame]))?;
-                if !is_same_place
-                    || *count < input.frame.fields().count()
-                    || !written.are_in_order(input, *count)
-                {
-                    write!(
-                        f,
-                        ".{{{}}}",
-                        listed(statement.outputs[..*count].iter().map(|(name, _)| name))
-                    )?;
-                }
-                if !is_same_place {
-                    f.write_str(&written.subscripts(&input.frame, |role| &input.at[role]))?;
-                }
-                if *count == statement.outputs.len() {
-                    return writeln!(f);
-                }
-                f.write_str(" + ")?;
+        let count = copied.as_ref().map_or(0, |copied| copied.count);
+        if let Some(Copied {
+            over,
+            input,
+            is_same_place,
+            ..
+        }) = copied
+        {
+            write!(f, "{}", Written(&self.of[&input.frame]))?;
+            let outputs = statement.outputs[..count].iter();
+            let names = outputs.map(|output| &output.name);
+            let has_all = count >= input.frame.fields().count();
+            let is_whole = has_all && names.clone().eq(input.frame.fields().map(|(name, _)| name));
+            if !is_same_place || !is_whole {
+                write!(f, ".{{{}}}", listed(names))?;
+            }
+            if !is_same_place {
+                let value = statement.outputs[0].only_line().map(|line| &line.value);
+                let written = WrittenLine::new(self, frame, over, value);
+                f.write_str(&written.subscripts(&input.frame, |role| &input.at[role]))?;
+            }
+            if count == statement.outputs.len() {
+                return writeln!(f);
+            }
+            f.write_str(" + ")?;
+        }
+        let mut lines: Vec<String> = Vec::new();
+        for output in &statement.outputs[count..] {
+            for line in &output.lines {
+                let written = WrittenLine::new(self, frame, &line.over, Some(&line.value));
+                lines.push(written.line(output, &line.value));
             }
         }
-        block(f, &lines)?;
+        if let Some(over) = &statement.bare {
+            lines.push(WrittenLine::new(self, frame, over, None).place());
+        }
+        block(f, &[lines])?;
         writeln!(f)
     }
 }
 
-/// A branch, with what the text calls its variables.
-struct WrittenBranch<'a> {
+/// The loop of a line, with what the text calls its variables.
+struct WrittenLine<'a> {
     names: &'a Names<'a>,
     frame: &'a Frame,
-    statement: &'a Statement,
-    branch: &'a Branch,
+    over: &'a Loop,
     inputs: Inputs<'a>,
     vars: HashMap<&'a Name, String>,
-    /// Whether what some output gets depends on the order of the variables.
-    is_ordered: bool,
 }
 
-impl<'a> WrittenBranch<'a> {
+impl<'a> WrittenLine<'a> {
     fn new(
         names: &'a Names<'a>,
         frame: &'a Frame,
-        statement: &'a Statement,
-        branch: &'a Branch,
-    ) -> WrittenBranch<'a> {
-        let inputs = Inputs::new(statement, branch);
-        let mut outputs = statement.outputs.iter().zip(&branch.values);
-        let is_ordered = outputs.any(|((_, aggregator), value)| match value {
-            Body::Term(term) => needs_order(branch, aggregator.as_ref(), term),
-            Body::Index(_) => false,
-        });
-        let mut written = WrittenBranch {
+        over: &'a Loop,
+        value: Option<&'a Body>,
+    ) -> WrittenLine<'a> {
+        let mut written = WrittenLine {
             names,
             frame,
-            statement,
-            branch,
-            inputs,
+            over,
+            inputs: Inputs::new(over, value),
             vars: HashMap::new(),
-            is_ordered,
         };
         written.name_variables();
         written
@@ -988,15 +991,15 @@ impl<'a> WrittenBranch<'a> {
             }
         };
         for (role, _) in self.names.roles(self.frame) {
-            add(&self.branch.to[role]);
+            add(&self.over.to[role]);
         }
-        for input in self.inputs.all(self.branch) {
+        for input in self.inputs.all(self.over) {
             for (role, _) in self.names.roles(&input.frame) {
                 add(&input.at[role]);
             }
         }
         let over = |var: &Name| {
-            let mut vars = self.branch.vars.iter();
+            let mut vars = self.over.vars.iter();
             natural(
                 &vars
                     .find(|(other, _)| other == var)
@@ -1018,12 +1021,6 @@ impl<'a> WrittenBranch<'a> {
             vars.insert(var, name);
         }
         self.vars = vars;
-    }
-
-    /// Whether the first fields of a frame are the first outputs, in one order.
-    fn are_in_order(&self, input: &Input, count: usize) -> bool {
-        let outputs = self.statement.outputs[..count].iter().map(|(name, _)| name);
-        outputs.eq(input.frame.fields().map(|(name, _)| name).take(count))
     }
 
     fn subscript(&self, at: &Subscript) -> String {
@@ -1049,7 +1046,7 @@ impl<'a> WrittenBranch<'a> {
 
     fn read(&self, field: &FieldRef) -> String {
         let input = self
-            .branch
+            .over
             .input(&field.input)
             .expect("the type checker found it");
         let at = self.subscripts(&input.frame, |role| &input.at[role]);
@@ -1065,22 +1062,22 @@ impl<'a> WrittenBranch<'a> {
         from_fn(|f| expr.write(f, &field)).to_string()
     }
 
-    /// Where a branch writes, if there is no output.
+    /// Where it writes, if there is no value.
     fn place(&self) -> String {
-        let at = self.subscripts(self.frame, |role| &self.branch.to[role]);
-        let reduced: Vec<&Name> = self.branch.clauses.iter().map(|(var, _)| var).collect();
-        format!("{at}{}", self.over(&reduced, false))
+        let at = self.subscripts(self.frame, |role| &self.over.to[role]);
+        let reduced: Vec<&Name> = self.over.clauses.iter().map(|(var, _)| var).collect();
+        format!("{at}{}", self.clauses(&reduced, false))
     }
 
-    /// What one output gets.
-    fn line(&self, output: usize) -> String {
-        let (name, aggregator) = &self.statement.outputs[output];
-        let at = self.subscripts(self.frame, |role| &self.branch.to[role]);
+    /// What it gives its field.
+    fn line(&self, output: &Output, value: &'a Body) -> String {
+        let (name, aggregator) = (&output.name, &output.aggregator);
+        let at = self.subscripts(self.frame, |role| &self.over.to[role]);
         let left = format!("{}{at}", Written(name));
-        let term = match &self.branch.values[output] {
+        let term = match value {
             Body::Term(term) => term,
             Body::Index(subscript) => {
-                let lists = self.over(&[], false);
+                let lists = self.clauses(&[], false);
                 return format!(
                     "{left}: {} = {}{lists}",
                     self.names.arrow(self.frame, name).expect("an index field"),
@@ -1098,11 +1095,12 @@ impl<'a> WrittenBranch<'a> {
         };
 
         let mut read = Vec::new();
-        each_field(term, &mut |field| add(self.branch, &field.input, &mut read));
+        each_field(term, &mut |field| add(self.over, &field.input, &mut read));
         let is_read = |var: &Name| read.iter().any(|input| lists(input, var));
-        let reduced = self.branch.clauses.iter().map(|(var, _)| var);
+        let reduced = self.over.clauses.iter().map(|(var, _)| var);
         let unread: Vec<&Name> = reduced.filter(|var| !is_read(var)).collect();
-        let over = self.over(&unread, needs_order(self.branch, aggregator.as_ref(), term));
+        let is_ordered = needs_order(self.over, aggregator.as_ref(), term);
+        let over = self.clauses(&unread, is_ordered);
         let weight = term.weight.as_ref().map(|weight| {
             let word = if *weight.ty() == HailType::Bool {
                 "where"
@@ -1121,32 +1119,33 @@ impl<'a> WrittenBranch<'a> {
 
     /// Which variables a line reduces, if its value does not say so, and the frames that list the
     /// coordinates of those it does not read: `  over r, c in C[c]`. A variable that is kept is there after
-    /// `for`, if no line of the branch reads it.
-    fn over(&self, unread: &[&'a Name], all: bool) -> String {
-        let vars = self.branch.vars.iter().map(|(var, _)| var);
-        let (reduced, kept): (Vec<_>, Vec<_>) = vars.partition(|var| self.branch.is_reduced(var));
+    /// `for`, if the line does not read it. If what it gives depends on the order of its variables, all that it
+    /// reduces are there, in that order.
+    fn clauses(&self, unread: &[&'a Name], is_ordered: bool) -> String {
+        let vars = self.over.vars.iter().map(|(var, _)| var);
+        let (reduced, kept): (Vec<_>, Vec<_>) = vars.partition(|var| self.over.is_reduced(var));
         let mut kept = kept;
         kept.retain(|var| !self.inputs.read.iter().any(|input| lists(input, var)));
         let inputs = [&self.inputs.read[..], &self.inputs.listing[..]].concat();
-        // In the order of their dimensions, or in their own if a line of the branch depends on it.
+        // In the order of their dimensions, or in their own.
         let place = |var: &Name| {
-            let mut vars = self.branch.vars.iter();
+            let mut vars = self.over.vars.iter();
             let (place, over) = vars
                 .by_ref()
                 .enumerate()
                 .find(|(_, (other, _))| other == var)
                 .map(|(i, (_, over))| (i, over))
                 .expect("the type checker found it");
-            let order = match self.is_ordered {
+            let order = match is_ordered {
                 true => (place, 0),
                 false => self.names.dimension(over).order,
             };
             (order, self.vars[var].clone())
         };
         let mut text = String::new();
-        let listed = listing(self.branch, &inputs, unread.to_vec(), kept);
+        let listed = listing(self.over, &inputs, unread.to_vec(), kept);
         for (word, listed) in ["over", "for"].into_iter().zip(listed) {
-            let mut vars: Vec<&Name> = match all && word == "over" {
+            let mut vars: Vec<&Name> = match is_ordered && word == "over" {
                 true => reduced.clone(),
                 false => listed
                     .iter()
@@ -1155,7 +1154,7 @@ impl<'a> WrittenBranch<'a> {
             };
             vars.sort_by_key(|var| place(var));
             vars = after_needed(vars, |var, other| {
-                let parents = self.branch.parents(&Subscript::Var((*var).clone()));
+                let parents = self.over.parents(&Subscript::Var((*var).clone()));
                 parents.values().any(|parent| parent.vars().contains(other))
             });
             if vars.is_empty() {

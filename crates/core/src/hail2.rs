@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use crate::expr::{self, Env, FieldRef, TypeError};
 use crate::frames::{
-    Action, Body, Branch, Clause, Dimension, FieldType, Frame, FrameError, Input, Statement,
+    self, Action, Body, Clause, Dimension, FieldType, Frame, FrameError, Input, Loop, Statement,
     Subscript, THIS, Term,
 };
 use crate::types::{HailType, Name, Value, call, unused_name};
@@ -441,26 +441,29 @@ impl VariantDataset {
         let through = Subscript::Through(FieldRef::new("R", &at_locus));
         reference.at.insert(GENOME.into(), through);
         let to = || [ROW, COL].map(|role| (role.into(), variable(role))).into();
-        let branches = vec![
-            branch(
-                vec![input("V", &self.calls)],
-                to(),
-                &[],
-                called.chain([first(yes(), present())]).collect(),
-            ),
-            branch(
-                vec![input("R", &located), reference],
-                to(),
-                &[],
-                block.chain([first(yes(), covered())]).collect(),
-            ),
-        ];
+        // The call if there is one, and otherwise the block.
+        let of_calls = loop_over(vec![input("V", &self.calls)], to(), &[]);
+        let of_blocks = loop_over(vec![input("R", &located), reference], to(), &[]);
         let exists = unused_name(&names, EXISTS);
         let outputs = names.iter().map(|name| (*name).clone());
         let outputs = outputs.chain([exists.clone()]);
+        let values = called.zip(block);
+        let values = values.chain([(first(yes(), present()), first(yes(), covered()))]);
+        let outputs = outputs.zip(values).map(|(name, (call, block))| {
+            let lines = [(&of_calls, call), (&of_blocks, block)];
+            let lines = lines.map(|(over, value)| {
+                let over = over.clone();
+                frames::Line { over, value }
+            });
+            frames::Output {
+                name,
+                aggregator: Some("first".into()),
+                lines: lines.into(),
+            }
+        });
         let entries = Frame::index(Statement {
-            branches,
-            outputs: outputs.map(|name| (name, Some("first".into()))).collect(),
+            outputs: outputs.collect(),
+            bare: None,
         })?;
         let mt = MatrixTable {
             rows: self.rows.clone(),
@@ -696,16 +699,14 @@ impl MatrixTable {
         let roles = self.entries.roles();
         let over = |var: &str, role: &str| (var.into(), roles[role].clone());
         let args = ["X", "Y"].map(|input| expr::Expr::field(input, field));
-        Frame::index(Statement {
-            branches: vec![Branch {
-                vars: vec![over(ROW, ROW), over(COL, COL), over(OTHER, COL)],
-                inputs: vec![at("X", COL), at("Y", OTHER)],
-                clauses: vec![(ROW.into(), Clause::Reduce)],
-                values: vec![term(args)],
-                to: [(ROW.into(), variable(COL)), (COL.into(), variable(OTHER))].into(),
-            }],
-            outputs: vec![(field.clone(), Some("dot".into()))],
-        })
+        let over = Loop {
+            vars: vec![over(ROW, ROW), over(COL, COL), over(OTHER, COL)],
+            inputs: vec![at("X", COL), at("Y", OTHER)],
+            clauses: vec![(ROW.into(), Clause::Reduce)],
+            to: [(ROW.into(), variable(COL)), (COL.into(), variable(OTHER))].into(),
+        };
+        let dot = (field.clone(), Some("dot".into()), term(args));
+        Frame::index(Statement::over(over, vec![dot]))
     }
 
     /// A name that no field has.
@@ -1244,22 +1245,10 @@ fn write(
     reduced: &[&str],
     outputs: Vec<Output>,
 ) -> Result<Frame, FrameError> {
-    let (values, outputs) = outputs
-        .into_iter()
-        .map(|(name, aggregator, body)| (body, (name, aggregator)))
-        .unzip();
-    Frame::index(Statement {
-        branches: vec![branch(inputs, to, reduced, values)],
-        outputs,
-    })
+    Frame::index(Statement::over(loop_over(inputs, to, reduced), outputs))
 }
 
-fn branch(
-    inputs: Vec<Input>,
-    to: BTreeMap<Name, Subscript>,
-    reduced: &[&str],
-    values: Vec<Body<expr::Expr>>,
-) -> Branch<expr::Expr> {
+fn loop_over(inputs: Vec<Input>, to: BTreeMap<Name, Subscript>, reduced: &[&str]) -> Loop {
     let over = |role: &str| {
         let mut read = inputs
             .iter()
@@ -1268,11 +1257,10 @@ fn branch(
     };
     let vars: Vec<(Name, Dimension)> = [ROW, COL].into_iter().filter_map(over).collect();
     let clauses = reduced.iter().map(|&var| (var.into(), Clause::Reduce));
-    Branch {
+    Loop {
         vars,
         clauses: clauses.collect(),
         inputs,
-        values,
         to,
     }
 }

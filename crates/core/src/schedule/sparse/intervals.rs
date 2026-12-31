@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use super::{Computed, ENTRIES, Entries, Over, Relation, Sparse, input, nested};
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
-    Dimension, Frame, FrameKind, Match, Measure, ReadPart, Scheduled, ScheduledBody,
+    Dimension, Frame, FrameKind, Loop, Match, Measure, ReadPart, Scheduled, ScheduledBody,
     ScheduledInput, ScheduledOutput, ScheduledStatement, Subscript, Target, Term,
 };
 use crate::schedule::{Field, ROWS, Result, copy, in_order, is_points, line, not_built};
@@ -64,11 +64,11 @@ impl Intervals {
     }
 
     /// Whether a subscript is the interval that a point is in.
-    pub(super) fn is_at(&self, statement: &crate::frames::Statement, at: &Subscript) -> bool {
+    pub(super) fn is_at(&self, over: &Loop, at: &Subscript) -> bool {
         let Subscript::Through(field) = at else {
             return false;
         };
-        let mut inputs = statement.branches[0].inputs.iter();
+        let mut inputs = over.inputs.iter();
         let input = inputs.find(|input| input.name == field.input);
         input.is_some_and(|input| input.frame == self.lookup) && field.field == self.index
     }

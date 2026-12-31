@@ -11,8 +11,8 @@
 use std::sync::Arc;
 
 use super::{
-    Branch, Clause, Dimension, DimensionKind, DimensionNode, FieldType, Frame, FrameError,
-    FrameKind, Header, IndexType, Input, Key, SourceId, Statement, Subscript, THIS,
+    Clause, Dimension, DimensionKind, DimensionNode, FieldType, Frame, FrameError, FrameKind,
+    Header, IndexType, Input, Key, Loop, SourceId, Statement, Subscript, THIS,
 };
 use crate::types::{HailType, Name};
 
@@ -83,24 +83,21 @@ fn coordinates(frame: &Frame, role: &Name) -> Result<Frame, FrameError> {
         return Err(FrameError::AtEachPoint(points.label().clone()));
     }
     let here = |role: &Name| (role.clone(), Subscript::Var(role.clone()));
-    Frame::index(Statement {
-        branches: vec![Branch {
-            vars: roles
-                .map(|(role, dimension)| (role.clone(), dimension.clone()))
-                .collect(),
-            inputs: vec![Input {
-                name: THIS.into(),
-                frame: frame.clone(),
-                at: frame.roles().keys().map(here).collect(),
-            }],
-            clauses: others
-                .map(|(role, _)| (role.clone(), Clause::Reduce))
-                .collect(),
-            values: vec![],
-            to: [here(role)].into(),
+    let over = Loop {
+        vars: roles
+            .map(|(role, dimension)| (role.clone(), dimension.clone()))
+            .collect(),
+        inputs: vec![Input {
+            name: THIS.into(),
+            frame: frame.clone(),
+            at: frame.roles().keys().map(here).collect(),
         }],
-        outputs: vec![],
-    })
+        clauses: others
+            .map(|(role, _)| (role.clone(), Clause::Reduce))
+            .collect(),
+        to: [here(role)].into(),
+    };
+    Frame::index(Statement::over(over, vec![]))
 }
 
 impl Dimension {

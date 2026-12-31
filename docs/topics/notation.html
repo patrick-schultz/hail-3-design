@@ -160,7 +160,7 @@ R1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)
 A1 [row, allele] = { is_alt[r, a] = A.pos[r, a] &gt; 0 }                    # the alleles of row
 A2 [row1, allele(R1.up)] = {                                             # and of the row that row1 came from
   is_alt[r1, a] = A1.is_alt[R1.up[r1], a]
-  old[r1, a]: -&gt; allele(R1.up) = a
+  old[r1, a]: -&gt; allele(R1.up) = a  for r1, a in A[R1.up[r1], a]
 }
 P [row, row2: row, allele(row2)] = { x[row: r, row2: r2, allele: a] = R.AF[r] * to_float64(A.pos[r2, a]) }</code></pre>
     <ul>
@@ -321,28 +321,36 @@ F4 [row] = { dp[r] &lt;- mean(E.DP[r, c])  weight C.mean_dp[c] }</code></pre>
       <li><strong><code>over</code>: the variables that are reduced.</strong>
       It is needed only in two cases.
       In <code>F</code> the line reads nothing at <code>c</code>, so it has to say which frame lists the coordinates.
-      In <code>F1</code> the result depends on the order of the variables.</li>
+      In <code>F1</code> the result depends on the order of the variables.
+      A <code>count()</code> that reduces nothing would be 1 everywhere, so it is an error that asks for <code>over</code>.</li>
       <li><strong><code>for</code>: a variable that is kept,</strong> and that the line reads nothing at.</li>
       <li><strong><code>where</code>: a condition,</strong> and only values for which it holds are counted.</li>
       <li><strong><code>weight</code>: a number,</strong> or a measure of a <a href="continuous-dimensions.html">continuous dimension</a>, as in <code>weight bp(p)</code>.
       A line can have both, as in <code>where E.GQ[r, c] &gt;= 20  weight C.mean_dp[c]</code>.</li>
     </ul>
 
-    <h3 id="branches">Several branches</h3>
+    <h3 id="lines">Lines are independent</h3>
     <p>
-      Lines with the same field on the left are branches of one statement, and the aggregator sees their values in the order of the lines.
-      With several fields, an empty line is between one branch and the next.
+      <a href="../modules/frames.html#lines-decision">Each line goes over its own variables,</a> and its own inputs list their coordinates.
+      So a line that reads nothing at a variable has <code>over</code> or <code>for</code>, whatever the line above it reads:
+    </p>
+    <pre class="unscheduled"><code>F [row] = {
+  dp[r] &lt;- mean(E.DP[r, c])
+  n[r] &lt;- count()  over c in C  for r in R
+}</code></pre>
+    <p>
+      Lines with the same field on the left <a href="../modules/frames.html#lines">send their values to one aggregator,</a> which sees them in the order of the lines.
+      They are printed next to each other.
       Here an entry of low quality gets the mean depth of its sample:
     </p>
     <pre class="unscheduled"><code>F [row, col] = {
   dp[r, c] &lt;- first(to_float64(E.DP[r, c]))  where E.GQ[r, c] &gt;= 20
-  is_own[r, c] &lt;- first(True)  where E.GQ[r, c] &gt;= 20
-
   dp[r, c] &lt;- first(C.mean_dp[c])  for r in R
+  is_own[r, c] &lt;- first(True)  where E.GQ[r, c] &gt;= 20
   is_own[r, c] &lt;- first(False)  for r, c in R[r], C[c]
 }</code></pre>
     <p>
-      In the scheduled form a field can have fewer branches than another, and then has no line in the last ones.
+      The scheduled form has one part after another, with an empty line between them, and each part has at most one line for a field.
     </p>
 
     <h3 id="names-and-values">Names, values and frames with no field</h3>

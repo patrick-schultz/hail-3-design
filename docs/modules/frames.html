@@ -65,14 +65,22 @@ impl Frame {
 }
 
 pub struct Statement {
-    pub branches: Vec&lt;Branch&gt;,       // usually one; several write into the same output frame
-    pub outputs: Vec&lt;(Name, Option&lt;Aggregator&gt;)&gt;,   // None only if no cell can get two values
+    pub outputs: Vec&lt;Output&gt;,
+    pub bare: Option&lt;Loop&gt;,          // what gives the coordinates of a frame with no field
 }
-pub struct Branch {
-    pub vars: Vec&lt;(Var, Dimension)&gt;, // index variables, local to the branch, and the dimension each ranges over
+pub struct Output {
+    pub name: Name,
+    pub aggregator: Option&lt;Aggregator&gt;,   // None only if no cell can get two values
+    pub lines: Vec&lt;Line&gt;,            // usually one; the aggregator sees their values in this order
+}
+pub struct Line {
+    pub over: Loop,
+    pub value: (Body, Option&lt;Weight&gt;),    // a weight is a condition, a number, or a measure
+}
+pub struct Loop {
+    pub vars: Vec&lt;(Var, Dimension)&gt;, // index variables, local to the line, and the dimension each ranges over
     pub inputs: Vec&lt;Input&gt;,          // a frame, with a subscript for each role it fixes
     pub clauses: Vec&lt;(Var, Clause)&gt;, // in order; a variable with no clause stays in the output
-    pub values: Vec&lt;(Body, Option&lt;Weight&gt;)&gt;,        // for each output, a body and a weight: a condition, a number, or a measure
     pub to: BTreeMap&lt;Name, Subscript&gt;,              // where in the output a value goes
 }
 pub enum Body { Expr(TypedExpr), Index(Subscript) }   // Index: the output is an index field
@@ -108,6 +116,7 @@ pub struct StoredFrame { pub frame: Frame, pub counts: BTreeMap&lt;Name, usize&g
     <ul>
       <li>A frame is well-typed by the rules on this page.</li>
       <li>The meaning of a frame is what <a href="model.html"><code>model</code></a> evaluates it to.</li>
+      <li>A line of a statement means the same whatever other lines are there.</li>
       <li><strong>The frame IR holds no concept a field graph would lack.</strong>
       Every node can be restated as statements about single fields over the same dimensions, index fields and weights (<a href="#the-field-graph">the field graph</a>).</li>
       <li><strong>How a scheduled frame is lowered can be told from the frame and the headers of those it reads.</strong>
@@ -118,6 +127,12 @@ pub struct StoredFrame { pub frame: Frame, pub counts: BTreeMap&lt;Name, usize&g
     <h2 id="suite">Suite</h2>
     <p>
       For each typing rule, one accepted and one rejected construction, with the error naming the rule.
+    </p>
+    <p id="lines-alone">
+      <strong>Each line gives the same alone as with the others.</strong>
+      The generator puts the lines of two frames over the same dimensions into one statement, so most of them go over different variables.
+      A sum with several lines gives what those sums give added up.
+      The law fails if a line also goes over the variables of the others.
     </p>
     <p id="any-split">
       <strong>The result of a scheduled action is the same however <a href="layout.html#grids">counted strips</a> are cut.</strong>
@@ -275,7 +290,7 @@ pub struct StoredFrame { pub frame: Frame, pub counts: BTreeMap&lt;Name, usize&g
 R1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)
 A1 [row1, allele(R1.up)] = {
   is_alt[r1, a] = A.pos[R1.up[r1], a] &gt; 0
-  old[r1, a]: -&gt; allele(R1.up) = a
+  old[r1, a]: -&gt; allele(R1.up) = a  for r1, a in A[R1.up[r1], a]
 }
 F [row] = { n[r] &lt;- count()  over a in A[r, a] }</code></pre>
     <ul>
@@ -504,8 +519,8 @@ E1 [row, col1] = E.{GT, DP}[r, C1.up[c1]]                        # inputs E and 
     <h3 id="the-index-statement">The index statement</h3>
     <p>
       One node does the computing.
-      An index statement names its index variables, reads any number of input frames, evaluates a body at each combination of the variables, and for each variable either keeps it, reduces over it, or scans over it.
-      Several named outputs may share one statement, so several aggregates share one pass.
+      An index statement is a list of lines that write into the fields of one frame.
+      A line names its index variables, reads any number of input frames, evaluates a body at each combination of the variables, and for each variable either keeps it, reduces over it, or scans over it.
     </p>
     <pre class="unscheduled"><code>G [grp : key(cohort)] {cohort}, C1 [col] {+ to: -&gt; grp (onto)} = group(C, cohort)
 R1 [row] {+ at: -&gt;? gene} = lookup(R.{gene} in T)
@@ -521,11 +536,14 @@ F2 [row, grp] = { ac[r, C1.to[c]] &lt;- sum(n_alt_alleles(E.GT[r, c])) }   # a r
       Where several values can land on one cell there is no such equation, so the line has <code>&lt;-</code> and names the aggregator that combines them.
     </p>
     <ul>
-      <li><strong>Index variables are local to a statement, and nothing is positional.</strong>
+      <li><strong>Each line stands for itself</strong> (<a href="#lines-decision">decision</a>).
+      Lines next to each other can go over different variables, and what one means does not depend on the others.
+      Results that one pass can compute can be one statement, and <a href="schedule.html"><code>schedule</code></a> finds which lines share a join.</li>
+      <li><strong>Index variables are local to a line, and nothing is positional.</strong>
       A subscript belongs to a role, and the text writes them in the order of the frame’s header.
       A variable at a role over another dimension is an error.
       Where a frame uses a dimension twice, a subscript names its role: <code>K.x[row: c, col: c2]</code>.</li>
-      <li><strong>A branch is one coiteration over its index variables,</strong> however many inputs it has.
+      <li><strong>A line is one coiteration over its index variables,</strong> however many inputs it has.
       The matrix product is the triple loop over <code>r</code>, <code>c</code>, <code>c2</code>; a recognized kernel replaces that loop where one exists.
       To compute a product of three inputs pairwise, write two statements with a frame between them.</li>
       <li><strong>An aggregator takes an optional weight.</strong>
@@ -543,11 +561,10 @@ F2 [row, grp] = { ac[r, C1.to[c]] &lt;- sum(n_alt_alleles(E.GT[r, c])) }   # a r
       Whether that promise survives for two dimensions is <a href="aggregators.html#order-across-two-dimensions">open</a>.</li>
     </ul>
 
-    <h3 id="branches">Several branches with one destination</h3>
+    <h3 id="lines">Several lines for one field</h3>
     <p>
       Parts of a frame can come from different places.
-      A statement then has several <strong>branches</strong>, each with its own variables, inputs and body, and all of them write into one frame.
-      It is written like a function defined by several equations: the same field on the left, at different indices.
+      A field then has several lines, which are written like a function defined by several equations: the same field on the left, at different indices.
     </p>
     <pre><code>D [all] {s}, C1a [col] {+ to_d: -&gt; all (1:1, ord)}, C2a [sample] {+ to_d: -&gt; all (1:1, ord)} = concat(C1, C2)
 E [row, all] = {
@@ -560,24 +577,24 @@ F [variant, sample] = {
   DP[v, s] &lt;- first(Ref.DP[R1.at[v], s])  where Ref.covered[R1.at[v], s]   # otherwise the reference
 }</code></pre>
     <ul>
-      <li><strong>An aggregator combines the values that reach one cell,</strong> from any branch.
-      It is the same in every branch, and it sees the values in the order the branches are written.
+      <li><strong>An aggregator combines the values that reach one cell,</strong> from any line of the field.
+      It is one function, so every line sends it the same types, and it sees their values in the order of the lines.
       <code>first</code> takes the first value that was sent, even if that value is <code>NA</code>.</li>
       <li><strong><code>=</code> is allowed only when no cell can get two values,</strong> and that has to follow from the types.
-      Each branch writes every one of its variables, through one-to-one index fields, and along some dimension the branches go through different inputs of one Concat, or onto parts of a genome that are known not to overlap.</li>
-      <li><strong>A cell no branch reaches</strong> has the aggregator’s empty result, or <code>NA</code> if there is no aggregator.</li>
+      Each line writes every one of its variables, through one-to-one index fields, and along some dimension the lines go through different inputs of one Concat, or onto parts of a genome that are known not to overlap.</li>
+      <li><strong>A cell no line reaches</strong> has the aggregator’s empty result, or <code>NA</code> if there is no aggregator.</li>
       <li><strong><code>where</code> is a weight of 0 or 1,</strong> as anywhere else.
       It is needed above because fields are <a href="#fields-are-total">total</a>: without it a missing call would hide the reference value below it.</li>
-      <li><strong>A branch can move along several dimensions at once,</strong> as in an outer <a href="hail2.html#unions"><code>union_cols</code></a>.</li>
-      <li><strong>Only a statement with one branch can scan.</strong></li>
+      <li><strong>A line can move along several dimensions at once,</strong> as in an outer <a href="hail2.html#unions"><code>union_cols</code></a>.</li>
+      <li><strong>A field that is scanned has one line.</strong></li>
     </ul>
     <p>
       A Concat is needed only when the new dimension is wanted for itself.
-      Counting alleles per variant over two cohorts is one <code>sum</code> with two branches.
+      Counting alleles per variant over two cohorts is one <code>sum</code> with two lines.
     </p>
     <p id="many-reads">
       <strong>Many datasets with the same fields are one read.</strong>
-      <code>read([p1, p2, …])</code> is the Concat of the reads, and a statement over it stands for one branch per dataset, all alike.
+      <code>read([p1, p2, …])</code> is the Concat of the reads, and a line over it stands for one line per dataset, all alike.
       The list of paths is data, so <a href="../topics/combiner.html#many-inputs">100,000 files</a> make the IR and the plan no larger than two do.
     </p>
 
@@ -717,7 +734,7 @@ collect F1</code></pre>
             <td>The frames have the same fields.
             If all are keyed by the same fields, the result is in key order, with ties in the order of the inputs.
             If they have no key, they follow one another.
-            Fields over other dimensions follow by a statement with one <a href="#branches">branch</a> per input.</td>
+            Fields over other dimensions follow by a statement with one <a href="#lines">line</a> per input.</td>
           </tr>
           <tr>
             <td>Range</td>
@@ -829,9 +846,12 @@ collect F1</code></pre>
       <li><strong>Lowering from frames may not stay mechanical.</strong>
       One general statement means <code>lower</code> dispatches on a statement’s shape.
       The fallback if that grows too complicated is local to this module and <code>lower</code>: split the statement back into a few node kinds.</li>
-      <li><strong>Concat and branches were tested for meaning only.</strong>
+      <li><strong>Concat, and a field with several lines, were tested for meaning only.</strong>
       Both unions, a union of up to four datasets on both dimensions, dense calls from reference and variant data, and moving a filter through each were compared with direct evaluation in Python, on 20,000 small random cases.
       Of these, only dense calls are <a href="../topics/walkthroughs.html#canary-2-standardize">scheduled and lowered</a>.</li>
+      <li><strong>Lines over different variables are not scheduled yet,</strong> except those over the calls next to those over the reference data, which have a pass each.
+      All of <code>sample_qc</code> is one statement that agrees with Hail&nbsp;2 in <code>model</code> <em>(run)</em>.
+      How it becomes one pass is in <a href="../../issues/group-the-lines-of-a-statement.md">an issue</a>.</li>
       <li><strong>Filtering a range-keyed dimension keeps its integers.</strong>
       A key survives a filter, so the rows of a filtered matrix keep their original numbers.
       NumPy renumbers from 0; doing so here is a scan the front end adds.
@@ -1142,16 +1162,32 @@ collect F1</code></pre>
       </p>
     </div>
 
-    <div class="decision" id="branches-decision">
-      <div class="decision-title">A statement can have several branches with one destination</div>
+    <div class="decision" id="lines-decision">
+      <div class="decision-title">A statement is a list of independent lines</div>
       <p>
-        Maps out of a sum of dimensions are tuples of maps, one per part, so writing from several frames is the same operation as writing from one.
-        A reduce-by is the case with one branch, and one aggregator settles collisions within a branch and between branches.
-        Each pass handles a branch as it handled a statement, and <code>lower</code> puts a <code>Union</code> over them.
+        Results that one pass can compute often go over different variables: <code>n_het</code> counts calls, and <code>n_transition</code> the copies in them.
+        So each line has its own variables, inputs and clauses, and a statement is no more than the lines that write into one frame.
+        Which lines share a join is <a href="schedule.html"><code>schedule</code></a>’s choice, because it does not change the result.
+      </p>
+      <p>
+        One field can have several lines.
+        Maps out of a sum of dimensions are tuples of maps, one per part, so writing from several frames is the same operation as writing from one, and one aggregator settles collisions within a line and between lines.
+      </p>
+      <p>
+        Three things that a pass could share are still several statements: results with different columns before the second bracket, a line that needs the finished result of another, and a scan next to lines over other variables.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        A node of its own that only moves data, with its own rules for overlap and for which values are sent.
+        One loop for all fields of a statement.
+        <code>n_het</code> next to <code>n_transition</code> is then counted once for each copy, which is a wrong answer that nothing reports.
+        If a line that leaves out a variable is an error, the two are two statements, and something else has to say that they share a pass.
+      </p>
+      <p>
+        One loop for each block of lines, with a line of its own for each field in every block.
+        The blocks would mean nothing, and a front end would have to choose them.
+      </p>
+      <p>
+        For several lines of one field: a node of its own that only moves data, with its own rules for overlap and for which values are sent.
         A map over the concatenated dimension that chooses an input for each coordinate: no new form, but the plan is a union only if a pass splits it, and it cannot combine values that collide.
         A Concat of whole frames along one dimension, whose inputs may differ in that one dimension only.
       </p>
@@ -1165,11 +1201,11 @@ collect F1</code></pre>
       <div class="decision-title">Many datasets with the same fields are one read</div>
       <p>
         A combiner has up to 100,000 inputs that differ only in their path.
-        As branches they would each pass through every pass and become a scan of their own; as one read they are a list that one scan goes through.
+        As lines they would each pass through every pass and become a scan of their own; as one read they are a list that one scan goes through.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        One branch for each, joined by a pass that finds the ones that are alike.
+        One line for each, joined by a pass that finds the ones that are alike.
       </p>
       <p>
         <strong>Would reverse it.</strong>
@@ -1271,7 +1307,7 @@ collect F1</code></pre>
       <p>
         <strong>Alternatives.</strong>
         Make the rule the behaviour: no aggregator sees <code>NA</code>, a key with an <code>NA</code> in it has no group, and a front end writes the wrapper.
-        Then a map over an array, which is an Unnest and a Collect, drops the elements that are <code>NA</code> unless it is written with a wrapper, and <code>first</code> puts the reference value where <a href="#branches">a call is missing</a>.
+        Then a map over an array, which is an Unnest and a Collect, drops the elements that are <code>NA</code> unless it is written with a wrapper, and <code>first</code> puts the reference value where <a href="#lines">a call is missing</a>.
         Both mistakes give a wrong answer and no error.
         Group’s index field could also be <code>NA</code>.
         The gain is small, because <code>sum</code>, <code>mean</code> and <code>max</code> skip <code>NA</code> already.

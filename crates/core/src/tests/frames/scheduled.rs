@@ -554,8 +554,8 @@ fn rows_in_lists_keep_the_numbers_that_the_calls_have() {
     let nested = &made.layout().fields[2].nested;
     let expected = [("row", Level::Numbered(Coord::Flat)), ("col", Level::Dense)];
     assert_eq!(*nested, expected.map(|(role, level)| (role.into(), level)));
-    let one_less = tile(here(), [2, 1]).unwrap_err();
-    assert_eq!(one_less, FrameError::WrongNumberOfValues);
+    // One line can write a field, and two another.
+    assert!(tile(here(), [2, 1]).is_ok());
 
     let missing = read(&dataset.rows, &["DP"]).unwrap_err();
     let unknown = TypeError::UnknownField(FieldRef::new(THIS, "DP"));

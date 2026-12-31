@@ -285,12 +285,15 @@ fn a_product_is_of_the_columns_with_themselves() {
         let [a, b] = over;
         let to = to.iter().map(|(role, at)| ((*role).into(), var(at)));
         let vars = [("r", dimension(&dataset.rows, "row")), ("a", a), ("b", b)];
-        let mut dots = statement(vars, inputs, to.collect(), []);
-        let names = ["k", "l"].into_iter().take(bodies.len());
-        dots.outputs = names
-            .map(|name| (name.into(), Some("dot".into())))
-            .collect();
-        dots.branches[0].values = bodies;
+        let mut bodies = bodies.into_iter();
+        let k = ("k", Some("dot"), bodies.next().expect("at least one"));
+        let mut dots = statement(vars, inputs, to.collect(), [k]);
+        for body in bodies {
+            let mut other = dots.outputs[0].clone();
+            other.name = "l".into();
+            other.lines[0].value = body;
+            dots.outputs.push(other);
+        }
         let action = Action::Collect(Frame::index(dots).unwrap());
         let found = schedule(&action, &dataset, limits.get());
         found.map(|found| found.to_string()).map_err(|error| {
@@ -1218,6 +1221,51 @@ C2 [col] = C1.{s, deep, n_het, n_singleton, n_transition}[c]
 collect C2
 ";
     assert_eq!(scheduled.to_string(), expected);
+}
+
+/// One pass for all of them is not built. Over the calls and over the reference data, each has a pass of its own.
+#[test]
+fn lines_over_different_variables_have_a_pass_each_or_are_an_error() {
+    let choices = &mut Choices::new(vec![4, 3]);
+    let (dataset, ..) = dataset(choices).with_variants(choices);
+    let form = |program: &str| {
+        let action = sparse_action(&dataset, program);
+        match schedule(&action, &dataset, Limits::default()) {
+            Err(ScheduleError::NotBuilt { form, .. }) => Some(form),
+            Err(error) => panic!("{error}\n{program}"),
+            Ok(_) => {
+                assert!(check(&action, &dataset).unwrap());
+                None
+            }
+        }
+    };
+    let over_both = |[one, other]: [&str; 2]| {
+        format!(
+            "\
+V [row, col] = read {{V}} {{DP}}
+B [genome, col] = read {{B}} {{DP}}
+F [col] = {{
+  {one}[c] <- count()  where V.DP[r, c] >= 3
+  {other}[c] <- count()  where B.DP[p, c] >= 3  weight bp(p)
+}}
+collect F
+"
+        )
+    };
+    assert_eq!(form(&over_both(["calls", "blocks"])), None);
+    let several = form(&over_both(["deep", "deep"]));
+    assert_eq!(several, Some("a field that several lines write"));
+    let map_and_sum = "\
+E [row, col] = read mt@1.E {DP}
+R [row] = read {R} {AF}
+F [row] = {
+  AF[r] = R.AF[r]
+  dp[r] <- sum(E.DP[r, c])
+}
+collect F
+";
+    let differ = form(map_and_sum);
+    assert_eq!(differ, Some("lines over different variables"));
 }
 
 #[test]

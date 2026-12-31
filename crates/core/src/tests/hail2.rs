@@ -140,7 +140,7 @@ fn relatedness_is_what_hail_2_defines() {
 /// mt = mt.annotate_rows(n = hl.agg.count(), dp = hl.agg.filter(mt.DP > 1, hl.agg.mean(mt.DP)))
 /// ```
 #[test]
-fn dense_calls_are_a_statement_with_two_branches() {
+fn dense_calls_have_two_lines_for_each_field() {
     let choices = &mut Choices::new(vec![4, 3]);
     let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
     let mt = variant_dataset(&dataset, &calls, &blocks)
@@ -161,9 +161,8 @@ fn dense_calls_are_a_statement_with_two_branches() {
 R1 [row] {+ at_locus: ->? genome (1:1, ord)} = lookup(R.{rid} in Genome)
 F [row, col] = {
   DP[r, c] <- first(V.DP[r, c])  where V.present[r, c]
-  exists[r, c] <- first(True)  where V.present[r, c]
-
   DP[r, c] <- first(B.DP[c, R1.at_locus[r]])  where B.covered[c, R1.at_locus[r]]
+  exists[r, c] <- first(True)  where V.present[r, c]
   exists[r, c] <- first(True)  where B.covered[c, R1.at_locus[r]]
 }
 ";
@@ -500,9 +499,11 @@ fn on_sparse_entries(program: &str, expected: impl Fn(&Json) -> Vec<Json>) {
 
 #[test]
 fn sample_qc_is_what_hail_2_computes() {
-    on_sparse_entries(sparse::ALL_OF_SAMPLE_QC, |json| {
-        json["sample_qc"].as_array().unwrap().clone()
-    });
+    for program in [sparse::ALL_OF_SAMPLE_QC, sparse::SAMPLE_QC_OVER_ALLELES] {
+        on_sparse_entries(program, |json| {
+            json["sample_qc"].as_array().unwrap().clone()
+        });
+    }
 }
 
 #[test]

@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 
 use crate::expr::{Expr, FieldRef};
 use crate::frames::{
-    Action, Body, Branch, Clause, Dimension, FieldType, Frame, FrameError, FrameKind, Held, Input,
+    Action, Body, Clause, Dimension, FieldType, Frame, FrameError, FrameKind, Held, Input, Loop,
     Parents, Statement, Subscript, Term,
 };
 use crate::types::{HailType, Name, Value};
 
-use super::frames::{Dataset, SHAPE, grouped, made, recent, term, value_fields};
+use super::frames::{Dataset, SHAPE, grouped, made, recent, term, together, value_fields};
 use super::{Choices, exprs};
 
 /// A program of up to eight frames over a dataset [with ragged frames](Dataset::with_ragged), which ends in one
@@ -30,6 +30,9 @@ pub fn action(choices: &mut Choices, dataset: &Dataset) -> Action {
             _ => frames.push(computed(choices, &frames)),
         }
     }
+    if choices.one_in(3) {
+        frames.extend(together(choices, &frames, computed));
+    }
     Action::Collect(frames.pop().expect("it has the stored ones"))
 }
 
@@ -42,8 +45,7 @@ fn elements(choices: &mut Choices, frames: &[Frame]) -> Vec<Frame> {
     let to = draft.everywhere(frame);
     draft.input(frame, to.clone());
     let list = exprs::expr(choices, &draft.fields(), &list, SHAPE);
-    let outputs = vec![("list".into(), None)];
-    let lists = draft.statement(vec![], vec![term([list])], to, outputs);
+    let lists = draft.statement(vec![], to, vec![("list".into(), None, term([list]))]);
     let lists = lists.expect("a well-typed statement");
     let mut labels = ["elem", "of", "ord"].into_iter();
     let label = labels.find(|label| !frame.roles().contains_key(*label));
@@ -73,7 +75,7 @@ fn copies(choices: &mut Choices, frames: &[Frame]) -> Option<Frame> {
     Some(frame.elements(name, label).expect("a call"))
 }
 
-/// The inputs and variables of a branch, as they are chosen.
+/// The inputs and variables of a loop, as they are chosen.
 #[derive(Clone, Default)]
 struct Draft {
     vars: Vec<(Name, Dimension)>,
@@ -81,13 +83,12 @@ struct Draft {
 }
 
 impl Draft {
-    /// The branch so far, for what it says of a subscript.
-    fn branch(&self) -> Branch<Expr> {
-        Branch {
+    /// The loop so far, for what it says of a subscript.
+    fn so_far(&self) -> Loop {
+        Loop {
             vars: self.vars.clone(),
             inputs: self.inputs.clone(),
             clauses: vec![],
-            values: vec![],
             to: BTreeMap::new(),
         }
     }
@@ -101,12 +102,12 @@ impl Draft {
 
     /// Calls that hold the same coordinates, if some input has one.
     fn calls(&self, choices: &mut Choices) -> Option<(Held, Vec<FieldRef>)> {
-        let branch = self.branch();
+        let so_far = self.so_far();
         let fields = self.inputs.iter().flat_map(|input| {
             let fields = input.frame.fields();
             fields.map(|(field, _)| FieldRef::new(&input.name, field))
         });
-        let calls = fields.filter_map(|field| Some((branch.held(&field)?, field)));
+        let calls = fields.filter_map(|field| Some((so_far.held(&field)?, field)));
         let mut calls: Vec<(Held, FieldRef)> = calls.collect();
         if calls.is_empty() {
             return None;
@@ -164,8 +165,8 @@ impl Draft {
         let Some(parents) = frame.header().under.get(role) else {
             return Parents::new();
         };
-        let branch = self.branch();
-        let place = |role: &Name| crate::frames::Place::of(&branch, &at[role]);
+        let so_far = self.so_far();
+        let place = |role: &Name| crate::frames::Place::of(&so_far, &at[role]);
         let parents = parents.iter();
         parents
             .map(|(name, parent)| (name.clone(), parent.substitute(&place).source()))
@@ -192,15 +193,15 @@ impl Draft {
             let input = tried.read(choices, frames, frame, depth - 1);
             let subscript = Subscript::Through(FieldRef::new(&input, field));
             // It can point under another parent.
-            if tried.branch().parents(&subscript) == *under {
+            if tried.so_far().parents(&subscript) == *under {
                 *self = tried;
                 return subscript;
             }
         }
-        let branch = self.branch();
+        let so_far = self.so_far();
         let mut vars = self.vars.iter();
         let same = vars.find(|(name, other)| {
-            other == over && branch.parents(&Subscript::Var(name.clone())) == *under
+            other == over && so_far.parents(&Subscript::Var(name.clone())) == *under
         });
         if let Some((name, _)) = same {
             return Subscript::Var(name.clone());
@@ -213,20 +214,15 @@ impl Draft {
     fn statement(
         self,
         clauses: Vec<(Name, Clause)>,
-        values: Vec<Body<Expr>>,
         to: BTreeMap<Name, Subscript>,
-        outputs: Vec<(Name, Option<Name>)>,
+        outputs: Vec<(Name, Option<Name>, Body<Expr>)>,
     ) -> Result<Frame, FrameError> {
-        let branch = Branch {
+        let over = Loop {
             clauses,
-            values,
             to,
-            ..self.branch()
+            ..self.so_far()
         };
-        Frame::index(Statement {
-            branches: vec![branch],
-            outputs,
-        })
+        Frame::index(Statement::over(over, outputs))
     }
 }
 
@@ -243,7 +239,7 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
         draft.read(choices, frames, other, 1);
     }
     let fields = draft.fields();
-    let branch = draft.branch();
+    let so_far = draft.so_far();
 
     let mut to: BTreeMap<Name, Subscript> = BTreeMap::new();
     let mut clauses = Vec::new();
@@ -251,7 +247,7 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
     let reduces = choices.below(5) < 2;
     for (var, over) in &draft.vars {
         let own = Subscript::Var(var.clone());
-        let parents = branch.parents(&own);
+        let parents = so_far.parents(&own);
         let mut above = parents.values().flat_map(|place| place.vars());
         // What is under a reduced variable is reduced too.
         if reduces && choices.below(2) == 1
@@ -275,7 +271,7 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
         if !pointing.is_empty() && choices.one_in(4) {
             goes_through = true;
             let at = Subscript::Through(choices.pick(&pointing).clone());
-            let role = role(branch.dimension(&at).expect("an index field"));
+            let role = role(so_far.dimension(&at).expect("an index field"));
             to.insert(role, at);
         } else {
             to.insert(role(over), own);
@@ -284,18 +280,21 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
 
     let combines = !clauses.is_empty() || goes_through || choices.one_in(5);
     let numbers = [HailType::Int32, HailType::Float64, HailType::Int64];
-    let mut outputs: Vec<(Name, Option<Name>)> = Vec::new();
-    let mut values = Vec::new();
+    let mut outputs: Vec<(Name, Option<Name>, Body<Expr>)> = Vec::new();
     for i in 0..=choices.below(2) {
         let ty = choices.pick(&numbers).clone();
         let value = exprs::expr(choices, &fields, &ty, SHAPE);
         let is_weighted = combines && choices.below(2) == 1;
         let weight = is_weighted.then(|| exprs::expr(choices, &fields, &HailType::Bool, SHAPE));
-        outputs.push((format!("x{i}").into(), combines.then(|| "sum".into())));
-        values.push(Body::Term(Term {
+        let value = Body::Term(Term {
             weight,
             ..Term::of(vec![value])
-        }));
+        });
+        outputs.push((
+            format!("x{i}").into(),
+            combines.then(|| "sum".into()),
+            value,
+        ));
     }
     if !combines && choices.below(3) > 0 {
         let own = draft
@@ -308,13 +307,13 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
             fields.map(|(field, _)| Subscript::Through(FieldRef::new(&input.name, field)))
         });
         let mut subscripts: Vec<Subscript> = own.chain(held).collect();
-        let is_ragged = |at: &Subscript| branch.dimension(at).is_ok_and(Dimension::is_ragged);
+        let is_ragged = |at: &Subscript| so_far.dimension(at).is_ok_and(Dimension::is_ragged);
         if choices.below(3) > 0 && subscripts.iter().any(is_ragged) {
             subscripts.retain(is_ragged);
         }
         if !subscripts.is_empty() {
-            outputs.push(("at".into(), None));
-            values.push(Body::Index(choices.pick(&subscripts).clone()));
+            let at = Body::Index(choices.pick(&subscripts).clone());
+            outputs.push(("at".into(), None, at));
         }
     }
     if let Some((held, calls)) = draft.calls(choices) {
@@ -325,8 +324,7 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
             0 => Expr::if_else(is_same, literal(1), literal(0)),
             _ => Expr::apply("n_alt_alleles", [one.clone()]),
         };
-        outputs.push(("n".into(), combines.then(|| "sum".into())));
-        values.push(term([count]));
+        outputs.push(("n".into(), combines.then(|| "sum".into()), term([count])));
         let mut parents = held.under.values().flat_map(|place| place.vars());
         let is_kept = !parents.any(|var| clauses.iter().any(|(other, _)| other == var));
         if is_kept && choices.below(3) > 0 {
@@ -340,12 +338,12 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
                 1 => Expr::apply("coalesce", [one, other]),
                 _ => one,
             };
-            outputs.push(("call".into(), combines.then(|| "first".into())));
-            values.push(term([call]));
+            let first = combines.then(|| "first".into());
+            outputs.push(("call".into(), first, term([call])));
         }
     }
     let written = draft.clone();
-    let made = written.statement(clauses.clone(), values.clone(), to, outputs.clone());
+    let made = written.statement(clauses.clone(), to, outputs.clone());
     match made {
         Ok(frame) => frame,
         // What was chosen to write to does not have the parents of something else that is kept.
@@ -354,12 +352,8 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
             let kept = vars.filter(|var| !clauses.iter().any(|(other, _)| other == *var));
             let to = kept.map(|var| (var.clone(), Subscript::Var(var.clone())));
             let to = to.collect();
-            let is_call = |(name, _): &(Name, Option<Name>)| **name == *"call";
-            if outputs.last().is_some_and(is_call) {
-                outputs.pop();
-                values.pop();
-            }
-            let made = draft.statement(clauses, values, to, outputs);
+            outputs.retain(|(name, ..)| **name != *"call");
+            let made = draft.statement(clauses, to, outputs);
             made.expect("a well-typed statement")
         }
         Err(error) => panic!("{error}"),

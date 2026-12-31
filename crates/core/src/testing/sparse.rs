@@ -95,6 +95,75 @@ F3 = C + {
 collect F3
 ";
 
+/// The same with the alleles as a dimension, in one statement. Its lines are over the calls, the copies of them, and
+/// the genome.
+pub const SAMPLE_QC_OVER_ALLELES: &str = "\
+C [col] = read {C} {s}
+R [row] = read {R} {alleles}
+V [row, col] = read {V} {LGT, LA, DP, GQ}
+B [genome, col] = read {B} {DP, GQ}
+A0 [row, allele : range in row] {elem, pos} = elements(R.alleles)
+A [row, allele] = {
+  is_alt[r, a] = A0.pos[r, a] > 0
+  kind[r, a] = allele_kinds(R.alleles[r])[A0.pos[r, a]]
+}
+E0 [row, col] = { num[r, c] = lgt_to_gt(V.LGT[r, c], V.LA[r, c]) }
+E [row, col] {+ GT: call -> allele} = lookup(E0.{num} in A0, number)
+C1 [row, col, copy : range in (row, col)] {elem: -> allele} = elements(E.GT)
+F [row, allele] = { ac[r, C1.elem[r, c, i]] <- count() }
+F1 [col] = {
+  gq_0[c] <- count()  where V.GQ[r, c] >= 0
+  gq_0[c] <- count()  where B.GQ[p, c] >= 0  weight bp(p)
+  gq_20[c] <- count()  where V.GQ[r, c] >= 20
+  gq_20[c] <- count()  where B.GQ[p, c] >= 20  weight bp(p)
+  gq_60[c] <- count()  where V.GQ[r, c] >= 60
+  gq_60[c] <- count()  where B.GQ[p, c] >= 60  weight bp(p)
+  dp_0[c] <- count()  where V.DP[r, c] >= 0
+  dp_0[c] <- count()  where B.DP[p, c] >= 0  weight bp(p)
+  dp_1[c] <- count()  where V.DP[r, c] >= 1
+  dp_1[c] <- count()  where B.DP[p, c] >= 1  weight bp(p)
+  dp_10[c] <- count()  where V.DP[r, c] >= 10
+  dp_10[c] <- count()  where B.DP[p, c] >= 10  weight bp(p)
+  dp_20[c] <- count()  where V.DP[r, c] >= 20
+  dp_20[c] <- count()  where B.DP[p, c] >= 20  weight bp(p)
+  dp_30[c] <- count()  where V.DP[r, c] >= 30
+  dp_30[c] <- count()  where B.DP[p, c] >= 30  weight bp(p)
+  n_het[c] <- count()  where is_het(E.GT[r, c])
+  n_hom_var[c] <- count()  where is_hom_var(E.GT[r, c])
+  n_singleton[c] <- count()  where (F.ac[r, C1.elem[r, c, i]] == 1i64) & A.is_alt[r, C1.elem[r, c, i]]
+  n_singleton_ti[c] <- count()  where (F.ac[r, C1.elem[r, c, i]] == 1i64) & (A.kind[r, C1.elem[r, c, i]] == 'ti')
+  n_singleton_tv[c] <- count()  where (F.ac[r, C1.elem[r, c, i]] == 1i64) & (A.kind[r, C1.elem[r, c, i]] == 'tv')
+  n_transition[c] <- count()  where A.kind[r, C1.elem[r, c, i]] == 'ti'
+  n_transversion[c] <- count()  where A.kind[r, C1.elem[r, c, i]] == 'tv'
+  n_insertion[c] <- count()  where A.kind[r, C1.elem[r, c, i]] == 'ins'
+  n_deletion[c] <- count()  where A.kind[r, C1.elem[r, c, i]] == 'del'
+  n_star[c] <- count()  where A.kind[r, C1.elem[r, c, i]] == 'star'
+}
+F2 = C + {
+  n_non_ref[c] = F1.n_het[c] + F1.n_hom_var[c]
+  n_snp[c] = F1.n_transition[c] + F1.n_transversion[c]
+  gq_0[c] = F1.gq_0[c]
+  gq_20[c] = F1.gq_20[c]
+  gq_60[c] = F1.gq_60[c]
+  dp_0[c] = F1.dp_0[c]
+  dp_1[c] = F1.dp_1[c]
+  dp_10[c] = F1.dp_10[c]
+  dp_20[c] = F1.dp_20[c]
+  dp_30[c] = F1.dp_30[c]
+  n_het[c] = F1.n_het[c]
+  n_hom_var[c] = F1.n_hom_var[c]
+  n_singleton[c] = F1.n_singleton[c]
+  n_singleton_ti[c] = F1.n_singleton_ti[c]
+  n_singleton_tv[c] = F1.n_singleton_tv[c]
+  n_transition[c] = F1.n_transition[c]
+  n_transversion[c] = F1.n_transversion[c]
+  n_insertion[c] = F1.n_insertion[c]
+  n_deletion[c] = F1.n_deletion[c]
+  n_star[c] = F1.n_star[c]
+}
+collect F2
+";
+
 /// `hl.vds.interval_coverage`, with an output of each kind.
 pub const INTERVAL_COVERAGE: &str = "\
 Genome [genome] {locus} = points(genome)
@@ -387,6 +456,7 @@ B [genome, col] = read {B} {MIN_DP, DP, covered}
         return INTERVAL_COVERAGE.to_owned();
     }
     let own = own.map(|(header, name)| (header.split(' ').next().unwrap_or_default(), *name));
+    let (first, _) = own.clone().next().expect("there is one");
     let text = returning(
         choices,
         text.to_owned() + &lines,
@@ -396,7 +466,10 @@ B [genome, col] = read {B} {MIN_DP, DP, covered}
     );
     // The table has no column.
     match choices.one_in(3) {
-        true => text.replace("}\ncollect", "  name[x, c] = X.name[x]\n}\ncollect"),
+        true => {
+            let name = format!("  name[x, c] = X.name[x]  for c in {first}[x, c]\n");
+            text.replace("}\ncollect", &(name + "}\ncollect"))
+        }
         false => text,
     }
 }

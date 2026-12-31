@@ -9,31 +9,89 @@ use crate::aggregators::{self, AggError, WeightType};
 use crate::expr::{Env, Expr, FieldRef, TypedExpr, check as check_expr};
 use crate::types::{HailType, Name};
 
-/// The one node that computes: for each branch, loop over every combination of its index variables,
-/// evaluate a value for each output, and write it into a cell.
+/// The one node that computes: lines that write into the fields of one frame. Each has a loop of its own, so
+/// what a line means does not depend on the others.
 ///
 /// A front end writes one over [`Expr`], and [`Frame::index`] checks it.
 #[derive(Clone, Debug)]
 pub struct Statement<E = TypedExpr> {
-    /// Usually one. All of them write into the same output frame.
-    pub branches: Vec<Branch<E>>,
-    /// The fields of the output frame, each with the aggregator that combines the values reaching
-    /// one cell. `None` is only for an output where no cell can get two values, and a cell that gets
-    /// none is then `NA`.
-    pub outputs: Vec<(Name, Option<Name>)>,
+    pub outputs: Vec<Output<E>>,
+    /// What gives the coordinates of a frame with no field, which has no line. Otherwise there is none.
+    pub bare: Option<Loop>,
 }
 
+/// A field of the frame that a statement computes.
 #[derive(Clone, Debug)]
-pub struct Branch<E = TypedExpr> {
+pub struct Output<E = TypedExpr> {
+    pub name: Name,
+    /// What combines the values that reach one cell. `None` is only for a field where no cell can get two
+    /// values, and a cell that gets none is then `NA`.
+    pub aggregator: Option<Name>,
+    /// Usually one. The aggregator sees the values of the first line first.
+    pub lines: Vec<Line<E>>,
+}
+
+/// For every combination of the variables of a loop, evaluate a value and write it into a cell.
+#[derive(Clone, Debug)]
+pub struct Line<E = TypedExpr> {
+    pub over: Loop,
+    pub value: Body<E>,
+}
+
+/// What a line goes over, what it reads there, and where it writes.
+#[derive(Clone, Debug)]
+pub struct Loop {
     /// The index variables, each with the dimension it ranges over.
     pub vars: Vec<(Name, Dimension)>,
     pub inputs: Vec<Input>,
     /// What happens to a variable that the output does not keep.
     pub clauses: Vec<(Name, Clause)>,
-    /// One for each output.
-    pub values: Vec<Body<E>>,
     /// For each role of the output, the coordinate a value is written to.
     pub to: BTreeMap<Name, Subscript>,
+}
+
+impl<E> Statement<E> {
+    /// Fields with one line each, over the same loop.
+    pub fn over(over: Loop, outputs: Vec<(Name, Option<Name>, Body<E>)>) -> Statement<E> {
+        if outputs.is_empty() {
+            return Statement {
+                outputs: vec![],
+                bare: Some(over),
+            };
+        }
+        let outputs = outputs.into_iter().map(|(name, aggregator, value)| {
+            let over = over.clone();
+            Output {
+                name,
+                aggregator,
+                lines: vec![Line { over, value }],
+            }
+        });
+        Statement {
+            outputs: outputs.collect(),
+            bare: None,
+        }
+    }
+
+    pub fn output(&self, name: &Name) -> Option<&Output<E>> {
+        self.outputs.iter().find(|output| output.name == *name)
+    }
+
+    /// Every loop, those of the first field first.
+    pub fn loops(&self) -> impl Iterator<Item = &Loop> {
+        let lines = self.outputs.iter().flat_map(|output| &output.lines);
+        lines.map(|line| &line.over).chain(&self.bare)
+    }
+}
+
+impl<E> Output<E> {
+    /// Its line, if it has one.
+    pub fn only_line(&self) -> Option<&Line<E>> {
+        match &self.lines[..] {
+            [line] => Some(line),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,8 +99,7 @@ pub enum Clause {
     Reduce,
 }
 
-/// A frame read by a branch, with a subscript for each of its roles. The name is local to the
-/// branch.
+/// A frame read in a loop, with a subscript for each of its roles. The name is local to the loop.
 #[derive(Clone, Debug)]
 pub struct Input {
     pub name: Name,
@@ -57,7 +114,7 @@ pub enum Subscript {
     Through(FieldRef),
 }
 
-/// What a branch gives one output.
+/// What a line gives its field.
 #[derive(Clone, Debug)]
 pub enum Body<E = TypedExpr> {
     Term(Term<E>),
@@ -65,7 +122,7 @@ pub enum Body<E = TypedExpr> {
     Index(Subscript),
 }
 
-/// What a branch sends to one output: the arguments of its aggregator, or one value if it has none.
+/// What a line sends to its field: the arguments of the aggregator, or one value if it has none.
 #[derive(Clone, Debug)]
 pub struct Term<E = TypedExpr> {
     pub args: Vec<E>,
@@ -140,7 +197,7 @@ impl fmt::Display for Subscript {
     }
 }
 
-impl<E> Branch<E> {
+impl Loop {
     pub(crate) fn input(&self, name: &Name) -> Result<&Input, FrameError> {
         self.inputs
             .iter()
@@ -221,7 +278,7 @@ impl<E> Branch<E> {
         })
     }
 
-    /// Everything about a branch but its values.
+    /// Everything about a line but its value.
     fn check_indexing(&self) -> Result<(), FrameError> {
         distinct(self.vars.iter().map(|(name, _)| name))?;
         distinct(self.inputs.iter().map(|input| &input.name))?;
@@ -316,6 +373,13 @@ impl<E> Branch<E> {
         Ok(self.vars.iter().any(|(var, _)| !told_apart.contains(var)))
     }
 
+    /// Whether each value is written where it was computed. One written through an index field is not, even if
+    /// its values are known to be alone there: the keys that rows are grouped by may be unique.
+    fn is_each(&self) -> bool {
+        let mut to = self.to.values();
+        self.clauses.is_empty() && to.all(|at| matches!(at, Subscript::Var(_)))
+    }
+
     /// Whether a subscript is a coordinate for every combination of the variables.
     fn never_na(&self, subscript: &Subscript) -> Result<bool, FrameError> {
         let Subscript::Through(field) = subscript else {
@@ -402,28 +466,33 @@ pub(crate) fn weight_type(ty: &HailType) -> Option<WeightType> {
     }
 }
 
-/// Check the value a branch sends to one output, and find the output's type, with what it holds if it is a
+/// Check the value that a line sends to its field, and find the field's type, with what it holds if it is a
 /// call.
 fn check_term(
-    branch: &Branch<Expr>,
+    over: &Loop,
     env: &Env,
-    output: &(Name, Option<Name>),
+    output: &Output<Expr>,
     term: &Term<Expr>,
 ) -> Result<(Term, HailType, Numbers), FrameError> {
     let typed = |expr: &Expr| -> Result<TypedExpr, FrameError> {
-        if let Some(field) = index_field_read(branch, expr) {
+        if let Some(field) = index_field_read(over, expr) {
             return Err(FrameError::IndexFieldAsValue(field));
         }
         Ok(check_expr(expr, env)?)
     };
     let args = term.args.iter().map(typed).collect::<Result<Vec<_>, _>>()?;
     let weight = term.weight.as_ref().map(typed).transpose()?;
-    check_points(branch, term, args.iter().chain(&weight))?;
-    let numbers = |expr: &TypedExpr| Numbers::of(expr, &|field| branch.held(field));
+    check_points(over, term, args.iter().chain(&weight))?;
+    let numbers = |expr: &TypedExpr| Numbers::of(expr, &|field| over.held(field));
     let each = args.iter().map(numbers);
     let numbers_of_args = each.collect::<Result<Vec<_>, _>>()?;
     weight.as_ref().map(numbers).transpose()?;
-    let (output, aggregator) = output;
+    let is_only = output.lines.len() == 1;
+    let Output {
+        name: output,
+        aggregator,
+        ..
+    } = output;
     let ty = if let Some(name) = aggregator {
         let types: Vec<HailType> = args.iter().map(|arg| arg.ty().clone()).collect();
         let aggregator =
@@ -447,12 +516,15 @@ fn check_term(
                 return Err(AggError::WeightNotAccepted(ty.arrow()).into());
             }
         }
+        if args.is_empty() && is_only && over.is_each() {
+            return Err(FrameError::CountsOne(output.clone()));
+        }
         aggregator.signature().result.clone()
     } else {
         let ([value], None, None) = (args.as_slice(), &weight, &term.measure) else {
             return Err(FrameError::NotOneValue(output.clone()));
         };
-        if branch.can_collide()? {
+        if over.can_collide()? {
             return Err(FrameError::NeedsAggregator(output.clone()));
         }
         value.ty().clone()
@@ -470,7 +542,7 @@ fn check_term(
     };
     let numbers = match numbers.unwrap_or(Numbers::None) {
         Numbers::Of(Held { into, under }) => Numbers::Of(Held {
-            under: branch.kept(output, &into, under)?,
+            under: over.kept(output, &into, under)?,
             into,
         }),
         numbers => numbers,
@@ -481,27 +553,27 @@ fn check_term(
 /// Whether what is sent for each point of a continuous dimension is the same all along a stretch, and says
 /// what a stretch weighs.
 fn check_points<'a>(
-    branch: &Branch<Expr>,
+    over: &Loop,
     term: &Term<Expr>,
     exprs: impl Iterator<Item = &'a TypedExpr>,
 ) -> Result<(), FrameError> {
     let measured = term.measure.as_ref().map(Measure::var);
     if let Some(var) = measured {
-        let over = branch.dimension(&Subscript::Var(var.clone()))?;
-        if over.domain().is_none() || !branch.is_combined(var)? {
+        let dimension = over.dimension(&Subscript::Var(var.clone()))?;
+        if dimension.domain().is_none() || !over.is_combined(var)? {
             return Err(FrameError::NotMeasured(var.clone()));
         }
     }
-    for (var, over) in &branch.vars {
-        if over.domain().is_some() && measured != Some(var) {
-            return Err(FrameError::NeedsMeasure(over.label().clone()));
+    for (var, dimension) in &over.vars {
+        if dimension.domain().is_some() && measured != Some(var) {
+            return Err(FrameError::NeedsMeasure(dimension.label().clone()));
         }
     }
     for field in exprs.flat_map(TypedExpr::fields_read) {
-        let input = branch.input(&field.input)?;
+        let input = over.input(&field.input)?;
         let is_point = |at: &Subscript| {
-            let over = branch.dimension(at);
-            matches!(at, Subscript::Var(_)) && over.is_ok_and(|over| over.domain().is_some())
+            let dimension = over.dimension(at);
+            matches!(at, Subscript::Var(_)) && dimension.is_ok_and(|at| at.domain().is_some())
         };
         if input.at.values().any(is_point) && input.frame.key_names().contains(&field.field) {
             return Err(FrameError::DiffersAtEachPoint(field));
@@ -510,35 +582,39 @@ fn check_points<'a>(
     Ok(())
 }
 
-fn index_field_read(branch: &Branch<Expr>, expr: &Expr) -> Option<FieldRef> {
+fn index_field_read(over: &Loop, expr: &Expr) -> Option<FieldRef> {
     match expr {
-        Expr::Field(field) => branch.index_type(field).is_ok().then(|| field.clone()),
+        Expr::Field(field) => over.index_type(field).is_ok().then(|| field.clone()),
         Expr::Literal(..) => None,
-        Expr::Apply(_, args) => args.iter().find_map(|arg| index_field_read(branch, arg)),
+        Expr::Apply(_, args) => args.iter().find_map(|arg| index_field_read(over, arg)),
         Expr::If(condition, then, otherwise) => [condition, then, otherwise]
             .into_iter()
-            .find_map(|expr| index_field_read(branch, expr)),
+            .find_map(|expr| index_field_read(over, expr)),
         Expr::Struct(fields) => fields
             .iter()
-            .find_map(|(_, value)| index_field_read(branch, value)),
-        Expr::GetField(base, _) => index_field_read(branch, base),
+            .find_map(|(_, value)| index_field_read(over, value)),
+        Expr::GetField(base, _) => index_field_read(over, base),
     }
 }
 
 fn check_index(
-    branch: &Branch<Expr>,
-    output: &(Name, Option<Name>),
+    over: &Loop,
+    output: &Output<Expr>,
     subscript: &Subscript,
 ) -> Result<IndexType, FrameError> {
-    let (output, aggregator) = output;
+    let Output {
+        name: output,
+        aggregator,
+        ..
+    } = output;
     if aggregator.is_some() {
         return Err(FrameError::CoordinatesCombined(output.clone()));
     }
-    if branch.can_collide()? {
+    if over.can_collide()? {
         return Err(FrameError::NeedsAggregator(output.clone()));
     }
-    branch.kept_parents(output, subscript)?;
-    branch.holds(subscript)
+    over.kept_parents(output, subscript)?;
+    over.holds(subscript)
 }
 
 /// A statement, and what the frame that it computes is.
@@ -551,74 +627,74 @@ pub(super) struct Checked {
 
 pub(super) fn check(statement: Statement<Expr>) -> Result<Checked, FrameError> {
     let mut header: Option<Header> = None;
-    if let (true, Some((output, _))) = (
-        statement.branches.len() > 1,
-        statement.outputs.iter().find(|(_, agg)| agg.is_none()),
-    ) {
-        return Err(FrameError::NeedsAggregator(output.clone()));
+    // Whatever the lines write to, they make one frame.
+    let mut writes_to = |over: &Loop| {
+        over.check_indexing()?;
+        let writes = over.header()?;
+        match *header.get_or_insert_with(|| writes.clone()) == writes {
+            true => Ok(()),
+            false => Err(FrameError::LineDimensionsDiffer),
+        }
+    };
+    if statement.bare.is_some() != statement.outputs.is_empty() {
+        return Err(FrameError::NoLine);
     }
-    let mut types: Vec<FieldType> = Vec::new();
-    let mut numbers = vec![Numbers::None; statement.outputs.len()];
-    let mut branches = Vec::new();
-    for branch in statement.branches {
-        branch.check_indexing()?;
-        if branch.values.len() != statement.outputs.len() {
-            return Err(FrameError::WrongNumberOfValues);
+    statement.bare.iter().try_for_each(&mut writes_to)?;
+    let mut fields = Vec::new();
+    let mut held = BTreeMap::new();
+    let mut outputs = Vec::new();
+    for output in statement.outputs {
+        if output.lines.len() > 1 && output.aggregator.is_none() {
+            return Err(FrameError::NeedsAggregator(output.name));
         }
-        let writes = branch.header()?;
-        if *header.get_or_insert_with(|| writes.clone()) != writes {
-            return Err(FrameError::BranchDimensionsDiffer);
-        }
-
-        let env = branch.env()?;
-        let mut values = Vec::new();
-        for (i, (output, body)) in statement.outputs.iter().zip(&branch.values).enumerate() {
-            let (body, ty) = match body {
+        let mut lines = Vec::new();
+        let mut known: Option<FieldType> = None;
+        // The aggregator is one function, so every line sends it the same types.
+        let mut sent: Option<Vec<HailType>> = None;
+        let mut numbers = Numbers::None;
+        for Line { over, value } in &output.lines {
+            writes_to(over)?;
+            let (value, ty) = match value {
                 Body::Term(term) => {
-                    let (term, ty, held) = check_term(&branch, &env, output, term)?;
-                    numbers[i] = numbers[i].clone().with(held)?;
+                    let (term, ty, held) = check_term(over, &over.env()?, &output, term)?;
+                    numbers = numbers.with(held)?;
+                    let types: Vec<_> = term.args.iter().map(|arg| arg.ty().clone()).collect();
+                    let first = sent.get_or_insert_with(|| types.clone());
+                    if *first != types {
+                        return Err(FrameError::LineTypesDiffer {
+                            output: output.name.clone(),
+                            first: first.clone(),
+                            other: types,
+                        });
+                    }
                     (Body::Term(term), FieldType::Value(ty))
                 }
                 Body::Index(subscript) => {
-                    let ty = check_index(&branch, output, subscript)?;
+                    let ty = check_index(over, &output, subscript)?;
                     (Body::Index(subscript.clone()), FieldType::Index(ty))
                 }
             };
-            values.push(body);
-            match (types.get(i), ty) {
-                (None, ty) => types.push(ty),
-                (Some(FieldType::Value(first)), FieldType::Value(other)) if *first != other => {
-                    return Err(FrameError::BranchTypesDiffer {
-                        output: output.0.clone(),
-                        first: first.clone(),
-                        other,
-                    });
-                }
-                _ => {}
-            }
+            known.get_or_insert(ty);
+            let over = over.clone();
+            lines.push(Line { over, value });
         }
-        branches.push(Branch {
-            vars: branch.vars,
-            inputs: branch.inputs,
-            clauses: branch.clauses,
-            values,
-            to: branch.to,
+        fields.push((output.name.clone(), known.ok_or(FrameError::NoLine)?));
+        if let Some(numbers) = numbers.held() {
+            held.insert(output.name.clone(), numbers);
+        }
+        outputs.push(Output {
+            name: output.name,
+            aggregator: output.aggregator,
+            lines,
         });
     }
-    let header = header.ok_or(FrameError::WrongNumberOfValues)?;
-
-    let statement = Statement {
-        branches,
-        outputs: statement.outputs,
-    };
-    let names = statement.outputs.iter().map(|(name, _)| name.clone());
-    let fields = names.clone().zip(types).collect();
-    let held = names.zip(numbers);
-    let held = held.filter_map(|(name, numbers)| Some((name, numbers.held()?)));
     Ok(Checked {
-        header,
+        header: header.ok_or(FrameError::NoLine)?,
         fields,
-        held: held.collect(),
-        statement,
+        held,
+        statement: Statement {
+            outputs,
+            bare: statement.bare,
+        },
     })
 }

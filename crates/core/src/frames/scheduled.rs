@@ -26,8 +26,8 @@ use std::sync::Arc;
 
 use super::reads::in_order;
 use super::{
-    Action, BLOCK, Body, Branch, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError,
-    FrameKind, Grid, IndexType, Input, Key, SourceId, Statement, Subscript, THIS, Term,
+    Action, BLOCK, Body, Clause, Dimension, DimensionKind, FieldType, Frame, FrameError, FrameKind,
+    Grid, IndexType, Input, Key, Line, Loop, Output, SourceId, Statement, Subscript, THIS, Term,
 };
 use crate::aggregators::{self, Aggregator};
 use crate::combine::{Decision, InputKind, Operand, Sent, decide};
@@ -436,7 +436,7 @@ fn rows_of(frame: &Frame, top: &[TopLevel]) -> Result<Frame, FrameError> {
     let is_top = |role: &Name| top.iter().any(|top| top.role == *role);
     let at = |role: &Name| (role.clone(), Subscript::Var(role.clone()));
     let roles = frame.roles();
-    let branch = Branch {
+    let over = Loop {
         vars: roles
             .iter()
             .map(|(role, over)| (role.clone(), over.clone()))
@@ -451,13 +451,9 @@ fn rows_of(frame: &Frame, top: &[TopLevel]) -> Result<Frame, FrameError> {
             .filter(|role| !is_top(role))
             .map(|role| (role.clone(), Clause::Reduce))
             .collect(),
-        values: vec![],
         to: roles.keys().filter(|role| is_top(role)).map(at).collect(),
     };
-    Frame::index(Statement {
-        branches: vec![branch],
-        outputs: vec![],
-    })
+    Frame::index(Statement::over(over, vec![]))
 }
 
 impl Scheduled {
@@ -1427,7 +1423,6 @@ fn gather(
         });
     }
     let mut outputs = Vec::new();
-    let mut values = Vec::new();
     for field in fields {
         let known = inputs
             .iter()
@@ -1443,26 +1438,23 @@ fn gather(
             });
             name
         };
-        outputs.push((field.name.clone(), None));
-        values.push(match &field.ty {
-            FieldType::Value(_) => Body::Term(Term::value(Expr::Field(field.field_ref(&input)))),
+        let value = match &field.ty {
+            FieldType::Value(_) => copy_of(field.field_ref(&input)),
             FieldType::Index(_) => Body::Index(Subscript::Through(field.field_ref(&input))),
-        });
+        };
+        outputs.push((field.name.clone(), None, value));
     }
     let to = via
         .iter()
         .map(|(role, _)| (role.clone(), Subscript::Var(role.clone())))
         .collect();
-    Frame::index(Statement {
-        branches: vec![Branch {
-            vars,
-            inputs,
-            clauses: vec![],
-            values,
-            to,
-        }],
-        outputs,
-    })
+    let over = Loop {
+        vars,
+        inputs,
+        clauses: vec![],
+        to,
+    };
+    Frame::index(Statement::over(over, outputs))
 }
 
 impl<E> ScheduledStatement<E> {
@@ -2304,47 +2296,46 @@ impl Erased {
                 measure: term.measure.clone(),
             }))
         };
-        let count = outputs.iter().map(|output| output.body.branches()).max();
-        let of_branch = |i: usize| {
-            let value = |output: &&ScheduledOutput<Expr>| {
-                Ok(match &output.body {
-                    ScheduledBody::Term(term) => sent(term)?,
-                    ScheduledBody::Branches(terms) => {
-                        let term = terms.get(i).ok_or(FrameError::WrongNumberOfValues)?;
-                        sent(term)?
-                    }
-                    ScheduledBody::Index(at @ Subscript::Var(var)) => {
-                        Body::Index(told.get(var).unwrap_or(at).clone())
-                    }
-                    ScheduledBody::Index(Subscript::Through(field)) => {
-                        Body::Index(Subscript::Through(self.rename_index(field)?))
-                    }
-                    ScheduledBody::Lookup(_)
-                    | ScheduledBody::Point(..)
-                    | ScheduledBody::Interval(_) => {
-                        unreachable!("it is a frame by itself")
-                    }
-                })
-            };
-            let values = outputs.iter().map(value);
-            values.collect::<Result<Vec<_>, FrameError>>()
+        let over = Loop {
+            vars,
+            inputs,
+            clauses,
+            to,
         };
-        let mut branches = Vec::new();
-        for i in 0..count.unwrap_or(1) {
-            branches.push(Branch {
-                vars: vars.clone(),
-                inputs: inputs.clone(),
-                clauses: Vec::clone(&clauses),
-                values: of_branch(i)?,
-                to: to.clone(),
+        let mut lines_of = Vec::new();
+        for output in outputs {
+            let values = match &output.body {
+                ScheduledBody::Term(term) => vec![sent(term)?],
+                ScheduledBody::Branches(terms) => {
+                    terms.iter().map(sent).collect::<Result<_, _>>()?
+                }
+                ScheduledBody::Index(at @ Subscript::Var(var)) => {
+                    vec![Body::Index(told.get(var).unwrap_or(at).clone())]
+                }
+                ScheduledBody::Index(Subscript::Through(field)) => {
+                    let field = self.rename_index(field)?;
+                    vec![Body::Index(Subscript::Through(field))]
+                }
+                ScheduledBody::Lookup(_)
+                | ScheduledBody::Point(..)
+                | ScheduledBody::Interval(_) => {
+                    unreachable!("it is a frame by itself")
+                }
+            };
+            let lines = values.into_iter().map(|value| {
+                let over = over.clone();
+                Line { over, value }
+            });
+            lines_of.push(Output {
+                name: output.name.clone(),
+                aggregator: output.aggregator.clone(),
+                lines: lines.collect(),
             });
         }
+        let bare = lines_of.is_empty().then_some(over);
         Frame::index(Statement {
-            branches,
-            outputs: outputs
-                .iter()
-                .map(|output| (output.name.clone(), output.aggregator.clone()))
-                .collect(),
+            outputs: lines_of,
+            bare,
         })
     }
 
@@ -2467,17 +2458,19 @@ fn held_key(
         return Err(FrameError::NoKey("a lookup".into()));
     };
     let names = inputs[0].frame.key_names().iter();
-    let names: Vec<_> = names.map(|name| (name.clone(), None)).collect();
-    Frame::index(Statement {
-        branches: vec![Branch {
-            vars: vec![(THIS.into(), over.clone())],
-            inputs,
-            clauses: vec![],
-            values,
-            to: [(role.clone(), Subscript::Var(THIS.into()))].into(),
-        }],
-        outputs: names,
-    })
+    if names.len() != values.len() {
+        return Err(FrameError::WrongNumberOfValues);
+    }
+    let outputs = names.zip(values);
+    let outputs = outputs.map(|(name, value)| (name.clone(), None, value));
+    let outputs = outputs.collect();
+    let over = Loop {
+        vars: vec![(THIS.into(), over.clone())],
+        inputs,
+        clauses: vec![],
+        to: [(role.clone(), Subscript::Var(THIS.into()))].into(),
+    };
+    Frame::index(Statement::over(over, outputs))
 }
 
 type ErasedFields = BTreeMap<FieldRef, (FieldRef, FieldType, BTreeSet<Name>)>;
@@ -2532,19 +2525,18 @@ fn asking(
     }
     let vars = varies.iter();
     let vars = vars.map(|var| Ok((var.clone(), statement.dimension(var)?.flat().clone())));
-    let asking = Frame::index(Statement {
-        branches: vec![Branch {
-            vars: vars.collect::<Result<_, FrameError>>()?,
-            inputs: used,
-            clauses: vec![],
-            values,
-            to: varies
-                .iter()
-                .map(|var| (role.unwrap_or(var).clone(), Subscript::Var(var.clone())))
-                .collect(),
-        }],
-        outputs: names.iter().map(|name| (name.clone(), None)).collect(),
-    })?;
+    let over = Loop {
+        vars: vars.collect::<Result<_, FrameError>>()?,
+        inputs: used,
+        clauses: vec![],
+        to: varies
+            .iter()
+            .map(|var| (role.unwrap_or(var).clone(), Subscript::Var(var.clone())))
+            .collect(),
+    };
+    let outputs = names.iter().zip(values);
+    let outputs = outputs.map(|(name, value)| (name.clone(), None, value));
+    let asking = Frame::index(Statement::over(over, outputs.collect()))?;
     Ok((asking, varies))
 }
 

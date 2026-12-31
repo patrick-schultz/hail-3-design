@@ -11,7 +11,7 @@ use crate::frames::{
     ScheduledAction, ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement,
     ScheduledSubscript, Subscript, THIS, Target, Term,
 };
-use crate::types::{HailType, Name};
+use crate::types::{HailType, Name, Value};
 
 /// The dimension of a role, in either bracket.
 pub fn dimension(frame: &Scheduled, role: &str) -> Dimension {
@@ -158,7 +158,8 @@ fn outputs<const N: usize>(
     (0..count).map(one).collect()
 }
 
-/// The frame of a statement, without the inputs and the subscripts that its lines turn out not to need.
+/// The frame of a statement, without the inputs and the subscripts that its lines turn out not to need. What
+/// turns out to count one thing, which is an error, sums ones.
 ///
 /// # Errors
 ///
@@ -179,6 +180,15 @@ pub fn of_needed(mut statement: ScheduledStatement<Expr>) -> Result<Scheduled, F
                 let mut inputs = statement.inputs.iter_mut();
                 let input = inputs.find(|input| input.name == name);
                 input.expect("the error names an input").at.remove(&role);
+            }
+            Err(FrameError::CountsOne(name)) => {
+                let mut outputs = statement.outputs.iter_mut();
+                let output = outputs.find(|output| output.name == name);
+                let output = output.expect("the error names an output");
+                output.aggregator = Some("sum".into());
+                if let ScheduledBody::Term(term) = &mut output.body {
+                    term.args = vec![Expr::Literal(HailType::Int64, Value::Int64(1))];
+                }
             }
             found => return found,
         }

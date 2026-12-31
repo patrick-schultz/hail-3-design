@@ -117,7 +117,7 @@ fn a_gather_stops_at_what_its_filter_was_computed_from() {
 R1 [row1] {+ up: -> row (1:1, ord)} = filter(R, AF > 0.01)
 C1 [col1] {+ up: -> col (1:1, ord)} = filter(C, pop == 'EUR')
 F [row1] = {
-  a0[r1] <- count()  over c1 in C1
+  a0[r1] <- count()  over c1 in C1  for r1 in R1
   a1[r1] <- count()  where is_defined(E.GT[R1.up[r1], C1.up[c1]])
 }
 F1 [row1] = { cr[r1] = if F.a0[r1] == 0i64 then NA: float64 else F.a1[r1] / F.a0[r1] }

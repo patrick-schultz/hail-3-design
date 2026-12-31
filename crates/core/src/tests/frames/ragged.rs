@@ -93,7 +93,7 @@ fn a_header_goes_through_an_index_field() {
         &alleles,
         through("L", "at"),
     );
-    two.branches[0].inputs.push(input(
+    two.outputs[0].lines[0].over.inputs.push(input(
         "B",
         &alleles,
         [("row", through("L", "up")), ("allele", var("a"))],
@@ -133,13 +133,19 @@ fn a_coordinate_is_read_under_its_own_parent() {
         )
     };
     let mut same = product("r");
-    same.branches[0].vars.push(("a2".into(), allele.clone()));
+    same.outputs[0].lines[0]
+        .over
+        .vars
+        .push(("a2".into(), allele.clone()));
     let clause = (Name::from("a2"), Clause::Reduce);
-    same.branches[0].clauses.push(clause.clone());
+    same.outputs[0].lines[0].over.clauses.push(clause.clone());
     assert!(Frame::index(same).is_ok());
     let mut other = product("r2");
-    other.branches[0].vars.push(("a2".into(), allele.clone()));
-    other.branches[0].clauses.push(clause);
+    other.outputs[0].lines[0]
+        .over
+        .vars
+        .push(("a2".into(), allele.clone()));
+    other.outputs[0].lines[0].over.clauses.push(clause);
     assert!(matches!(rejected(other), FrameError::WrongParent { .. }));
 }
 
@@ -444,7 +450,7 @@ fn a_call_that_moves_holds_the_same_alleles() {
     let found = kept.lookup(&["rid".into()], &dataset.rows, "at").unwrap();
     let mut other = read(through("L", "at"));
     let lookup = input("L", &found, [("row", var("r1"))]);
-    other.branches[0].inputs.push(lookup);
+    other.outputs[0].lines[0].over.inputs.push(lookup);
     assert!(matches!(rejected(other), FrameError::WrongParent { .. }));
 }
 
@@ -504,15 +510,15 @@ fn a_call_does_not_outlive_the_row_of_its_alleles() {
         var("r1"),
         [("GT", Some("first"), term([Expr::field("G", "GT")]))],
     );
-    by_column.branches[0].to.remove("row");
-    by_column.branches[0].clauses = vec![("r1".into(), Clause::Reduce)];
+    by_column.outputs[0].lines[0].over.to.remove("row");
+    by_column.outputs[0].lines[0].over.clauses = vec![("r1".into(), Clause::Reduce)];
     let expected = FrameError::ParentNotKept {
         kept: "GT".into(),
         parent: "row".into(),
     };
     assert_eq!(rejected(by_column.clone()), expected);
     // One that holds nothing can.
-    by_column.branches[0].values = vec![term([Expr::field("G", "num")])];
+    by_column.outputs[0].lines[0].value = term([Expr::field("G", "num")]);
     let plain = Frame::index(by_column).unwrap();
     assert!(plain.held(&"GT".into()).is_none());
 }
@@ -774,7 +780,7 @@ fn what_calls_count_is_listed_in_the_same_place() {
     assert_eq!(stored, Err(FrameError::NotStored));
 }
 
-/// Wherever an expression is, and in every branch.
+/// Wherever an expression is, and in every line.
 #[test]
 fn every_expression_is_checked_for_what_its_calls_hold() {
     let (dataset, rows, alleles, _) = frames();
@@ -790,10 +796,14 @@ fn every_expression_is_checked_for_what_its_calls_hold() {
     let first = |field| [("GT", Some("first"), term([Expr::field("G", field)]))];
     let mut two = at_each(&calls, &rows, var("r1"), first("GT"));
     let other = at_each(&calls, &rows, var("r1"), first("num"));
-    two.branches.extend(other.branches);
+    let [output] = &mut two.outputs[..] else {
+        panic!("it has one field")
+    };
+    output.lines.extend(other.outputs[0].lines.clone());
     assert!(matches!(rejected(two), FrameError::CallsDiffer(..)));
     let mut two = at_each(&calls, &rows, var("r1"), first("GT"));
-    two.branches.push(two.branches[0].clone());
+    let line = two.outputs[0].lines[0].clone();
+    two.outputs[0].lines.push(line);
     let held = index(two).held(&"GT".into());
     assert_eq!(held.unwrap().into, dimension(&alleles, "allele"));
 

@@ -178,7 +178,7 @@ N1 [row, grp1] = { n[r, C3.at[c1]] &lt;- sum(n_alt_alleles(E.GT[r, C2.up[c1]])) 
       The new Lookup is into groups, so it matches <code>NA</code> with <code>NA</code>.
       An ordinary one would lose the columns of a kept group whose key is <code>NA</code>.
       This is <a href="../topics/algebra.html#laws">base change</a>, and it holds for every aggregator.
-      In a statement with several branches it applies to each.
+      In a statement with several lines it applies to each.
       After a <a href="hail2.html#unions">union</a> the new dimension’s fields are the inputs’ own, so each input tests the condition on itself, with no join.
       DataFusion pushes a row filter through its own <code>Union</code> in the same way <em>(read in 56.0.0, not run: push_down_filter.rs:1078)</em>, but it cannot do so for columns held in lists.
     </p>
@@ -186,10 +186,10 @@ N1 [row, grp1] = { n[r, C3.at[c1]] &lt;- sum(n_alt_alleles(E.GT[r, C2.up[c1]])) 
       A filter on the aggregate that was written, such as <code>n &gt; 20</code>, still stops, because its mask is computed from that frame.
     </p>
 
-    <h3 id="map-into-branches">A map below a choice</h3>
+    <h3 id="map-into-lines">A map below a choice</h3>
     <p>
-      When a dense call is made from a <a href="frames.html#branches">stored call or a reference block</a>, a map often follows it, such as the number of alternate alleles.
-      <code>first</code> only chooses a value and does not change it, so the map can be applied to each branch:
+      When a dense call is made from a <a href="frames.html#lines">stored call or a reference block</a>, a map often follows it, such as the number of alternate alleles.
+      <code>first</code> only chooses a value and does not change it, so the map can be applied to each line:
     </p>
 <pre><code># as emitted
 D [variant, sample] = {
@@ -204,8 +204,8 @@ D1 [variant, sample] = {
   g[v, s] &lt;- first(0)  where Ref.covered[R1.at[v], s]
 }</code></pre>
     <p>
-      The map has to give <code>NA</code> for <code>NA</code>, because that is what a cell no branch reaches holds.
-      It may read other frames only if the branches still make the same joins.
+      The map has to give <code>NA</code> for <code>NA</code>, because that is what a cell no line reaches holds.
+      It may read other frames only if the lines still make the same joins.
       The pass does this when the statement has no other reader.
       What is then made dense is the small result and not the whole call.
     </p>

@@ -153,7 +153,7 @@ pub struct Covered { pub plan: LogicalPlan, pub ends: [Expr; 2], pub count: Expr
     <ul>
       <li>Which rows can be missing, their fills, and any change of layout are written in the statement by <a href="schedule.html"><code>schedule</code></a>.</li>
       <li>Scans and sinks are in <a href="storage.html"><code>storage</code></a>.</li>
-      <li>Concatenation is a statement with <a href="lower.html#reading-a-statement-as-a-plan">several branches</a>, each lowered by itself.</li>
+      <li>Concatenation is a statement with <a href="lower.html#reading-a-statement-as-a-plan">several lines that share no input</a>, each lowered by itself.</li>
     </ul>
 
     <h2 id="risks">Risks and remaining work</h2>

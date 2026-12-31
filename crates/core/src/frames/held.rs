@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::header::{moved, only_over};
-use super::{Branch, Cell, Dimension, Frame, FrameError, Header, Parents, Place};
+use super::{Cell, Dimension, Frame, FrameError, Header, Loop, Parents, Place};
 use crate::expr::{FieldRef, TypedExpr, TypedKind};
 use crate::types::{HailType, Name};
 
@@ -171,8 +171,8 @@ impl Frame {
     }
 }
 
-impl<E> Branch<E> {
-    /// What a field of an input holds, where a variable is one of this branch.
+impl Loop {
+    /// What a field of an input holds, where a variable is one of this loop.
     pub(crate) fn held(&self, field: &FieldRef) -> Option<Held> {
         let held = self.input(&field.input).ok()?.frame.held(&field.field)?;
         let cell = Cell::of(self, &field.input);

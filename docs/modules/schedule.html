@@ -916,7 +916,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       The last strip a task writes is usually short, because the number of rows in a key range is not known before the run.</li>
     </ul>
     <p>
-      In a statement with several <a href="frames.html#branches">branches</a> each branch has a schedule of its own.
+      In a statement with several <a href="frames.html#lines">lines</a> that share no input each has a schedule of its own.
       The statement says one thing more, whether its rows are needed in order, which decides between two kinds of union (<a href="lower.html#forms-and-plans">forms and their plans</a>).
       An aggregate over the result does not need order; a write does.
     </p>

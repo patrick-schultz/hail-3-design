@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::expr::{Expr, FieldRef};
+use crate::expr::{Expr, FieldRef, TypedExpr};
 use crate::frames::{
-    Action, Body, Branch, Clause, Dimension, DimensionKind, Domain, FieldType, Frame, FrameKind,
-    Input, Key, ScheduledAction, SourceId, Statement, StoredFrame, Subscript, THIS, Term,
+    Action, Body, Clause, Dimension, DimensionKind, Domain, FieldType, Frame, FrameKind, Input,
+    Key, Line, Loop, Output, ScheduledAction, SourceId, Statement, StoredFrame, Subscript, THIS,
+    Term,
 };
 use crate::hail2::{COVERED, PRESENT};
 use crate::layout::{Coord, Layout, Level, Rows, Stored, StoredField};
@@ -45,7 +46,7 @@ pub fn dimension(frame: &Frame, role: &str) -> Dimension {
     frame.roles()[role].clone()
 }
 
-/// A statement with one branch. A variable that `to` does not use is reduced, in the order given.
+/// A statement with a line for each output, all over one loop. A variable that `to` does not use is reduced, in the order given.
 pub fn statement<const V: usize, const O: usize>(
     vars: [(&str, Dimension); V],
     inputs: Vec<Input>,
@@ -57,23 +58,18 @@ pub fn statement<const V: usize, const O: usize>(
         .filter(|(name, _)| !to.values().any(|at| uses(&inputs, at, name)))
         .map(|(name, _)| ((*name).into(), Clause::Reduce))
         .collect();
-    let (outputs, values) = outputs
-        .into_iter()
-        .map(|(name, aggregator, term)| ((name.into(), aggregator.map(Name::from)), term))
-        .unzip();
-    Statement {
-        branches: vec![Branch {
-            vars: vars
-                .into_iter()
-                .map(|(name, dimension)| (name.into(), dimension))
-                .collect(),
-            inputs,
-            clauses,
-            values,
-            to,
-        }],
-        outputs,
-    }
+    let over = Loop {
+        vars: vars
+            .into_iter()
+            .map(|(name, dimension)| (name.into(), dimension))
+            .collect(),
+        inputs,
+        clauses,
+        to,
+    };
+    let outputs = outputs.into_iter();
+    let outputs = outputs.map(|(name, by, term)| (name.into(), by.map(Name::from), term));
+    Statement::over(over, outputs.collect())
 }
 
 fn uses(inputs: &[Input], subscript: &Subscript, var: &str) -> bool {
@@ -826,12 +822,14 @@ pub fn action(choices: &mut Choices, dataset: &Dataset) -> Action {
             frames.extend(next);
             continue;
         }
-        let next = if choices.below(3) == 1 {
-            made(choices, &frames)
-        } else {
-            computed(choices, &frames)
+        let next = match choices.below(3) {
+            1 => made(choices, &frames),
+            _ => computed(choices, &frames),
         };
         frames.push(next);
+    }
+    if choices.one_in(3) {
+        frames.extend(together(choices, &frames, computed));
     }
     // Mostly the last, which depends on the most.
     let last = frames.len() - 1;
@@ -860,28 +858,21 @@ fn without_index_fields(frame: &Frame) -> Option<Frame> {
         .map(|(role, _)| (role.clone(), Subscript::Var(role.clone())))
         .collect();
     let vars = frame.roles().iter();
-    let copied = Statement {
-        outputs: values
-            .iter()
-            .map(|(f, _)| (f.field.clone(), None))
+    let over = Loop {
+        vars: vars
+            .map(|(role, over)| (role.clone(), over.clone()))
             .collect(),
-        branches: vec![Branch {
-            vars: vars
-                .map(|(role, over)| (role.clone(), over.clone()))
-                .collect(),
-            inputs: vec![Input {
-                name: "F".into(),
-                frame: frame.clone(),
-                at: at.clone(),
-            }],
-            clauses: vec![],
-            values: values
-                .into_iter()
-                .map(|(f, _)| term([Expr::Field(f)]))
-                .collect(),
-            to: at,
+        inputs: vec![Input {
+            name: "F".into(),
+            frame: frame.clone(),
+            at: at.clone(),
         }],
+        clauses: vec![],
+        to: at,
     };
+    let outputs = values.into_iter();
+    let outputs = outputs.map(|(f, _)| (f.field.clone(), None, term([Expr::Field(f)])));
+    let copied = Statement::over(over, outputs.collect());
     Some(Frame::index(copied).expect("a copy of some fields"))
 }
 
@@ -1015,18 +1006,15 @@ fn found(choices: &mut Choices, asking: &Frame, index: &str, into: &Frame) -> Fr
         term([exprs::expr(choices, &both, &ty, SHAPE)])
     };
     let count = 1 + choices.below(2);
-    let values = (0..count).map(|_| value(choices)).collect();
-    Frame::index(Statement {
-        outputs: (0..count).map(|i| (format!("x{i}").into(), None)).collect(),
-        branches: vec![Branch {
-            vars: vec![("a".into(), over.clone())],
-            inputs,
-            clauses: vec![],
-            values,
-            to: here,
-        }],
-    })
-    .expect("a well-typed statement")
+    let outputs = (0..count).map(|i| (format!("x{i}").into(), None, value(choices)));
+    let outputs = outputs.collect();
+    let over = Loop {
+        vars: vec![("a".into(), over.clone())],
+        inputs,
+        clauses: vec![],
+        to: here,
+    };
+    Frame::index(Statement::over(over, outputs)).expect("a well-typed statement")
 }
 
 /// The last one half of the time, so that programs build on what they have.
@@ -1038,7 +1026,7 @@ pub(super) fn recent<'a, T>(choices: &mut Choices, items: &'a [T]) -> &'a T {
     }
 }
 
-/// The inputs and variables of a branch, as they are chosen.
+/// The inputs and variables of a loop, as they are chosen.
 #[derive(Default)]
 struct Draft {
     vars: Vec<(Name, Dimension)>,
@@ -1165,8 +1153,7 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
         to.insert(role, subscript);
     }
 
-    let mut outputs = Vec::new();
-    let mut terms = Vec::new();
+    let mut outputs: Vec<(Name, Option<Name>, Body<Expr>)> = Vec::new();
     // A key under its own name, so that the frame can be looked up in.
     let keys = draft.inputs.iter().flat_map(|input| {
         let names = input.frame.key_names().iter();
@@ -1176,8 +1163,7 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
     let keys: Vec<(Name, FieldRef)> = keys.filter(|(name, _)| !is_generated(name)).collect();
     if clauses.is_empty() && !collides && !keys.is_empty() && choices.one_in(2) {
         let (name, field) = choices.pick(&keys).clone();
-        outputs.push((name, None));
-        terms.push(term([Expr::Field(field)]));
+        outputs.push((name, None, term([Expr::Field(field)])));
     }
     for i in 0..=choices.below(2) {
         let combines = !clauses.is_empty() || collides || choices.one_in(5);
@@ -1190,7 +1176,7 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
                 choices.pick(&fields).1.clone()
             };
             (None, vec![arg(choices, &ty)])
-        } else if choices.below(3) == 0 {
+        } else if (!clauses.is_empty() || collides) && choices.below(3) == 0 {
             (Some(Name::from("count")), vec![])
         } else {
             let name = *choices.pick(&["sum", "mean"]);
@@ -1198,11 +1184,11 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
             (Some(Name::from(name)), vec![arg(choices, &ty)])
         };
         let weight = (combines && choices.below(2) == 1).then(|| arg(choices, &HailType::Bool));
-        outputs.push((Name::from(format!("x{i}")), aggregator));
-        terms.push(Body::Term(Term {
+        let value = Body::Term(Term {
             weight,
             ..Term::of(args)
-        }));
+        });
+        outputs.push((Name::from(format!("x{i}")), aggregator, value));
     }
     // An index field of an input, or a variable's own coordinates.
     if clauses.is_empty() && !collides && choices.one_in(3) {
@@ -1219,21 +1205,101 @@ fn computed(choices: &mut Choices, frames: &[Frame]) -> Frame {
         });
         let subscripts: Vec<Subscript> = own.chain(held).collect();
         if !subscripts.is_empty() {
-            outputs.push(("at".into(), None));
-            terms.push(Body::Index(choices.pick(&subscripts).clone()));
+            let at = Body::Index(choices.pick(&subscripts).clone());
+            outputs.push(("at".into(), None, at));
         }
     }
-    Frame::index(Statement {
-        branches: vec![Branch {
-            vars: draft.vars,
-            inputs: draft.inputs,
-            clauses,
-            values: terms,
-            to,
-        }],
+    let over = Loop {
+        vars: draft.vars,
+        inputs: draft.inputs,
+        clauses,
+        to,
+    };
+    Frame::index(Statement::over(over, outputs)).expect("a well-typed statement")
+}
+
+/// The lines of two frames over the same dimensions in one statement, if `next` or what there is gives such. Mostly
+/// each has its own loop. Some two sums write one field.
+pub(super) fn together(
+    choices: &mut Choices,
+    frames: &[Frame],
+    next: fn(&mut Choices, &[Frame]) -> Frame,
+) -> Option<Frame> {
+    let more: Vec<Frame> = (0..8).map(|_| next(choices, frames)).collect();
+    let computed = frames
+        .iter()
+        .chain(&more)
+        .filter_map(|frame| match frame.kind() {
+            FrameKind::Index(statement) if statement.bare.is_none() => Some((frame, statement)),
+            _ => None,
+        });
+    let computed: Vec<(&Frame, &Statement)> = computed.collect();
+    let pairs = computed.iter().enumerate().flat_map(|(i, (frame, one))| {
+        let others = computed[i + 1..].iter();
+        let same = others.filter(|(other, _)| frame.header() == other.header());
+        same.map(move |(_, other)| [*one, *other])
+    });
+    let pairs: Vec<[&Statement; 2]> = pairs.collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    let [one, other] = *choices.pick(&pairs);
+    let mut outputs: Vec<Output<Expr>> = Vec::new();
+    for output in one.outputs.iter().chain(&other.outputs) {
+        let lines = output.lines.iter().map(|line| Line {
+            over: line.over.clone(),
+            value: untyped(&line.value),
+        });
+        let mut lines: Vec<Line<Expr>> = lines.collect();
+        let is_sum = |by: &Option<Name>| by.as_deref() == Some("sum");
+        if let Some(last) = outputs.last_mut()
+            && is_sum(&last.aggregator)
+            && is_sum(&output.aggregator)
+            && choices.below(2) == 1
+        {
+            let one = last.clone();
+            last.lines.append(&mut lines);
+            let both = Statement {
+                outputs: vec![last.clone()],
+                bare: None,
+            };
+            // Unless one is of integers, and the other is not.
+            if Frame::index(both).is_ok() {
+                continue;
+            }
+            lines = last.lines.split_off(one.lines.len());
+        }
+        let is_known = outputs.iter().any(|known| known.name == output.name);
+        let name = if is_known || is_generated(&output.name) {
+            format!("x{}", outputs.len()).into()
+        } else {
+            output.name.clone()
+        };
+        let aggregator = output.aggregator.clone();
+        outputs.push(Output {
+            name,
+            aggregator,
+            lines,
+        });
+    }
+    let both = Statement {
         outputs,
-    })
-    .expect("a well-typed statement")
+        bare: None,
+    };
+    Some(Frame::index(both).expect("each is well-typed"))
+}
+
+/// What a line gives its field, as it was before it was checked.
+pub fn untyped(value: &Body) -> Body<Expr> {
+    let written = |expr: &TypedExpr| expr.rename(&FieldRef::clone);
+    match value {
+        Body::Term(term) => Body::Term(Term {
+            args: term.args.iter().map(written).collect(),
+            weight: term.weight.as_ref().map(written),
+            measure: term.measure.clone(),
+        }),
+        Body::Index(at) => Body::Index(at.clone()),
+    }
 }
 
 /// The action that is read from what this one prints, if it prints the same, also with short arrows.

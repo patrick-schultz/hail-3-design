@@ -208,7 +208,7 @@ impl BlockMatrix { pub fn collect(&amp;self) -&gt; Action; }                    
           </tr>
           <tr>
             <td><code>Table.union</code>, <code>union_rows</code>, <code>union_cols</code></td>
-            <td>Concat; the entries follow, one branch per input (<a href="#unions">unions</a>)</td>
+            <td>Concat; the entries follow, one line per input (<a href="#unions">unions</a>)</td>
           </tr>
         </tbody>
       </table>
@@ -344,7 +344,7 @@ T [entry : unkeyed] {elem, pos, parent: -&gt; row (ord)} = unnest(F.cells)</code
     <p>
       <code>Table.union</code> is a <a href="frames.html#lookup-and-join">Concat</a>.
       With <code>unify=True</code> the layer first gives every table the same fields, <code>NA</code> where it had none.
-      For a MatrixTable the entries follow by a statement with one <a href="frames.html#branches">branch</a> per input.
+      For a MatrixTable the entries follow by a statement with one <a href="frames.html#lines">line</a> per input.
     </p>
     <p>
       <strong><code>union_rows</code></strong> concatenates the rows:
@@ -380,11 +380,11 @@ E [grp, all] = {
 }</code></pre>
     <ul>
       <li><strong>This is the outer form.</strong>
-      The inner form, which is the default, adds a Filter of <code>G</code> to the keys that both sides have, which <a href="restrict.html#filter-through-a-write">moves to each branch</a>.</li>
+      The inner form, which is the default, adds a Filter of <code>G</code> to the keys that both sides have, which <a href="restrict.html#filter-through-a-write">moves to each line</a>.</li>
       <li><strong>Row fields</strong> come from the left side, by a reduction over the ties of <code>U</code>.</li>
       <li><strong>An entry nobody supplied is not a filtered entry.</strong>
       In the outer form Hail&nbsp;2 fills the gaps with entries whose fields are missing <em>(checked: LowerMatrixIR.scala:807)</em>.
-      So if either side has <code>exists</code>, it is true where no branch writes.</li>
+      So if either side has <code>exists</code>, it is true where no line writes.</li>
     </ul>
     <p>
       <strong><code>VariantDataset.union_rows</code></strong> is the first form for the variant data.

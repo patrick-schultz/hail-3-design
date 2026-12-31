@@ -95,9 +95,8 @@ Genome [genome] {locus} = points(genome)
 R1 [row] {+ at_locus: ->? genome (1:1, ord)} = lookup(R.{rid} in Genome)
 F [row, col] = {
   DP[r, c] <- first(V.DP[r, c])  where V.present[r, c]
-  exists[r, c] <- first(True)  where V.present[r, c]
-
   DP[r, c] <- first(B.DP[c, R1.at_locus[r]])  where B.covered[c, R1.at_locus[r]]
+  exists[r, c] <- first(True)  where V.present[r, c]
   exists[r, c] <- first(True)  where B.covered[c, R1.at_locus[r]]
 }
 collect F
@@ -162,7 +161,7 @@ F [col] = {
   to[C1.up[c1]]: ->? col1 = c1
 }
 C2 = C1.{w} + {
-  own[c1]: -> col1 (1:1, onto, ord) = c1
+  own[c1]: -> col1 (1:1, onto, ord) = c1  for c1 in C1
   back[c1]: -> col (1:1, ord) = C1.up[c1]
 }
 F1 [col, of: col1] = { x[c, c1] = F.x[c] * C2.w[c1] }
@@ -462,7 +461,7 @@ collect F
         (
             "  x[r1] <-",
             "  x[c] <-",
-            "line 10, column 3: the lines of a branch write to one place, and this is another",
+            "line 8, column 1: F: no input is subscripted by the variable c, so nothing lists its coordinates",
         ),
         (
             "up[r1], c])",
@@ -517,7 +516,7 @@ E [row, col] = read mt.E {DP}
 F [] = { x[] <- first(E.DP[r, c]) }
 collect F";
     let error = Action::parse(unordered, &stored).unwrap_err().to_string();
-    let expected = "line 5, column 1: what x gets depends on the order of its variables, so they have to be \
+    let expected = "line 5, column 10: what x gets depends on the order of its variables, so they have to be \
                     after `over`";
     assert_eq!(error, expected);
 }
@@ -813,7 +812,7 @@ R1 [row1] {+ up: -> row (1:1, ord)} = filter(R, AF > 0.5)
 A [row, allele] = read mt@1.A {AC}
 F1 [row1, allele(R1.up)] = {
   is_alt[r1, a] = A.AC[R1.up[r1], a] > 0
-  old[r1, a]: -> allele(R1.up) = a
+  old[r1, a]: -> allele(R1.up) = a  for r1, a in A[R1.up[r1], a]
 }
 F2 [row1, col, copy(R1.up, col)] = {
   n[r1, c, c2] <- count()  where C.pos[R1.up[r1], c, c2] < A.AC[R1.up[r1], F1.old[r1, a]]

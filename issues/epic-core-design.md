@@ -14,7 +14,7 @@ The parts that have not run and are most likely to change the design are ragged 
 
 In order. Each step adds as few new parts as it can, so that a failure points at one of them.
 
-1. **Alleles as a dimension:** `issues/alleles-as-a-dimension.md`.
+1. **Alleles as a dimension:** `issues/group-the-lines-of-a-statement.md`, then `issues/alleles-as-a-dimension.md`.
    This is the first ragged dimension that is not the places in a block.
    It comes before storage, because it decides what a VDS stores for `LA`.
    - Would change the design: a fast way to go through the alleles of a call that `lower` cannot recognise from the statement and its headers.

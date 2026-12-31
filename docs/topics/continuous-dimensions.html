@@ -84,7 +84,7 @@ N [sample] = { n[s] &lt;- count()  where Ref.GQ[p, s] &gt;= 20  weight bp(p) }
 G1 [genome] {+ x_of: -&gt;? exon (ord)} = lookup(G.{locus} in X, contains)
 F [exon, sample] = { dp[G1.x_of[p], s] &lt;- mean(Ref.DP[p, s])  weight bp(p) }</code></pre>
     <p>
-      <code>exists</code> says whether either branch sent anything, and every aggregation over the entries has it as a condition.
+      <code>exists</code> says whether either line sent anything, and every aggregation over the entries has it as a condition.
       In the last statement <code>x_of</code> is itself a piecewise-constant field on <code>genome</code>, so the reduce-by needs no new rule.
     </p>
     <div class="table-wrap">
@@ -259,7 +259,7 @@ R2 [variant1] {+ up: -&gt; variant (1:1, ord)} = filter(R1, is_defined(at))</cod
       <p>
         A genome has no list of coordinates that could differ between datasets, so all of them share one, and reference data from several datasets combines with no comparison of keys.
         A dataset that covers part of it, such as one written after a filter, is on a Filter of that genome, and the index field of the Filter leads back.
-        So reference data is put together by a statement with one <a href="../modules/frames.html#branches">branch</a> per dataset, all writing onto the genome: for new samples in <a href="combiner.html">the combiner</a>, and for other chromosomes in <a href="../modules/hail2.html#unions"><code>union_rows</code></a>.
+        So reference data is put together by a statement with one <a href="../modules/frames.html#lines">line</a> per dataset, all writing onto the genome: for new samples in <a href="combiner.html">the combiner</a>, and for other chromosomes in <a href="../modules/hail2.html#unions"><code>union_rows</code></a>.
       </p>
       <p>
         <strong>Alternatives.</strong>
@@ -277,7 +277,7 @@ R2 [variant1] {+ up: -&gt; variant (1:1, ord)} = filter(R1, is_defined(at))</cod
       <div class="decision-title">Open: how <code>union_rows</code> knows that its parts do not overlap</div>
       <p>
         <code>VariantDataset.union_rows</code> joins datasets with the same samples and different parts of the genome.
-        Its branches are a plain union of runs only if no locus is covered twice.
+        Its lines are a plain union of runs only if no locus is covered twice.
         Hail&nbsp;2 documents that and does not check it <em>(checked: variant_dataset.py:428)</em>.
         The lean is that a VDS records which part of the genome it covers, so that an overlap is an error before anything runs.
         A Hail&nbsp;2 VDS has no such record.

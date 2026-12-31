@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Body, Branch, Cell, Dimension, FieldType, Frame, FrameError, FrameKind, Place, Subscript,
+    Body, Cell, Dimension, FieldType, Frame, FrameError, FrameKind, Loop, Output, Place, Subscript,
 };
 use crate::types::Name;
 
@@ -148,17 +148,16 @@ impl Frame {
             // the coordinates in it come from a variable over the ragged dimension, and that is kept.
             _ => unreachable!("no other frame has an index field into a ragged dimension"),
         };
-        let place = statement.outputs.iter().position(|(name, _)| name == field);
-        let branch = &statement.branches[0];
-        let Some(Body::Index(at)) = place.map(|i| &branch.values[i]) else {
+        let line = statement.output(field).and_then(Output::only_line);
+        let Some((over, Body::Index(at))) = line.map(|line| (&line.over, &line.value)) else {
             unreachable!("a statement makes its index fields")
         };
-        let parents = branch.kept_parents(field, at);
+        let parents = over.kept_parents(field, at);
         parents.expect("the type checker found them")
     }
 }
 
-impl<E> Branch<E> {
+impl Loop {
     /// Where the parents of a subscript's coordinate are. A variable has those of the first place where
     /// it is read.
     pub(crate) fn parents(&self, subscript: &Subscript) -> Parents {
@@ -189,7 +188,7 @@ impl<E> Branch<E> {
         }
     }
 
-    /// The same in the header that the branch writes to, where it is for the field or role `kept`.
+    /// The same in the header that the loop writes to, where it is for the field or role `kept`.
     pub(super) fn kept_parents(
         &self,
         kept: &Name,
@@ -198,7 +197,7 @@ impl<E> Branch<E> {
         self.kept(kept, self.dimension(subscript)?, self.parents(subscript))
     }
 
-    /// Parents of a dimension in the header that the branch writes to.
+    /// Parents of a dimension in the header that the loop writes to.
     pub(super) fn kept(
         &self,
         kept: &Name,
@@ -224,7 +223,7 @@ impl<E> Branch<E> {
         parents.collect()
     }
 
-    /// The header that the branch writes to.
+    /// The header that the loop writes to.
     pub(super) fn header(&self) -> Result<Header, FrameError> {
         let mut header = Header::default();
         for (role, at) in &self.to {

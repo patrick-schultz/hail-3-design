@@ -280,7 +280,7 @@ write L to ld</code></pre>
       <li>The genome is <a href="continuous-dimensions.html#filtering">filtered like the samples</a> of Canary&nbsp;1: a Filter, and a gather for the fields that span it.</li>
       <li>Hail&nbsp;2 writes the standardized matrix to a temporary file, through <code>BlockMatrix.from_entry_expr</code>.
       The layer <a href="../modules/hail2.html#temporary-files">does not copy that</a>; whether <code>z</code> is stored is for <code>schedule</code> to decide.</li>
-      <li>Dense calls are a statement with two <a href="../modules/frames.html#branches">branches</a>.
+      <li>Dense calls have two <a href="../modules/frames.html#lines">lines</a> for one field.
       The first one that has a value for a cell decides it, even if that value is <code>NA</code>.</li>
       <li>The <code>exists</code> field of the dense matrix is left out.
       It is true exactly where a call or a reference block is.
@@ -301,7 +301,7 @@ write L to ld</code></pre>
       <li>In (b) and (c) the filtered genome is gone.
       <code>G1.up[R2.at[v1]]</code> is <code>R2.at_locus[v1]</code>, an index field into <code>genome</code>, by the rule for <a href="../modules/restrict.html#lookup-into-a-filter">a Lookup into a filtered dimension</a>, and <code>is_defined(at)</code> asks whether an exon contains the variant’s own locus.
       <code>covered</code> is read only at the loci of <code>R2</code>.</li>
-      <li><code>n_alt_alleles</code> has moved <a href="../modules/restrict.html#map-into-branches">into the branches</a>, where its value for <code>0/0</code> is the constant 0.
+      <li><code>n_alt_alleles</code> has moved <a href="../modules/restrict.html#map-into-lines">into the lines</a>, where its value for <code>0/0</code> is the constant 0.
       What is made dense is then a count and not a call.</li>
       <li>The gather through <code>F5.up</code> stops at <code>g</code>, because its mask is computed from <code>g</code>, as in Canary&nbsp;1.</li>
     </ul>
@@ -500,8 +500,8 @@ F   = Unnest[v](T)   -- no call and no run in the strip: all NA
 F4  = σ[len &gt; 0.1](π[…, over(…)(g), mean, len](F))
 G, M = Write(F4; g as tiles by (st, cb), mean and len as lists by st)</code></pre>
     <ul>
-      <li><strong>Each branch reads only what is stored.</strong>
-      A cell where <code>present</code> or <code>covered</code> is false sends nothing, so neither branch needs an outer join, and the two sparse inputs are never aligned with each other.
+      <li><strong>Each line reads only what is stored.</strong>
+      A cell where <code>present</code> or <code>covered</code> is false sends nothing, so neither line needs an outer join, and the two sparse inputs are never aligned with each other.
       Both fields are true wherever something is stored, so <a href="../modules/layout.html#stored-constants">they take no column</a>.</li>
       <li><strong>Calls and runs find their variants in the same way.</strong>
       Each covers a stretch of a coordinate, and a search for its two ends gives the range of variants in it.
@@ -524,7 +524,7 @@ G, M = Write(F4; g as tiles by (st, cb), mean and len as lists by st)</code></pr
       The join would copy an ordinary Arrow list to every sample: 16&nbsp;kB for 4,096 loci, next to the few runs of that sample.
       <code>shared</code> casts it to a <code>ListView</code>, where a row holds only where its list is.
       It depends on how the merge join and Arrow’s kernels build their output, so a test in <code>df_ext</code> checks that the lists are not copied.</li>
-      <li>The plan reads <code>S</code> three times, in the union and in each branch, and computes it each time, from the row fields only.</li>
+      <li>The plan reads <code>S</code> three times, in the union and for each line, and computes it each time, from the row fields only.</li>
       <li>Nothing crosses strips, so there is no exchange.
       A strip with no variant in an exon has no row in <code>S</code>, and its files need not be opened.</li>
       <li><code>G</code>, with <code>M</code> beside it, is <a href="matrix-products.html#what-is-stored">materialized</a>, because the boxes of the products need its tiles many times and in another shape.

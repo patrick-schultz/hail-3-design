@@ -32,13 +32,13 @@ use std::collections::HashMap;
 
 use self::intervals::Intervals;
 use super::{
-    Field, Limits, Metadata, ROWS, Result, copy, in_order, in_strips, is_read, line, not_built,
-    whole,
+    Field, Limits, Metadata, ROWS, Result, copy, has_parts, in_order, in_strips, is_read, line,
+    not_built, whole,
 };
 use crate::aggregators;
 use crate::expr::{Expr, FieldRef, TypedExpr};
 use crate::frames::{
-    Action, Body, Cell, Dimension, Frame, FrameKind, Place, Places, ReadPart, Scheduled,
+    Action, Body, Cell, Dimension, Frame, FrameKind, Line, Place, Places, ReadPart, Scheduled,
     ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement, ScheduledSubscript,
     Statement, Subscript, Target, Term,
 };
@@ -68,10 +68,10 @@ pub(super) fn entries(action: &Action, metadata: &dyn Metadata) -> Option<Entrie
         is_read && metadata.strips(frame).is_some()
     };
     let is_plain = frames.iter().any(|frame| match frame.kind() {
-        FrameKind::Index(statement) => match &statement.branches[..] {
-            [branch] => branch.inputs.iter().any(|input| is_stored(&input.frame)),
-            _ => false,
-        },
+        FrameKind::Index(statement) if !has_parts(statement) => {
+            let mut inputs = statement.loops().flat_map(|over| &over.inputs);
+            inputs.any(|input| is_stored(&input.frame))
+        }
         _ => false,
     });
     if !is_plain {
@@ -133,8 +133,8 @@ impl Computed<'_> {
         nested: Vec<(Name, Name)>,
         at: &dyn Fn(&Field) -> FieldRef,
     ) -> ScheduledOutput<Expr> {
-        let (body, aggregator) = line(self.statement, &self.of.1);
-        let Body::Term(term) = body else {
+        let (line, aggregator) = line(self.statement, &self.of.1);
+        let Body::Term(term) = &line.value else {
             unreachable!("an index field is an error before this")
         };
         let renamed = |expr: &TypedExpr| expr.rename(&|field| at(&self.reads[field]));
@@ -253,23 +253,34 @@ impl<'a> Sparse<'a> {
         let FrameKind::Index(statement) = frame.kind() else {
             return not_built(frame, "this next to entries that stay sparse");
         };
-        let [branch] = &statement.branches[..] else {
-            return not_built(frame, "several branches next to entries that stay sparse");
-        };
+        if has_parts(statement) {
+            let form = "a field that several lines write, next to entries that stay sparse";
+            return not_built(frame, form);
+        }
+        let (
+            Line {
+                over: own_loop,
+                value,
+            },
+            aggregator,
+        ) = line(statement, &of.1);
         let own = self.over(frame)?;
-        let is_reduced = statement.outputs.iter().any(|(_, by)| by.is_some());
+        let is_reduced = statement
+            .outputs
+            .iter()
+            .any(|output| output.aggregator.is_some());
         let is_group = |at: &Subscript| match &self.entries.intervals {
-            Some(intervals) => own == Over::Groups && intervals.is_at(statement, at),
+            Some(intervals) => own == Over::Groups && intervals.is_at(own_loop, at),
             None => false,
         };
         let is_plain = |at: &Subscript| matches!(at, Subscript::Var(_)) || is_group(at);
-        if !branch.to.values().all(is_plain) {
+        if !own_loop.to.values().all(is_plain) {
             return not_built(
                 frame,
                 "writing through an index field, of entries that stay sparse",
             );
         }
-        let mut over: Vec<&Dimension> = branch.vars.iter().map(|(_, over)| over).collect();
+        let mut over: Vec<&Dimension> = own_loop.vars.iter().map(|(_, over)| over).collect();
         let along = [&self.entries.calls, &self.entries.blocks];
         let along = along.into_iter().flatten().map(|(_, along)| along);
         let along = along.chain(
@@ -280,14 +291,13 @@ impl<'a> Sparse<'a> {
         );
         let known: Vec<&Dimension> = along.chain([&self.entries.col]).collect();
         over.retain(|over| !known.contains(over));
-        if !over.is_empty() || branch.vars.len() > 2 {
+        if !over.is_empty() || own_loop.vars.len() > 2 {
             return not_built(
                 frame,
                 "entries that stay sparse at two variables over one dimension",
             );
         }
-        let (body, aggregator) = line(statement, &of.1);
-        let Body::Term(term) = body else {
+        let Body::Term(term) = value else {
             return not_built(
                 frame,
                 "computing an index field of entries that stay sparse",
@@ -306,8 +316,8 @@ impl<'a> Sparse<'a> {
             }
         }
         let mut reads = HashMap::new();
-        for field in body.fields_read() {
-            let (cell, name) = Cell::of(branch, &field.input).found(&field.field);
+        for field in value.fields_read() {
+            let (cell, name) = Cell::of(own_loop, &field.input).found(&field.field);
             if !cell.at.values().all(|at| matches!(at, Place::Var(_))) {
                 return not_built(frame, "a gather next to entries that stay sparse");
             }
@@ -421,7 +431,7 @@ impl<'a> Sparse<'a> {
 
     /// Whether a line goes over the reference data, and not over the calls.
     fn is_of_blocks(&self, one: &Computed) -> bool {
-        let mut vars = one.statement.branches[0].vars.iter();
+        let mut vars = line(one.statement, &one.of.1).0.over.vars.iter();
         let blocks = self.entries.blocks.as_ref();
         blocks.is_some_and(|(_, genome)| vars.any(|(_, over)| over == genome))
     }

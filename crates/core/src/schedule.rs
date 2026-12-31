@@ -19,14 +19,15 @@
 //! - A group of the rows is a row of a new relation, by its key. All that is reduced by one Group is one
 //!   statement, which lists the groups too, and a pass can go on from there.
 //! - Calls and reference blocks that are stored in strips become entries strip by strip, in a statement with
-//!   a branch for each, and then a pass goes on as from a read. A task has whole strips.
+//!   a line of each field for each, and then a pass goes on as from a read. A task has whole strips.
 //! - A product of the columns with themselves ends a pass too. If a task can hold a whole result, the rows
 //!   are multiplied as they are computed, and are read once, at two variables over the columns. If not, what
 //!   is multiplied is stored as tiles, and the product of those is computed in boxes.
 //! - A frame that two passes need is computed in both.
 //! - A sort is of a small frame, or of a table that has no entries.
 //!
-//! Anything else is an error that names the frame. Not built yet: a program that has a ragged dimension; the blocked order; choosing the shape of
+//! Anything else is an error that names the frame. Not built yet: a program that has a ragged dimension; lines over
+//! different variables in one statement, but for sparse calls next to the reference data; the blocked order; choosing the shape of
 //! boxes and the size of tiles, which are given, and boxes of anything but a product; dense entries next to
 //! sparse ones; reductions of the rows at two sets of columns in one pass; a lookup in a large table by another key than that of the rows, or from
 //! the columns, or next to dense calls; groups of the columns, a lookup in groups, and reductions by one
@@ -39,10 +40,11 @@ use std::collections::{BTreeMap, HashMap};
 use crate::aggregators;
 use crate::expr::{Expr, FieldRef, TypedExpr, TypedKind};
 use crate::frames::{
-    Action, Body, Branch, Cell, Cuts, Dimension, DimensionKind, FieldType, Frame, FrameError,
-    FrameKind, Key, Lookup, Match, NO_BLOCKS, NO_RAGGED, Place, Places, ReadPart, ReadStrips,
-    Scheduled, ScheduledAction, ScheduledBody, ScheduledInput, ScheduledOutput, ScheduledStatement,
-    ScheduledSubscript, Statement, StoredFrame, Subscript, THIS, Target, Term, Tiles,
+    Action, Body, Cell, Cuts, Dimension, DimensionKind, FieldType, Frame, FrameError, FrameKind,
+    Key, Line, Lookup, Loop, Match, NO_BLOCKS, NO_RAGGED, Output, Place, Places, ReadPart,
+    ReadStrips, Scheduled, ScheduledAction, ScheduledBody, ScheduledInput, ScheduledOutput,
+    ScheduledStatement, ScheduledSubscript, Statement, StoredFrame, Subscript, THIS, Target, Term,
+    Tiles,
 };
 use crate::layout::{Coord, Layout};
 use crate::types::{Name, Value, key_order, unused_name};
@@ -235,6 +237,8 @@ enum Gives<'f> {
 /// A statement over the rows, the columns, or both. A Lookup is one with no lines of its own.
 struct Form<'a> {
     lines: Option<&'a Statement>,
+    /// What every one of those is over.
+    over: Option<&'a Loop>,
     /// Whether it reduces the rows by a Group.
     by_group: bool,
     row: Option<(Name, Dimension)>,
@@ -245,10 +249,7 @@ struct Form<'a> {
 
 impl Form<'_> {
     fn keeps(&self, var: Option<&(Name, Dimension)>) -> bool {
-        let is_reduced = |var| {
-            self.lines
-                .is_some_and(|lines| lines.branches[0].is_reduced(var))
-        };
+        let is_reduced = |var| self.over.is_some_and(|over| over.is_reduced(var));
         var.is_some_and(|(var, _)| !is_reduced(var))
     }
 
@@ -258,22 +259,36 @@ impl Form<'_> {
     }
 }
 
-/// The value of an output, and its aggregator.
-fn line<'a>(statement: &'a Statement, output: &Name) -> (&'a Body, Option<&'a Name>) {
-    branch_line(statement, 0, output)
+/// The only line of an output, and its aggregator.
+fn line<'a>(statement: &'a Statement, output: &Name) -> (&'a Line, Option<&'a Name>) {
+    line_of(statement, 0, output)
 }
 
-fn branch_line<'a>(
-    statement: &'a Statement,
-    branch: usize,
-    output: &Name,
-) -> (&'a Body, Option<&'a Name>) {
-    let outputs = statement.outputs.iter();
-    let mut lines = outputs.zip(&statement.branches[branch].values);
-    let ((_, aggregator), body) = lines
-        .find(|((name, _), _)| name == output)
-        .expect("the frame has the field");
-    (body, aggregator.as_ref())
+fn line_of<'a>(statement: &'a Statement, i: usize, output: &Name) -> (&'a Line, Option<&'a Name>) {
+    let output = statement.output(output).expect("the frame has the field");
+    (&output.lines[i], output.aggregator.as_ref())
+}
+
+/// Whether several lines write a field. The only such statement that is built makes dense calls, of what is
+/// stored in strips.
+fn has_parts(statement: &Statement) -> bool {
+    let mut outputs = statement.outputs.iter();
+    outputs.any(|output| output.lines.len() > 1)
+}
+
+/// What every line of a statement is over, whatever each reads there.
+fn only_loop(statement: &Statement) -> Option<&Loop> {
+    let mut loops = statement.loops();
+    let first = loops.next()?;
+    let is_same = |over: &Loop| {
+        let has = |(var, of): &(Name, Dimension)| {
+            let known = first.vars.iter().find(|(name, _)| name == var);
+            known.is_some_and(|(_, known)| known == of)
+                && first.is_reduced(var) == over.is_reduced(var)
+        };
+        over.to == first.to && over.vars.len() == first.vars.len() && over.vars.iter().all(has)
+    };
+    loops.all(is_same).then_some(first)
 }
 
 /// Whether these are the points of a continuous dimension.
@@ -286,7 +301,7 @@ fn is_computed(frame: &Frame) -> bool {
     matches!(frame.kind(), FrameKind::Index(_) | FrameKind::Lookup { .. })
 }
 
-/// What a branch reads: a frame that is stored in strips, at the rows, or at the loci they have. Then it is
+/// What a part of dense calls reads: a frame that is stored in strips, at the rows, or at the loci they have. Then it is
 /// also the field that has those, and the genome.
 #[derive(Clone, PartialEq, Eq)]
 struct Branched {
@@ -653,7 +668,7 @@ impl<'a> Scheduler<'a> {
                 } => {}
                 FrameKind::Lookup { into, .. } if is_points(into) => {}
                 // What it reads is in strips, and not small.
-                FrameKind::Index(statement) if statement.branches.len() > 1 => {}
+                FrameKind::Index(statement) if has_parts(statement) => {}
                 FrameKind::Filter { of, .. } | FrameKind::Sort { of, .. } => {
                     let (_, over) = of.only_role()?;
                     let over = self.is_cols(over).then(|| (THIS.into(), over.clone()));
@@ -672,7 +687,7 @@ impl<'a> Scheduler<'a> {
                 }
                 FrameKind::Index(statement) => {
                     let form = self.form(frame)?;
-                    for read in self.reads(frame, statement.outputs.iter().map(|o| &o.0))? {
+                    for read in self.reads(frame, statement.outputs.iter().map(|o| &o.name))? {
                         found.extend(self.at_cols(form.col.as_ref(), read));
                     }
                 }
@@ -749,7 +764,7 @@ impl<'a> Scheduler<'a> {
             let below = frame.inputs().into_iter().map(|input| depths[input]).max();
             let mut depth = below.unwrap_or(0);
             if let FrameKind::Index(statement) = frame.kind()
-                && statement.branches.len() == 1
+                && !has_parts(statement)
             {
                 let form = self.form(frame)?;
                 if form.other.is_some() {
@@ -839,6 +854,7 @@ impl<'a> Scheduler<'a> {
             FrameKind::Lookup { .. } => {
                 return Ok(Form {
                     lines: None,
+                    over: None,
                     by_group: false,
                     row: self.role(frame, false)?,
                     col: self.role(frame, true)?,
@@ -847,11 +863,18 @@ impl<'a> Scheduler<'a> {
             }
             _ => unreachable!("only a computed frame has a statement"),
         };
-        let [branch] = &statement.branches[..] else {
-            return not_built(frame, "a statement with several branches");
+        if has_parts(statement) {
+            return not_built(frame, "a field that several lines write");
+        }
+        let Some(over) = only_loop(statement) else {
+            return not_built(frame, "lines over different variables");
         };
-        for ((_, name), body) in statement.outputs.iter().zip(&branch.values) {
-            if let (Some(name), Body::Term(term)) = (name, body) {
+        let values = || {
+            let lines = statement.outputs.iter().flat_map(|output| &output.lines);
+            lines.map(|line| &line.value)
+        };
+        for (output, body) in statement.outputs.iter().zip(values()) {
+            if let (Some(name), Body::Term(term)) = (&output.aggregator, body) {
                 let types: Vec<_> = term.args.iter().map(|arg| arg.ty().clone()).collect();
                 let aggregator = aggregators::resolve(name, &types);
                 let aggregator = aggregator.expect("the type checker found the aggregator");
@@ -864,24 +887,24 @@ impl<'a> Scheduler<'a> {
             }
         }
         let is_index = |body: &Body| matches!(body, Body::Index(_));
-        if branch.values.iter().any(is_index) {
+        if values().any(is_index) {
             return not_built(frame, "computing an index field");
         }
         let (cols, rows): (Vec<_>, Vec<_>) =
-            branch.vars.iter().partition(|(_, over)| self.is_cols(over));
+            over.vars.iter().partition(|(_, over)| self.is_cols(over));
         if rows.len() > 1 || cols.len() > 2 {
             return not_built(frame, "a statement over two row or three column variables");
         }
         if let [(_, one), (_, other)] = &cols[..] {
-            self.check_square(frame, statement, one == other)?;
+            self.check_square(frame, statement, over, one == other)?;
         }
-        let through = branch.to.values();
+        let through = over.to.values();
         let through = through.filter(|at| matches!(at, Subscript::Through(_)));
         let through: Vec<_> = through.collect();
         for at in &through {
             // Every group has a row if they are the rows that were grouped, and maybe not if some of
             // them were dropped since.
-            let place = Place::of(branch, at).source();
+            let place = Place::of(over, at).source();
             let is_all = match &place {
                 Place::Through(cell, _) => match (cell.frame.kind(), cell.at.values().next()) {
                     (
@@ -896,7 +919,7 @@ impl<'a> Scheduler<'a> {
                 Place::Var(_) => false,
             };
             let is_kept = |(row, _): &&(Name, Dimension)| {
-                let mut to = branch.to.values();
+                let mut to = over.to.values();
                 to.any(|at| *at == Subscript::Var(row.clone()))
             };
             if through.len() > 1 || !is_all || rows.iter().any(is_kept) {
@@ -908,6 +931,7 @@ impl<'a> Scheduler<'a> {
         }
         Ok(Form {
             lines: Some(statement),
+            over: Some(over),
             by_group: !through.is_empty(),
             row: rows.first().copied().cloned(),
             col: cols.first().copied().cloned(),
@@ -917,8 +941,13 @@ impl<'a> Scheduler<'a> {
 
     /// Whether a statement over two column variables is a product of the columns with themselves, or a map
     /// of such a one.
-    fn check_square(&self, frame: &Frame, statement: &Statement, same: bool) -> Result<()> {
-        let branch = &statement.branches[0];
+    fn check_square(
+        &self,
+        frame: &Frame,
+        statement: &Statement,
+        over: &Loop,
+        same: bool,
+    ) -> Result<()> {
         if !self.is_square(frame) {
             return not_built(
                 frame,
@@ -928,23 +957,22 @@ impl<'a> Scheduler<'a> {
         if !same {
             return not_built(frame, "a frame over two sets of columns");
         }
-        if branch
-            .to
-            .values()
-            .any(|at| !matches!(at, Subscript::Var(_)))
-        {
+        let mut to = over.to.values();
+        if to.any(|at| !matches!(at, Subscript::Var(_))) {
             return not_built(frame, "writing a matrix through an index field");
         }
-        let reduces = branch.vars.len() > 2;
-        let mut lines = statement.outputs.iter().zip(&branch.values);
-        let is_built = lines.all(|((_, aggregator), body)| match (aggregator, body) {
-            (None, _) => !reduces,
-            (Some(name), Body::Term(term)) => {
-                let is_plain = term.weight.is_none() && term.measure.is_none();
-                reduces && **name == *"dot" && is_plain
-            }
-            _ => false,
-        });
+        let reduces = over.vars.len() > 2;
+        let mut outputs = statement.outputs.iter();
+        let is_built = outputs.all(
+            |output| match (&output.aggregator, &output.lines[0].value) {
+                (None, _) => !reduces,
+                (Some(name), Body::Term(term)) => {
+                    let is_plain = term.weight.is_none() && term.measure.is_none();
+                    reduces && **name == *"dot" && is_plain
+                }
+                _ => false,
+            },
+        );
         if is_built {
             Ok(())
         } else {
@@ -966,15 +994,17 @@ impl<'a> Scheduler<'a> {
         };
         let mut reads = Vec::new();
         for output in outputs {
-            for field in line(statement, output).0.fields_read() {
-                reads.push(self.read(frame, statement, &field)?);
+            let (line, _) = line(statement, output);
+            for field in line.value.fields_read() {
+                reads.push(self.read(frame, &line.over, &field)?);
             }
         }
         Ok(reads)
     }
 
-    fn read(&self, frame: &Frame, statement: &Statement, field: &FieldRef) -> Result<Read> {
-        let cell = Cell::of(&statement.branches[0], &field.input);
+    /// What a line over this loop reads.
+    fn read(&self, frame: &Frame, over: &Loop, field: &FieldRef) -> Result<Read> {
+        let cell = Cell::of(over, &field.input);
         let (cell, name) = cell.found(&field.field);
         let Some(read) = self.located(&cell, &name) else {
             let form = "a gather that is not a filter's, a sort's or a lookup's in a table";
@@ -1121,7 +1151,7 @@ impl<'a> Scheduler<'a> {
                 continue;
             }
             if let FrameKind::Index(statement) = frame.kind()
-                && statement.branches.len() > 1
+                && has_parts(statement)
             {
                 let outputs = of_frame(&mut dense, self.of_action(frame));
                 if !outputs.contains(name) {
@@ -1195,7 +1225,10 @@ impl<'a> Scheduler<'a> {
     /// The column that has what an output copies, if a join took it.
     fn taken(&self, frame: &Frame, output: &Name, rows: &Columns) -> Option<Name> {
         let form = self.form(frame).ok().filter(|form| form.col.is_none())?;
-        let (Body::Term(term), None) = line(form.lines?, output) else {
+        let (Line { over, value }, None) = line(form.lines?, output) else {
+            return None;
+        };
+        let Body::Term(term) = value else {
             return None;
         };
         let ([value], None, None) = (&term.args[..], &term.weight, &term.measure) else {
@@ -1204,7 +1237,7 @@ impl<'a> Scheduler<'a> {
         let TypedKind::Field(field) = value.kind() else {
             return None;
         };
-        let read = self.read(frame, form.lines?, field).ok()?;
+        let read = self.read(frame, over, field).ok()?;
         let held = self.held(&read);
         let is_it = held.of == read.of && !held.by.is_empty();
         is_it.then(|| rows.names[&held].clone())
@@ -1432,11 +1465,15 @@ impl<'a> Scheduler<'a> {
             return not_built(frame, "a lookup in a large table next to dense calls");
         }
         let FrameKind::Index(statement) = frame.kind() else {
-            unreachable!("it has branches")
+            unreachable!("lines write it")
         };
         in_order(frame, &mut outputs);
-        let branches = statement.branches.iter();
-        let branches = branches.map(|branch| self.branch(frame, branch));
+        let parts = statement.outputs.iter().map(|output| output.lines.len());
+        let count = parts.clone().max().unwrap_or_default();
+        if parts.clone().any(|parts| parts != count) {
+            return not_built(frame, "dense calls with a field that fewer lines write");
+        }
+        let branches = (0..count).map(|i| self.branch(frame, statement, i));
         let branches = branches.collect::<Result<Vec<Branched>>>()?;
 
         // The rows, with the loci that the reference blocks are found by.
@@ -1515,7 +1552,7 @@ impl<'a> Scheduler<'a> {
             ..on_strips(of_strip(), None)
         })?;
 
-        // A tile for each strip, from what the branches send to it.
+        // A tile for each strip, from what the lines send to it.
         let (_, cols) = self.role(frame, true)?.expect("entries have columns");
         let col = unused_name(&[&strip.role, &row.role], cols.label());
         let of_cols = (col.clone(), cols.clone());
@@ -1523,8 +1560,13 @@ impl<'a> Scheduler<'a> {
         for (i, branch) in branches.iter().enumerate() {
             let mut fields: Vec<Name> = Vec::new();
             for output in &outputs {
-                let (body, _) = branch_line(statement, i, output);
-                fields.extend(body.fields_read().into_iter().map(|field| field.field));
+                let (line, _) = line_of(statement, i, output);
+                fields.extend(
+                    line.value
+                        .fields_read()
+                        .into_iter()
+                        .map(|field| field.field),
+                );
             }
             in_order(&branch.frame, &mut fields);
             fields.dedup();
@@ -1556,7 +1598,7 @@ impl<'a> Scheduler<'a> {
         let mut tiles: Vec<ScheduledOutput<Expr>> = Vec::new();
         for output in &outputs {
             let terms = (0..branches.len()).map(|i| {
-                let (Body::Term(term), _) = branch_line(statement, i, output) else {
+                let Body::Term(term) = &line_of(statement, i, output).0.value else {
                     unreachable!("no aggregator combines coordinates")
                 };
                 let renamed = |expr: &TypedExpr| {
@@ -1577,7 +1619,7 @@ impl<'a> Scheduler<'a> {
             tiles.push(ScheduledOutput {
                 name,
                 nested: nested.to_vec(),
-                aggregator: branch_line(statement, 0, output).1.cloned(),
+                aggregator: line_of(statement, 0, output).1.cloned(),
                 body: ScheduledBody::Branches(terms.collect()),
             });
         }
@@ -1629,24 +1671,27 @@ impl<'a> Scheduler<'a> {
         })
     }
 
-    /// What a branch of dense calls reads.
-    fn branch(&self, frame: &Frame, branch: &Branch) -> Result<Branched> {
+    /// What dense calls read with the lines in one place, of all their fields.
+    fn branch(&self, frame: &Frame, statement: &Statement, i: usize) -> Result<Branched> {
         let mut found: Option<Branched> = None;
-        for body in &branch.values {
-            for field in body.fields_read() {
-                let cell = Cell::of(branch, &field.input);
-                let Some(read) = self.branched(&cell) else {
-                    return not_built(frame, "a branch that reads something other than strips");
+        for output in &statement.outputs {
+            let Line { over, value } = &output.lines[i];
+            for field in value.fields_read() {
+                let Some(read) = self.branched(&Cell::of(over, &field.input)) else {
+                    return not_built(frame, "dense calls that read something other than strips");
                 };
                 if found.get_or_insert_with(|| read.clone()) != &read {
-                    return not_built(frame, "a branch that reads two frames");
+                    return not_built(frame, "dense calls whose fields read different frames");
                 }
             }
+            let is_kept = over.to.values().all(|at| matches!(at, Subscript::Var(_)));
+            if !is_kept || !over.clauses.is_empty() {
+                return not_built(frame, "a line that does not write at each row and column");
+            }
         }
-        let is_kept = branch.to.values().all(|at| matches!(at, Subscript::Var(_)));
         match found {
-            Some(found) if is_kept && branch.clauses.is_empty() => Ok(found),
-            _ => not_built(frame, "a branch that does not write at each row and column"),
+            Some(found) => Ok(found),
+            None => not_built(frame, "dense calls that read nothing"),
         }
     }
 
@@ -1752,14 +1797,14 @@ impl<'a> Scheduler<'a> {
                 let (body, aggregator) = match form.lines {
                     None => (self.lookup(frame, &mut inputs)?, None),
                     Some(statement) => {
-                        let (body, aggregator) = line(statement, name);
+                        let (Line { over, value }, aggregator) = line(statement, name);
                         let mut reads = HashMap::new();
-                        for field in body.fields_read() {
-                            let read = self.read(frame, statement, &field)?;
+                        for field in value.fields_read() {
+                            let read = self.read(frame, over, &field)?;
                             reads.insert(field, inputs.field(&read)?);
                         }
                         let renamed = |expr: &TypedExpr| expr.rename(&|field| reads[field].clone());
-                        let Body::Term(term) = body else {
+                        let Body::Term(term) = value else {
                             unreachable!("an index field is not built")
                         };
                         let term = Term {
@@ -1905,7 +1950,7 @@ impl<'a> Scheduler<'a> {
 
     /// The roles of a matrix, each with the variable that is written to it, in the order of the variables.
     fn nested(statement: &Statement, vars: [&Name; 2], as_vars: [&Name; 2]) -> Vec<(Name, Name)> {
-        let to = &statement.branches[0].to;
+        let to = &only_loop(statement).expect("a form has one").to;
         let nested = vars.iter().zip(as_vars).map(|(var, new)| {
             let mut roles = to.iter();
             let role = roles.find(|(_, at)| **at == Subscript::Var((*var).clone()));
@@ -1923,7 +1968,7 @@ impl<'a> Scheduler<'a> {
         let form = self.form(frame)?;
         let (_, over) = form.row.expect("it has rows");
         let (_, cols) = form.col.expect("it has columns");
-        let outputs = statement.outputs.iter().map(|(name, _)| name);
+        let outputs = statement.outputs.iter().map(|output| &output.name);
         let wanted = self.wants(frame, outputs)?;
         let rows = self.relation(&over, wanted, false)?;
         // Those that are stored are at least as many as there are.
@@ -1939,14 +1984,11 @@ impl<'a> Scheduler<'a> {
         let other = one.beside()?;
         let mut sides = [one, other];
         let mut found = Vec::new();
-        for (name, _) in &statement.outputs {
+        for Output { name, .. } in &statement.outputs {
             let mut args = Vec::new();
-            for (arg, side) in self
-                .sides(frame, statement, name, vars)?
-                .iter()
-                .zip(&mut sides)
-            {
-                args.push(self.renamed(frame, statement, arg, side)?);
+            let (over, values) = self.sides(frame, statement, name, vars)?;
+            for (arg, side) in values.iter().zip(&mut sides) {
+                args.push(self.renamed(frame, over, arg, side)?);
             }
             found.push((name, args));
         }
@@ -1980,10 +2022,11 @@ impl<'a> Scheduler<'a> {
         let mut inputs = Inputs::new(self, frame, Some(rows), Some(cols))?;
         let mut stored: Vec<Expr> = Vec::new();
         let mut products = Vec::new();
-        for (name, _) in &statement.outputs {
+        for Output { name, .. } in &statement.outputs {
             let mut args = Vec::new();
-            for arg in self.sides(frame, statement, name, vars)? {
-                let arg = self.renamed(frame, statement, arg, &mut inputs)?;
+            let (over, values) = self.sides(frame, statement, name, vars)?;
+            for arg in values {
+                let arg = self.renamed(frame, over, arg, &mut inputs)?;
                 let known = stored.iter().position(|other| *other == arg);
                 args.push(known.unwrap_or_else(|| {
                     stored.push(arg);
@@ -1999,8 +2042,8 @@ impl<'a> Scheduler<'a> {
         );
 
         // The roles are columns of the result, which has these fields too.
-        let outputs = statement.outputs.iter().map(|(name, _)| name);
-        let roles = statement.branches[0].to.keys();
+        let outputs = statement.outputs.iter().map(|output| &output.name);
+        let roles = frame.roles().keys();
         let mut taken: Vec<&Name> = outputs
             .chain(roles)
             .chain(&fields)
@@ -2194,7 +2237,7 @@ impl<'a> Scheduler<'a> {
         Ok((entries, names))
     }
 
-    /// The arguments of a dot: the one along the first variable and the one along the other. `dot` does not
+    /// What a dot is over, and its arguments: the one along the first variable and the one along the other. `dot` does not
     /// mind which comes first. One that does not vary is whichever is left.
     fn sides<'s>(
         &self,
@@ -2202,34 +2245,35 @@ impl<'a> Scheduler<'a> {
         statement: &'s Statement,
         output: &Name,
         vars: [&Name; 2],
-    ) -> Result<[&'s TypedExpr; 2]> {
-        let (Body::Term(term), _) = line(statement, output) else {
+    ) -> Result<(&'s Loop, [&'s TypedExpr; 2])> {
+        let Line { over, value } = line(statement, output).0;
+        let Body::Term(term) = value else {
             unreachable!("an index field is not built")
         };
         let places = term.args.iter();
-        let places = places.map(|arg| self.side(statement, arg, vars));
+        let places = places.map(|arg| self.side(over, arg, vars));
         let places: Option<Vec<Option<usize>>> = places.collect();
         let [x, y] = &term.args[..] else {
             unreachable!("a dot has two arguments")
         };
         match places.as_deref() {
-            Some([Some(0) | None, Some(1) | None]) => Ok([x, y]),
-            Some([Some(1) | None, Some(0) | None]) => Ok([y, x]),
+            Some([Some(0) | None, Some(1) | None]) => Ok((over, [x, y])),
+            Some([Some(1) | None, Some(0) | None]) => Ok((over, [y, x])),
             _ => not_built(frame, "a dot of values that vary along the same columns"),
         }
     }
 
-    /// An expression of a statement, as one of these inputs.
+    /// An expression of a line over this loop, as one of these inputs.
     fn renamed(
         &self,
         frame: &Frame,
-        statement: &Statement,
+        over: &Loop,
         expr: &TypedExpr,
         inputs: &mut Inputs,
     ) -> Result<Expr> {
         let mut reads = HashMap::new();
         for field in expr.fields_read() {
-            let read = self.read(frame, statement, &field)?;
+            let read = self.read(frame, over, &field)?;
             reads.insert(field, inputs.field(&read)?);
         }
         Ok(expr.rename(&|field| reads[field].clone()))
@@ -2237,15 +2281,10 @@ impl<'a> Scheduler<'a> {
 
     /// Which of two variables over the columns an expression varies along, if it is one of them at most.
     /// `None` if it is both.
-    fn side(
-        &self,
-        statement: &Statement,
-        expr: &TypedExpr,
-        vars: [&Name; 2],
-    ) -> Option<Option<usize>> {
+    fn side(&self, over: &Loop, expr: &TypedExpr, vars: [&Name; 2]) -> Option<Option<usize>> {
         let mut side = None;
         for field in expr.fields_read() {
-            let cell = Cell::of(&statement.branches[0], &field.input);
+            let cell = Cell::of(over, &field.input);
             let (cell, _) = cell.found(&field.field);
             for var in cell.vars() {
                 if let Some(i) = vars.iter().position(|other| *other == var) {
@@ -2267,20 +2306,21 @@ impl<'a> Scheduler<'a> {
         vars: [&Name; 2],
     ) -> Result<Scheduled> {
         // What a block is called, which is a column of the result and a variable.
-        let taken = statement.outputs.iter().map(|(name, _)| name);
-        let taken = taken.chain(statement.branches[0].to.keys()).chain(vars);
+        let taken = statement.outputs.iter().map(|output| &output.name);
+        let taken = taken.chain(frame.roles().keys()).chain(vars);
         let taken: Vec<&Name> = taken.collect();
         let block = |role: &Name| unused_name(&taken, role);
         let mut inputs: Vec<ScheduledInput> = Vec::new();
         let mut outputs = Vec::new();
         let mut squares: Vec<(Frame, Scheduled)> = Vec::new();
-        for (name, _) in &statement.outputs {
-            let (Body::Term(term), _) = line(statement, name) else {
+        for Output { name, .. } in &statement.outputs {
+            let Line { over, value } = line(statement, name).0;
+            let Body::Term(term) = value else {
                 unreachable!("an index field is not built")
             };
             let mut reads = HashMap::new();
             for field in term.args[0].fields_read() {
-                let cell = Cell::of(&statement.branches[0], &field.input);
+                let cell = Cell::of(over, &field.input);
                 let (cell, of) = cell.found(&field.field);
                 let (input, of) = if self.is_square(&cell.frame) {
                     let known = squares.iter().find(|(known, _)| *known == cell.frame);

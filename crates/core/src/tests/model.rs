@@ -9,12 +9,15 @@ use proptest::prelude::*;
 
 use crate::expr::Expr;
 use crate::frames::{
-    Action, BLOCK, Body, Dimension, FieldType, Frame, FrameError, Grid, SourceId, Statement,
+    Action, BLOCK, Body, Dimension, FieldType, Frame, FrameError, FrameKind, Grid, Line, Output,
+    SourceId, Statement,
 };
 use crate::model::{ModelError, ModelField, ModelFrame, OnError, eval, eval_in_blocks};
 use crate::testing::frames::{
-    Dataset, action, at, dataset, dimension, input, statement, term, through, var, weighted,
+    Dataset, action, at, dataset, dimension, input, statement, term, through, untyped, var,
+    weighted,
 };
+use crate::testing::ragged::action as ragged_action;
 use crate::testing::{Choices, generated};
 use crate::types::{HailType, Name, Value};
 
@@ -534,6 +537,58 @@ proptest! {
         }
     }
 
+    /// A line means the same alone as next to others, and the lines of a sum are added. Those of floats would be
+    /// added in another order.
+    #[test]
+    fn lines_do_not_depend_on_each_other(
+        (dataset, action) in generated(700, |c| {
+            let dataset = dataset(c).with_ragged(c);
+            let action = if c.below(2) == 1 {
+                action(c, &dataset)
+            } else {
+                ragged_action(c, &dataset)
+            };
+            (dataset, action)
+        })
+    ) {
+        for frame in action.frames() {
+            let FrameKind::Index(statement) = frame.kind() else {
+                continue;
+            };
+            let together = evaluate(&dataset, frame);
+            let is_float = |name: &Name| {
+                frame.field(name) == Some(&FieldType::Value(HailType::Float64))
+            };
+            let outputs = statement.outputs.iter();
+            for output in outputs.filter(|by| by.lines.len() == 1 || !is_float(&by.name)) {
+                let alone = |line: &Line| {
+                    let line = Line { over: line.over.clone(), value: untyped(&line.value) };
+                    let own = Output {
+                        name: output.name.clone(),
+                        aggregator: output.aggregator.clone(),
+                        lines: vec![line],
+                    };
+                    let alone = index(Statement { outputs: vec![own], bare: None });
+                    evaluate(&dataset, &alone).fields[&output.name].clone()
+                };
+                let mut lines = output.lines.iter().map(alone);
+                let first = lines.next().expect("it has one");
+                let added = lines.fold(first, |sum, line| {
+                    let (ModelField::Values(sum), ModelField::Values(line)) = (&sum, &line) else {
+                        panic!("a sum has values")
+                    };
+                    let both = sum.iter().zip(line).map(|both| match both {
+                        (Value::Int64(x), Value::Int64(y)) => Value::Int64(x.wrapping_add(*y)),
+                        (x, y) => panic!("{x:?} and {y:?} are not sums of integers"),
+                    });
+                    ModelField::Values(both.collect())
+                });
+                let found = &together.fields[&output.name];
+                prop_assert!(*found == added, "{}: {:?}, and not {:?}\n{}", output.name, found, added, action);
+            }
+        }
+    }
+
     #[test]
     fn filtering_twice_equals_filtering_by_both(dataset in generated(250, dataset)) {
         let is_case = || Expr::field("this", "is_case");
@@ -738,7 +793,7 @@ fn a_row_field_is_broadcast_over_the_columns() {
 }
 
 #[test]
-fn branches_are_combined_by_the_aggregator() {
+fn the_lines_of_a_field_are_combined_by_its_aggregator() {
     // The sum of w over all columns, and again over the cases.
     let total = eval_small(|d| {
         let cases = d.cols.filter(&Expr::field("this", "is_case"), "up")?;
@@ -751,7 +806,8 @@ fn branches_are_combined_by_the_aggregator() {
             )
         };
         let mut both = sum(&d.cols);
-        both.branches.extend(sum(&cases).branches);
+        let of_cases = sum(&cases).outputs.remove(0);
+        both.outputs[0].lines.extend(of_cases.lines);
         Frame::index(both)
     });
     assert_eq!(values(&total, "x"), [Value::Float64(4.0)]);

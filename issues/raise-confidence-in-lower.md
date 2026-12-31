@@ -31,9 +31,9 @@ These are open, and the page takes the first choice named in each.
 Forms with no row in the tables on `docs/modules/lower.html`:
 
 1. **Two optional inputs in different sparse layouts.**
-   The page avoids this by writing dense calls as two branches (`docs/modules/frames.html#branches`), which the Hail 2 layer emits for `to_dense_mt`.
+   The page avoids this by writing dense calls as two lines (`docs/modules/frames.html#lines`), which the Hail 2 layer emits for `to_dense_mt`.
    A user who writes the same choice as one `if_else` still needs a full outer join between a sparse and a run layout, which is not built; the fallback makes each input dense first.
-   To decide: whether a pass turns such an `if_else` into branches.
+   To decide: whether a pass turns such an `if_else` into lines.
 2. **A weight over two kept dimensions.**
    `near(v, w)` has to become a list of block pairs and a mask on the tiles.
    `schedule` can only do that if it knows `near` is a band in the dimension's order.

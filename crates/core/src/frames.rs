@@ -35,7 +35,9 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
-pub(crate) use cells::{Cell, NO_BLOCKS, NO_RAGGED, Place, Rewrite, rebuild, rebuild_made};
+pub(crate) use cells::{
+    Cell, NO_BLOCKS, NO_RAGGED, Place, Rewrite, rebuild, rebuild_line, rebuild_lines, rebuild_made,
+};
 pub use grids::{BLOCK, Grid, NUMBER};
 pub use parse_scheduled::StoredFrame;
 pub use scheduled::{
@@ -43,7 +45,7 @@ pub use scheduled::{
     ScheduledField, ScheduledInput, ScheduledKind, ScheduledOutput, ScheduledStatement,
     ScheduledSubscript, Target, Tiles, TopLevel,
 };
-pub use statement::{Body, Branch, Clause, Input, Measure, Statement, Subscript, Term};
+pub use statement::{Body, Clause, Input, Line, Loop, Measure, Output, Statement, Subscript, Term};
 
 pub(crate) use header::{Header, Parents};
 pub(crate) use held::Held;
@@ -436,17 +438,29 @@ pub enum FrameError {
     NotOneValue(Name),
     #[error("no aggregator {name} takes ({})", types.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
     NoSuchAggregator { name: Name, types: Vec<HailType> },
+    #[error(
+        "{0} counts one thing at each coordinate, so it has to say what it counts, with `over`"
+    )]
+    CountsOne(Name),
     #[error("a weight cannot be a {0}")]
     BadWeight(HailType),
-    #[error("a statement has at least one branch, and each gives a value for every output")]
+    #[error(
+        "each field of a statement has a line, and a statement without fields has what lists its coordinates"
+    )]
+    NoLine,
+    #[error("a lookup has a value for each field of the key, and one in intervals has one")]
     WrongNumberOfValues,
-    #[error("the branches write to different dimensions")]
-    BranchDimensionsDiffer,
-    #[error("the branches give {output} the types {first} and {other}")]
-    BranchTypesDiffer {
+    #[error("the lines write to different dimensions")]
+    LineDimensionsDiffer,
+    #[error(
+        "a line of {output} has the types {}, and another has {}",
+        types(first),
+        types(other)
+    )]
+    LineTypesDiffer {
         output: Name,
-        first: HailType,
-        other: HailType,
+        first: Vec<HailType>,
+        other: Vec<HailType>,
     },
     #[error("a dimension is made from a frame over one dimension, and this one has {0}")]
     NotOneDimension(usize),
@@ -1170,11 +1184,10 @@ impl Frame {
         match self.kind() {
             FrameKind::Read { calls, .. } => calls.iter().map(|(_, lists)| lists).collect(),
             FrameKind::Points => vec![],
-            FrameKind::Index(statement) => statement
-                .branches
-                .iter()
-                .flat_map(|branch| branch.inputs.iter().map(|input| &input.frame))
-                .collect(),
+            FrameKind::Index(statement) => {
+                let inputs = statement.loops().flat_map(|over| &over.inputs);
+                inputs.map(|input| &input.frame).collect()
+            }
             FrameKind::Filter { of, .. }
             | FrameKind::Sort { of, .. }
             | FrameKind::Group { of, .. }

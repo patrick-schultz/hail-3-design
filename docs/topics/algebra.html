@@ -93,7 +93,7 @@
 
     <h2 id="statement">A statement is a pull, a body and a push</h2>
     <p>
-      Call the combinations of a statement’s index variables its <strong>iteration space</strong> <em>X</em>.
+      Call the combinations of the index variables of a line its <strong>iteration space</strong> <em>X</em>.
       The input subscripts are maps out of <em>X</em>, and so are the output subscripts:
     </p>
     <pre><code>inputs  ←  X  →  output          pull every input to X, apply the body at each point, push the result</code></pre>
@@ -136,12 +136,13 @@
       </table>
     </div>
 
-    <h3 id="several-branches">Several branches</h3>
+    <h3 id="several-lines">Several lines</h3>
     <p>
       A map out of <code>X₁ + X₂</code> is the same as a pair of maps, one out of each part.
       This is the universal property of the sum.
-      So a statement with several <a href="../modules/frames.html#branches">branches</a> is one whose iteration space is a sum, written as one equation per part.
+      So a field with several <a href="../modules/frames.html#lines">lines</a> is one whose iteration space is a sum, written as one equation per part.
       It needs no Concat to be written.
+      The iteration space of a whole statement is the sum of those of its lines, and each part is pushed to one field.
     </p>
     <p>
       The aggregator can be left out when the combined map out of <code>X₁ + X₂</code> is one-to-one.
@@ -197,7 +198,7 @@
             <td>A field on <code>A + B</code> is a field on <em>A</em> and one on <em>B</em></td>
             <td>All fields.
             A gather cut by the blocks it reads from needs <a href="#never-na">a place for <code>NA</code></a></td>
-            <td>Lowering each branch by itself.
+            <td>Lowering each part of a union by itself.
             Cutting work into tasks: a dimension is the sum of its blocks.</td>
           </tr>
           <tr>

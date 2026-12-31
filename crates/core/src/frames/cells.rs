@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use super::{
-    Body, Branch, Dimension, Frame, FrameError, FrameKind, Input, Statement, Subscript, THIS, Term,
+    Body, Dimension, Frame, FrameError, FrameKind, Input, Line, Loop, Output, Statement, Subscript,
+    THIS, Term,
 };
 use crate::expr::{Expr, FieldRef, TypedKind};
 use crate::types::Name;
@@ -32,13 +33,13 @@ pub(crate) enum Place {
 }
 
 impl Cell {
-    pub fn of<E>(branch: &Branch<E>, input: &Name) -> Cell {
-        let input = branch.input(input).expect("the type checker found it");
+    pub fn of(over: &Loop, input: &Name) -> Cell {
+        let input = over.input(input).expect("the type checker found it");
         let at = input.at.iter();
         Cell {
             frame: input.frame.clone(),
             at: at
-                .map(|(role, at)| (role.clone(), Place::of(branch, at)))
+                .map(|(role, at)| (role.clone(), Place::of(over, at)))
                 .collect(),
         }
     }
@@ -91,24 +92,27 @@ impl Cell {
         cell
     }
 
-    /// The branch that computes the frame, and what it has for each of its variables here. `None` if
-    /// it has several, writes through an index field, or this cell may be at `NA`.
-    fn computed(&self) -> Option<(&Statement, BTreeMap<&Name, &Place>)> {
+    /// The line that computes a field of the frame. `None` if there are several, or no statement does.
+    fn line(&self, field: &Name) -> Option<(Option<&Name>, &Line)> {
         let FrameKind::Index(statement) = self.frame.kind() else {
             return None;
         };
-        let [branch] = &statement.branches[..] else {
-            return None;
-        };
+        let output = statement.output(field)?;
+        Some((output.aggregator.as_ref(), output.only_line()?))
+    }
+
+    /// What a loop that writes to the frame has for each of its variables here. `None` if it writes through
+    /// an index field, or this cell may be at `NA`.
+    fn vars_of<'a>(&'a self, over: &'a Loop) -> Option<BTreeMap<&'a Name, &'a Place>> {
         let mut vars = BTreeMap::new();
-        for (role, to) in &branch.to {
+        for (role, to) in &over.to {
             let (Subscript::Var(var), at) = (to, &self.at[role]) else {
                 return None;
             };
             at.filtered()?;
             vars.insert(var, at);
         }
-        Some((statement, vars))
+        Some(vars)
     }
 
     /// A field of this cell, read from where it was computed if the frames between only copy it.
@@ -128,12 +132,11 @@ impl Cell {
     /// statement.
     fn source_if(self, field: &Name, follows: &dyn Fn(&Cell) -> bool) -> (Cell, Name) {
         let cell = self.map(&Place::source).unfold(field);
-        if let Some((statement, vars)) = cell.computed()
-            && let Some(i) = statement.outputs.iter().position(|(name, _)| name == field)
-            && let (None, Body::Term(term)) =
-                (&statement.outputs[i].1, &statement.branches[0].values[i])
+        if let Some((None, Line { over, value })) = cell.line(field)
+            && let Some(vars) = cell.vars_of(over)
+            && let Body::Term(term) = value
             && let TypedKind::Field(read) = term.args[0].kind()
-            && let from = Cell::of(&statement.branches[0], &read.input)
+            && let from = Cell::of(over, &read.input)
             && follows(&from)
         {
             return from
@@ -189,17 +192,23 @@ impl Cell {
     pub fn lister(&self, var: &Name) -> Option<Cell> {
         let here = |cell: &&Cell| cell.at.values().any(|at| *at == Place::Var(var.clone()));
         let below = |cell: &Cell| {
-            let (statement, vars) = cell.computed()?;
-            let branch = &statement.branches[0];
-            let (inner, _) = vars
-                .iter()
-                .find(|(_, at)| ***at == Place::Var(var.clone()))?;
-            let inputs = branch.inputs.iter();
-            let lister = inputs
-                .filter_map(|input| Cell::of(branch, &input.name).lister(inner))
-                .filter(|cell| cell.vars().iter().all(|var| vars.contains_key(var)))
-                .min_by_key(|cell| cell.at.len())?;
-            Some(lister.substitute(&|var| vars[var].clone()))
+            let FrameKind::Index(statement) = cell.frame.kind() else {
+                return None;
+            };
+            let of_loop = |over: &Loop| {
+                let vars = cell.vars_of(over)?;
+                let (inner, _) = vars
+                    .iter()
+                    .find(|(_, at)| ***at == Place::Var(var.clone()))?;
+                let inputs = over.inputs.iter();
+                let lister = inputs
+                    .filter_map(|input| Cell::of(over, &input.name).lister(inner))
+                    .filter(|cell| cell.vars().iter().all(|var| vars.contains_key(var)))
+                    .min_by_key(|cell| cell.at.len())?;
+                Some(lister.substitute(&|var| vars[var].clone()))
+            };
+            let listers = statement.loops().filter_map(of_loop);
+            listers.min_by_key(|cell| cell.at.len())
         };
         self.all()
             .into_iter()
@@ -229,11 +238,11 @@ impl Cell {
 }
 
 impl Place {
-    pub fn of<E>(branch: &Branch<E>, subscript: &Subscript) -> Place {
+    pub fn of(over: &Loop, subscript: &Subscript) -> Place {
         match subscript {
             Subscript::Var(var) => Place::Var(var.clone()),
             Subscript::Through(field) => {
-                Place::Through(Cell::of(branch, &field.input).into(), field.field.clone())
+                Place::Through(Cell::of(over, &field.input).into(), field.field.clone())
             }
         }
     }
@@ -266,11 +275,11 @@ impl Place {
             return self.clone();
         };
         let cell = cell.map(&Place::source).unfold(field);
-        if let Some((statement, vars)) = cell.computed()
-            && let Some(i) = statement.outputs.iter().position(|(name, _)| name == field)
-            && let Body::Index(at) = &statement.branches[0].values[i]
+        if let Some((_, Line { over, value })) = cell.line(field)
+            && let Some(vars) = cell.vars_of(over)
+            && let Body::Index(at) = value
         {
-            let from = Place::of(&statement.branches[0], at);
+            let from = Place::of(over, at);
             return from.substitute(&|var| vars[var].clone()).source();
         }
         Place::Through(cell.into(), field.clone())
@@ -321,7 +330,7 @@ pub(crate) struct Rewrite<'a> {
     pub frame: &'a dyn Fn(&Frame) -> Frame,
 }
 
-/// The inputs of a branch that is being built.
+/// The inputs of a loop that is being built.
 struct Draft<'a> {
     by: &'a Rewrite<'a>,
     inputs: RefCell<Vec<Input>>,
@@ -367,76 +376,105 @@ impl Draft<'_> {
         at.any(|at| *at == Subscript::Var(var.clone()))
     }
 
-    fn list(&self, branch: &Branch, var: &Name) {
+    fn list(&self, over: &Loop, var: &Name) {
         let listed = |input: &&Input| {
             let mut at = input.at.values();
             at.any(|at| *at == Subscript::Var(var.clone()))
         };
-        let inputs = branch.inputs.iter().filter(listed);
+        let inputs = over.inputs.iter().filter(listed);
         let input = inputs.min_by_key(|input| input.at.len());
         let input = input.expect("the type checker found an input that lists it");
-        self.input(&(self.by.list)(Cell::of(branch, &input.name), var));
+        self.input(&(self.by.list)(Cell::of(over, &input.name), var));
     }
 }
 
-/// The frame of a statement, rebuilt. An input that nothing is read from is left out, unless no other
-/// lists the coordinates of a variable.
-pub(crate) fn rebuild(statement: &Statement, by: &Rewrite) -> Result<Frame, FrameError> {
-    let branches = statement.branches.iter().map(|branch| {
-        let draft = Draft {
-            by,
-            inputs: RefCell::default(),
-        };
-        let read = |field: &FieldRef| {
-            let (cell, name) = (by.read)(Cell::of(branch, &field.input), &field.field);
-            FieldRef {
-                input: draft.input(&cell),
-                field: name,
-            }
-        };
-        let kept = statement.outputs.iter().zip(&branch.values);
-        let values = kept
-            .filter(|((name, _), _)| (by.keeps)(name))
-            .map(|(_, body)| match body {
-                Body::Term(term) => Body::Term(Term {
-                    args: term.args.iter().map(|arg| arg.rename(&read)).collect(),
-                    weight: term.weight.as_ref().map(|weight| weight.rename(&read)),
-                    measure: term.measure.clone(),
-                }),
-                Body::Index(at) => {
-                    Body::Index(draft.subscript(&(by.place)(&Place::of(branch, at))))
-                }
-            })
-            .collect();
-        let to = branch.to.iter();
-        let to = to
-            .map(|(role, at)| {
-                let at = (by.to)(&Place::of(branch, at));
-                (role.clone(), draft.subscript(&at))
-            })
-            .collect();
-        for (var, _) in &branch.vars {
-            if !draft.lists(var) {
-                draft.list(branch, var);
-            }
+/// A loop, rebuilt with the value of a line if there is one. An input that nothing is read from is left out,
+/// unless no other lists the coordinates of a variable.
+pub(crate) fn rebuild_line(
+    over: &Loop,
+    value: Option<&Body>,
+    by: &Rewrite,
+) -> (Loop, Option<Body<Expr>>) {
+    let draft = Draft {
+        by,
+        inputs: RefCell::default(),
+    };
+    let read = |field: &FieldRef| {
+        let (cell, name) = (by.read)(Cell::of(over, &field.input), &field.field);
+        FieldRef {
+            input: draft.input(&cell),
+            field: name,
         }
-        let vars = branch.vars.iter();
-        Branch {
-            vars: vars
-                .map(|(var, over)| (var.clone(), (by.over)(var, over)))
-                .collect(),
-            inputs: draft.inputs.into_inner(),
-            clauses: branch.clauses.clone(),
-            values,
-            to,
+    };
+    let value = value.map(|value| match value {
+        Body::Term(term) => Body::Term(Term {
+            args: term.args.iter().map(|arg| arg.rename(&read)).collect(),
+            weight: term.weight.as_ref().map(|weight| weight.rename(&read)),
+            measure: term.measure.clone(),
+        }),
+        Body::Index(at) => Body::Index(draft.subscript(&(by.place)(&Place::of(over, at)))),
+    });
+    let to = over.to.iter();
+    let to = to
+        .map(|(role, at)| {
+            let at = (by.to)(&Place::of(over, at));
+            (role.clone(), draft.subscript(&at))
+        })
+        .collect();
+    for (var, _) in &over.vars {
+        if !draft.lists(var) {
+            draft.list(over, var);
+        }
+    }
+    let vars = over.vars.iter();
+    let over = Loop {
+        vars: vars
+            .map(|(var, dimension)| (var.clone(), (by.over)(var, dimension)))
+            .collect(),
+        inputs: draft.inputs.into_inner(),
+        clauses: over.clauses.clone(),
+        to,
+    };
+    (over, value)
+}
+
+/// What a loop, with the value of a line if there is one, becomes.
+pub(crate) type RebuildLine<'a> = dyn Fn(&Loop, Option<&Body>) -> (Loop, Option<Body<Expr>>) + 'a;
+
+/// The frame of a statement with the fields that are kept, where each line is rebuilt.
+pub(crate) fn rebuild_lines(
+    statement: &Statement,
+    keeps: &dyn Fn(&Name) -> bool,
+    line: &RebuildLine,
+) -> Result<Frame, FrameError> {
+    let kept = statement
+        .outputs
+        .iter()
+        .filter(|output| keeps(&output.name));
+    let outputs = kept.map(|output| {
+        let lines = output.lines.iter().map(|of| {
+            let (over, value) = line(&of.over, Some(&of.value));
+            let value = value.expect("a line has a value");
+            Line { over, value }
+        });
+        Output {
+            name: output.name.clone(),
+            aggregator: output.aggregator.clone(),
+            lines: lines.collect(),
         }
     });
-    let branches = branches.collect();
-    let outputs = statement.outputs.iter();
-    let outputs = outputs.filter(|(name, _)| (by.keeps)(name));
-    Frame::index(Statement {
-        branches,
-        outputs: outputs.cloned().collect(),
+    let outputs: Vec<Output<Expr>> = outputs.collect();
+    let bare = outputs.is_empty().then(|| {
+        let mut loops = statement.loops();
+        line(loops.next().expect("the type checker found one"), None).0
+    });
+    Frame::index(Statement { outputs, bare })
+}
+
+/// The same, where every line is rebuilt in one way.
+pub(crate) fn rebuild(statement: &Statement, by: &Rewrite) -> Result<Frame, FrameError> {
+    rebuild_lines(statement, by.keeps, &|over, value| {
+        rebuild_line(over, value, by)
     })
 }
 
@@ -497,22 +535,22 @@ pub(crate) fn rebuild_made(frame: &Frame, moves: bool, by: &Rewrite) -> Result<F
     if is_whole && keeps_names && reads.iter().all(|field| source(field).0 == from) {
         return remade(&new, &|field| source(field).1);
     }
-    let copy = |field: &Name| Body::Term(Term::value(Expr::field(THIS, field)));
+    let copy = |field: &Name| {
+        let value = Body::Term(Term::value(Expr::field(THIS, field)));
+        (field.clone(), None, value)
+    };
     let to: BTreeMap<_, _> = [(role.clone(), Subscript::Var(role.clone()))].into();
-    let fields = Frame::index(Statement {
-        branches: vec![Branch {
-            vars: vec![(role.clone(), over.clone())],
-            inputs: vec![Input {
-                name: THIS.into(),
-                frame: of.clone(),
-                at: to.clone(),
-            }],
-            clauses: vec![],
-            values: reads.iter().map(copy).collect(),
-            to,
+    let here = Loop {
+        vars: vec![(role.clone(), over.clone())],
+        inputs: vec![Input {
+            name: THIS.into(),
+            frame: of.clone(),
+            at: to.clone(),
         }],
-        outputs: reads.iter().map(|field| (field.clone(), None)).collect(),
-    })?;
+        clauses: vec![],
+        to,
+    };
+    let fields = Frame::index(Statement::over(here, reads.iter().map(copy).collect()))?;
     let FrameKind::Index(statement) = fields.kind() else {
         unreachable!("it was made from a statement")
     };

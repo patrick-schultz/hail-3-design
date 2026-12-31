@@ -130,17 +130,16 @@
       </dd>
       <dt id="index-statement">Index statement</dt>
       <dd>
-        The one computing node: index variables over dimensions, input frames with subscripts, a body, and for each variable whether it is kept, reduced or scanned.
-        Its index variables are local to it.
+        The one computing node: a list of <a href="#line">lines</a> that write into the fields of one frame.
         Usually just “statement”.
         See <a href="modules/frames.html#the-index-statement"><code>frames</code></a>.
       </dd>
-      <dt id="branch">Branch</dt>
+      <dt id="line">Line</dt>
       <dd>
-        One of several equations of a statement that write into the same frame, each with its own variables, inputs and body.
-        Most statements have one.
-        See <a href="modules/frames.html#branches"><code>frames</code></a>.
-        <div class="avoid"><em>Avoid:</em> source, term.</div>
+        One equation of a statement: a field, index variables over dimensions, input frames with subscripts, a body, and for each variable whether it is kept, reduced or scanned.
+        The variables are local to it, and several lines can write one field.
+        See <a href="modules/frames.html#lines"><code>frames</code></a>.
+        <div class="avoid"><em>Avoid:</em> branch, source, term.</div>
       </dd>
       <dt id="schedule">Schedule</dt>
       <dd>

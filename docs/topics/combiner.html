@@ -96,13 +96,13 @@ Ref1 [genome, sample] = Ref.{DP, …}[p, s]</code></pre>
 
     <h2 id="many-inputs">Many inputs are one read</h2>
     <p>
-      Written out, the statements above have one <a href="../modules/frames.html#branches">branch</a> per input, and there may be 100,000 of them.
+      Written out, the statements above have one <a href="../modules/frames.html#lines">line</a> per input, and there may be 100,000 of them.
       They are alike except for the file they read.
       So a list of datasets with the same fields is <a href="../modules/frames.html#many-reads">one read</a>, and the list is data, like <a href="matrix-products.html#list-of-boxes">the pairs of tiles of a product</a>.
       The plan has one scan, whatever the number of files.
     </p>
     <p>
-      Branches remain for inputs of different kinds.
+      Several lines remain for inputs of different kinds.
       Adding 5,000 gVCFs to a VDS takes two: one for the VDS, and one for the gVCFs.
     </p>
 

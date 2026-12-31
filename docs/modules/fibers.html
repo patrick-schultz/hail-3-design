@@ -132,7 +132,7 @@ pub fn transpose(fibers: &amp;[Fiber]) -&gt; Vec&lt;Fiber&gt;;                  
     <p>
       <strong>Only one operation we know aligns two sparse lists.</strong>
       <code>hl.vds.interval_coverage</code> intersects two lists of runs, those of a sample and the intervals, and the prototype has <a href="lower.html#runs-that-meet"><code>intersect</code> for runs</a>.
-      In the other Hail operations written out so far, one side is dense, a value, or a row of its own: the calls and the reference data of a VDS meet as branches of one statement, and block-sparse matrices are added by a join of tiles.
+      In the other Hail operations written out so far, one side is dense, a value, or a row of its own: the calls and the reference data of a VDS meet as lines of one statement, and block-sparse matrices are added by a join of tiles.
       So the other cases of <code>intersect</code>, and the kernels for unions, are built when a pipeline needs them.
       Until then, a statement that does is an error that names it.
     </p>

@@ -315,7 +315,10 @@ proptest! {
         let action = count.call(&mt).unwrap().rows().collect();
         let mut frames = action.frames().into_iter();
         let entries = frames.find(|frame| {
-            matches!(frame.kind(), FrameKind::Index(made) if made.branches.len() > 1)
+            let FrameKind::Index(made) = frame.kind() else {
+                return false;
+            };
+            made.outputs.iter().any(|output| output.lines.len() > 1)
         });
         let entries = Action::Collect(entries.unwrap().clone());
         let (lowered, plans) = block_on(async {

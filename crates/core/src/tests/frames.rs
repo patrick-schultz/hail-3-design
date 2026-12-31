@@ -96,7 +96,7 @@ fn every_role_of_an_input_needs_a_subscript_over_its_dimension() {
     let dataset = stored();
     let subscript = |role: &str, subscript: Option<Subscript>| {
         let mut statement = gather(&dataset);
-        let at = &mut statement.branches[0].inputs[0].at;
+        let at = &mut statement.outputs[0].lines[0].over.inputs[0].at;
         match subscript {
             Some(subscript) => at.insert(role.into(), subscript),
             None => at.remove(role),
@@ -138,7 +138,7 @@ fn a_subscript_goes_through_an_index_field_of_another_input() {
     let dataset = stored();
     let column = |subscript: Subscript| {
         let mut statement = gather(&dataset);
-        let entries = &mut statement.branches[0].inputs[0];
+        let entries = &mut statement.outputs[0].lines[0].over.inputs[0];
         entries.at.insert("col".into(), subscript);
         rejected(statement)
     };
@@ -155,7 +155,8 @@ fn a_subscript_goes_through_an_index_field_of_another_input() {
 #[test]
 fn an_index_field_is_not_a_value() {
     let mut statement = gather(&stored());
-    statement.branches[0].values[0] = term([Expr::apply("is_defined", [Expr::field("C1", "up")])]);
+    statement.outputs[0].lines[0].value =
+        term([Expr::apply("is_defined", [Expr::field("C1", "up")])]);
     assert_eq!(
         rejected(statement),
         FrameError::IndexFieldAsValue(FieldRef::new("C1", "up"))
@@ -168,12 +169,12 @@ fn an_output_that_holds_a_subscript_is_an_index_field() {
     let cases = cases(&dataset);
     let held = |aggregator, clauses: &[&str], subscript| {
         let mut statement = gather_at(&dataset, &cases);
-        statement.outputs[0].1 = aggregator;
-        let branch = &mut statement.branches[0];
-        branch.values[0] = Body::Index(subscript);
+        statement.outputs[0].aggregator = aggregator;
+        let line = &mut statement.outputs[0].lines[0];
+        line.value = Body::Index(subscript);
         for var in clauses {
-            branch.clauses.push(((*var).into(), Clause::Reduce));
-            branch.to.remove(if *var == "r" { "row" } else { "col" });
+            line.over.clauses.push(((*var).into(), Clause::Reduce));
+            line.over.to.remove(if *var == "r" { "row" } else { "col" });
         }
         Frame::index(statement)
     };
@@ -206,21 +207,24 @@ fn an_output_that_holds_a_subscript_is_an_index_field() {
 fn every_variable_is_read_and_is_either_kept_or_reduced() {
     let dataset = stored();
     let mut unread = reduction(&dataset);
-    let branch = &mut unread.branches[0];
+    let over = &mut unread.outputs[0].lines[0].over;
     let filtered = dimension(&cases(&dataset), "col");
-    branch.vars.push(("c1".into(), filtered));
-    branch.clauses.push(("c1".into(), Clause::Reduce));
+    over.vars.push(("c1".into(), filtered));
+    over.clauses.push(("c1".into(), Clause::Reduce));
     assert_eq!(rejected(unread), FrameError::VariableNotRead("c1".into()));
 
     let mut dropped = reduction(&dataset);
-    dropped.branches[0].clauses.clear();
+    dropped.outputs[0].lines[0].over.clauses.clear();
     assert_eq!(
         rejected(dropped),
         FrameError::VariableNotWritten("r".into())
     );
 
     let mut both = reduction(&dataset);
-    both.branches[0].clauses.push(("c".into(), Clause::Reduce));
+    both.outputs[0].lines[0]
+        .over
+        .clauses
+        .push(("c".into(), Clause::Reduce));
     assert_eq!(
         rejected(both),
         FrameError::ReducedVariableWritten("c".into())
@@ -231,26 +235,27 @@ fn every_variable_is_read_and_is_either_kept_or_reduced() {
 fn an_output_without_an_aggregator_gets_one_value_per_cell() {
     let dataset = stored();
     let mut reduced = reduction(&dataset);
-    reduced.outputs[0].1 = None;
+    reduced.outputs[0].aggregator = None;
     assert_eq!(rejected(reduced), FrameError::NeedsAggregator("x".into()));
 
     let mut two = gather(&dataset);
-    let branch = two.branches[0].clone();
-    two.branches.push(branch);
+    let line = two.outputs[0].lines[0].clone();
+    two.outputs[0].lines.push(line);
     assert_eq!(
         rejected(two.clone()),
         FrameError::NeedsAggregator("x".into())
     );
-    two.outputs[0].1 = Some("sum".into());
+    two.outputs[0].aggregator = Some("sum".into());
     assert!(Frame::index(two).is_ok());
 
     let mut masked = gather(&dataset);
-    masked.branches[0].values[0] = weighted([Expr::field("E", "DP")], Expr::field("C1", "is_case"));
+    masked.outputs[0].lines[0].value =
+        weighted([Expr::field("E", "DP")], Expr::field("C1", "is_case"));
     assert_eq!(rejected(masked), FrameError::NotOneValue("x".into()));
 
     // Writing through the index field of a filter reaches each cell once at most.
     let mut scatter = gather(&dataset);
-    let to = &mut scatter.branches[0].to;
+    let to = &mut scatter.outputs[0].lines[0].over.to;
     to.insert("col".into(), through("C1", "up"));
     let scattered = Frame::index(scatter).unwrap();
     assert_eq!(scattered.roles()["col"], dimension(&dataset.cols, "col"));
@@ -261,7 +266,7 @@ fn an_aggregator_has_to_take_the_arguments_and_the_weight() {
     let dataset = stored();
     let send = |term| {
         let mut statement = reduction(&dataset);
-        statement.branches[0].values[0] = term;
+        statement.outputs[0].lines[0].value = term;
         Frame::index(statement)
     };
     let dp = || Expr::field("E", "DP");
@@ -281,44 +286,66 @@ fn an_aggregator_has_to_take_the_arguments_and_the_weight() {
 }
 
 #[test]
-fn branches_agree_on_what_they_write() {
+fn lines_agree_on_what_they_write() {
     let dataset = stored();
     let mut types = reduction(&dataset);
-    let mut other = types.branches[0].clone();
-    other.values[0] = term([Expr::field("E", "y")]);
-    types.branches.push(other);
+    let mut other = types.outputs[0].lines[0].clone();
+    other.value = term([Expr::field("E", "y")]);
+    types.outputs[0].lines.push(other);
     assert_eq!(
         rejected(types),
-        FrameError::BranchTypesDiffer {
+        FrameError::LineTypesDiffer {
             output: "x".into(),
-            first: HailType::Int64,
-            other: HailType::Float64
+            first: vec![HailType::Int32],
+            other: vec![HailType::Float64]
         }
     );
 
-    let mut dimensions = reduction(&dataset);
-    let mut other = dimensions.branches[0].clone();
-    other.to = at([("row", var("r"))]);
-    other.clauses = vec![("c".into(), Clause::Reduce)];
-    dimensions.branches.push(other);
-    assert_eq!(rejected(dimensions), FrameError::BranchDimensionsDiffer);
+    // Whether they write one field or two.
+    let mut other = reduction(&dataset).outputs.remove(0);
+    other.lines[0].over.to = at([("row", var("r"))]);
+    other.lines[0].over.clauses = vec![("c".into(), Clause::Reduce)];
+    let mut one = reduction(&dataset);
+    one.outputs[0].lines.extend(other.lines.clone());
+    assert_eq!(rejected(one), FrameError::LineDimensionsDiffer);
+    let mut two = reduction(&dataset);
+    other.name = "x2".into();
+    two.outputs.push(other);
+    assert_eq!(rejected(two), FrameError::LineDimensionsDiffer);
 
-    let mut values = reduction(&dataset);
-    values.branches[0].values.clear();
-    assert_eq!(rejected(values), FrameError::WrongNumberOfValues);
+    let mut none = reduction(&dataset);
+    none.outputs[0].lines.clear();
+    assert_eq!(rejected(none), FrameError::NoLine);
+}
+
+/// `n[r, c] <- count()` is 1 everywhere, so what it should have gone over was left out.
+#[test]
+fn a_count_of_one_thing_is_an_error() {
+    let dataset = stored();
+    let counted = |term, clause: bool| {
+        let mut count = if clause {
+            reduction(&dataset)
+        } else {
+            gather(&dataset)
+        };
+        count.outputs[0].aggregator = Some("count".into());
+        count.outputs[0].lines[0].value = term;
+        Frame::index(count)
+    };
+    assert!(counted(term([]), true).is_ok());
+    let error = counted(term([]), false).unwrap_err();
+    assert_eq!(error, FrameError::CountsOne("x".into()));
 }
 
 #[test]
 fn names_are_used_once() {
     let dataset = stored();
     let mut inputs = gather(&dataset);
-    inputs.branches[0].inputs[0].name = "C1".into();
+    inputs.outputs[0].lines[0].over.inputs[0].name = "C1".into();
     assert_eq!(rejected(inputs), FrameError::RepeatedName("C1".into()));
 
     let mut outputs = gather(&dataset);
-    outputs.outputs.push(("x".into(), None));
-    let value = outputs.branches[0].values[0].clone();
-    outputs.branches[0].values.push(value);
+    outputs.outputs.push(outputs.outputs[0].clone());
     assert_eq!(rejected(outputs), FrameError::RepeatedName("x".into()));
 
     let taken = dataset.cols.filter(&Expr::field("this", "is_case"), "s");

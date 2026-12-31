@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::aggregators::{self, AggError, GroupedState, Groups};
 use crate::expr::{self, EvalError, TypedExpr};
 use crate::frames::{
-    self, Action, Body, Branch, Dimension, Domain, ELEMENT, FieldType, Frame, FrameKind, Header,
-    Match, POSITION, Parents, SourceId, Statement, Subscript, THIS,
+    self, Action, Body, Dimension, Domain, ELEMENT, FieldType, Frame, FrameKind, Header, Line,
+    Loop, Match, Output, POSITION, Parents, SourceId, Statement, Subscript, THIS,
 };
 use crate::types::{HailType, Name, Value, call, from_arrow, to_arrow};
 
@@ -197,7 +197,7 @@ struct Evaluator<'a> {
     frames: HashMap<Frame, ModelFrame>,
 }
 
-/// A coordinate for each index variable of a branch, or for each role of a frame.
+/// A coordinate for each index variable of a loop, or for each role of a frame.
 type Place<'a> = BTreeMap<&'a Name, usize>;
 
 impl Evaluator<'_> {
@@ -588,53 +588,48 @@ impl Evaluator<'_> {
     fn statement(&self, frame: &Frame, statement: &Statement) -> Result<ModelFrame, ModelError> {
         let mut evaluated = self.empty(frame.header());
         let cells = evaluated.cells();
-        let mut outputs: Vec<Output> = (0..statement.outputs.len())
-            .map(|output| Output::new(statement, output, cells))
-            .collect();
-        for branch in &statement.branches {
-            let vars = branch.vars.iter().map(|(var, dimension)| {
-                let parents = branch.parents(&Subscript::Var(var.clone()));
-                (var, dimension, parents)
-            });
-            let vars: Vec<(&Name, &Dimension, Parents)> = vars.collect();
-            self.for_each_place(&vars, &mut Place::new(), &mut |place| {
-                // A value written through an index that is `NA` goes nowhere.
-                let to = |role: &Name| self.coordinate(branch, place, &branch.to[role]);
-                let Some(cell) = evaluated.cell(&to) else {
-                    return Ok(());
-                };
-                let field =
-                    |field: &expr::FieldRef| self.read(branch, place, &field.input, &field.field);
-                for (output, body) in outputs.iter_mut().zip(&branch.values) {
-                    let term = match body {
-                        Body::Term(term) => term,
-                        Body::Index(subscript) => {
-                            output.point(cell, self.coordinate(branch, place, subscript));
-                            continue;
-                        }
-                    };
-                    let args = term
-                        .args
-                        .iter()
-                        .map(|arg| self.eval(arg, &field))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let weight = match &term.weight {
-                        Some(weight) => Some(self.eval(weight, &field)?),
-                        None => None,
-                    };
-                    output.update(cell, args, weight)?;
-                }
-                Ok(())
-            })?;
+        for output in &statement.outputs {
+            let mut combined = Combined::new(output, cells);
+            for line in &output.lines {
+                self.line(line, &evaluated, &mut combined)?;
+            }
+            let found = combined.finish(cells);
+            evaluated.fields.insert(output.name.clone(), found);
         }
-        evaluated.fields = statement
-            .outputs
-            .iter()
-            .zip(outputs)
-            .map(|((name, _), output)| (name.clone(), output.finish(cells)))
-            .collect();
         self.check_parents(frame, &evaluated);
         Ok(evaluated)
+    }
+
+    /// Send what a line gives at each combination of its variables to the cells of its field.
+    fn line(&self, line: &Line, into: &ModelFrame, found: &mut Combined) -> Result<(), ModelError> {
+        let over = &line.over;
+        let vars = over.vars.iter().map(|(var, dimension)| {
+            let parents = over.parents(&Subscript::Var(var.clone()));
+            (var, dimension, parents)
+        });
+        let vars: Vec<(&Name, &Dimension, Parents)> = vars.collect();
+        self.for_each_place(&vars, &mut Place::new(), &mut |place| {
+            // A value written through an index that is `NA` goes nowhere.
+            let to = |role: &Name| self.coordinate(over, place, &over.to[role]);
+            let Some(cell) = into.cell(&to) else {
+                return Ok(());
+            };
+            let field = |field: &expr::FieldRef| self.read(over, place, &field.input, &field.field);
+            let term = match &line.value {
+                Body::Term(term) => term,
+                Body::Index(subscript) => {
+                    found.point(cell, self.coordinate(over, place, subscript));
+                    return Ok(());
+                }
+            };
+            let args = term.args.iter().map(|arg| self.eval(arg, &field));
+            let args = args.collect::<Result<Vec<_>, _>>()?;
+            let weight = match &term.weight {
+                Some(weight) => Some(self.eval(weight, &field)?),
+                None => None,
+            };
+            found.update(cell, args, weight)
+        })
     }
 
     /// The type checker says under which parents the coordinates of an index field are.
@@ -674,27 +669,27 @@ impl Evaluator<'_> {
     }
 
     /// A field of an input at a place, or `NA` if a subscript is `NA`.
-    fn read(&self, branch: &Branch, place: &Place, input: &Name, field: &Name) -> Value {
-        let (frame, cell) = self.input(branch, place, input);
+    fn read(&self, over: &Loop, place: &Place, input: &Name, field: &Name) -> Value {
+        let (frame, cell) = self.input(over, place, input);
         frame.value(field, cell)
     }
 
-    fn input(&self, branch: &Branch, place: &Place, input: &Name) -> (&ModelFrame, Option<usize>) {
-        let input = branch
+    fn input(&self, over: &Loop, place: &Place, input: &Name) -> (&ModelFrame, Option<usize>) {
+        let input = over
             .inputs
             .iter()
             .find(|other| other.name == *input)
             .expect("the type checker found the input");
         let frame = &self.frames[&input.frame];
-        let at = |role: &Name| self.coordinate(branch, place, &input.at[role]);
+        let at = |role: &Name| self.coordinate(over, place, &input.at[role]);
         (frame, frame.cell(&at))
     }
 
-    fn coordinate(&self, branch: &Branch, place: &Place, subscript: &Subscript) -> Option<usize> {
+    fn coordinate(&self, over: &Loop, place: &Place, subscript: &Subscript) -> Option<usize> {
         match subscript {
             Subscript::Var(var) => Some(place[var]),
             Subscript::Through(field) => {
-                let (frame, cell) = self.input(branch, place, &field.input);
+                let (frame, cell) = self.input(over, place, &field.input);
                 frame.pointed(&field.field, cell)
             }
         }
@@ -804,11 +799,11 @@ fn with<'a>(place: &Place<'a>, role: &'a Name, coordinate: usize) -> Place<'a> {
 }
 
 /// The cells of one output while a statement is evaluated.
-enum Output {
+enum Combined {
     /// No aggregator, so at most one value reaches a cell.
     Assigned(Vec<Value>),
     Pointing(Vec<Option<usize>>),
-    Combined {
+    By {
         state: Box<dyn GroupedState>,
         args: Vec<HailType>,
         result: HailType,
@@ -816,19 +811,19 @@ enum Output {
     },
 }
 
-impl Output {
-    fn new(statement: &Statement, output: usize, cells: usize) -> Output {
-        let term = match &statement.branches[0].values[output] {
+impl Combined {
+    fn new(output: &Output, cells: usize) -> Combined {
+        let term = match &output.lines[0].value {
             Body::Term(term) => term,
-            Body::Index(_) => return Output::Pointing(vec![None; cells]),
+            Body::Index(_) => return Combined::Pointing(vec![None; cells]),
         };
-        let Some(name) = &statement.outputs[output].1 else {
-            return Output::Assigned(vec![Value::NA; cells]);
+        let Some(name) = &output.aggregator else {
+            return Combined::Assigned(vec![Value::NA; cells]);
         };
         let args: Vec<HailType> = term.args.iter().map(|arg| arg.ty().clone()).collect();
         let aggregator =
             aggregators::resolve(name, &args).expect("the type checker found the aggregator");
-        Output::Combined {
+        Combined::By {
             state: aggregator.state(),
             args,
             result: aggregator.signature().result.clone(),
@@ -843,11 +838,11 @@ impl Output {
         weight: Option<Value>,
     ) -> Result<(), ModelError> {
         match self {
-            Output::Assigned(cells) => {
+            Combined::Assigned(cells) => {
                 cells[cell] = values.into_iter().next().expect("one value");
             }
-            Output::Pointing(_) => unreachable!("an index field is not given values"),
-            Output::Combined {
+            Combined::Pointing(_) => unreachable!("an index field is not given values"),
+            Combined::By {
                 state, args, cells, ..
             } => {
                 let columns: Vec<_> = args
@@ -871,16 +866,16 @@ impl Output {
     }
 
     fn point(&mut self, cell: usize, to: Option<usize>) {
-        if let Output::Pointing(cells) = self {
+        if let Combined::Pointing(cells) = self {
             cells[cell] = to;
         }
     }
 
     fn finish(self, cells: usize) -> ModelField {
         match self {
-            Output::Assigned(values) => ModelField::Values(values),
-            Output::Pointing(places) => ModelField::Index(places),
-            Output::Combined {
+            Combined::Assigned(values) => ModelField::Values(values),
+            Combined::Pointing(places) => ModelField::Index(places),
+            Combined::By {
                 mut state, result, ..
             } => ModelField::Values(from_arrow(&result, state.finish(cells).as_ref())),
         }
