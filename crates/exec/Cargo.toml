@@ -28,6 +28,7 @@ vortex = { workspace = true, optional = true }
 vortex-datafusion = { workspace = true, optional = true }
 
 [dev-dependencies]
+aes = "0.9"
 hail-core = { workspace = true, features = ["testing"] }
 proptest = { version = "1.7", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
@@ -43,6 +44,10 @@ path = "../../benchmarks/loop_order/loop_order.rs"
 [[example]]
 name = "plain_loop"
 path = "../../benchmarks/hail2/plain_loop.rs"
+
+[[example]]
+name = "random_numbers"
+path = "../../benchmarks/random_numbers/random_numbers.rs"
 
 [[example]]
 name = "sweep"

@@ -36,7 +36,7 @@ In order. Each step adds as few new parts as it can, so that a failure points at
 ## Phase 2: settle what cuts across modules
 
 1. **Error values:** `issues/error-values.md`. They are designed, and building them changes every function that can fail.
-2. **Random numbers:** `issues/random-numbers.md`. They may add a rule to every dimension constructor.
+2. **Random numbers:** `issues/build-random-functions.md`. The design is settled.
 
 Neither waits for phase 1 to finish, but both come before the breadth below, which would otherwise be written twice.
 

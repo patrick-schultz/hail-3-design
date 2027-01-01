@@ -37,6 +37,7 @@ Built so far, for dense data, dense calls from a VDS, and relatedness matrices o
 - `benchmarks/task_shape`: tasks that take some rows against tasks that take a block of samples.
 - `benchmarks/vortex`: Vortex files next to the prototype's Parquet.
 - `benchmarks/error_values`: failures as columns, and what it costs to look for them.
+- `benchmarks/random_numbers`: our random function and Hail 2's, and what each costs.
 - `benchmarks/matrix_product`: a relatedness matrix, against a loop that calls the same library.
 
 To try it, with [uv](https://docs.astral.sh/uv/):

@@ -57,8 +57,15 @@
       <dt id="position">Position</dt>
       <dd>
         A coordinate’s integer place in its dimension’s order, counting from 0.
-        A dimension does not carry positions; a statement computes them when asked, at the cost of a pass.
+        A dimension does not carry positions; a statement computes them when asked, at the cost of a pass, unless the dimension is as it was stored.
         <div class="avoid"><em>Avoid:</em> position for a place on a chromosome, which is a locus; index.</div>
+      </dd>
+      <dt id="uid">Uid</dt>
+      <dd>
+        Integers that no other coordinate of a dimension has, and that are the same each time a query is run.
+        A <a href="topics/random-numbers.html">random function</a> is given one.
+        Hail&nbsp;2’s word.
+        <div class="avoid"><em>Avoid:</em> row id.</div>
       </dd>
       <dt id="continuous-dimension">Continuous dimension</dt>
       <dd>

@@ -50,7 +50,6 @@
 pub struct ScalarFunction {
     pub name: &amp;'static str,
     pub signature: Signature,                    // Hail argument and return types
-    pub pure: bool,
     pub strict: &amp;'static [bool],                 // per argument: an NA there makes the result NA
     pub annihilators: &amp;'static [Annihilator],    // (argument, constant, result): 0.0 in either argument of * gives 0.0
     pub fails: Option&lt;fn(Vec&lt;DfExpr&gt;) -&gt; DfExpr&gt;,   // where it fails on arguments that did not; None: nowhere
@@ -68,6 +67,7 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
     <p>
       For every entry, <code>build</code> has Hail’s semantics for that function, and each declaration is true of it.
       A missing declaration is always safe; a false one is a bug this module owns.
+      Every function is pure, and <a href="../topics/random-numbers.html">random functions</a> are no exception.
       <code>build</code> and <code>fails</code> never end the query, whatever their arguments are.
       Where <code>fails</code> is true the value means nothing (<a href="expr.html#errors">failures</a>).
       DataFusion 55.2 declares volatility and short-circuiting for its functions but not per-argument strictness, so <code>strict</code> and <code>annihilators</code> are ours for wrapped functions too.
@@ -119,6 +119,8 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       They take whole rows or small matrices as values (<a href="../topics/statistical-methods.html">statistical methods as frames</a>).
       Written as expressions, a regression would copy the covariates once for every row of a batch.
       Whether some of them can call SciPy instead of being ours is <a href="#python-functions">open</a>.</li>
+      <li><strong>Random functions:</strong> <code>rand_unif</code>, <code>rand_norm</code> and the others, with a seed and a list of integers as two more arguments.
+      They are as pure as any other function (<a href="../topics/random-numbers.html">random numbers</a>).</li>
       <li><strong>Genomics &amp; utility scalars:</strong> <code>searchsorted(sorted_list, x)</code>, whose lists can be <a href="../topics/walkthroughs.html#shared-loci">shared between rows</a>, band/rectangle masks, <code>min_rep</code>, <code>lgt_to_gt</code>, <code>local_to_global</code>, liftover, and FASTA lookups—all plain scalar functions backed by a worker-side registry of reference genomes and external assets.</li>
     </ul>
 
@@ -296,16 +298,6 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
         <strong>Alternatives.</strong>
         Rust kernels, from a library where there is a good one.
         They stay an option for a single function that is too slow in Python.
-      </p>
-    </div>
-
-    <div class="decision open" id="random-numbers">
-      <div class="decision-title">Open: what a random number depends on</div>
-      <p>
-        A frame may be computed twice, and in different tasks, and has to get the same random values each time.
-        The lean is to follow Hail&nbsp;2: a random function is an ordinary pure function of the seed, the place in the query, and an id for each coordinate, which a read supplies.
-        A <a href="frames.html#coordinates-are-opaque">coordinate is opaque</a>, so what its id is, and what each dimension constructor does to it, has to be decided.
-        The work is in the issue <a href="../../issues/random-numbers.md">design random numbers</a>.
       </p>
     </div>
 

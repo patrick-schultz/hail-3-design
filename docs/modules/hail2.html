@@ -100,12 +100,13 @@ impl BlockMatrix { pub fn collect(&amp;self) -&gt; Action; }                    
       “What Hail&nbsp;2 defines” is a small reference model of Hail&nbsp;2’s own semantics, kept in this module’s test support: a MatrixTable as rows, columns and a grid of entries that may be filtered.
     </p>
     <p>
-      There are two deliberate differences:
+      There are three deliberate differences:
     </p>
     <ul>
       <li><a href="expr.html#errors">A query fails</a> only if its result depends on what failed.
       In Hail&nbsp;2 that depends on the order of the steps, and some pipelines fail that do not fail here.</li>
       <li><a href="#interval-filters">An interval filter on a VDS</a> always clips the reference data.</li>
+      <li><a href="../topics/random-numbers.html#not-hail-2s-numbers">Random numbers</a> are others than Hail&nbsp;2’s, with the same seeds.</li>
     </ul>
     <p>
       The documentation of each method they affect has to say so.

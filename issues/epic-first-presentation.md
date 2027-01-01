@@ -27,10 +27,8 @@ It also decides more of what we can say about the design.
 2. **Comparisons with Hail 2:** `issues/benchmarks-on-a-server.md`.
    Those on this machine are on `docs/modules/engine.html#against-hail-2`.
    Monday depends on these.
-3. **What the team will ask about:** `issues/random-numbers.md`, steps 1 to 4.
-   A design on the pages is enough, without code.
-4. **Pages:** `issues/revise-pages-for-the-frame-ir.md`, with `issues/name-the-optimizations.md`.
-5. **Slides, and a way in for a new reader:** `issues/introduce-the-design.md`.
+3. **Pages:** `issues/revise-pages-for-the-frame-ir.md`, with `issues/name-the-optimizations.md`.
+4. **Slides, and a way in for a new reader:** `issues/introduce-the-design.md`.
 
 ## If there is time
 
@@ -45,8 +43,8 @@ Each of these can be dropped without harm to the two talks.
 
 | Day | Work |
 | --- | --- |
-| Friday | Random numbers. |
-| Saturday | The runs on a server. The outdated pages. An outline of Tuesday's talk. |
+| Friday | The outdated pages. |
+| Saturday | The runs on a server. What is left of the pages. An outline of Tuesday's talk. |
 | Sunday | The final numbers, and Monday's slides. Then what is under "If there is time". |
 | Monday | The short talk. Tuesday's slides, and a rehearsal. No changes to the code. |
 
@@ -60,7 +58,7 @@ We say what each of these is and why it can wait:
 - alleles as a dimension, as far as it is not done;
 - the gVCF combiner (`docs/topics/combiner.html`);
 - what integer overflow does, which Hail 2 wraps without a word (`docs/modules/expr.html#integer-overflow`);
-- building failures, which are designed (`issues/error-values.md`);
+- building failures and random functions, which are designed (`issues/error-values.md`, `issues/build-random-functions.md`);
 - filters as weights (`issues/weights-step-in-restrict.md`);
 - scheduling an action in steps (`docs/modules/schedule.html#schedule-in-steps-decision`);
 - a Python library not bound to Hail 2 (`docs/modules/hail-python.html#python-surface`), and who the first users are, which are questions for the team.

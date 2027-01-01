@@ -98,7 +98,7 @@ out[c] = {pop = C.pop[c], n = (F.n[c] else 0i64)}</code></pre>
       <li><strong>What does the result read as where nothing is stored?</strong>
       Evaluate the body at plan time on each operand’s fill.
       This is ordinary constant folding: <code>0.0 + 0.0</code> gives <code>0.0</code>, <code>NA / NA</code> gives <code>NA</code>, and <code>is_missing(NA)</code> gives <code>True</code>.
-      There is no constant if the body calls a random function, raises on the fill, or combines the fill with a field that varies there, as <code>0 / size[x]</code> does.</li>
+      There is no constant if the body fails on the fill, or combines the fill with a field that varies there, as <code>0 / size[x]</code> does, and as a <a href="../topics/random-numbers.html">random function</a> does with its uid.</li>
       <li><strong>Can a coordinate be skipped when one operand has no row there?</strong>
       That depends on what the operand reads as:</li>
     </ol>

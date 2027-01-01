@@ -266,7 +266,8 @@ pub struct StoredFrame { pub frame: Frame, pub counts: BTreeMap&lt;Name, usize&g
     <p>
       A coordinate’s <strong>position</strong> is its integer place in the dimension’s order, counting from 0.
       A dimension does not carry positions.
-      A statement that wants them computes them with a scan, as Hail&nbsp;2’s <code>add_row_index</code> does, at the cost of a pass; only a range key makes them free.
+      A statement that wants them computes them with a scan, as Hail&nbsp;2’s <code>add_row_index</code> does, at the cost of a pass.
+      They are free for a range key, and for <a href="../topics/random-numbers.html#position">a dimension as it was stored</a>.
     </p>
     <p>
       A dimension with a unique key has no ties, so “is the key unique” is a fact about the dimension’s shape.
