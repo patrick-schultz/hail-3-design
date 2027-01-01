@@ -281,7 +281,12 @@ impl Bench {
         let mut rules = PhysicalOptimizer::new().rules;
         rules.insert(0, Arc::new(NumberParametersLast));
         rules.insert(1, Arc::new(ColumnsFirst));
-        rules.insert(2, Arc::new(MergeSorted));
+        rules.insert(
+            2,
+            Arc::new(MergeSorted {
+                rows_in_a_batch: batch_size,
+            }),
+        );
         rules.push(Arc::new(BufferLastMerge));
         let state = SessionStateBuilder::new()
             .with_config(config)

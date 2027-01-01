@@ -366,8 +366,10 @@ fn a_large_table_is_merged_in_the_order_it_is_stored_in() {
             assert!(!plan.contains(operator), "{plan}");
         }
     }
-    assert!(every[1].contains("RangesExec: 3 of rid"), "{}", every[1]);
-    assert!(every[1].contains("RangesExec: 3 of pos"), "{}", every[1]);
+    // Only the side without entries has as many rows in a batch as the engine was told.
+    assert!(every[1].contains("RangesExec: 3 of rid\n"), "{}", every[1]);
+    let of_table = "RangesExec: 3 of pos, 2 rows in a batch\n";
+    assert!(every[1].contains(of_table), "{}", every[1]);
     // A condition on the table alone is part of its scan, and then a row has to be found.
     for (plan, predicate) in [(&known, "depth@3 IS NOT NULL"), (&deep, "depth@3 > 1")] {
         assert!(plan.contains("join_type=Inner"), "{plan}");

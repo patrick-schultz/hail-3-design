@@ -54,6 +54,8 @@ pub struct RangesExec {
     key: Vec<usize>,
     /// Where each partition but the first starts, by the first fields of the key.
     cuts: Vec<Vec<ScalarValue>>,
+    /// How many rows the input has in a batch, if not as many as the plan.
+    rows_in_a_batch: Option<usize>,
     properties: Arc<PlanProperties>,
 }
 
@@ -85,8 +87,18 @@ impl RangesExec {
             input,
             key,
             cuts,
+            rows_in_a_batch: None,
             properties: Arc::new(properties),
         })
+    }
+
+    pub fn with_rows_in_a_batch(mut self, rows: Option<usize>) -> RangesExec {
+        self.rows_in_a_batch = rows;
+        self
+    }
+
+    pub fn rows_in_a_batch(&self) -> Option<usize> {
+        self.rows_in_a_batch
     }
 
     pub(super) fn key(&self) -> &[usize] {
@@ -208,7 +220,11 @@ impl DisplayAs for RangesExec {
             .iter()
             .map(|&i| schema.field(i).name().as_str());
         let key = key.collect::<Vec<_>>().join(", ");
-        write!(f, "RangesExec: {} of {key}", self.cuts.len() + 1)
+        write!(f, "RangesExec: {} of {key}", self.cuts.len() + 1)?;
+        match self.rows_in_a_batch {
+            Some(rows) => write!(f, ", {rows} rows in a batch"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -248,7 +264,7 @@ impl ExecutionPlan for RangesExec {
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let input = children.swap_remove(0);
         let ranges = RangesExec::try_new(input, self.key.clone(), self.cuts.clone())?;
-        Ok(Arc::new(ranges))
+        Ok(Arc::new(ranges.with_rows_in_a_batch(self.rows_in_a_batch)))
     }
 
     fn with_new_children(
@@ -278,6 +294,10 @@ impl ExecutionPlan for RangesExec {
     ) -> Result<SendableRecordBatchStream> {
         let input = self.scan_of(partition);
         let input = input.unwrap_or_else(|| Arc::clone(&self.input));
+        let context = match self.rows_in_a_batch {
+            Some(rows) => with_batch_size(&context, rows),
+            None => context,
+        };
         let rows = input.execute(partition, context)?;
         let ranges = Arc::new(self.clone());
         let within = stream::try_unfold((rows, false), move |(mut rows, is_past)| {
@@ -300,6 +320,43 @@ impl ExecutionPlan for RangesExec {
         let schema = self.schema();
         Ok(Box::pin(RecordBatchStreamAdapter::new(schema, within)))
     }
+}
+
+/// The same context, but for the rows in a batch.
+pub(super) fn with_batch_size(context: &TaskContext, rows: usize) -> Arc<TaskContext> {
+    Arc::new(TaskContext::new(
+        context.task_id(),
+        context.session_id(),
+        context.session_config().clone().with_batch_size(rows),
+        context.scalar_functions().clone(),
+        context.higher_order_functions().clone(),
+        context.aggregate_functions().clone(),
+        context.window_functions().clone(),
+        context.runtime_env(),
+    ))
+}
+
+/// One side of a join, whose scan has this many rows in a batch unless some of them are lists. The plan has
+/// fewer if the rows of the other side are wide, and would read a long table in as small pieces.
+fn read_in_batches_of(
+    rows: usize,
+    side: &Arc<dyn ExecutionPlan>,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    let schema = side.schema();
+    let mut types = schema.fields().iter().map(|field| field.data_type());
+    if types.any(|ty| matches!(ty, DataType::List(_))) {
+        return Ok(Arc::clone(side));
+    }
+    if let Some(ranges) = side.downcast_ref::<RangesExec>() {
+        return Ok(Arc::new(ranges.clone().with_rows_in_a_batch(Some(rows))));
+    }
+    let children = side.children();
+    let [input] = children[..] else {
+        return Ok(Arc::clone(side));
+    };
+    let input = read_in_batches_of(rows, input)?;
+    let change = ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute);
+    Arc::clone(side).replace_children(vec![input], change)
 }
 
 /// The least value of a type that a key can have.
@@ -375,8 +432,13 @@ fn as_they_were(
 /// DataFusion plans a merge join for rows whose missing keys are first, whatever order its inputs have,
 /// and then sorts both. In a session with one partition it plans a hash join, and holds one side in
 /// memory.
+///
+/// A side without lists is read with the rows in a batch that DataFusion has for it, and not the few that the
+/// plan has because of the lists of the other side.
 #[derive(Debug)]
-pub struct MergeSorted;
+pub struct MergeSorted {
+    pub rows_in_a_batch: usize,
+}
 
 impl PhysicalOptimizerRule for MergeSorted {
     fn optimize(
@@ -421,6 +483,8 @@ impl PhysicalOptimizerRule for MergeSorted {
             if !sorted(left, of_left.clone())? || !sorted(right, of_right.clone())? {
                 return Ok(Transformed::no(plan));
             }
+            let in_batches = |side| read_in_batches_of(self.rows_in_a_batch, side);
+            let (left, right) = (&in_batches(left)?, &in_batches(right)?);
             let longer = with_longer_key(left, &of_left)?.zip(with_longer_key(right, &of_right)?);
             // Ranges that are not the same ones are left to DataFusion, which moves the rows.
             let longer = longer.filter(|(left, right)| left.cuts == right.cuts);

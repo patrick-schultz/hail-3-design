@@ -7,6 +7,7 @@ import os
 import statistics
 import sys
 import time
+from types import SimpleNamespace
 
 import pipelines
 
@@ -18,8 +19,6 @@ if system != "hail2":
     os.environ["TOKIO_WORKER_THREADS"] = str(threads)
     os.environ["DATAFUSION_EXECUTION_TARGET_PARTITIONS"] = str(threads)
     import hail as hl
-
-    path = f"{directory}/{system}.mt"
 
     # Arrow batches, because making Python values takes longer than the pipeline.
     def run(table):
@@ -33,7 +32,6 @@ else:
     conf = {"spark.driver.memory": "12g", "spark.hadoop.fs.file.impl": "NoForkLocal"}
     log = f"{directory}/hail2-{threads}.log"
     hl.init(master=f"local[{threads}]", quiet=True, log=log, spark_conf=conf)
-    path = f"{directory}/hail2.mt"
 
     def run(table):
         return table.collect()
@@ -42,12 +40,16 @@ else:
         return [list(row.values()) for row in rows]
 
 
-mt = hl.read_matrix_table(path)
-for pipeline in pipelines.ALL:
+data = SimpleNamespace(
+    mt=hl.read_matrix_table(f"{directory}/{system}.mt"),
+    genes=hl.read_table(f"{directory}/{system}.genes"),
+    sites=hl.read_table(f"{directory}/{system}.sites"),
+)
+for pipeline in pipelines.ALL + (pipelines.HAIL_2_ONLY if system == "hail2" else []):
     times = []
     for _ in range(REPEATS + 1):
         start = time.perf_counter()
-        result = run(pipeline(hl, mt))
+        result = run(pipeline(hl, data))
         times.append(time.perf_counter() - start)
     with open(f"{directory}/{system}-{pipeline.__name__}.json", "w") as file:
         json.dump(values(result), file)
@@ -55,7 +57,7 @@ for pipeline in pipelines.ALL:
     # To a file, because Spark's progress bar shares the lines of the terminal.
     with open(f"{directory}/results.txt", "a") as file:
         print(
-            f"{system:7} {threads:2} {pipeline.__name__:15}"
+            f"{system:7} {threads:2} {pipeline.__name__:22}"
             f" median {statistics.median(warm):.3f} min {min(warm):.3f} max {max(warm):.3f}"
             f" (first {first:.3f})",
             file=file,

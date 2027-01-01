@@ -1,4 +1,4 @@
-"""convert.py DIR: write what `generate.py` made for Hail 2, with a partition per strip."""
+"""convert.py DIR SAMPLES: write what `generate.py` made for Hail 2, with a partition per strip."""
 
 import sys
 
@@ -6,9 +6,7 @@ from pyspark.sql import SparkSession
 
 import hail as hl
 
-SAMPLES = 4000
-
-directory = sys.argv[1]
+directory, SAMPLES = sys.argv[1], int(sys.argv[2])
 conf = {
     "spark.driver.memory": "12g",
     # A partition for each file.

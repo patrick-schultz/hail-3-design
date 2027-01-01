@@ -313,10 +313,14 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
       Both read the same bytes, because every piece has a row that is kept.
       If the rows are together, Parquet saves too.</li>
       <li><strong>A filter that Vortex cannot evaluate saves nothing.</strong>
-      It knows comparisons, <code>and</code>, <code>or</code>, <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code> and a few functions of DataFusion.
-      With <code>%</code>, or a function of ours, it decodes every column of every row and filters after <em>(checked: <code>vortex-datafusion/src/persistent/opener.rs</code>, <code>residual_filters</code>)</em>.
+      It knows comparisons, <code>and</code>, <code>or</code>, arithmetic and a few functions of DataFusion.
+      With <code>%</code>, a function of ours, or arithmetic on integers, it decodes every column of every row and filters after <em>(checked: <code>vortex-datafusion/src/persistent/opener.rs</code>, <code>residual_filters</code>)</em>.
       The two sides of an <code>and</code> are taken one by one, so <code>AF &gt; 0.01 and not isnan(AF)</code> still skips rows by its first half.
       We can add rules for our functions, or evaluate the filter on the row fields first and give the scan the rows to keep, which it takes as a <code>VortexAccessPlan</code>.</li>
+      <li><strong>Arithmetic on integers is left to DataFusion on purpose.</strong>
+      Vortex fails where a sum overflows, and DataFusion and Hail&nbsp;2 wrap around.
+      Its authors accept the difference for now <em>(checked: <code>vortex-datafusion/src/convert/exprs/mod.rs</code>, <code>DefaultExpressionConverter</code>)</em>, so our scans refuse such an expression.
+      What overflow should do is <a href="expr.html#integer-overflow">open</a>.</li>
       <li><strong>Blocks of samples cost nothing when every sample is read,</strong> in time or in size.
       A plan that needs whole rows still has to put the blocks together, which was not timed.</li>
       <li><strong>A scan cannot read a part of each list,</strong> in either format.

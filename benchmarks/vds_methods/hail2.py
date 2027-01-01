@@ -7,12 +7,12 @@ import time
 import hail as hl
 
 threads, directory = int(sys.argv[1]), sys.argv[2]
-# One thread takes minutes, and its times hardly differ.
-REPEATS = 3 if threads > 1 else 1
 conf = {"spark.driver.memory": "12g"}
 log = f"{directory}/hail2-{threads}.log"
 hl.init(master=f"local[{threads}]", quiet=True, log=log, spark_conf=conf)
 vds = hl.vds.read_vds(f"{directory}/h2.vds")
+# The longest runs take a minute, and their times hardly differ.
+REPEATS = 3 if threads > 1 and vds.variant_data.count_cols() <= 4000 else 1
 intervals = hl.read_table(f"{directory}/exons.ht")
 
 
@@ -49,7 +49,13 @@ def interval_coverage():
     return mt, lists
 
 
-for method in (sample_qc, interval_coverage):
+def dense_calls():
+    mt = hl.vds.to_dense_mt(vds)
+    table = mt.annotate_rows(mean=hl.agg.mean(mt.DP)).rows()
+    return table, lambda: table.key_by(locus=table.locus.position).select("mean")
+
+
+for method in (sample_qc, interval_coverage, dense_calls):
     data, flat = method()
     # Neither gives the values to Python, which would take longer than to compute them.
     run = data._force_count_rows if isinstance(data, hl.MatrixTable) else data._force_count

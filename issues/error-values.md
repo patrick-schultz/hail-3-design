@@ -1,6 +1,6 @@
 # Add error values before the first release to users
 
-Decides: `docs/modules/expr.html#error-value-form`
+Decides: `docs/modules/expr.html#error-value-form`, `docs/modules/expr.html#integer-overflow`
 
 ## The problem
 
@@ -20,6 +20,8 @@ It does not block proving the core design in the prototype (`issues/epic-core-de
 6. Measure the cost on an entry map and on an aggregation, with and without failures carried.
 7. Settle the list of guards. Filters, `hl.agg.filter`, `&` and `|` are expected to be on it, joins and `head` not.
 8. Look again at `docs/modules/functions.html#index-out-of-bounds`, since raising would be safe after a filter.
+9. Decide what integer overflow does. An error is the likely answer, and makes all integer arithmetic able to raise, so steps 2, 3 and 7 have to hold for it.
+   Measure the checks in the loops of the aggregators and in DataFusion's `BinaryExpr`, and try a 128-bit state for `sum`.
 
 ## Done when
 

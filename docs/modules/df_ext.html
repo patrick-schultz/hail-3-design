@@ -130,6 +130,10 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       So the cut <code>500</code> of <code>locus</code> becomes the cut <code>500, ""</code> of <code>locus, alleles</code>.
       Both are in the same place, because <code>""</code> is the least string.
       After the join the ranges are written as before, for the next one.</li>
+      <li><strong>It also gives a side without lists its own batch size.</strong>
+      A plan with entries has <a href="engine.html#rows-in-a-batch">few rows in a batch</a>, and a long table would be read in pieces as small.
+      So the <code>RangesExec</code> of that side asks its scan for the 8,192 rows that DataFusion has by default.
+      The join still returns batches of the plan’s size.</li>
     </ul>
 
     <h3 id="pack"><code>PackExec</code></h3>

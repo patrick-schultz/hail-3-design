@@ -429,7 +429,10 @@ fn ranges_can_be_sent() {
     for (count, length) in [(0, 0), (1, 1), (2, 2), (2, 4)] {
         let cuts = cuts[..count].iter().map(|cut| cut[..length].to_vec());
         let ranges = RangesExec::try_new(Arc::clone(&input) as _, vec![3, 2, 1, 0], cuts.collect());
-        let ranges: Arc<dyn ExecutionPlan> = Arc::new(ranges.unwrap());
+        let ranges = ranges
+            .unwrap()
+            .with_rows_in_a_batch((count > 0).then_some(length));
+        let ranges: Arc<dyn ExecutionPlan> = Arc::new(ranges);
         let sent =
             physical_plan_to_bytes_with_extension_codec(Arc::clone(&ranges), &Codec).unwrap();
         let found = physical_plan_from_bytes_with_extension_codec(&sent, &context, &Codec).unwrap();

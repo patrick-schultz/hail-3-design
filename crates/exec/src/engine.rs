@@ -86,10 +86,11 @@ impl Engine {
         options.optimizer.subset_repartition_threshold = 1;
         options.optimizer.prefer_hash_join = false;
         options.execution.enable_file_stream_work_stealing = false;
+        let rows_in_a_batch = config.batch_size();
         let mut rules = PhysicalOptimizer::new().rules;
         rules.insert(0, Arc::new(NumberParametersLast));
         rules.insert(1, Arc::new(ColumnsFirst));
-        rules.insert(2, Arc::new(MergeSorted));
+        rules.insert(2, Arc::new(MergeSorted { rows_in_a_batch }));
         rules.push(Arc::new(BufferLastMerge));
         let state = SessionStateBuilder::new()
             .with_config(config)

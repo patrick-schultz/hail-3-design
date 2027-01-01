@@ -215,6 +215,8 @@ struct SentRanges {
     key: Vec<u64>,
     #[prost(message, repeated, tag = "2")]
     cuts: Vec<SentCut>,
+    #[prost(uint64, optional, tag = "3")]
+    rows_in_a_batch: Option<u64>,
 }
 
 #[derive(Message)]
@@ -391,7 +393,10 @@ impl PhysicalExtensionCodec for Codec {
             values.collect::<Result<_, _>>().map_err(failed)
         });
         let cuts = cuts.collect::<Result<_>>()?;
-        Ok(Arc::new(RangesExec::try_new(Arc::clone(input), key, cuts)?))
+        let rows = sent.rows_in_a_batch.map(usize::try_from);
+        let rows = rows.transpose().map_err(failed)?;
+        let ranges = RangesExec::try_new(Arc::clone(input), key, cuts)?;
+        Ok(Arc::new(ranges.with_rows_in_a_batch(rows)))
     }
 
     fn try_encode(
@@ -473,6 +478,7 @@ impl PhysicalExtensionCodec for Codec {
         send(Node::Ranges(SentRanges {
             key: columns(ranges.key()),
             cuts: cuts.collect::<Result<_>>()?,
+            rows_in_a_batch: ranges.rows_in_a_batch().map(|rows| rows as u64),
         }))
     }
 

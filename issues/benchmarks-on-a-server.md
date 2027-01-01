@@ -2,8 +2,6 @@
 
 Decides: `docs/modules/tiles.html#product-library`
 
-Blocked by: `issues/more-comparisons-with-hail-2.md`
-
 ## The problem
 
 Every number we have is from one Apple laptop.
@@ -13,6 +11,7 @@ Every number we have is from one Apple laptop.
 - Nothing in the build turns on newer instructions. For x86 Rust then compiles for the oldest 64-bit processors, with vectors of two doubles where an N4 has eight.
   `faer` chooses its instructions when it runs, but the loops of the aggregators and of DataFusion do not.
 - The laptop has a matrix unit that decides which library multiplies fastest, and servers may not.
+  With it, Hail 2 was as fast as the prototype at relatedness on one thread (`docs/modules/engine.html#relatedness-against-hail-2`).
 
 ## Steps
 
@@ -25,6 +24,7 @@ Its vCPUs are half a core each, so give the number of cores with every result.
    Check with `rustc --print cfg` that the features are on, and that the scripts and `maturin` use the setting.
    A build for a newer processor does not start on an older one, so say which machines the choice leaves out.
 3. Run every comparison with Hail 2, on Java 11, with that build.
+   For relatedness, say which BLAS library Hail 2 loaded.
 4. Look for a loop of the aggregators that is much slower than on ARM.
 5. Run `benchmarks/loop_order` and `benchmarks/task_shape`, for `issues/full-width-or-blocked.md`, and `benchmarks/vortex`.
 6. Time the libraries of the open decision, with one product on every core.

@@ -24,7 +24,7 @@ use datafusion::physical_plan::{
 };
 use futures::{TryStreamExt, stream};
 
-use super::ranges::{KEY_ORDER, in_key_order};
+use super::ranges::{KEY_ORDER, in_key_order, with_batch_size};
 
 /// The most entries that a batch should have, unless one row has more. A larger batch takes more memory, and
 /// more time once it does not fit in the processor's cache.
@@ -168,19 +168,9 @@ impl ExecutionPlan for PackExec {
         partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
-        let config = context.session_config().clone();
-        let context = TaskContext::new(
-            context.task_id(),
-            context.session_id(),
-            config.with_batch_size(self.batch_size),
-            context.scalar_functions().clone(),
-            context.higher_order_functions().clone(),
-            context.aggregate_functions().clone(),
-            context.window_functions().clone(),
-            context.runtime_env(),
-        );
+        let context = with_batch_size(&context, self.batch_size);
         let packing = Packing {
-            rows: self.input.execute(partition, Arc::new(context))?,
+            rows: self.input.execute(partition, context)?,
             key: self.key.clone(),
             schema: self.schema(),
             last: vec![],

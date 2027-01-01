@@ -242,6 +242,36 @@ ht.filter(ht.y != 0).annotate(z=ht.x // ht.y)      # may raise where y is 0</cod
       </p>
     </div>
 
+    <div class="decision open" id="integer-overflow">
+      <div class="decision-title">Open: what integer overflow does</div>
+      <p>
+        Hail&nbsp;2 wraps around, so <code>2147483647 + 1</code> is <code>-2147483648</code>, and nothing tells the user.
+        The prototype does the same.
+        Users almost never want that, so we lean toward an error, as <a href="#error-contract">division by zero</a> is one.
+        It needs care, because <code>+</code>, <code>-</code>, <code>*</code> and <code>sum</code> on integers would all become expressions that can raise:
+      </p>
+      <ul>
+        <li><strong>A dropped row could fail the query.</strong>
+        Today an expression that can raise may do so on a row that a filter drops.
+        For arithmetic that is hardly acceptable, so this waits for filters to be guards, by <a href="#error-values">error values</a>.</li>
+        <li><strong>A sum must not depend on how the rows are divided.</strong>
+        One task’s part of a sum can overflow although the total fits.
+        A sum in 128 bits that is checked at the end avoids it.</li>
+        <li><strong>DataFusion does half of it.</strong>
+        <code>BinaryExpr</code> has <code>with_fail_on_overflow</code>, which a physical rule could turn on, and its own <code>sum</code> always wraps <em>(checked: binary.rs:90, sum.rs:300)</em>.
+        What the checks cost in our loops is not measured.</li>
+        <li><strong>Vortex already fails on overflow,</strong> so it could then <a href="storage.html#vortex">evaluate integer arithmetic in a scan</a>, which we now keep from it.
+        It would have to fail on the same rows.</li>
+      </ul>
+      <p>
+        <strong>Alternatives.</strong>
+        Return <code>NA</code>, which hides the problem as wrapping does.
+        Compute on <code>int32</code> in 64 bits, which makes overflow rare and changes the types of Hail&nbsp;2.
+        Either way a pipeline that relies on wrapping needs functions that say so.
+        The work is in the issue <a href="../../issues/error-values.md">error values</a>.
+      </p>
+    </div>
+
     <div class="decision open" id="error-value-form">
       <div class="decision-title">Open: how an error value is stored</div>
       <p>

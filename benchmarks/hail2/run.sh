@@ -25,7 +25,7 @@ hail2() { uv run --no-project --python 3.11 --with hail==0.2.139 --with setuptoo
 hail3() { PYTHONPATH=$data/lib uv run --no-project --python 3.11 --with numpy --with pyarrow python "$@"; }
 
 [ -d "$data/vortex.mt" ] || hail3 "$here/generate.py" "$data"
-[ -f "$data/hail2.mt/_SUCCESS" ] || hail2 "$here/convert.py" "$data/parquet.mt" "$data/hail2.mt"
+[ -f "$data/hail2.mt/_SUCCESS" ] || hail2 "$here/convert.py" "$data"
 
 jars=$(hail2 -c 'import os, pyspark; print(os.path.dirname(pyspark.__file__) + "/jars/*")')
 "$JAVA_HOME/bin/javac" -cp "$jars" -d "$data/classes" "$here/NoForkLocal.java"

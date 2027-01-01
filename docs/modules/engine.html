@@ -103,6 +103,11 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       The width is that of the lists the plan reads, on average if they differ, which <a href="lower.html"><code>lower</code></a> returns with the plan.
     </p>
     <p>
+      A long table that is joined with such rows <a href="df_ext.html#ranges-of-a-key">keeps the 8,192</a>.
+      At 4,000 samples it would otherwise be read 32 rows at a time.
+      A lookup in a table of 24.6M rows took 0.97&nbsp;s that way, and takes 0.27&nbsp;s <em>(run on Parquet files, with 8 threads)</em>.
+    </p>
+    <p>
       This is a call rate for each row, over 48M generated entries in 12,000 rows of 4,000, with 12 partitions in one process <em>(run on 56.0.0)</em>:
     </p>
     <div class="table-wrap">
@@ -179,8 +184,9 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
 
     <h3 id="against-hail-2">Against Hail 2 and a plain loop</h3>
     <p>
-      The dense pipelines the prototype runs were compared with Hail&nbsp;2, and with a hand-written Rust loop over the prototype’s Parquet files.
+      The dense pipelines the prototype runs were compared with Hail&nbsp;2, and three of them with a hand-written Rust loop over the prototype’s Parquet files.
       The data is 49,152 rows by 4,000 columns of generated <code>GT</code>, <code>DP</code> and <code>GQ</code>, in 96 files: 326&nbsp;MB in <a href="storage.html#either-format">Vortex</a>, 287&nbsp;MB in Parquet and 323&nbsp;MB in Hail&nbsp;2’s format.
+      A gene has 20 rows, the small table has the 2,458 genes, and the large one 24.6 million sites, among them about half of the rows.
       The times are medians after a first run, with the files in the page cache, and all the results were equal <em>(run on DataFusion 56.0.0, Vortex 0.99.0 and Hail 0.2.139, Apple M5 Max)</em>:
     </p>
     <div class="table-wrap">
@@ -200,19 +206,19 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
           <tr>
             <td>Call rate for each row</td>
             <td>1</td>
-            <td>0.10&nbsp;s</td>
+            <td>0.11&nbsp;s</td>
             <td>0.54&nbsp;s</td>
-            <td>0.52&nbsp;s</td>
-            <td>2.18&nbsp;s</td>
+            <td>0.53&nbsp;s</td>
+            <td>2.26&nbsp;s</td>
             <td>21</td>
           </tr>
           <tr>
             <td>Call rate for each row</td>
             <td>18</td>
-            <td>0.017&nbsp;s</td>
-            <td>0.048&nbsp;s</td>
-            <td>0.042&nbsp;s</td>
-            <td>0.35&nbsp;s</td>
+            <td>0.018&nbsp;s</td>
+            <td>0.049&nbsp;s</td>
+            <td>0.041&nbsp;s</td>
+            <td>0.39&nbsp;s</td>
             <td>21</td>
           </tr>
           <tr>
@@ -220,8 +226,8 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
             <td>1</td>
             <td>0.17&nbsp;s</td>
             <td>0.67&nbsp;s</td>
-            <td>0.63&nbsp;s</td>
-            <td>2.51&nbsp;s</td>
+            <td>0.64&nbsp;s</td>
+            <td>2.53&nbsp;s</td>
             <td>15</td>
           </tr>
           <tr>
@@ -229,39 +235,97 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
             <td>18</td>
             <td>0.020&nbsp;s</td>
             <td>0.059&nbsp;s</td>
-            <td>0.048&nbsp;s</td>
+            <td>0.049&nbsp;s</td>
             <td>0.39&nbsp;s</td>
-            <td>20</td>
+            <td>19</td>
           </tr>
           <tr>
             <td>Filter rows by call rate, then mean depth for each column</td>
             <td>1</td>
-            <td>0.26&nbsp;s</td>
-            <td>1.19&nbsp;s</td>
-            <td>1.15&nbsp;s</td>
-            <td>2.95&nbsp;s</td>
+            <td>0.27&nbsp;s</td>
+            <td>1.22&nbsp;s</td>
+            <td>1.16&nbsp;s</td>
+            <td>3.04&nbsp;s</td>
             <td>11</td>
           </tr>
           <tr>
             <td>Filter rows by call rate, then mean depth for each column</td>
             <td>18</td>
-            <td>0.033&nbsp;s</td>
+            <td>0.034&nbsp;s</td>
             <td>0.105&nbsp;s</td>
-            <td>0.088&nbsp;s</td>
-            <td>0.42&nbsp;s</td>
+            <td>0.089&nbsp;s</td>
+            <td>0.43&nbsp;s</td>
             <td>13</td>
+          </tr>
+          <tr>
+            <td>Group rows by gene, then the share of columns with a variant in each</td>
+            <td>1</td>
+            <td>0.33&nbsp;s</td>
+            <td>0.76&nbsp;s</td>
+            <td></td>
+            <td>6.95&nbsp;s</td>
+            <td>21</td>
+          </tr>
+          <tr>
+            <td>Group rows by gene, then the share of columns with a variant in each</td>
+            <td>18</td>
+            <td>0.036&nbsp;s</td>
+            <td>0.068&nbsp;s</td>
+            <td></td>
+            <td>1.02&nbsp;s</td>
+            <td>28</td>
+          </tr>
+          <tr>
+            <td>Filter rows by the score of their gene in a small table, then mean depth for each column</td>
+            <td>1</td>
+            <td>0.19&nbsp;s</td>
+            <td>0.54&nbsp;s</td>
+            <td></td>
+            <td>2.28&nbsp;s</td>
+            <td>12</td>
+          </tr>
+          <tr>
+            <td>Filter rows by the score of their gene in a small table, then mean depth for each column</td>
+            <td>18</td>
+            <td>0.028&nbsp;s</td>
+            <td>0.054&nbsp;s</td>
+            <td></td>
+            <td>0.41&nbsp;s</td>
+            <td>15</td>
+          </tr>
+          <tr>
+            <td>Filter rows by their score in a large table, then mean depth for each column</td>
+            <td>1</td>
+            <td>0.27&nbsp;s</td>
+            <td>1.27&nbsp;s</td>
+            <td></td>
+            <td>3.25&nbsp;s</td>
+            <td>12</td>
+          </tr>
+          <tr>
+            <td>Filter rows by their score in a large table, then mean depth for each column</td>
+            <td>18</td>
+            <td>0.038&nbsp;s</td>
+            <td>0.169&nbsp;s</td>
+            <td></td>
+            <td>0.55&nbsp;s</td>
+            <td>14</td>
           </tr>
         </tbody>
       </table>
     </div>
     <ul>
-      <li><strong>On Vortex it is 11 to 21 times as fast as Hail&nbsp;2,</strong> on one thread and on 18.
-      On Parquet it is 2.5 to 4 times as fast on one thread, and 4 to 7 times on 18.</li>
+      <li><strong>On Vortex it is 11 to 28 times as fast as Hail&nbsp;2.</strong>
+      On Parquet it is 2.5 to 9 times as fast on one thread, and 3 to 15 times on 18.</li>
       <li><strong>Most of the time was reading.</strong>
       On one thread the loop spends more than 90% of its time decoding Parquet.
-      With <a href="storage.html#vortex">a format that decodes faster</a> the same plans take a fifth to a quarter of the time, and a third on 18 threads.</li>
+      With <a href="storage.html#vortex">a format that decodes faster</a> the same plans take a fifth to a half of the time.</li>
       <li><strong>DataFusion’s operators cost little here.</strong>
-      On the same Parquet files the prototype takes 3 to 6% longer than the loop on one thread, and 14 to 23% longer on 18.</li>
+      On the same Parquet files the prototype takes 2 to 5% longer than the loop on one thread, and 18 to 20% longer on 18.</li>
+      <li><strong>Hail&nbsp;2 is given its better plan for the small table.</strong>
+      The times are for a dictionary made from the table with <code>hl.literal</code>.
+      A lookup in the table itself, which is what the prototype is given, makes Hail&nbsp;2 shuffle, and took it 9.3&nbsp;s on one thread and 1.1&nbsp;s on 18.
+      The prototype <a href="schedule.html#lookup-in-a-small-frame">makes that choice itself</a>.</li>
       <li><strong>Reading unused fields explains little of the difference.</strong>
       Hail&nbsp;2 reads every entry field from disk, but on a dataset with <code>GT</code> alone the call rate still took it 0.30&nbsp;s on 18 threads.</li>
       <li><strong>This is the best case for the prototype.</strong>
@@ -275,74 +339,320 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       The scripts are in <code>benchmarks/hail2</code>.
     </p>
 
-    <h4 id="sparse-against-hail-2">Two methods on a VDS</h4>
+    <h4 id="relatedness-against-hail-2">Relatedness</h4>
     <p>
-      <code>hl.vds.sample_qc</code> and <code>hl.vds.interval_coverage</code> were compared the same way, with every output but the four ratios of <code>sample_qc</code>.
-      The generated VDS has 4,000 samples, 32,768 variants over 819,200 loci, of which 18,538 have a call, 2.6 million calls and 11.8 million reference blocks, in eight strips, and there are 400 exons of 150 loci.
+      <code>hl.genetic_relatedness_matrix</code> was compared on 9,216 generated variants, as Parquet files for the prototype.
+      Nearly all of the time goes to one matrix product, so this compares two libraries more than two systems.
+      Hail&nbsp;2 has no native one for an ARM Mac and multiplies in Java, so it was also given Apple’s Accelerate, which uses the processor’s matrix unit <em>(run on 56.0.0 and Hail 0.2.139, Apple M5 Max)</em>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Samples</th>
+            <th>Threads</th>
+            <th>Prototype</th>
+            <th>Hail&nbsp;2, Accelerate</th>
+            <th>Hail&nbsp;2, Java</th>
+            <th>Hail&nbsp;2 with Accelerate / prototype</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>4,000</td>
+            <td>1</td>
+            <td>2.97&nbsp;s</td>
+            <td>2.73&nbsp;s</td>
+            <td></td>
+            <td>0.9</td>
+          </tr>
+          <tr>
+            <td>2,000</td>
+            <td>18</td>
+            <td>0.10&nbsp;s</td>
+            <td>0.91&nbsp;s</td>
+            <td>7.4&nbsp;s</td>
+            <td>9</td>
+          </tr>
+          <tr>
+            <td>4,000</td>
+            <td>18</td>
+            <td>0.30&nbsp;s</td>
+            <td>1.80&nbsp;s</td>
+            <td>28&nbsp;s</td>
+            <td>6</td>
+          </tr>
+          <tr>
+            <td>8,000</td>
+            <td>18</td>
+            <td>1.04&nbsp;s</td>
+            <td>3.48&nbsp;s</td>
+            <td>41&nbsp;s</td>
+            <td>3</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong>On one thread Hail&nbsp;2 is a little faster,</strong> although it computes both halves of a symmetric result and the prototype computes one.
+      Accelerate multiplies that much faster than <code>faer</code> does on this processor.
+      Which library to use is <a href="tiles.html#product-library">open</a>.</li>
+      <li><strong>The advantage shrinks as the samples grow,</strong> because the product grows with their square and everything around it does not.</li>
+      <li><strong>A server will give other numbers.</strong>
+      It has no matrix unit like this one, and there Hail&nbsp;2 uses a native library.
+      It is <a href="../../issues/benchmarks-on-a-server.md">not measured</a>.</li>
+    </ul>
+    <p>
+      The prototype is compared with a loop <a href="../topics/matrix-products.html#small-products-measured">on the page of matrix products</a>, and the scripts are in <code>benchmarks/matrix_product</code>.
+    </p>
+
+    <h4 id="sparse-against-hail-2">Methods on a VDS</h4>
+    <p>
+      <code>hl.vds.sample_qc</code>, <code>hl.vds.interval_coverage</code> and <code>hl.vds.to_dense_mt</code> were compared the same way, with every output but the four ratios of <code>sample_qc</code>.
+      The generated VDS has 32,768 variants over 819,200 loci, in eight strips of Parquet files, and there are 400 exons of 150 loci.
+      With 4,000 samples it has 2.6 million calls and 11.8 million reference blocks, and with others in proportion.
       All the results were equal <em>(run on 56.0.0 and Hail 0.2.139, Apple M5 Max)</em>:
     </p>
     <div class="table-wrap">
       <table>
-      <thead>
-        <tr>
-          <th>Method</th>
-          <th>Threads</th>
-          <th>Prototype</th>
-          <th>Loop</th>
-          <th>Hail&nbsp;2</th>
-          <th>Hail&nbsp;2 / prototype</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td><code>sample_qc</code></td>
-          <td>1</td>
-          <td>0.64&nbsp;s</td>
-          <td>0.15&nbsp;s</td>
-          <td>22.5&nbsp;s</td>
-          <td>35</td>
-        </tr>
-        <tr>
-          <td><code>sample_qc</code></td>
-          <td>8</td>
-          <td>0.110&nbsp;s</td>
-          <td>0.038&nbsp;s</td>
-          <td>4.1&nbsp;s</td>
-          <td>37</td>
-        </tr>
-        <tr>
-          <td><code>interval_coverage</code></td>
-          <td>1</td>
-          <td>0.31&nbsp;s</td>
-          <td></td>
-          <td>57.9&nbsp;s</td>
-          <td>190</td>
-        </tr>
-        <tr>
-          <td><code>interval_coverage</code></td>
-          <td>8</td>
-          <td>0.083&nbsp;s</td>
-          <td></td>
-          <td>12.1&nbsp;s</td>
-          <td>150</td>
-        </tr>
-      </tbody>
+        <thead>
+          <tr>
+            <th>Method</th>
+            <th>Samples</th>
+            <th>Threads</th>
+            <th>Prototype</th>
+            <th>Loop</th>
+            <th>Hail&nbsp;2</th>
+            <th>Hail&nbsp;2 / prototype</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>sample_qc</code></td>
+            <td>1,000</td>
+            <td>8</td>
+            <td>0.039&nbsp;s</td>
+            <td>0.010&nbsp;s</td>
+            <td>1.47&nbsp;s</td>
+            <td>38</td>
+          </tr>
+          <tr>
+            <td><code>sample_qc</code></td>
+            <td>4,000</td>
+            <td>8</td>
+            <td>0.118&nbsp;s</td>
+            <td>0.038&nbsp;s</td>
+            <td>4.30&nbsp;s</td>
+            <td>36</td>
+          </tr>
+          <tr>
+            <td><code>sample_qc</code></td>
+            <td>16,000</td>
+            <td>8</td>
+            <td>0.423&nbsp;s</td>
+            <td>0.153&nbsp;s</td>
+            <td>14.8&nbsp;s</td>
+            <td>35</td>
+          </tr>
+          <tr>
+            <td><code>sample_qc</code></td>
+            <td>4,000</td>
+            <td>1</td>
+            <td>0.65&nbsp;s</td>
+            <td>0.15&nbsp;s</td>
+            <td>22.4&nbsp;s</td>
+            <td>34</td>
+          </tr>
+          <tr>
+            <td><code>interval_coverage</code></td>
+            <td>1,000</td>
+            <td>8</td>
+            <td>0.031&nbsp;s</td>
+            <td></td>
+            <td>3.67&nbsp;s</td>
+            <td>120</td>
+          </tr>
+          <tr>
+            <td><code>interval_coverage</code></td>
+            <td>4,000</td>
+            <td>8</td>
+            <td>0.087&nbsp;s</td>
+            <td></td>
+            <td>12.2&nbsp;s</td>
+            <td>140</td>
+          </tr>
+          <tr>
+            <td><code>interval_coverage</code></td>
+            <td>16,000</td>
+            <td>8</td>
+            <td>0.371&nbsp;s</td>
+            <td></td>
+            <td>44.0&nbsp;s</td>
+            <td>120</td>
+          </tr>
+          <tr>
+            <td><code>interval_coverage</code></td>
+            <td>4,000</td>
+            <td>1</td>
+            <td>0.32&nbsp;s</td>
+            <td></td>
+            <td>58.0&nbsp;s</td>
+            <td>180</td>
+          </tr>
+          <tr>
+            <td><code>to_dense_mt</code>, then the mean depth of each row</td>
+            <td>1,000</td>
+            <td>8</td>
+            <td>0.031&nbsp;s</td>
+            <td></td>
+            <td>2.79&nbsp;s</td>
+            <td>90</td>
+          </tr>
+          <tr>
+            <td><code>to_dense_mt</code>, then the mean depth of each row</td>
+            <td>4,000</td>
+            <td>8</td>
+            <td>0.105&nbsp;s</td>
+            <td></td>
+            <td>9.50&nbsp;s</td>
+            <td>90</td>
+          </tr>
+          <tr>
+            <td><code>to_dense_mt</code>, then the mean depth of each row</td>
+            <td>16,000</td>
+            <td>8</td>
+            <td>0.405&nbsp;s</td>
+            <td></td>
+            <td>37.5&nbsp;s</td>
+            <td>93</td>
+          </tr>
+          <tr>
+            <td><code>to_dense_mt</code>, then the mean depth of each row</td>
+            <td>4,000</td>
+            <td>1</td>
+            <td>0.61&nbsp;s</td>
+            <td></td>
+            <td>55.9&nbsp;s</td>
+            <td>92</td>
+          </tr>
+        </tbody>
       </table>
     </div>
     <ul>
       <li><strong>The likely reason is that Hail&nbsp;2 goes through every cell.</strong>
-      Its reference data has a row for each locus where some block starts, which here is almost all of them, and each row has a place for every sample.
-      That is 3.3 billion places for 11.8 million blocks, where a <a href="layout.html#levels">sparse list</a> has only the blocks.
-      So the ratio should grow with the number of samples, which was not measured.</li>
-      <li><strong>The plan for <code>sample_qc</code> takes four times as long as the loop,</strong> and no single part explains it.
+      Its reference data has a row for each locus where some block starts, and each row has a place for every sample.
+      With 4,000 samples that is 3.3 billion places for 11.8 million blocks, where a <a href="layout.html#levels">sparse list</a> has only the blocks.</li>
+      <li><strong>More samples do not change the ratio here, because they bring more blocks.</strong>
+      With 1,000 samples a block already starts at 97% of the loci, and with 4,000 at all of them.
+      From there on Hail&nbsp;2’s places and our blocks both grow as the samples do.
+      With the same blocks over more samples <a href="#same-blocks-more-samples">the ratio does grow</a>.</li>
+      <li><strong>Hail&nbsp;2 has fewer rows to make dense.</strong>
+      Its variant data has no row for a variant without a call, so with 4,000 samples it gives 18,538 rows, and the prototype 32,768.</li>
+      <li><strong>The plan for <code>sample_qc</code> takes three to five times as long as the loop,</strong> and no single part explains it.
       Of its time on one thread, 45% goes to the eight thresholds over the reference blocks, a third to the counts over the calls, and most of the rest to reading.
       Reading the allele counts at the place of each call, which copies them, is 6%.</li>
       <li><strong>Each threshold computes the length of every block again,</strong> because DataFusion does not share a subexpression between lambdas.
       A projection below the aggregate that computes the lengths once would avoid it.
       What that saves is not measured.</li>
       <li><strong>Hail&nbsp;2 did not have to return its results,</strong> and the prototype’s times include making Arrow batches of them.
-      The time of a loop for coverage is <a href="../topics/walkthroughs.html#coverage-against-loops">measured on its own</a>.
+      The prototype is compared with loops for <a href="../topics/walkthroughs.html#coverage-against-loops">coverage</a> and for <a href="../topics/walkthroughs.html#dense-calls-against-a-sweep">dense calls</a> on other data.
       The scripts are in <code>benchmarks/vds_methods</code>.</li>
+    </ul>
+
+    <h4 id="same-blocks-more-samples">The same blocks over more samples</h4>
+    <p>
+      Hail&nbsp;2 does work for every sample at every row of the reference data, and the prototype only for the blocks.
+      To see that alone, the three datasets here have the same 640,000 calls, 2.95 million blocks and 797,000 reference rows, and only the number of samples differs.
+      With four times the samples, each has a quarter of the calls, and blocks four times as long <em>(run as above, with 8 threads)</em>:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Method</th>
+            <th>Samples</th>
+            <th>Prototype</th>
+            <th>Hail&nbsp;2</th>
+            <th>Hail&nbsp;2 / prototype</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>sample_qc</code></td>
+            <td>1,000</td>
+            <td>0.039&nbsp;s</td>
+            <td>1.47&nbsp;s</td>
+            <td>38</td>
+          </tr>
+          <tr>
+            <td><code>sample_qc</code></td>
+            <td>4,000</td>
+            <td>0.040&nbsp;s</td>
+            <td>3.90&nbsp;s</td>
+            <td>97</td>
+          </tr>
+          <tr>
+            <td><code>sample_qc</code></td>
+            <td>16,000</td>
+            <td>0.048&nbsp;s</td>
+            <td>13.4&nbsp;s</td>
+            <td>280</td>
+          </tr>
+          <tr>
+            <td><code>interval_coverage</code></td>
+            <td>1,000</td>
+            <td>0.031&nbsp;s</td>
+            <td>3.67&nbsp;s</td>
+            <td>120</td>
+          </tr>
+          <tr>
+            <td><code>interval_coverage</code></td>
+            <td>4,000</td>
+            <td>0.047&nbsp;s</td>
+            <td>11.6&nbsp;s</td>
+            <td>250</td>
+          </tr>
+          <tr>
+            <td><code>interval_coverage</code></td>
+            <td>16,000</td>
+            <td>0.207&nbsp;s</td>
+            <td>40.5&nbsp;s</td>
+            <td>200</td>
+          </tr>
+          <tr>
+            <td><code>to_dense_mt</code>, then the mean depth of each row</td>
+            <td>1,000</td>
+            <td>0.031&nbsp;s</td>
+            <td>2.79&nbsp;s</td>
+            <td>90</td>
+          </tr>
+          <tr>
+            <td><code>to_dense_mt</code>, then the mean depth of each row</td>
+            <td>4,000</td>
+            <td>0.051&nbsp;s</td>
+            <td>8.91&nbsp;s</td>
+            <td>170</td>
+          </tr>
+          <tr>
+            <td><code>to_dense_mt</code>, then the mean depth of each row</td>
+            <td>16,000</td>
+            <td>0.139&nbsp;s</td>
+            <td>33.9&nbsp;s</td>
+            <td>240</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ul>
+      <li><strong><code>sample_qc</code> shows it best,</strong> since nothing it computes needs work for each sample at each row.
+      With 16 times the samples Hail&nbsp;2 takes 9 times as long, and the prototype 1.2 times.</li>
+      <li><strong>The other two have large results.</strong>
+      Coverage is 18 numbers for each exon and sample, and dense calls have a value for each row and sample.
+      So the prototype’s work grows too, and for coverage it overtakes the gain at 16,000 samples.</li>
+      <li><strong>What counts is how many samples there are for each block that starts at a locus.</strong>
+      Here that goes from 270 to 4,300.
+      It grows with the samples while most loci still have no block that starts there, as in a small dataset, and after that only if blocks get longer.
+      Real blocks were not measured, so which case a real VDS is in is not known.</li>
     </ul>
 
     <h3 id="run-report">The report after a run</h3>
@@ -357,16 +667,16 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
-      <li><strong>The <a href="#against-hail-2">comparison with Hail&nbsp;2</a> covers three dense pipelines and two methods on a VDS.</strong>
-      It has no aggregation by group within a row and no lookup in a large table, the data was generated, and it ran on one machine with a local disk.</li>
+      <li><strong>The <a href="#against-hail-2">comparison with Hail&nbsp;2</a> is on generated data that is in memory, on one machine.</strong>
+      It has no aggregation by group within a row, which is not built, and no lookup by anything but a key the rows are sorted by or a small table.
+      <a href="../../issues/benchmarks-on-a-server.md">A server</a> is next.</li>
       <li><strong>The size of a batch counts entries, not bytes.</strong>
       It was measured on one machine, with 4-byte entry fields.
       An entry that holds an array or a string is larger, and a slower kernel may prefer another size.
       If so, this module can count bytes from the stored sizes.</li>
-      <li><strong>One plan has one batch size.</strong>
-      A plan that reads entries and joins them with a long, narrow table reads that table in small batches too.
-      What this costs is not measured.
-      If it matters, the narrow side can be a scan with a batch size of its own.</li>
+      <li><strong>A plan has one batch size, but for <a href="df_ext.html#ranges-of-a-key">a table that is joined</a>.</strong>
+      Any other scan without lists has the few rows in a batch that the plan’s widest lists allow.
+      What this costs is not measured.</li>
       <li><strong>The buffer has a limit of its own.</strong>
       It holds at most DataFusion’s <code>sort_pushdown_buffer_capacity</code> for each partition.
       A partition with a larger result waits for its turn in the merge.</li>

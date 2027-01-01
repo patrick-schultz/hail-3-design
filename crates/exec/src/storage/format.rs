@@ -122,7 +122,7 @@ mod vortex {
     use vortex::file::{WriteOptionsSessionExt, WriteStrategyBuilder};
     use vortex_datafusion::VortexFormat;
 
-    use crate::df_ext::vortex::session;
+    use crate::df_ext::vortex::{expressions, session};
 
     /// About how many entries of a field are decoded together. The suites use tiny pieces, so that their
     /// small files have several.
@@ -164,6 +164,7 @@ mod vortex {
     }
 
     pub fn reader() -> Arc<dyn FileFormat> {
-        Arc::new(VortexFormat::new(session().clone()))
+        let format = VortexFormat::new(session().clone());
+        Arc::new(format.with_expression_converter(expressions()))
     }
 }

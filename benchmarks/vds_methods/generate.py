@@ -1,4 +1,7 @@
-"""generate.py OUT: write a generated VDS, and the same calls and blocks for `convert.py`."""
+"""generate.py OUT SAMPLES [SPARSE]: write a generated VDS, and the same data for `convert.py`.
+
+With SPARSE, such as 4, a sample has a quarter of the calls, and blocks that are four times as long.
+"""
 
 import os
 import sys
@@ -9,14 +12,16 @@ import pyarrow.parquet as pq
 
 import hail as hl
 
-STRIPS, ROWS, SAMPLES = 8, 4096, 4000  # the rows are per strip
+out, SAMPLES = sys.argv[1], int(sys.argv[2])
+SPARSE = int(sys.argv[3]) if len(sys.argv) > 3 else 1
+
+STRIPS, ROWS = 8, 4096  # the rows are per strip
 SPACING = 25  # loci from one row to the next
-BLOCK = 250  # loci in a block, on average
+BLOCK = 250 * SPARSE  # loci in a block, on average
 EXONS, EXON = 400, 150
 ALTS = [["G"], ["C"], ["AT"], ["*"], ["G", "T"], ["G", "AT", "*"]]
 OFTEN = [0.6, 0.25, 0.05, 0.02, 0.05, 0.03]
 
-out = sys.argv[1]
 os.makedirs(f"{out}/hail2/calls")
 os.makedirs(f"{out}/hail2/blocks")
 rng = np.random.default_rng(0)
@@ -26,7 +31,7 @@ loci = np.arange(rows, dtype="i4") * SPACING + 1
 kinds = rng.choice(len(ALTS), rows, p=OFTEN)
 n_alts = np.array([len(alts) for alts in ALTS])[kinds]
 # Most alleles are rare, and a few are common. The mean is 2%.
-rate = np.clip(rng.beta(0.1, 5, rows), 0.2 / SAMPLES, 0.5)
+rate = np.clip(rng.beta(0.1, 5, rows), 0.2 / SAMPLES, 0.5) / SPARSE
 
 calls, blocks = [], []
 for strip in range(STRIPS):

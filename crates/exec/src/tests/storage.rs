@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, AsArray, Int32Array, Int64Array, ListArray, RecordBatch};
 use arrow::compute::{concat_batches, take_record_batch};
-use arrow::datatypes::Int64Type;
-use datafusion::logical_expr::{LogicalPlanBuilder, ident};
-use datafusion::physical_plan::collect_partitioned;
+use arrow::datatypes::{Int32Type, Int64Type};
+use datafusion::logical_expr::{LogicalPlan, LogicalPlanBuilder, ident, lit};
 use datafusion::physical_plan::metrics::{MetricValue, MetricsSet};
+use datafusion::physical_plan::{collect_partitioned, displayable};
 use hail_core::frames::{Action, Cuts, FrameError, Places, ReadPart, Scheduled};
 use hail_core::schedule::Metadata;
 use hail_core::testing::frames::dataset;
@@ -18,7 +18,7 @@ use proptest::prelude::*;
 
 use super::source::five_by_four;
 use super::stored::{PATH, block_on, engine, fields, new_dataset, new_table, store};
-use crate::engine::EngineError;
+use crate::engine::{Engine, EngineError};
 use crate::lower::{Source, Step};
 use crate::storage::{Datasets, Format, NewDataset, StorageError, StoredFrame};
 
@@ -196,11 +196,14 @@ proptest! {
     }
 }
 
-/// Writes a file of 5 times 4,096 rows, reads it in 5 ranges that start 1,000 rows later than those, and
-/// gives what the scan counted.
-fn counted_in_ranges(format: Format) -> MetricsSet {
-    let engine = engine(5, 8192);
-    let numbers = Int32Array::from_iter_values(0..5 * 4096);
+/// The scan of a file with these numbers, which are in order, as ranges between some.
+async fn scan_numbers(
+    engine: &Engine,
+    format: Format,
+    numbers: impl IntoIterator<Item = i32>,
+    cuts: impl IntoIterator<Item = i32>,
+) -> LogicalPlan {
+    let numbers = Int32Array::from_iter_values(numbers);
     let column = ("x", Arc::new(numbers) as ArrayRef, true);
     let rows = RecordBatch::try_from_iter_with_nullable([column]).unwrap();
     let frame = StoredFrame {
@@ -216,23 +219,31 @@ fn counted_in_ranges(format: Format) -> MetricsSet {
         files: [("row".into(), vec![rows])].into(),
         strips: None,
     };
+    engine.write(PATH, &new).await.unwrap();
+    let frame = engine.open(PATH).await.unwrap().frame("rows").unwrap();
+    let sources = [frame.roles()["row"].stored().unwrap().0.clone()].into();
+    let datasets = Datasets::open(engine, &sources).await.unwrap();
+    let part = ReadPart {
+        frame,
+        fields: vec!["x".into()],
+        nested: vec![],
+    };
+    let at = cuts.into_iter().map(|cut| vec![Value::Int32(cut)]);
+    let cuts = Cuts {
+        by: vec!["x".into()],
+        at: at.collect(),
+    };
+    let read = Scheduled::read(&["row"], vec![part]).unwrap();
+    datasets.scan(&read.cut(cuts).unwrap()).unwrap()
+}
+
+/// Writes a file of 5 times 4,096 rows, reads it in 5 ranges that start 1,000 rows later than those, and
+/// gives what the scan counted.
+fn counted_in_ranges(format: Format) -> MetricsSet {
+    let engine = engine(5, 8192);
     block_on(async {
-        engine.write(PATH, &new).await.unwrap();
-        let frame = engine.open(PATH).await.unwrap().frame("rows").unwrap();
-        let sources = [frame.roles()["row"].stored().unwrap().0.clone()].into();
-        let datasets = Datasets::open(&engine, &sources).await.unwrap();
-        let part = ReadPart {
-            frame,
-            fields: vec!["x".into()],
-            nested: vec![],
-        };
-        let at = (1..5).map(|i| vec![Value::Int32(i * 4096 + 1000)]);
-        let cuts = Cuts {
-            by: vec!["x".into()],
-            at: at.collect(),
-        };
-        let read = Scheduled::read(&["row"], vec![part]).unwrap();
-        let plan = datasets.scan(&read.cut(cuts).unwrap()).unwrap();
+        let cuts = (1..5).map(|i| i * 4096 + 1000);
+        let plan = scan_numbers(&engine, format, 0..5 * 4096, cuts).await;
         let frame = engine.frame(&Step { plan, width: 1 }, None);
         let context = Arc::new(frame.task_ctx());
         let plan = frame.create_physical_plan().await.unwrap();
@@ -243,6 +254,30 @@ fn counted_in_ranges(format: Format) -> MetricsSet {
         assert_eq!(rows.sum::<usize>(), 5 * 4096);
         plan.children()[0].metrics().unwrap()
     })
+}
+
+/// Also in a filter that the scan is given: Vortex would fail where a sum overflows.
+#[test]
+fn a_sum_in_a_filter_of_a_scan_wraps_around() {
+    for format in Format::in_this_build() {
+        let engine = engine(2, 8192);
+        let found = block_on(async {
+            let numbers = [-5, 1, 7, i32::MAX - 1, i32::MAX];
+            let plan = scan_numbers(&engine, format, numbers, [7]).await;
+            let x = || ident("x");
+            let plan = LogicalPlanBuilder::from(plan).filter((x() + x()).lt(lit(0)));
+            let plan = plan.unwrap().build().unwrap();
+            let frame = engine.frame(&Step { plan, width: 1 }, None);
+            let plan = frame.create_physical_plan().await.unwrap();
+            let shown = displayable(plan.as_ref()).indent(false).to_string();
+            assert!(!shown.contains("FilterExec"), "the scan has it: {shown}");
+            frame.collect().await.unwrap()
+        });
+        let rows = concat_batches(&found[0].schema(), &found).unwrap();
+        let found = rows.column_by_name("x").unwrap();
+        let found = found.as_primitive::<Int32Type>().values();
+        assert_eq!(**found, [-5, i32::MAX - 1, i32::MAX], "{format:?}");
+    }
 }
 
 /// Each row group has a cut through it, so a range is in two of them, but for the last one.

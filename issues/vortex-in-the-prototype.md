@@ -3,7 +3,7 @@
 ## The problem
 
 The design stores a dataset as Vortex files, and the prototype writes Parquet unless it is asked for Vortex (`docs/modules/storage.html#first-format`).
-On a local disk its dense pipelines take a fifth to a quarter of the time on Vortex (`docs/modules/engine.html#against-hail-2`).
+On a local disk its dense pipelines take a fifth to a half of the time on Vortex (`docs/modules/engine.html#against-hail-2`).
 Nothing has run against an object store or on x86, and a VDS has the same rows in Vortex as in Parquet.
 
 The format itself is designed in `issues/write-the-format-pages.md`. This issue builds enough of it to test the choice, and the two are worked on together.
