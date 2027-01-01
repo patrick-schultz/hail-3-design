@@ -18,22 +18,18 @@ By then we want:
 
 The core epic starts with alleles, which changes `frames`, `schedule` and `lower`.
 The risk that comes first on `docs/topics/risks.html`, that the choices of `schedule` have not been run, can be tested with hand-written plans that leave those modules alone.
-So can Vortex.
-Both also decide more of what we can say about the design.
+It also decides more of what we can say about the design.
 
 ## The work
 
 1. **The shape of a task:** `issues/full-width-or-blocked.md`, step 2, with the other runs on the server.
    The rest can wait until after Tuesday.
-2. **Vortex:** `issues/vortex-in-the-prototype.md`, step 1.
-   Most of the time of the dense pipelines is reading, so this may change the comparison with Hail 2 the most.
-   It stops on Friday evening, however far it is. What does not work yet is a result too.
-3. **Comparisons with Hail 2:** `issues/more-comparisons-with-hail-2.md`, then `issues/benchmarks-on-a-server.md`.
+2. **Comparisons with Hail 2:** `issues/more-comparisons-with-hail-2.md`, then `issues/benchmarks-on-a-server.md`.
    Monday depends on these.
-4. **What the team will ask about:** `issues/error-values.md`, steps 1 to 3 and 7, and `issues/random-numbers.md`, steps 1 to 4.
+3. **What the team will ask about:** `issues/error-values.md`, steps 1 to 3 and 7, and `issues/random-numbers.md`, steps 1 to 4.
    A design on the pages is enough, without code.
-5. **Pages:** `issues/revise-pages-for-the-frame-ir.md`, with `issues/name-the-optimizations.md`.
-6. **Slides, and a way in for a new reader:** `issues/introduce-the-design.md`.
+4. **Pages:** `issues/revise-pages-for-the-frame-ir.md`, with `issues/name-the-optimizations.md`.
+5. **Slides, and a way in for a new reader:** `issues/introduce-the-design.md`.
 
 ## If there is time
 
@@ -48,7 +44,7 @@ Each of these can be dropped without harm to the two talks.
 
 | Day | Work |
 | --- | --- |
-| Friday | The prototype's pipelines on Vortex. The new comparisons with Hail 2, on this machine. Error values and random numbers. |
+| Friday | The new comparisons with Hail 2, on this machine. Error values and random numbers. |
 | Saturday | The runs on a server. The outdated pages. An outline of Tuesday's talk. |
 | Sunday | The final numbers, and Monday's slides. Then what is under "If there is time". |
 | Monday | The short talk. Tuesday's slides, and a rehearsal. No changes to the code. |

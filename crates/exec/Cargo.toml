@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Datasets in Vortex files. It is not on by default, because it takes long to build.
+vortex = ["dep:vortex", "dep:vortex-datafusion"]
+
 [dependencies]
 arrow = { workspace = true, features = ["ipc"] }
 async-trait = "0.1"
@@ -20,6 +24,8 @@ thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "process", "rt", "sync"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+vortex = { workspace = true, optional = true }
+vortex-datafusion = { workspace = true, optional = true }
 
 [dev-dependencies]
 hail-core = { workspace = true, features = ["testing"] }

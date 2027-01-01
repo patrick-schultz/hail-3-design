@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use arrow::buffer::{BooleanBuffer, Buffer};
 use arrow::datatypes::Schema;
+#[cfg(not(feature = "vortex"))]
+use datafusion::common::not_impl_err;
 use datafusion::common::{DataFusionError, Result, ScalarValue, exec_datafusion_err, internal_err};
 use datafusion::datasource::object_store::ObjectStoreUrl;
 use datafusion::execution::TaskContext;
@@ -32,7 +34,7 @@ use super::{
 /// Sends what [`aggregate_udf`] and [`in_row_udf`] make. A session has every other function by name,
 /// once [`register`](super::register) has given it ours. The operators it sends are
 /// [`RangesExec`], [`OrderedUnionExec`], [`InTasksExec`], [`StoreTilesExec`], [`ReadTilesExec`],
-/// [`ReadPairsExec`], [`ExpandExec`] and [`PackExec`].
+/// [`ReadPairsExec`], [`ExpandExec`] and [`PackExec`], and a scan of Vortex files if this build has them.
 #[derive(Debug)]
 pub struct Codec;
 
@@ -45,7 +47,7 @@ struct Sent {
 /// An operator without its inputs.
 #[derive(Message)]
 struct SentNode {
-    #[prost(oneof = "Node", tags = "1, 2, 3, 4, 5, 6, 7, 8")]
+    #[prost(oneof = "Node", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9")]
     node: Option<Node>,
 }
 
@@ -67,6 +69,17 @@ enum Node {
     Expand(SentExpand),
     #[prost(message, tag = "8")]
     Pack(SentPack),
+    #[prost(message, boxed, tag = "9")]
+    Vortex(Box<SentVortex>),
+}
+
+/// A scan of Vortex files: what DataFusion sends for a scan of any files, and the filter it was given.
+#[derive(Message)]
+pub(super) struct SentVortex {
+    #[prost(message, optional, tag = "1")]
+    pub files: Option<protobuf::FileScanExecConf>,
+    #[prost(message, optional, tag = "2")]
+    pub filter: Option<protobuf::PhysicalExprNode>,
 }
 
 /// A [`PackExec`].
@@ -358,6 +371,15 @@ impl PhysicalExtensionCodec for Codec {
                 let pack = PackExec::try_new(Arc::clone(input), columns(&key)?, batch_size)?;
                 return Ok(Arc::new(pack));
             }
+            #[cfg(feature = "vortex")]
+            Some(Node::Vortex(sent)) => {
+                let decoding = PhysicalPlanDecodeContext::new(ctx, self);
+                return super::vortex::receive(*sent, &decoding, converter);
+            }
+            #[cfg(not(feature = "vortex"))]
+            Some(Node::Vortex(_)) => {
+                return not_impl_err!("this worker was built without Vortex");
+            }
             None => return internal_err!("an operator that is not known here was sent"),
         };
         let [input] = inputs else {
@@ -380,6 +402,10 @@ impl PhysicalExtensionCodec for Codec {
     ) -> Result<()> {
         let columns = |key: &[usize]| key.iter().map(|&column| column as u64).collect();
         let mut send = |node| SentNode { node: Some(node) }.encode(to).map_err(failed);
+        #[cfg(feature = "vortex")]
+        if let Some(scan) = super::vortex::send(node.as_ref(), self, converter)? {
+            return send(Node::Vortex(Box::new(scan)));
+        }
         if let Some(union) = node.downcast_ref::<OrderedUnionExec>() {
             let key = columns(union.key());
             return send(Node::Union(SentUnion { key }));

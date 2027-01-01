@@ -47,6 +47,9 @@ uv run maturin develop --uv
 uv run pytest
 ```
 
+Datasets are Parquet files unless `format="vortex"` is given, which needs `uv run maturin develop --uv --features vortex`.
+`cargo test -p hail-exec --features vortex` runs the suites on Vortex files.
+
 `python/tests/test_pipeline.py` writes a small generated dataset and runs a pipeline over it.
 
 The IR is the frame IR: dimensions, fields, frames and one index statement (`docs/modules/frames.html`).

@@ -19,6 +19,9 @@ datafusion-functions = { version = "56.0.0", default-features = false, features 
 datafusion-functions-nested = { version = "56.0.0", default-features = false }
 datafusion-proto = { version = "56.0.0", default-features = false, features = ["parquet"] }
 datafusion-physical-expr = { version = "56.0.0", default-features = false }
+# Each release of these is made for one release of DataFusion.
+vortex = { version = "0.99.0", default-features = false, features = ["files", "zstd"] }
+vortex-datafusion = "0.99.0"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

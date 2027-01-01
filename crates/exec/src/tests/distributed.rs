@@ -44,10 +44,11 @@ use proptest::prelude::*;
 use url::Url;
 
 use super::source::five_by_four;
-use super::stored::{PATH, block_on, engine_on, matrix_table, store, store_tables};
+use super::stored::{PATH, block_on, engine_on, matrix_table, new_dataset, store, store_tables};
 use crate::df_ext::Codec;
 use crate::distributed::{Cluster, Executor, Task, TaskError, TaskOutput, execute};
 use crate::engine::{Engine, Output};
+use crate::storage::{Format, NewDataset};
 
 /// What happens to an attempt at a task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,12 +388,20 @@ fn one_partition_is_run_by_the_driver() {
     assert_eq!(begun, 0);
 }
 
+/// A dataset that `read_parquet` can read.
+fn store_as_parquet(engine: &Engine) {
+    let dataset = NewDataset {
+        format: Format::Parquet,
+        ..new_dataset(&five_by_four(), 3)
+    };
+    block_on(engine.write(PATH, &dataset)).unwrap();
+}
+
 /// In one process an idle partition may read the files of another, which a task cannot know of.
 #[test]
 fn a_task_reads_only_its_own_files() {
     let memory = Arc::new(InMemory::new());
-    let dataset = five_by_four();
-    block_on(store(&engine_on(&memory, 3, 2), &dataset, 3)).unwrap();
+    store_as_parquet(&engine_on(&memory, 3, 2));
     let context = numbers(&[&[], &[], &[]]);
     let options = context.state().config().options().clone();
     assert!(options.execution.enable_file_stream_work_stealing);
@@ -503,7 +512,7 @@ fn a_join_as_tasks_gives_the_same_or_is_an_error() {
 #[test]
 fn a_hash_join_does_not_wait_for_other_tasks() {
     let memory = Arc::new(InMemory::new());
-    block_on(store(&engine_on(&memory, 3, 2), &five_by_four(), 3)).unwrap();
+    store_as_parquet(&engine_on(&memory, 3, 2));
     for (small, mode) in [(0, "mode=Partitioned"), (1 << 20, "mode=CollectLeft")] {
         let context = numbers(&[&[1, 4], &[3], &[7]]);
         let mut options = context.copied_config().options().as_ref().clone();

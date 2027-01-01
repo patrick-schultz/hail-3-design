@@ -1,7 +1,7 @@
 //! Stored datasets: writing one, opening one, and scanning its frames.
 //!
-//! A dataset is a directory with a `dataset.json`, which describes it, and a directory of Parquet
-//! files for each dimension that has rows:
+//! A dataset is a directory with a `dataset.json`, which describes it, and a directory of files for each
+//! dimension that has rows. They are Parquet files, or Vortex files if the description says so:
 //!
 //! ```text
 //! mt/dataset.json
@@ -23,6 +23,7 @@
 //! Not built yet: writing the result of an action; boxes; entries in column blocks, so a scan reads every
 //! column of a row; more than one contig.
 
+mod format;
 mod strips;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -39,8 +40,6 @@ use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::{
     DataFusionError, Result as DfResult, ScalarValue, exec_err, internal_err,
 };
-use datafusion::config::TableParquetOptions;
-use datafusion::datasource::file_format::parquet::ParquetFormat;
 use datafusion::datasource::listing::{
     ListingOptions, ListingTable, ListingTableConfig, ListingTableUrl, PartitionedFile,
 };
@@ -53,10 +52,7 @@ use datafusion::logical_expr::{
 use datafusion::object_store::{
     Error as StoreError, ObjectStore, ObjectStoreExt, PutMode, PutPayload,
 };
-use datafusion::parquet::arrow::ArrowWriter;
-use datafusion::parquet::basic::{Compression, ZstdLevel};
 use datafusion::parquet::errors::ParquetError;
-use datafusion::parquet::file::properties::WriterProperties;
 use datafusion::physical_expr::Partitioning;
 use datafusion::physical_expr::expressions::Column;
 use datafusion::physical_plan::ExecutionPlan;
@@ -77,6 +73,7 @@ use crate::df_ext::column;
 use crate::df_ext::{ENTRIES_IN_A_BATCH, PackExec, RangesExec};
 use crate::lower::Source;
 
+pub use format::Format;
 pub use strips::{NewSparse, NewStrips};
 use strips::{STRIP, Strips};
 
@@ -116,6 +113,10 @@ pub enum StorageError {
     NotInStrips(Name, String),
     #[error("{0} is not a key of type {1}")]
     BadKey(String, HailType),
+    #[error("there is no format called {0}")]
+    NoSuchFormat(Name),
+    #[error("this build of Hail has no support for {0} files")]
+    NotInThisBuild(Format),
     #[error("the description of the dataset cannot be read: {0}")]
     BadDescription(#[from] serde_json::Error),
     #[error(transparent)]
@@ -126,6 +127,9 @@ pub enum StorageError {
     Arrow(#[from] ArrowError),
     #[error(transparent)]
     Parquet(#[from] ParquetError),
+    #[cfg(feature = "vortex")]
+    #[error(transparent)]
+    Vortex(#[from] ::vortex::error::VortexError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -186,6 +190,8 @@ type Ends = [Vec<Value>; 2];
 struct Description {
     /// Another one for every dataset written.
     version: Name,
+    #[serde(default, skip_serializing_if = "Format::is_default")]
+    format: Format,
     dimensions: BTreeMap<Name, StoredDimension>,
     frames: BTreeMap<Name, StoredFrame>,
     /// The column key of a matrix table, which says nothing about the order of the columns.
@@ -281,6 +287,7 @@ fn from_json(ty: &HailType, value: &serde_json::Value) -> Result<Value> {
 /// A dataset to write.
 #[derive(Clone, Debug)]
 pub struct NewDataset {
+    pub format: Format,
     pub frames: BTreeMap<Name, StoredFrame>,
     /// The fields that the coordinates of a dimension are sorted by. One with no key is not here.
     pub keys: BTreeMap<Name, Vec<Name>>,
@@ -331,6 +338,7 @@ pub async fn write(stores: &dyn Stores, path: &str, dataset: &NewDataset) -> Res
 
     let mut description = Description {
         version: uuid::Uuid::new_v4().to_string().into(),
+        format: dataset.format,
         dimensions: BTreeMap::new(),
         frames: dataset.frames.clone(),
         col_key: dataset.col_key.clone(),
@@ -362,9 +370,16 @@ pub async fn write(stores: &dyn Stores, path: &str, dataset: &NewDataset) -> Res
     };
     check(&description)?;
 
+    let put = async |directory: &Name, i: usize, rows: &RecordBatch, rows_in_a_group: usize| {
+        let file = dataset.format.encode(rows, rows_in_a_group).await?;
+        let name = format!("part-{i:05}.{}", dataset.format.extension());
+        let at = url.prefix().clone().join(directory.as_ref()).join(name);
+        store.put(&at, file.into()).await?;
+        Ok::<_, StorageError>(())
+    };
     for (frame, files) in &sparse {
         for (i, rows) in files.iter().enumerate() {
-            put_file(store.as_ref(), &url, frame, i, rows, SPARSE_ROWS_IN_A_GROUP).await?;
+            put(frame, i, rows, SPARSE_ROWS_IN_A_GROUP).await?;
         }
     }
     for (dimension, files) in &dataset.files {
@@ -373,7 +388,7 @@ pub async fn write(stores: &dyn Stores, path: &str, dataset: &NewDataset) -> Res
         for (i, rows) in files.iter().enumerate() {
             let batch = numbered(&description, &layout, i, first, rows)?;
             first += rows.num_rows();
-            put_file(store.as_ref(), &url, dimension, i, &batch, ROWS_IN_A_GROUP).await?;
+            put(dimension, i, &batch, ROWS_IN_A_GROUP).await?;
         }
     }
     let json = PutPayload::from(serde_json::to_vec_pretty(&description)?);
@@ -381,27 +396,6 @@ pub async fn write(stores: &dyn Stores, path: &str, dataset: &NewDataset) -> Res
         Err(StoreError::AlreadyExists { .. }) => Err(StorageError::AlreadyExists(path.to_string())),
         written => Ok(written.map(|_| ())?),
     }
-}
-
-/// Write file `i` of a directory.
-async fn put_file(
-    store: &dyn ObjectStore,
-    url: &ListingTableUrl,
-    directory: &Name,
-    i: usize,
-    rows: &RecordBatch,
-    rows_in_a_group: usize,
-) -> Result<()> {
-    let properties = WriterProperties::builder()
-        .set_max_row_group_row_count(Some(rows_in_a_group))
-        .set_compression(Compression::ZSTD(ZstdLevel::default()))
-        .build();
-    let mut writer = ArrowWriter::try_new(Vec::new(), rows.schema(), Some(properties))?;
-    writer.write(rows)?;
-    let file = url.prefix().clone().join(directory.as_ref());
-    let file = file.join(format!("part-{i:05}.parquet"));
-    store.put(&file, writer.into_inner()?.into()).await?;
-    Ok(())
 }
 
 fn sizes(files: &[RecordBatch]) -> Result<BTreeMap<Name, u64>> {
@@ -435,6 +429,7 @@ fn ends(
 }
 
 fn check(description: &Description) -> Result<()> {
+    description.format.check()?;
     for frame in description.frames.values() {
         for dimension in [&frame.top].into_iter().chain(&frame.nested) {
             if !description.dimensions.contains_key(dimension) {
@@ -623,16 +618,13 @@ impl StoredDataset {
         layout: &Layout,
         sorted_by: &[&str],
     ) -> Result<Arc<dyn TableProvider>, DataFusionError> {
-        let mut parquet = TableParquetOptions::default();
-        // A filter on a row field is evaluated first, so the entries of a row it drops are not
-        // decoded.
-        parquet.global.pushdown_filters = true;
-        parquet.global.schema_force_view_types = false;
-        let format = ParquetFormat::default().with_options(parquet);
+        let format = self.description.format;
+        let reader = format.reader();
+        let reader = reader.map_err(|error| DataFusionError::External(Box::new(error)))?;
         // The smallest and largest coordinate of each file show that files in order are sorted.
         let order = sorted_by.iter().map(|name| column(name).sort(true, false));
-        let options = ListingOptions::new(Arc::new(format))
-            .with_file_extension(".parquet")
+        let options = ListingOptions::new(reader)
+            .with_file_extension(format!(".{}", format.extension()))
             .with_file_sort_order(vec![order.collect()]);
         let files = self.url.get_url().join(&format!("{directory}/"));
         let files = files.map_err(|error| DataFusionError::External(Box::new(error)))?;
@@ -690,6 +682,11 @@ impl InRanges {
         let Some(source) = source else {
             return internal_err!("the scan of a dimension is not of files");
         };
+        // Vortex gives the pieces of a file as they are ready, unless the scan itself has an order. What is
+        // above this one says that it has, so that would be a wrong answer.
+        if source.output_ordering.is_empty() {
+            return internal_err!("the scan of a dimension does not say its order");
+        }
         let files = source.file_groups.iter().flat_map(FileGroup::iter);
         let mut files: Vec<&PartitionedFile> = files.collect();
         files.sort_by_key(|file| &file.object_meta.location);

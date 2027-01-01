@@ -8,6 +8,7 @@ import pyarrow as pa
 import pytest
 
 import hail as hl
+from hail import _bridge
 
 FIXTURES = Path(__file__).parents[2] / "crates" / "core" / "fixtures"
 I32, I64 = pa.int32(), pa.int64()
@@ -41,13 +42,13 @@ def tables(hail2, starts=(0,)):
     }
 
 
-@pytest.fixture(scope="module")
-def path(hail2, tmp_path_factory):
+@pytest.fixture(scope="module", params=_bridge.FORMATS)
+def path(hail2, tmp_path_factory, request):
     path = tmp_path_factory.mktemp("data") / "small.vds"
     # Rows 4 and 5 have the same locus.
-    hl.vds.write_vds(path, **tables(hail2, starts=[0, 4, 20, 45]))
+    hl.vds.write_vds(path, **tables(hail2, starts=[0, 4, 20, 45]), format=request.param)
     for directory in ["row", "calls", "reference"]:
-        assert len(list(path.glob(f"{directory}/*.parquet"))) == 4
+        assert len(list(path.glob(f"{directory}/*.{request.param}"))) == 4
     return path
 
 

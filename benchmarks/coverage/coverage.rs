@@ -25,7 +25,7 @@ use datafusion::prelude::{SessionConfig, SessionContext};
 use hail_core::frames::{Action, Frame, FrameKind};
 use hail_core::types::HailType;
 use hail_exec::engine::Engine;
-use hail_exec::storage::{NewDataset, StoredFrame};
+use hail_exec::storage::{Format, NewDataset, StoredFrame};
 
 const REPEATS: usize = 5;
 const EXON: i32 = 150;
@@ -61,6 +61,7 @@ async fn write_exons(engine: &Engine, path: &str, exons: &[(i32, i32)]) {
             .to_vec(),
     };
     let table = NewDataset {
+        format: Format::Parquet,
         frames: BTreeMap::from([("rows".into(), frame)]),
         keys: BTreeMap::from([("exon".into(), vec!["start".into(), "end".into()])]),
         col_key: vec![],

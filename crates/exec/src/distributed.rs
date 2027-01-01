@@ -16,6 +16,7 @@
 
 pub mod processes;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::ErrorKind;
@@ -25,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use arrow::array::RecordBatch;
 use arrow::compute::BatchCoalescer;
-use arrow::datatypes::SchemaRef;
+use arrow::datatypes::{Schema, SchemaRef};
 use arrow::ipc::writer::StreamWriter;
 use async_trait::async_trait;
 use datafusion::common::config::ConfigOptions;
@@ -35,10 +36,12 @@ use datafusion::datasource::object_store::ObjectStoreUrl;
 use datafusion::datasource::physical_plan::{ArrowSource, FileGroup, FileScanConfigBuilder};
 use datafusion::datasource::source::DataSourceExec;
 use datafusion::execution::TaskContext;
+use datafusion::logical_expr::physical_planning_context::ScalarSubqueryResults;
 use datafusion::object_store::buffered::BufWriter;
 use datafusion::object_store::local::LocalFileSystem;
 use datafusion::object_store::path::Path;
 use datafusion::object_store::{ObjectStore, ObjectStoreExt};
+use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_plan::aggregates::AggregateExec;
 use datafusion::physical_plan::buffer::BufferExec;
 use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
@@ -62,9 +65,13 @@ use datafusion::physical_plan::{
 };
 use datafusion::prelude::{SessionConfig, SessionContext};
 use datafusion_proto::bytes::{
-    physical_plan_from_bytes_with_extension_codec, physical_plan_to_bytes_with_extension_codec,
+    physical_plan_from_bytes_with_proto_converter, physical_plan_to_bytes_with_extension_codec,
 };
-use datafusion_proto::physical_plan::{DefaultPhysicalProtoConverter, PhysicalExtensionCodec};
+use datafusion_proto::physical_plan::{
+    DefaultPhysicalProtoConverter, PhysicalExtensionCodec, PhysicalPlanDecodeContext,
+    PhysicalProtoConverterExtension,
+};
+use datafusion_proto::protobuf::{PhysicalExprNode, PhysicalPlanNode};
 use futures::future::BoxFuture;
 use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -269,8 +276,9 @@ impl Worker {
         let settings = SessionConfig::from(ConfigOptions::from_string_hash_map(&settings)?);
         let context = TaskContext::from(&self.session.state()).with_session_config(settings);
         let codec = self.codec.as_ref();
-        let plan =
-            physical_plan_from_bytes_with_extension_codec(&read(PLAN).await?, &context, codec)?;
+        let sent = read(PLAN).await?;
+        let received = &Received::default();
+        let plan = physical_plan_from_bytes_with_proto_converter(&sent, &context, codec, received)?;
         let kept = Kept {
             stage: task.stage.clone(),
             attempt: task.attempt,
@@ -583,6 +591,59 @@ fn with_values(
     node: &ScalarSubqueryExec,
 ) -> ScalarSubqueryExec {
     ScalarSubqueryExec::new(input, subqueries, node.results().clone())
+}
+
+/// Reads a plan that was sent. DataFusion does not tell a codec which subqueries the operator it reads
+/// can use, so this remembers them, for the codec's own expressions.
+#[derive(Default)]
+struct Received {
+    subqueries: RefCell<Option<ScalarSubqueryResults>>,
+}
+
+impl PhysicalProtoConverterExtension for Received {
+    fn proto_to_execution_plan(
+        &self,
+        sent: &PhysicalPlanNode,
+        decoding: &PhysicalPlanDecodeContext<'_>,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        let these = decoding.scalar_subquery_results().cloned();
+        let others = self.subqueries.replace(these);
+        let plan = self.default_proto_to_execution_plan(sent, decoding);
+        self.subqueries.replace(others);
+        plan
+    }
+
+    fn proto_to_physical_expr(
+        &self,
+        sent: &PhysicalExprNode,
+        input: &Schema,
+        decoding: &PhysicalPlanDecodeContext<'_>,
+    ) -> Result<Arc<dyn PhysicalExpr>> {
+        let known = decoding.scalar_subquery_results().cloned();
+        match known.or_else(|| self.subqueries.borrow().clone()) {
+            Some(results) => {
+                let decoding = decoding.with_scalar_subquery_results(results);
+                self.default_proto_to_physical_expr(sent, input, &decoding)
+            }
+            None => self.default_proto_to_physical_expr(sent, input, decoding),
+        }
+    }
+
+    fn execution_plan_to_proto(
+        &self,
+        plan: &Arc<dyn ExecutionPlan>,
+        codec: &dyn PhysicalExtensionCodec,
+    ) -> Result<PhysicalPlanNode> {
+        DefaultPhysicalProtoConverter {}.execution_plan_to_proto(plan, codec)
+    }
+
+    fn physical_expr_to_proto(
+        &self,
+        expr: &Arc<dyn PhysicalExpr>,
+        codec: &dyn PhysicalExtensionCodec,
+    ) -> Result<PhysicalExprNode> {
+        DefaultPhysicalProtoConverter {}.physical_expr_to_proto(expr, codec)
+    }
 }
 
 /// Whether a partition of this plan is the same if no other partition runs with it.

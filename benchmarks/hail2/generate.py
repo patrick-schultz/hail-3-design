@@ -1,4 +1,6 @@
-"""generate.py OUT: write generated genotypes with GT, DP and GQ as a Hail 3 matrix table."""
+"""generate.py DIR: write generated genotypes with GT, DP and GQ as two Hail 3 matrix tables.
+
+One is of Parquet files and one of Vortex files."""
 
 import sys
 
@@ -29,12 +31,14 @@ for file in range(FILES):
     batches.append(
         pa.RecordBatch.from_arrays([position, *entries], names=["position", "GT", "DP", "GQ"])
     )
-hl.write_matrix_table(
-    sys.argv[1],
-    pa.Table.from_batches(batches),
-    pa.table({"s": [f"S{i:05}" for i in range(COLS)]}),
-    entries=["GT", "DP", "GQ"],
-    row_key=["position"],
-    col_key=["s"],
-    calls=["GT"],
-)
+for format in ["parquet", "vortex"]:
+    hl.write_matrix_table(
+        f"{sys.argv[1]}/{format}.mt",
+        pa.Table.from_batches(batches),
+        pa.table({"s": [f"S{i:05}" for i in range(COLS)]}),
+        entries=["GT", "DP", "GQ"],
+        row_key=["position"],
+        col_key=["s"],
+        calls=["GT"],
+        format=format,
+    )

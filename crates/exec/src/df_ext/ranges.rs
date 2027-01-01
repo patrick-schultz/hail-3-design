@@ -11,9 +11,7 @@ use arrow::datatypes::DataType;
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion};
 use datafusion::common::{Result, ScalarValue, SplitPoint, internal_datafusion_err};
-use datafusion::datasource::physical_plan::{
-    FileScanConfig, FileScanConfigBuilder, FileSource, ParquetSource,
-};
+use datafusion::datasource::physical_plan::{FileScanConfig, FileScanConfigBuilder};
 use datafusion::datasource::source::DataSourceExec;
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::logical_expr::Operator;
@@ -47,8 +45,8 @@ pub(super) fn in_key_order(
 /// The rows of each partition whose key is in the range of that partition.
 ///
 /// A partition of the input is in the order of the key, and has every row of its range. It can have
-/// rows of its neighbours too, since a file that crosses a cut is read for both sides of it. A Parquet
-/// scan is given the range as a filter, and skips what it can.
+/// rows of its neighbours too, since a file that crosses a cut is read for both sides of it. A scan of files
+/// is given the range as a filter, and skips what it can.
 #[derive(Clone, Debug)]
 pub struct RangesExec {
     input: Arc<dyn ExecutionPlan>,
@@ -106,11 +104,11 @@ impl RangesExec {
     }
 
     /// The scan with the range of a partition as one more filter, if the input is a scan that can use
-    /// it. It reads the row groups that the range overlaps.
+    /// it. It reads the row groups of Parquet, or the pieces of Vortex, that the range overlaps.
     fn scan_of(&self, partition: usize) -> Option<Arc<dyn ExecutionPlan>> {
         let scan = self.input.downcast_ref::<DataSourceExec>()?;
         let files = scan.data_source().downcast_ref::<FileScanConfig>()?;
-        let source = files.file_source().downcast_ref::<ParquetSource>()?;
+        let source = files.file_source();
         // The columns of the files, and not those that the scan returns.
         let returned = source.projection()?.as_ref();
         let key = self.key.iter().map(|&i| {
@@ -124,10 +122,11 @@ impl RangesExec {
             return None;
         }
         let from = from.map(|cut| not_before(&key, cut));
-        let filters = source.filter().into_iter().chain(from);
-        let filters = filters.chain(to.map(|cut| before(&key, cut)));
-        let source = source.with_predicate(filters.reduce(|a, b| binary(a, Operator::And, b))?);
-        let files = FileScanConfigBuilder::from(files.clone()).with_source(Arc::new(source));
+        let filters = from.into_iter().chain(to.map(|cut| before(&key, cut)));
+        // The rows are cut off here too, so a source that does not take the filter is no error.
+        let given = source.try_pushdown_filters(filters.collect(), &ConfigOptions::default());
+        let files =
+            FileScanConfigBuilder::from(files.clone()).with_source(given.ok()?.updated_node?);
         Some(DataSourceExec::from_data_source(files.build()))
     }
 

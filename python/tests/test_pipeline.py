@@ -8,6 +8,7 @@ import pyarrow as pa
 import pytest
 
 import hail as hl
+from hail import _bridge
 
 N_ROWS, N_COLS = 200, 30
 GENES = {"ABC": 0.5, "BCD": None, "CDE": 1.5}
@@ -40,8 +41,8 @@ def data():
     return rows, cols
 
 
-@pytest.fixture(scope="module")
-def path(data, tmp_path_factory):
+@pytest.fixture(scope="module", params=_bridge.FORMATS)
+def path(data, tmp_path_factory, request):
     rows, cols = data
     ints = pa.list_(pa.int32())
     info = pa.struct([("AC", pa.int32()), ("names", pa.list_(pa.string()))])
@@ -65,8 +66,9 @@ def path(data, tmp_path_factory):
         row_key=["position"],
         col_key=["s"],
         calls=["GT"],
+        format=request.param,
     )
-    assert len(list(path.glob("row/*.parquet"))) == 4
+    assert len(list(path.glob(f"row/*.{request.param}"))) == 4
     return path
 
 
@@ -305,6 +307,8 @@ def test_what_is_not_built_is_an_error(mt, path):
     with pytest.raises(hl.HailError, match="already"):
         empty = pa.table({"x": pa.array([], pa.int32())})
         hl.write_matrix_table(path, empty, empty, entries=[])
+    with pytest.raises(hl.HailError, match="no format called csv"):
+        hl.write_table(path / "x.ht", empty, format="csv")
 
 
 def test_a_table_with_nothing_but_a_key(mt, tmp_path):

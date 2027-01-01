@@ -15,8 +15,26 @@ use hail_core::types::{HailType, Name};
 use url::Url;
 
 use crate::engine::Engine;
-use crate::storage::{NewDataset, StorageError, StoredDataset, StoredFrame};
+use crate::storage::{Format, NewDataset, StorageError, StoredDataset, StoredFrame};
 
+/// What every dataset of the suites is stored as, unless a test is about one.
+pub const FORMAT: Format = if cfg!(feature = "vortex") {
+    Format::Vortex
+} else {
+    Format::Parquet
+};
+/// How the scan of a stored file is printed.
+pub const SCAN: &str = if cfg!(feature = "vortex") {
+    "file_type=vortex"
+} else {
+    "file_type=parquet"
+};
+/// What is printed before the filter of a scan.
+pub const PREDICATE: &str = if cfg!(feature = "vortex") {
+    "predicate: "
+} else {
+    "predicate="
+};
 pub const PATH: &str = "memory:///some where/mt";
 
 pub fn engine(partitions: usize, batch_size: usize) -> Engine {
@@ -110,6 +128,7 @@ pub fn new_table(dataset: &Dataset, stored: &str, table: &Frame, files: usize) -
         fields: fields(table),
     };
     NewDataset {
+        format: FORMAT,
         frames: [("rows".into(), frame)].into(),
         keys: [(top.clone(), key(table))].into(),
         col_key: vec![],
@@ -134,6 +153,7 @@ pub fn new_dataset(dataset: &Dataset, files: usize) -> NewDataset {
         fields: fields(frame),
     };
     NewDataset {
+        format: FORMAT,
         frames: BTreeMap::from([
             ("rows".into(), frame(&dataset.rows, "row", None)),
             ("cols".into(), frame(&dataset.cols, "col", None)),

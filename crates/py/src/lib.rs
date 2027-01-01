@@ -26,7 +26,7 @@ use hail_exec::distributed::processes::Processes;
 use hail_exec::engine::{Engine, EngineError, PlanError};
 use hail_exec::lower::LowerError;
 use hail_exec::storage::{
-    NewDataset, NewSparse, NewStrips, StorageError, StoredDataset, StoredFrame,
+    Format, NewDataset, NewSparse, NewStrips, StorageError, StoredDataset, StoredFrame,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
@@ -501,9 +501,12 @@ fn write_table(
     rows: PyArrowType<RecordBatchStreamReader>,
     key: Vec<String>,
     calls: Vec<String>,
+    format: &str,
 ) -> PyResult<()> {
+    let format = format.parse().map_err(of_storage)?;
     let (fields, rows) = typed(rows.0, &calls)?;
     let dataset = NewDataset {
+        format,
         frames: BTreeMap::from([(FRAMES[0].into(), stored("row", None, fields))]),
         keys: BTreeMap::from([("row".into(), names(key))]),
         col_key: vec![],
@@ -539,7 +542,9 @@ fn write_matrix_table(
     row_key: Vec<String>,
     col_key: Vec<String>,
     calls: Vec<String>,
+    format: &str,
 ) -> PyResult<()> {
+    let format = format.parse().map_err(of_storage)?;
     let (row_fields, rows) = typed(rows.0, &calls)?;
     let (col_fields, cols) = typed(cols.0, &calls)?;
     let is_entry = |name: &Name| entries.iter().any(|entry| **entry == **name);
@@ -558,6 +563,7 @@ fn write_matrix_table(
         stored("row", Some("col"), entry_fields.collect::<PyResult<_>>()?),
     ];
     let dataset = NewDataset {
+        format,
         frames: FRAMES.map(Name::from).into_iter().zip(frames).collect(),
         keys: BTreeMap::from([("row".into(), names(row_key))]),
         col_key: names(col_key),
@@ -585,7 +591,9 @@ fn write_vds(
     row_key: Vec<String>,
     col_key: Vec<String>,
     calls: Vec<String>,
+    format: &str,
 ) -> PyResult<()> {
+    let format = format.parse().map_err(of_storage)?;
     let [row, col, genome] = ["row", "col", "genome"].map(Name::from);
     let (row_fields, mut rows) = typed(rows.0, &calls)?;
     let (col_fields, cols) = typed(cols.0, &calls)?;
@@ -629,6 +637,7 @@ fn write_vds(
         (FRAMES[1].into(), stored("col", None, col_fields)),
     ];
     let dataset = NewDataset {
+        format,
         frames: BTreeMap::from(frames),
         keys: BTreeMap::from([(row.clone(), names(row_key))]),
         col_key: names(col_key),
@@ -754,6 +763,8 @@ fn _bridge(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     module.add("HailError", py.get_type::<HailError>())?;
     module.add("NotBuiltError", py.get_type::<NotBuiltError>())?;
+    let formats = Format::in_this_build().map(|format| format.to_string());
+    module.add("FORMATS", formats.collect::<Vec<_>>())?;
     module.add_class::<Expr>()?;
     module.add_class::<MatrixTable>()?;
     module.add_class::<GroupedMatrixTable>()?;

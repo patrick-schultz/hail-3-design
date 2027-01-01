@@ -7,7 +7,7 @@ use arrow::compute::{concat_batches, take_record_batch};
 use arrow::datatypes::Int64Type;
 use datafusion::logical_expr::{LogicalPlanBuilder, ident};
 use datafusion::physical_plan::collect_partitioned;
-use datafusion::physical_plan::metrics::MetricValue;
+use datafusion::physical_plan::metrics::{MetricValue, MetricsSet};
 use hail_core::frames::{Action, Cuts, FrameError, Places, ReadPart, Scheduled};
 use hail_core::schedule::Metadata;
 use hail_core::testing::frames::dataset;
@@ -20,7 +20,7 @@ use super::source::five_by_four;
 use super::stored::{PATH, block_on, engine, fields, new_dataset, new_table, store};
 use crate::engine::EngineError;
 use crate::lower::{Source, Step};
-use crate::storage::{Datasets, NewDataset, StorageError, StoredFrame};
+use crate::storage::{Datasets, Format, NewDataset, StorageError, StoredFrame};
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(300))]
@@ -196,9 +196,9 @@ proptest! {
     }
 }
 
-/// One file of 5 row groups in 5 ranges, each with a cut through it. A range is in two of the groups.
-#[test]
-fn a_range_reads_the_row_groups_it_is_in() {
+/// Writes a file of 5 times 4,096 rows, reads it in 5 ranges that start 1,000 rows later than those, and
+/// gives what the scan counted.
+fn counted_in_ranges(format: Format) -> MetricsSet {
     let engine = engine(5, 8192);
     let numbers = Int32Array::from_iter_values(0..5 * 4096);
     let column = ("x", Arc::new(numbers) as ArrayRef, true);
@@ -209,13 +209,14 @@ fn a_range_reads_the_row_groups_it_is_in() {
         fields: vec![("x".into(), HailType::Int32)],
     };
     let new = NewDataset {
+        format,
         frames: [("rows".into(), frame)].into(),
         keys: [("row".into(), vec!["x".into()])].into(),
         col_key: vec![],
         files: [("row".into(), vec![rows])].into(),
         strips: None,
     };
-    let read = block_on(async {
+    block_on(async {
         engine.write(PATH, &new).await.unwrap();
         let frame = engine.open(PATH).await.unwrap().frame("rows").unwrap();
         let sources = [frame.roles()["row"].stored().unwrap().0.clone()].into();
@@ -240,19 +241,47 @@ fn a_range_reads_the_row_groups_it_is_in() {
             .unwrap();
         let rows = found.iter().flatten().map(RecordBatch::num_rows);
         assert_eq!(rows.sum::<usize>(), 5 * 4096);
-        let metrics = plan.children()[0].metrics().unwrap();
-        let metrics = metrics.iter().map(|metric| metric.value());
-        let groups = metrics.filter_map(|metric| match metric {
-            MetricValue::PruningMetrics {
-                name,
-                pruning_metrics,
-            } if name == "row_groups_pruned_statistics" => Some(pruning_metrics.matched()),
-            _ => None,
-        });
-        groups.sum::<usize>()
+        plan.children()[0].metrics().unwrap()
+    })
+}
+
+/// Each row group has a cut through it, so a range is in two of them, but for the last one.
+#[test]
+fn a_range_reads_the_row_groups_it_is_in() {
+    let metrics = counted_in_ranges(Format::Parquet);
+    let metrics = metrics.iter().map(|metric| metric.value());
+    let groups = metrics.filter_map(|metric| match metric {
+        MetricValue::PruningMetrics {
+            name,
+            pruning_metrics,
+        } if name == "row_groups_pruned_statistics" => Some(pruning_metrics.matched()),
+        _ => None,
     });
-    // The last range is in one of them, and the others are in two.
-    assert_eq!(read, 9);
+    assert_eq!(groups.sum::<usize>(), 9);
+}
+
+/// The scan of a range takes the range as its filter, and gives its rows and no others.
+#[test]
+#[cfg(feature = "vortex")]
+fn a_range_of_a_vortex_file_is_all_that_its_scan_gives() {
+    let metrics = counted_in_ranges(Format::Vortex);
+    assert_eq!(metrics.output_rows(), Some(5 * 4096));
+}
+
+/// It is not read as something else, or written.
+#[test]
+#[cfg(not(feature = "vortex"))]
+fn a_format_that_is_not_in_this_build_is_an_error() {
+    let engine = engine(2, 2);
+    let new = NewDataset {
+        format: Format::Vortex,
+        ..new_dataset(&dataset(&mut Choices::new(vec![1; 300])), 2)
+    };
+    let error = block_on(engine.write(PATH, &new)).unwrap_err();
+    assert!(
+        matches!(error, StorageError::NotInThisBuild(Format::Vortex)),
+        "{error}"
+    );
 }
 
 /// Whether a key repeats is found when the table is written.

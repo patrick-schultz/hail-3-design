@@ -20,9 +20,12 @@ use hail_core::types::{HailType, Value};
 use proptest::prelude::*;
 
 use super::source::{five_by_four, prints_its_stored_plans};
-use super::stored::{block_on, engine, matrix_table, new_table, store, store_tables};
+use super::stored::{
+    FORMAT, PREDICATE, SCAN, block_on, engine, matrix_table, new_table, store, store_tables,
+};
 use crate::engine::{Engine, EngineError, PlanError};
 use crate::lower::{LowerError, Lowered};
+use crate::storage::Format;
 
 /// How many plans of an action have a node that prints like this. An aggregate of all rows prints as
 /// one with a key does, so those are left out.
@@ -177,7 +180,7 @@ fn a_product_is_an_aggregate_with_one_column_twice() {
         plan.contains("mode=Single, gby=[], aggr=[tile(dot)"),
         "{plan}"
     );
-    assert_eq!(plan.matches("file_type=parquet").count(), 1, "{plan}");
+    assert_eq!(plan.matches(SCAN).count(), 1, "{plan}");
     for operator in ["Join", "Repartition", "SortExec"] {
         assert!(!plan.contains(operator), "{plan}");
     }
@@ -209,7 +212,7 @@ fn aggregates_over_two_sets_of_columns_are_one_pass() {
     });
     let plan = plans.last().unwrap();
     let plan = displayable(plan.as_ref()).indent(false).to_string();
-    assert_eq!(plan.matches("file_type=parquet").count(), 1, "{plan}");
+    assert_eq!(plan.matches(SCAN).count(), 1, "{plan}");
     assert_eq!(plan.matches("take_places(").count(), 1, "{plan}");
     assert!(!plan.contains("Join"), "{plan}");
 }
@@ -250,9 +253,7 @@ fn the_tracer_reads_the_entries_once_and_joins_nothing() {
     let (rows, cols) = (plans(mt.rows()), plans(mt.cols().unwrap()));
     for plan in [&rows, &cols] {
         // The columns, and the rows with their entries.
-        let scans = plan
-            .lines()
-            .filter(|line| line.contains("file_type=parquet"));
+        let scans = plan.lines().filter(|line| line.contains(SCAN));
         let scans: Vec<&str> = scans.collect();
         assert_eq!(scans.len(), 2, "{plan}");
         assert!(
@@ -263,9 +264,11 @@ fn the_tracer_reads_the_entries_once_and_joins_nothing() {
         assert_eq!(plan.matches("over(count)").count(), 1, "{plan}");
         assert_eq!(plan.matches("take_places(GT").count(), 1, "{plan}");
         // The filters on stored fields are part of the scans, and skip what they can by its range.
-        assert!(scans[0].contains("predicate=pop"), "{plan}");
-        assert!(scans[1].contains("predicate=AF"), "{plan}");
-        assert!(scans[1].contains("AF_max@0 > 0.01"), "{plan}");
+        assert!(scans[0].contains(&format!("{PREDICATE}pop")), "{plan}");
+        assert!(scans[1].contains(&format!("{PREDICATE}AF")), "{plan}");
+        if FORMAT == Format::Parquet {
+            assert!(scans[1].contains("AF_max@0 > 0.01"), "{plan}");
+        }
         assert!(!plan.contains("FilterExec: AF"), "{plan}");
     }
     // `mt.rows()` never reads the depths. Its rows stay in order.
@@ -315,7 +318,7 @@ fn a_small_table_is_searched_and_not_joined() {
     for operator in ["Join", "Repartition", "SortExec", "FilterExec"] {
         assert!(!plan.contains(operator), "{plan}");
     }
-    let (computed, predicate) = plan.split_once("predicate=").unwrap();
+    let (computed, predicate) = plan.split_once(PREDICATE).unwrap();
     assert!(predicate.starts_with("take_place("), "{plan}");
     // Two lookups of one key are one search.
     assert_eq!(computed.matches("search(").count(), 1, "{plan}");
@@ -358,7 +361,7 @@ fn a_large_table_is_merged_in_the_order_it_is_stored_in() {
     for plan in every.iter().chain([&known, &deep, &both]) {
         assert_eq!(plan.matches("SortMergeJoinExec").count(), 1, "{plan}");
         assert_eq!(plan.matches("RangesExec").count(), 2, "{plan}");
-        assert_eq!(plan.matches("file_type=parquet").count(), 2, "{plan}");
+        assert_eq!(plan.matches(SCAN).count(), 2, "{plan}");
         for operator in ["Repartition", "SortExec", "HashJoin"] {
             assert!(!plan.contains(operator), "{plan}");
         }
@@ -368,7 +371,7 @@ fn a_large_table_is_merged_in_the_order_it_is_stored_in() {
     // A condition on the table alone is part of its scan, and then a row has to be found.
     for (plan, predicate) in [(&known, "depth@3 IS NOT NULL"), (&deep, "depth@3 > 1")] {
         assert!(plan.contains("join_type=Inner"), "{plan}");
-        assert!(plan.contains(&format!("predicate={predicate}")), "{plan}");
+        assert!(plan.contains(&format!("{PREDICATE}{predicate}")), "{plan}");
         assert!(!plan.contains("FilterExec"), "{plan}");
     }
     // One on both is a filter of the rows, once their entries are read.
@@ -407,7 +410,7 @@ fn groups_are_one_aggregate_and_join_nothing() {
     assert!(after.contains("mode=FinalPartitioned"), "{plan}");
     assert!(before.contains("mode=Partial"), "{plan}");
     assert_eq!(plan.matches("AggregateExec").count(), 2, "{plan}");
-    assert_eq!(plan.matches("file_type=parquet").count(), 1, "{plan}");
+    assert_eq!(plan.matches(SCAN).count(), 1, "{plan}");
     // Nothing reads the mean depths.
     assert!(!plan.contains("Join") && !plan.contains("DP"), "{plan}");
 }

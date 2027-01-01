@@ -145,13 +145,14 @@ def write_table(
     *,
     key: Sequence[str] = (),
     calls: Sequence[str] = (),
+    format: str = "parquet",
 ) -> None:
     """Write an Arrow table, sorted by `key`, as a table. This stands in for an import.
 
     The columns named in `calls` hold calls, as Hail 2 packs them into an int32. Each batch becomes
-    a file.
+    a file. `format` is "parquet", or "vortex" if Hail was built with it.
     """
-    _bridge.write_table(os.fspath(path), rows, list(key), list(calls))
+    _bridge.write_table(os.fspath(path), rows, list(key), list(calls), format)
 
 
 def write_matrix_table(
@@ -163,13 +164,22 @@ def write_matrix_table(
     row_key: Sequence[str] = (),
     col_key: Sequence[str] = (),
     calls: Sequence[str] = (),
+    format: str = "parquet",
 ) -> None:
     """Write Arrow tables as a matrix table. This stands in for an import.
 
     `rows` has a row for each row of the matrix, sorted by `row_key`. The columns named in `entries`
     are the entry fields: each value is a list with an element for each row of `cols`. The columns
     named in `calls` hold calls, as Hail 2 packs them into an int32. Each batch becomes a file.
+    `format` is "parquet", or "vortex" if Hail was built with it.
     """
     _bridge.write_matrix_table(
-        os.fspath(path), rows, cols, list(entries), list(row_key), list(col_key), list(calls)
+        os.fspath(path),
+        rows,
+        cols,
+        list(entries),
+        list(row_key),
+        list(col_key),
+        list(calls),
+        format,
     )

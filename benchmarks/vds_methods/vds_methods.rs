@@ -23,7 +23,7 @@ use hail_core::frames::{Action, Frame, FrameKind};
 use hail_core::testing::sparse::{ALL_OF_INTERVAL_COVERAGE, ALL_OF_SAMPLE_QC};
 use hail_core::types::HailType;
 use hail_exec::engine::Engine;
-use hail_exec::storage::{NewDataset, StoredFrame};
+use hail_exec::storage::{Format, NewDataset, StoredFrame};
 
 const REPEATS: usize = 5;
 
@@ -112,6 +112,7 @@ async fn write_exons(engine: &Engine, path: &str, rows: RecordBatch) {
         fields: key.map(|name| (name.into(), HailType::Int32)).to_vec(),
     };
     let table = NewDataset {
+        format: Format::Parquet,
         frames: BTreeMap::from([("rows".into(), frame)]),
         keys: BTreeMap::from([("exon".into(), key.map(Into::into).to_vec())]),
         col_key: vec![],

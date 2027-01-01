@@ -17,6 +17,8 @@ mod ranges;
 mod tasks;
 mod tiles;
 mod union;
+#[cfg(feature = "vortex")]
+pub(crate) mod vortex;
 
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};

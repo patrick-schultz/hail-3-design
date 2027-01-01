@@ -491,6 +491,7 @@ collect F1";
 /// The plans of the dense calls of `docs/topics/walkthroughs.html#canary-2-standardize`, with an aggregate of
 /// each row and a filter by it: the logical plan, and the physical one of two partitions.
 #[test]
+#[cfg_attr(feature = "vortex", ignore = "these plans read Parquet files")]
 fn dense_calls_lower_to_these_plans() {
     let choices = &mut Choices::new(vec![4, 3]);
     let (dataset, calls, blocks) = dataset(choices).with_variants(choices);

@@ -130,6 +130,8 @@ driver:              scan 1/*, merge by gene</code></pre>
       A <a href="lower.html#small-frames-are-values">small frame</a> is a scalar subquery at the root of a plan, and expressions anywhere below refer to it.
       A stage cut from below cannot be decoded without it, so each stage takes a copy of the subqueries it is under, and each worker computes them once for the stage.
       A subquery that merges partitions is cut first, so the copies read the files of its stage.
+      DataFusion 56.0.0 decodes its own operators with those subqueries at hand, but does not give them to a codec <em>(checked: datafusion-proto, <code>PhysicalExtensionCodec::try_decode</code>)</em>.
+      So the worker reads a plan with a converter of ours, which remembers them for the codec’s expressions.
       Each worker then loads small column fields once, as any plan that needs them would.
     </p>
 

@@ -140,6 +140,7 @@ fn gives_what_the_model_says(count: u32, made: fn(&mut Choices) -> (Case, String
 
 /// The logical plan of `sample_qc`, and the physical one of two partitions.
 #[test]
+#[cfg_attr(feature = "vortex", ignore = "these plans read Parquet files")]
 fn sample_qc_lowers_to_these_plans() {
     let choices = &mut Choices::new(vec![4, 3]);
     let (dataset, calls, blocks) = dataset(choices).with_variants(choices);
@@ -158,6 +159,7 @@ fn sample_qc_lowers_to_these_plans() {
 }
 
 #[test]
+#[cfg_attr(feature = "vortex", ignore = "these plans read Parquet files")]
 fn interval_coverage_lowers_to_these_plans() {
     let choices = &mut Choices::new(vec![4, 3]);
     let (dataset, calls, blocks) = dataset(choices).with_variants(choices);

@@ -97,16 +97,21 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
       The format on disk is described in <a href="../background/mt-vds-memory-hierarchy-storage.html">the storage design</a> and <a href="../background/columnar-format-evolution-proposal.md">the format evolution proposal</a>, which are not yet reconciled with this design.
     </p>
 
-    <h3 id="first-format">The first format: plain Parquet</h3>
+    <h3 id="first-format">The first format: plain Parquet or Vortex</h3>
     <p>
       The prototype starts with something simpler, in which rows and their entries share files:
     </p>
     <pre><code>mt/dataset.json                  # the frames, their types, sizes and dimensions, the first and last key of each file, and a version
 mt/row/part-00000.parquet        # row, locus, AF, …, GT and DP as a list on each row
 mt/col/part-00000.parquet        # col, s, pop, …</code></pre>
+    <p id="either-format">
+      The files are Parquet unless the writer asks for Vortex, and all files of a dataset are the same.
+      <code>dataset.json</code> names the format if it is Vortex, and no module but this one and <code>df_ext</code> knows of it.
+      Every suite runs on both, and a build <a href="#vortex-is-a-feature">without Vortex</a> refuses such a dataset by name.
+    </p>
     <p>
       One table of DataFusion’s own then does what the zipped scan is for <em>(run on 56.0.0)</em>.
-      For <code>filter_cols(pop == 'EUR')</code>, <code>filter_rows(AF &gt; 0.01)</code> and a call rate, its Parquet scan
+      For <code>filter_cols(pop == 'EUR')</code>, <code>filter_rows(AF &gt; 0.01)</code> and a call rate, the scan of Parquet files
     </p>
     <ul>
       <li>reads only the columns that are used;</li>
@@ -121,6 +126,7 @@ mt/col/part-00000.parquet        # col, s, pop, …</code></pre>
       A partition opens the files that have keys in its range, and <a href="df_ext.html#ranges-of-a-key"><code>RangesExec</code></a> gives the scan that range as a filter.
       So a file that a cut goes through is not read twice: each side skips the row groups outside its range, by the statistics in the file.
       Only a row group with a cut in it is read for both sides, and its rows are filtered before their other columns are decoded.
+      Vortex takes the same filter, and has pieces in place of row groups.
     </p>
     <p id="first-strips">
       <strong>A small VDS is three files for each strip.</strong>
@@ -215,7 +221,7 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
     <p>
       The same generated data was written as Vortex files, and read by the same plans.
       Vortex’s own integration with DataFusion does the reading, with no change to either <em>(run on Vortex 0.99.0 and DataFusion 56.0.0, Apple M5 Max, with the files in the page cache)</em>.
-      The prototype itself still reads Parquet.
+      The prototype reads <a href="#either-format">either</a>, and <a href="engine.html#against-hail-2">its dense pipelines</a> take a fifth to a quarter of the time on Vortex.
     </p>
     <p>
       <strong>Vortex reads dense entries about four times as fast,</strong> from files that are 12% larger.
@@ -309,6 +315,7 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
       <li><strong>A filter that Vortex cannot evaluate saves nothing.</strong>
       It knows comparisons, <code>and</code>, <code>or</code>, <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code> and a few functions of DataFusion.
       With <code>%</code>, or a function of ours, it decodes every column of every row and filters after <em>(checked: <code>vortex-datafusion/src/persistent/opener.rs</code>, <code>residual_filters</code>)</em>.
+      The two sides of an <code>and</code> are taken one by one, so <code>AF &gt; 0.01 and not isnan(AF)</code> still skips rows by its first half.
       We can add rules for our functions, or evaluate the filter on the row fields first and give the scan the rows to keep, which it takes as a <code>VortexAccessPlan</code>.</li>
       <li><strong>Blocks of samples cost nothing when every sample is read,</strong> in time or in size.
       A plan that needs whole rows still has to put the blocks together, which was not timed.</li>
@@ -372,7 +379,8 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
       </table>
     </div>
     <ul>
-      <li><strong>In Vortex, lists are as fast as rows or faster,</strong> so its files would hold the lists of the plan, and the scan would need no <code>PackExec</code>.
+      <li><strong>In Vortex, lists are as fast as rows or faster,</strong> so its files could hold the lists of the plan, and the scan would need no <code>PackExec</code>.
+      The prototype still writes them as rows, as it does in Parquet.
       Reading them took less than a third of what Parquet’s rows take, and less than a fifth for the blocks.</li>
       <li><strong>A plan gains as much as it reads.</strong>
       The counts took 0.3 to 0.6 of the time, but dense calls gained only 4 to 15%, because most of that plan is making the tile.</li>
@@ -388,13 +396,15 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
       Without it a few samples had their calls in two lists instead of one, and nothing failed.
       Parquet files come in order either way, so a test on Parquet does not find this.</li>
       <li><strong>Our codec has to send it to workers,</strong> because Vortex has no code for that.
-      It is about 50 lines, and a filter that the scan had taken was still in the scan of each task.</li>
+      It is about 50 lines, and a filter that the scan had taken was still in the scan of each task.
+      An expression in the scan can use <a href="distributed.html#values-in-a-stage">the value of a subquery</a>, which DataFusion does not pass to a codec, so <code>distributed</code> does.</li>
       <li><strong>A row group’s size has to be chosen by its entries.</strong>
       A piece has 8,192 rows by default, which is 33 million entries for 4,000 samples.
       The files here have 64.</li>
       <li><strong>It holds more memory.</strong>
       Reading three fields held up to 190&nbsp;MB on one thread, where Parquet held 41.
-      Reading one piece ahead instead of several made it 72&nbsp;MB, and no slower on a local disk.</li>
+      Reading one piece ahead instead of several made it 72&nbsp;MB, and no slower on a local disk.
+      The Python process that runs <a href="engine.html#against-hail-2">the dense pipelines</a> peaked at 477&nbsp;MB on 18 threads, against 267 with Parquet, and at 126 against 115 on one.</li>
       <li><strong>Its layout for lists is not worth turning on.</strong>
       <code>vortex.list</code> keeps offsets apart from elements, is marked experimental, and took 1.5 times as long on dense entries.</li>
     </ul>
@@ -425,7 +435,7 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
-      <li><strong>Vortex was tried on a local disk only,</strong> and by hand-written plans.
+      <li><strong>Vortex was tried on a local disk only.</strong>
       Each piece of a file is a request, or shares one with its neighbours, and what that costs in an object store is <a href="../../issues/vortex-in-the-prototype.md">not measured</a>.
       Its releases are frequent, and each one works with one release of DataFusion, so an upgrade of either waits for the other.
       The fallback is to stay with Parquet, which only this module would notice.</li>
@@ -456,10 +466,21 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
         A Parquet reader that decodes the lists of several columns about as fast as rows.
       </p>
     </div>
+    <div class="decision" id="vortex-is-a-feature">
+      <div class="decision-title">Vortex is a feature of the build, and off by default</div>
+      <p>
+        With it <code>hail-exec</code> builds about 180 more crates, on top of 370.
+        Most work on the prototype does not need it, and Parquet files can be read by other tools.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Building the <a href="../../issues/write-the-format-pages.md">format of the design</a>, which is Vortex files only, or a result against Vortex on an object store.
+      </p>
+    </div>
     <div class="decision open" id="rows-and-entries-in-one-file">
       <div class="decision-title">Open: whether row fields and entries share files</div>
       <p>
-        <a href="#first-format">In one file</a>, DataFusion’s Parquet scan reads both, and we write no zipped scan.
+        <a href="#first-format">In one file</a>, the scan of a file reads both, and we write no zipped scan.
         In separate files, as <a href="#zipped-scan">planned</a>, a new row field does not rewrite the entries, and the row fields are stored once when entries are cut into column blocks.
         The second needs a scan of our own, and so does any other layout with column blocks.
         It is decided with the <a href="../../issues/write-the-format-pages.md">format</a>.

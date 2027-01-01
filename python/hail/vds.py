@@ -41,6 +41,7 @@ def write_vds(
     row_key: Sequence[str],
     col_key: Sequence[str] = (),
     calls: Sequence[str] = (),
+    format: str = "parquet",
 ) -> None:
     """Write Arrow tables as a VDS on one contig, given by its name and length. This stands in for
     an import.
@@ -49,8 +50,9 @@ def write_vds(
     a strip, which starts at its first position. `variant_data` has a row for each call, with the
     numbers of its `row` and `col`, and `reference_data` one for each block, with its `col` and the
     positions from `start` up to `end`, and not that one. The columns named in `calls` hold calls,
-    as Hail 2 packs them into an int32.
+    as Hail 2 packs them into an int32. `format` is "parquet", or "vortex" if Hail was built with
+    it.
     """
     tables = rows, cols, variant_data, reference_data
     keys = list(row_key), list(col_key)
-    _bridge.write_vds(os.fspath(path), *tables, contig, *keys, list(calls))
+    _bridge.write_vds(os.fspath(path), *tables, contig, *keys, list(calls), format)

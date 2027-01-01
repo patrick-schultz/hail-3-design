@@ -13,7 +13,7 @@ mkdir -p "$data/lib" "$data/classes"
 cd "$root/python"
 uv sync --quiet --inexact
 cd "$root"
-PYO3_PYTHON=$root/python/.venv/bin/python cargo build --release -p hail-py -p hail-exec --lib --example plain_loop
+PYO3_PYTHON=$root/python/.venv/bin/python cargo build --release -p hail-py -p hail-exec --features vortex --lib --example plain_loop
 rm -rf "$data/lib/hail"
 cp -R "$root/python/hail" "$data/lib/hail"
 rm -f "$data"/lib/hail/_bridge*.so
@@ -24,8 +24,8 @@ done
 hail2() { uv run --no-project --python 3.11 --with hail==0.2.139 --with setuptools python "$@"; }
 hail3() { PYTHONPATH=$data/lib uv run --no-project --python 3.11 --with numpy --with pyarrow python "$@"; }
 
-[ -d "$data/h3.mt" ] || hail3 "$here/generate.py" "$data/h3.mt"
-[ -f "$data/h2.mt/_SUCCESS" ] || hail2 "$here/convert.py" "$data/h3.mt" "$data/h2.mt"
+[ -d "$data/vortex.mt" ] || hail3 "$here/generate.py" "$data"
+[ -f "$data/hail2.mt/_SUCCESS" ] || hail2 "$here/convert.py" "$data/parquet.mt" "$data/hail2.mt"
 
 jars=$(hail2 -c 'import os, pyspark; print(os.path.dirname(pyspark.__file__) + "/jars/*")')
 "$JAVA_HOME/bin/javac" -cp "$jars" -d "$data/classes" "$here/NoForkLocal.java"
@@ -34,8 +34,9 @@ export SPARK_DIST_CLASSPATH="$data/classes"
 # One system at a time, so that none slows another.
 rm -f "$data/results.txt"
 for n in 1 "$threads"; do
-    "$root/target/release/examples/plain_loop" "$data/h3.mt" "$n" >> "$data/results.txt"
-    hail3 "$here/bench.py" hail3 "$n" "$data"
+    "$root/target/release/examples/plain_loop" "$data/parquet.mt" "$n" >> "$data/results.txt"
+    hail3 "$here/bench.py" parquet "$n" "$data"
+    hail3 "$here/bench.py" vortex "$n" "$data"
     hail2 "$here/bench.py" hail2 "$n" "$data"
 done
 echo

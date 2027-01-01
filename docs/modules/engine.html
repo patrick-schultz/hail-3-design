@@ -179,63 +179,94 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
 
     <h3 id="against-hail-2">Against Hail 2 and a plain loop</h3>
     <p>
-      The dense pipelines the prototype runs were compared with Hail&nbsp;2, and with a hand-written Rust loop over the same Parquet files.
-      The data is 49,152 rows by 4,000 columns of generated <code>GT</code>, <code>DP</code> and <code>GQ</code>, in 96 files: 287&nbsp;MB in our format and 323&nbsp;MB in Hail&nbsp;2’s.
-      The times are medians after a first run, with the files in the page cache, and all the results were equal <em>(run on 56.0.0 and Hail 0.2.139, Apple M5 Max)</em>:
+      The dense pipelines the prototype runs were compared with Hail&nbsp;2, and with a hand-written Rust loop over the prototype’s Parquet files.
+      The data is 49,152 rows by 4,000 columns of generated <code>GT</code>, <code>DP</code> and <code>GQ</code>, in 96 files: 326&nbsp;MB in <a href="storage.html#either-format">Vortex</a>, 287&nbsp;MB in Parquet and 323&nbsp;MB in Hail&nbsp;2’s format.
+      The times are medians after a first run, with the files in the page cache, and all the results were equal <em>(run on DataFusion 56.0.0, Vortex 0.99.0 and Hail 0.2.139, Apple M5 Max)</em>:
     </p>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>Pipeline</th>
-            <th>Prototype, 1 thread</th>
-            <th>Loop</th>
+            <th>Threads</th>
+            <th>Prototype, Vortex</th>
+            <th>Prototype, Parquet</th>
+            <th>Loop, Parquet</th>
             <th>Hail&nbsp;2</th>
-            <th>Prototype, 18 threads</th>
-            <th>Loop</th>
-            <th>Hail&nbsp;2</th>
+            <th>Hail&nbsp;2 / Vortex</th>
           </tr>
         </thead>
         <tbody>
           <tr>
             <td>Call rate for each row</td>
+            <td>1</td>
+            <td>0.10&nbsp;s</td>
             <td>0.54&nbsp;s</td>
             <td>0.52&nbsp;s</td>
-            <td>2.24&nbsp;s</td>
+            <td>2.18&nbsp;s</td>
+            <td>21</td>
+          </tr>
+          <tr>
+            <td>Call rate for each row</td>
+            <td>18</td>
+            <td>0.017&nbsp;s</td>
             <td>0.048&nbsp;s</td>
-            <td>0.040&nbsp;s</td>
-            <td>0.36&nbsp;s</td>
+            <td>0.042&nbsp;s</td>
+            <td>0.35&nbsp;s</td>
+            <td>21</td>
           </tr>
           <tr>
             <td>Mean depth for each column</td>
+            <td>1</td>
+            <td>0.17&nbsp;s</td>
             <td>0.67&nbsp;s</td>
             <td>0.63&nbsp;s</td>
-            <td>2.56&nbsp;s</td>
-            <td>0.060&nbsp;s</td>
-            <td>0.051&nbsp;s</td>
+            <td>2.51&nbsp;s</td>
+            <td>15</td>
+          </tr>
+          <tr>
+            <td>Mean depth for each column</td>
+            <td>18</td>
+            <td>0.020&nbsp;s</td>
+            <td>0.059&nbsp;s</td>
+            <td>0.048&nbsp;s</td>
             <td>0.39&nbsp;s</td>
+            <td>20</td>
           </tr>
           <tr>
             <td>Filter rows by call rate, then mean depth for each column</td>
-            <td>1.21&nbsp;s</td>
+            <td>1</td>
+            <td>0.26&nbsp;s</td>
+            <td>1.19&nbsp;s</td>
             <td>1.15&nbsp;s</td>
-            <td>3.06&nbsp;s</td>
-            <td>0.106&nbsp;s</td>
-            <td>0.093&nbsp;s</td>
+            <td>2.95&nbsp;s</td>
+            <td>11</td>
+          </tr>
+          <tr>
+            <td>Filter rows by call rate, then mean depth for each column</td>
+            <td>18</td>
+            <td>0.033&nbsp;s</td>
+            <td>0.105&nbsp;s</td>
+            <td>0.088&nbsp;s</td>
             <td>0.42&nbsp;s</td>
+            <td>13</td>
           </tr>
         </tbody>
       </table>
     </div>
     <ul>
+      <li><strong>On Vortex it is 11 to 21 times as fast as Hail&nbsp;2,</strong> on one thread and on 18.
+      On Parquet it is 2.5 to 4 times as fast on one thread, and 4 to 7 times on 18.</li>
+      <li><strong>Most of the time was reading.</strong>
+      On one thread the loop spends more than 90% of its time decoding Parquet.
+      With <a href="storage.html#vortex">a format that decodes faster</a> the same plans take a fifth to a quarter of the time, and a third on 18 threads.</li>
       <li><strong>DataFusion’s operators cost little here.</strong>
-      The prototype takes 3 to 5% longer than the loop on one thread, and 14 to 20% longer on 18.</li>
-      <li><strong>It is 2.5 to 4 times as fast as Hail&nbsp;2 on one thread,</strong> and 4 to 7 times on 18.</li>
-      <li><strong>What is left is reading.</strong>
-      On one thread the loop spends more than 90% of its time decoding Parquet, so a faster pipeline needs a faster format, not a better plan.
-      <a href="storage.html#vortex">Vortex read such entries four times as fast</a>, but these pipelines have not run on it.</li>
+      On the same Parquet files the prototype takes 3 to 6% longer than the loop on one thread, and 14 to 23% longer on 18.</li>
       <li><strong>Reading unused fields explains little of the difference.</strong>
-      Hail&nbsp;2 reads every entry field from disk, but the call rate still took 0.30&nbsp;s on a dataset with <code>GT</code> alone.</li>
+      Hail&nbsp;2 reads every entry field from disk, but on a dataset with <code>GT</code> alone the call rate still took it 0.30&nbsp;s on 18 threads.</li>
+      <li><strong>This is the best case for the prototype.</strong>
+      The pipelines do little with each entry, the data is generated, and it is in memory already.
+      A slow disk or an object store would hide much of what is gained by decoding.</li>
     </ul>
     <p>
       Hail&nbsp;2 ran on its Spark backend and Java&nbsp;21, although it is built for Java&nbsp;11.
