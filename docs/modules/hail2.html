@@ -100,12 +100,11 @@ impl BlockMatrix { pub fn collect(&amp;self) -&gt; Action; }                    
       “What Hail&nbsp;2 defines” is a small reference model of Hail&nbsp;2’s own semantics, kept in this module’s test support: a MatrixTable as rows, columns and a grid of entries that may be filtered.
     </p>
     <p>
-      There are three deliberate differences:
+      There are two deliberate differences:
     </p>
     <ul>
-      <li>An <a href="functions.html#index-out-of-bounds">array index out of bounds</a> is missing.</li>
-      <li><a href="expr.html#errors">When an error is raised</a> follows our rule, since Hail&nbsp;2 documents none.
-      In particular, an entry expression that can raise may do so at a filtered entry.</li>
+      <li><a href="expr.html#errors">A query fails</a> only if its result depends on what failed.
+      In Hail&nbsp;2 that depends on the order of the steps, and some pipelines fail that do not fail here.</li>
       <li><a href="#interval-filters">An interval filter on a VDS</a> always clips the reference data.</li>
     </ul>
     <p>

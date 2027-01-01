@@ -33,6 +33,10 @@ proptest = { version = "1.7", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 [[example]]
+name = "error_values"
+path = "../../benchmarks/error_values/error_values.rs"
+
+[[example]]
 name = "loop_order"
 path = "../../benchmarks/loop_order/loop_order.rs"
 

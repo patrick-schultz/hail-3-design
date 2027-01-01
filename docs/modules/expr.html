@@ -53,10 +53,14 @@ impl TypedExpr {
 
 /// How each bound name is available: a column, a list column to zip, or a lambda variable.
 pub struct Scope { /* … */ }
-pub fn translate(expr: &amp;TypedExpr, scope: &amp;Scope) -&gt; Result&lt;datafusion_expr::Expr&gt;;
+pub struct Translated {
+    pub value: datafusion_expr::Expr,              // never ends the query, and means nothing where it failed
+    pub failed: Option&lt;datafusion_expr::Expr&gt;,     // a Boolean, never null; None: it cannot fail
+}
+pub fn translate(expr: &amp;TypedExpr, scope: &amp;Scope) -&gt; Result&lt;Translated&gt;;
 
 /// Translate in the scalar scope (every name a column) and evaluate on one row.
-pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) -&gt; Result&lt;Value, EvalError&gt;;</code></pre>
+pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Result&lt;Value, Failure&gt;) -&gt; Result&lt;Value, Failure&gt;;</code></pre>
     <p>
       <code>eval</code> is production code: <code>combine</code> folds constants with it and <code>model</code> evaluates with it.
       Only a private child of this module matches on DataFusion’s <code>Expr</code>, so a change to that enum is contained here and in <code>functions</code>.
@@ -65,10 +69,10 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
     <h2 id="contract">Contract</h2>
     <p>
       <code>check</code> implements Hail’s typing rules and nothing else can produce a <code>TypedExpr</code>.
-      <code>eval</code> is the meaning of an expression.
-      In every other scope, evaluating <code>translate</code> on a batch equals <code>eval</code> on each row or element.
+      <code>eval</code> is the meaning of an expression, and its result is a value or a <a href="#errors">failure</a>.
+      In every other scope, evaluating <code>translate</code> on a batch equals <code>eval</code> on each row or element: the same ones fail, and the others have the same value.
+      Neither expression it returns can end the query.
       An expression has no side effects.
-      A subexpression in a branch that is not taken does not raise (<a href="#errors">errors</a>).
       <code>known</code> is sound: if it returns a value, <code>eval</code> returns that value whatever the other fields are.
     </p>
 
@@ -77,7 +81,8 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
       Accepted and rejected typings.
       <code>eval</code> against hand-computed cases.
       The nested scopes (a <code>zip_map</code> body over lists, a lambda) against <code>eval</code> per element, over generated expressions.
-      Guard cases: an <code>or_error</code> in a branch that is not taken does not fire, for each conditional, inside a lambda, and when two branches share the subexpression that raises.
+      Failures: each row of <a href="#what-fails">the table of what fails</a>, in the scalar scope and inside a lambda, and when two branches share the subexpression that fails.
+      Over generated expressions, replacing the value of a failed argument with any other changes neither what fails nor the value of anything that does not.
       Soundness of <code>known</code> and <code>fields_read</code> as properties.
     </p>
 
@@ -92,78 +97,207 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Value) 
       <p>
         SQL three-valued logic covers almost all of Hail’s <code>NA</code> rules, with three explicit spellings emitted automatically by the Rust expression translator: <strong>(1)</strong> <code>hl.if_else(c, a, b)</code> lowers to <code>CASE WHEN c IS NULL THEN NULL WHEN c THEN a ELSE b</code>; <strong>(2)</strong> every sort key emits <code>NULLS LAST</code>; <strong>(3)</strong> an aggregate over zero surviving entries coalesces to the aggregator’s empty monoid identity.
         Shared subexpressions in Hail’s expression DAG are emitted once via projected columns or <code>let</code> so trees never blow up.
-        One that can raise is never lifted out of a branch.
       </p>
     </div>
 
-    <h3 id="errors">Errors</h3>
+    <h3 id="errors">Failures</h3>
     <p>
-      A <strong>guard</strong> is a construct that promises an expression will not raise where its condition excludes it.
-      The guards are the conditionals: <code>if_else</code>, <code>case</code>, <code>switch</code>, <code>or_missing</code> and <code>coalesce</code>.
+      An expression <strong>fails</strong> where it has no value for its inputs: a division by zero, a text that is not a number, an <code>or_error</code>.
+      A failure is carried through the query as data, and ends it only if the result depends on it.
+      With <code>ht.y</code> 0 in some rows, none of these fails:
     </p>
-<pre><code>hl.if_else(ht.y != 0, ht.x // ht.y, 0)             # never raises
-ht.filter((ht.y != 0) &amp; (ht.x // ht.y &gt; 3))         # may raise where y is 0
-ht.filter(ht.y != 0).annotate(z=ht.x // ht.y)      # may raise where y is 0</code></pre>
+<pre><code>hl.if_else(ht.y != 0, ht.x // ht.y, 0)
+ht.filter((ht.x // ht.y &gt; 3) &amp; (ht.y != 0))
+ht.filter(ht.y != 0).annotate(z=ht.x // ht.y)
+ht.annotate(z=ht.x // ht.y).filter(ht.y != 0)</code></pre>
     <p>
-      The guarantee comes from two things.
-      <code>CASE</code> in DataFusion evaluates a branch only on the rows that take it <em>(checked in 56.0.0: case.rs:1000)</em>, and we never lift a subexpression that can raise out of a branch.
-      <code>AND</code> gives no such guarantee.
-      Unless at most a fifth of the rows are still undecided, its right side is evaluated on the whole batch <em>(checked in 56.0.0: binary.rs:1424)</em>, and the optimizer reorders the terms of a filter.
+      One rule gives all of them: <strong>a failed expression stands for an unknown value of its type, and what would depend on that value fails too.</strong>
+      So whether a query fails is decided by the script and the data, and never by the plan.
     </p>
     <p>
-      An error is raised only on account of a value.
-      An <code>or_error</code> in a field nobody reads need not fire, so it is not a way to assert something on the side.
-      If we want standalone assertions, they will be an input of the action and not an expression.
+      In Hail&nbsp;2 it depends on the order in which things are written.
+      The second and the fourth line fail there, and so does <code>x // y + NA</code>, while <code>NA + x // y</code> is <code>NA</code> <em>(run on 0.2.139)</em>.
+      What Hail&nbsp;2 protects by its order is protected here too.
     </p>
 
-    <h3 id="error-values">Before the first release: error values</h3>
-    <p>
-      With conditionals as the only guards, a pipeline that filters and then uses an expression that can raise usually works, and fails when the plan or the data changes.
-      The second and third lines above can pass on a test chromosome and raise on the full dataset.
-      That is acceptable while we build, and not for users.
-    </p>
-    <p>
-      DataFusion has no error values: a function returns a column or an error, and an error ends the query.
-      The improvement is that a function that can raise returns two things instead, its value (<code>NA</code> on failure) and whether it failed.
-    </p>
+    <h4 id="what-fails">What fails</h4>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>Construct</th>
-            <th>Value</th>
-            <th>Failed</th>
+            <th>Fails where</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><code>x // y</code></td>
-            <td><code>NA</code> where <code>y</code> is 0</td>
-            <td><code>y</code> is 0</td>
+            <td><code>f(x, y)</code></td>
+            <td><code>f</code> itself does, as <code>x // y</code> where <code>y</code> is 0.
+            Or an argument failed, unless another one decides the result alone: an <code>NA</code> that <code>f</code> <a href="combine.html#maps">is declared strict in</a>, or a declared annihilator</td>
           </tr>
           <tr>
-            <td><code>if_else(c, a, b)</code></td>
-            <td>As usual</td>
-            <td><code>c</code> failed, or the branch taken failed</td>
+            <td><code>if_else(c, a, b)</code>, <code>case</code>, <code>switch</code>, <code>or_missing</code></td>
+            <td><code>c</code> failed, or the branch taken did</td>
           </tr>
           <tr>
-            <td><code>filter(p)</code></td>
-            <td>Keeps the row if <code>p</code> is true or failed</td>
-            <td>The row carries the failure</td>
+            <td><code>coalesce(a, b)</code></td>
+            <td><code>a</code> failed, or <code>a</code> is <code>NA</code> and <code>b</code> failed</td>
+          </tr>
+          <tr>
+            <td><code>p &amp; q</code></td>
+            <td>One failed and the other is not <code>False</code></td>
+          </tr>
+          <tr>
+            <td><code>p | q</code></td>
+            <td>One failed and the other is not <code>True</code></td>
+          </tr>
+          <tr>
+            <td>A struct, an array</td>
+            <td>A struct can fail in each field on its own.
+            An array fails as a whole if an element did</td>
+          </tr>
+          <tr>
+            <td>A Lookup, <code>f[i]</code></td>
+            <td><code>i</code> failed, or the value of <code>f</code> there did</td>
+          </tr>
+          <tr>
+            <td>An aggregation</td>
+            <td>An argument or a weight failed, at a coordinate whose weight is not 0.
+            Or the aggregator itself does</td>
+          </tr>
+          <tr>
+            <td>A scan</td>
+            <td>The same, from that coordinate on</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h4 id="failed-coordinates">Conditions and keys that fail</h4>
+    <p>
+      If the condition of a filter fails, it is unknown whether the coordinate is kept.
+      The filter keeps it <strong>in doubt</strong>: every value at it has failed, and so has every reduction over it.
+      Another filter can still drop it.
+      So a filter by <code>p &amp; q</code> means a filter by <code>p</code> and one by <code>q</code>, in either order, and it drops a row where <code>p</code> failed and <code>q</code> is <code>False</code> or <code>NA</code>.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>What failed</th>
+            <th>What happens</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>The condition of a filter on rows, columns or entries, or of <code>hl.agg.filter</code></td>
+            <td>The coordinate is in doubt</td>
+          </tr>
+          <tr>
+            <td>A sort key</td>
+            <td>The coordinate is in doubt, and sorts last</td>
+          </tr>
+          <tr>
+            <td>A group key, a key of a Join, an array that is unnested</td>
+            <td>The query ends.
+            It is unknown which coordinates the result has, and nothing later can settle that</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h4 id="guards">Guards</h4>
+    <p>
+      A <strong>guard</strong> is a construct that can keep a failure from the result.
+      The guards are the conditionals, <code>&amp;</code> and <code>|</code>, every filter, an inner join, <code>head</code>, and leaving a field out.
+      Each drops a value or a coordinate, and its failure goes with it.
+      Since a field that nobody reads does not fail, <code>or_error</code> is not a way to assert something on the side.
+      If we want assertions, they will be an input of the action and not an expression.
+    </p>
+
+    <h3 id="error-values">How a failure is carried</h3>
+    <p>
+      <strong>No expression in a plan can end the query.</strong>
+      DataFusion has no failed values: a function returns a column or an error, and an error ends the query.
+      It also moves expressions freely, so a function that returns an error fails on rows that the script dropped first.
+      With a filter <code>y &lt;&gt; 0</code> below it, selecting <code>y, x / y</code> runs, and selecting <code>y, x / y + z</code> divides by zero, because DataFusion moved that projection below the filter <em>(run on 56.0.0; filter.rs:776)</em>.
+    </p>
+    <p>
+      So <code>translate</code> gives two expressions, the value and whether it failed.
+      DataFusion can move, share and skip both, since to DataFusion they are ordinary columns.
+    </p>
+    <pre><code>x // y            value:  CASE WHEN y &lt;&gt; 0 THEN … END      failed:  y = 0
+x + 1             value:  x + 1, which wraps               failed:  add_overflows(x, 1)
+p &amp; q             value:  p AND q                          failed:  one of them failed, and neither is False without having failed</code></pre>
+    <p>
+      The value of a failed expression is whatever is cheapest to compute.
+      Nothing may look at it without the other.
+    </p>
+    <p>
+      <strong>An operator of our own ends the query.</strong>
+      <code>Raise</code> passes its rows on, and stops at the first one that failed.
+      Our example with both conditions in a filter, and then <code>z = x + 1</code>:
+    </p>
+    <pre><code>Raise: y = 0 OR add_overflows(x, 1)
+  Projection: x, y, x + 1 AS z
+    Filter: y &lt;&gt; 0 AND (CASE WHEN y &lt;&gt; 0 THEN … END &gt; 3 OR y = 0)
+      Scan</code></pre>
+    <ul>
+      <li><strong>A filter keeps what failed,</strong> one term at a time: <code>p &amp; q</code> becomes <code>(p OR p failed) AND (q OR q failed)</code>.
+      A term that cannot fail stays as it was, so it is still pushed into the scan and prunes row groups <em>(run)</em>.</li>
+      <li><strong>Nothing moves past <code>Raise</code>.</strong>
+      A filter moved below it could drop a failed row on account of its meaningless value.
+      DataFusion’s defaults for an operator it does not know prevent that <em>(checked in 56.0.0: extension.rs:251, execution_plan.rs:826 and 861)</em>.</li>
+      <li><strong>It stands as low as it can.</strong>
+      <code>schedule</code> puts it at the first place above which no guard is left on any way to the result, which is usually the statement where the expression is.
+      So most queries stop as soon as something fails, and carry nothing.</li>
+      <li><strong>Where a guard is left,</strong> as for a field that is sorted, aggregated or written to scratch before a filter, the failure is <a href="#error-value-form">a column of its own</a>.</li>
+      <li><strong>A dataset never holds a failure,</strong> because a write is a result.</li>
+    </ul>
+
+    <h4 id="cost-of-failures">What it costs</h4>
+    <p>
+      On an Apple M5 Max and one thread, for each of 24.6 million pairs of <code>int32</code>, none of which overflows unless noted:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Work</th>
+            <th>Without checks</th>
+            <th>With checks</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>The loops of <code>x * 2 + y</code></td>
+            <td>0.19 ns</td>
+            <td>0.36 ns, or 0.46 ns where one in 1,000 overflows</td>
+          </tr>
+          <tr>
+            <td>A query for <code>sum(x * 2 + y)</code></td>
+            <td>0.32 ns</td>
+            <td>0.53 ns</td>
+          </tr>
+          <tr>
+            <td>The same in 100 groups</td>
+            <td>2.3 ns</td>
+            <td>3.1 ns, or 4.2 ns with a message for each group</td>
+          </tr>
+          <tr>
+            <td>A filter <code>x * 2 + y &gt; 128</code>, and a count</td>
+            <td>0.55 ns</td>
+            <td>1.1 ns</td>
           </tr>
         </tbody>
       </table>
     </div>
     <p>
-      Evaluating an expression whose value is dropped is then harmless.
-      Pruning a field prunes its failures, and a row that another filter drops takes its failure with it, whichever filter runs first.
-      So filters, <code>&amp;</code> and <code>|</code> can be guards without limiting the optimizer.
-      The error is raised where a failed value reaches the output.
-      It can be raised at once wherever no guard could still drop the value, so we expect few plans to carry failures at all.
-    </p>
-    <p>
-      The costs are an extra column where a failure is carried, a form of every such function that does not end the query, the input values the error message needs, aggregates that pass a failure on, and an error found late in a long job.
-      The work is the issue <a href="../../issues/error-values.md">error values</a>.
+      A check returns one <code>false</code> for a whole batch in which nothing failed, so what is above it does not loop over the values.
+      These queries do little else, so they show the most that it can cost.
+      For comparison, reading <code>DP</code> and taking its mean for each row costs the prototype <a href="engine.html#against-hail-2">about 0.9 ns for an entry</a>.
+      An expression that cannot fail, such as <code>GQ &gt;= 20</code>, costs nothing extra.
+      The program is in <code>benchmarks/error_values</code>.
     </p>
 
 
@@ -174,9 +308,20 @@ ht.filter(ht.y != 0).annotate(z=ht.x // ht.y)      # may raise where y is 0</cod
       <code>translate</code> would have to be handed it through its <code>Scope</code>.
     </p>
     <p>
-      <strong>The guarantee about branches rests on DataFusion’s source and a few queries.</strong>
-      On 56.0.0 a division by zero stayed inside its <code>CASE</code> branch when two expressions shared it, inside a lambda, and as a later argument of <code>coalesce</code> <em>(run)</em>.
-      If a rule moves an expression out of a branch, the fix is local: we emit the conditional as a function of our own.
+      <strong>Failures are not built.</strong>
+      In the prototype a function that fails ends the query, and only a conditional is a guard: <code>CASE</code> evaluates a branch only on the rows that take it <em>(checked in 56.0.0: case.rs:1000)</em>.
+      That is enough to prove the rest of the design, and not for users.
+      The work is the issue <a href="../../issues/error-values.md">error values</a>.
+    </p>
+    <p>
+      <strong>A function that still ends the query breaks the rule without a sign,</strong> since it fails only under some plans.
+      So <a href="functions.html#contract">the contract of <code>functions</code></a> forbids it, and its suite looks for one with generated input.
+      If DataFusion adds an error to a function we wrap, the fix is local: a conditional around it, or a kernel of our own.
+    </p>
+    <p>
+      <strong>A failure can be reported late.</strong>
+      Where a guard is left, a long job may run for hours before it is known that the failure reaches the result.
+      It can be logged when it is found, as a warning that the query will fail unless the row is dropped.
     </p>
 
     <h2 id="decisions">Decisions</h2>
@@ -217,28 +362,29 @@ ht.filter(ht.y != 0).annotate(z=ht.x // ht.y)      # may raise where y is 0</cod
     </div>
 
     <div class="decision" id="error-contract">
-      <div class="decision-title">Conditionals are the only guards</div>
+      <div class="decision-title">A query fails only if its result depends on a failure</div>
       <p>
-        Some expressions raise instead of returning a value: <code>or_error</code>, a failed parse, integer division by zero.
-        If an action returns a result, the result is <a href="model.html#correct-result">correct</a>.
-        An expression in a branch that is not taken never raises.
-        Anywhere else an expression that can raise may do so, even at a coordinate that a filter or a join drops.
-        This leaves the optimizer free to move, share and skip expressions, and it needs nothing DataFusion does not already do.
-        Filters and logical connectives become guards with <a href="#error-values">error values</a>, before the first release to users.
+        A <a href="#errors">failed expression</a> stands for an unknown value, and the query fails exactly if the result would depend on it.
+        Then every filter protects what comes before and after it, as users expect, and DataFusion stays free to move, share and skip expressions.
+        It also makes failing something <a href="model.html#comparing-with-the-model">the model can check</a>.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        Raise exactly when evaluating every step in the order written would raise.
-        That forbids skipping a field nobody reads and most movement of filters.
-        Hail&nbsp;2 does not do it either: it documents no rule, and it drops errors in unused fields and in fields annotated before a <code>head</code>, a row-key filter or <code>filter_cols</code> <em>(checked by running small pipelines on 0.2.139)</em>.
+        Only conditionals are guards, and anything else that can fail may end the query.
+        It needs nothing from us, and then a pipeline can pass on a test chromosome and fail on the full dataset, or <a href="#error-values">fail because a column was added</a>.
       </p>
       <p>
-        Make filters and <code>&amp;</code> guards from the start, by keeping each predicate that can raise behind the earlier ones in a <code>CASE</code>.
-        That stops DataFusion from reordering and splitting those predicates, and error values give the same guarantee without the cost.
+        Make filters guards by putting what comes after them in a <code>CASE</code>.
+        That keeps DataFusion from reordering and pushing down those terms, and every later expression would have to repeat the condition.
+      </p>
+      <p>
+        Leave joins and <code>head</code> out of the guards, so that more failures end the query at once.
+        Whether it fails would then depend on the plan again.
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        Error values turning out too expensive, in which case the <code>CASE</code> form is the way to make filters guards.
+        Checks or carried failures costing too much in real pipelines.
+        We would first drop the checks for <a href="#integer-overflow">overflow</a>, which are the only common ones.
       </p>
     </div>
 
@@ -247,40 +393,55 @@ ht.filter(ht.y != 0).annotate(z=ht.x // ht.y)      # may raise where y is 0</cod
       <p>
         Hail&nbsp;2 wraps around, so <code>2147483647 + 1</code> is <code>-2147483648</code>, and nothing tells the user.
         The prototype does the same.
-        Users almost never want that, so we lean toward an error, as <a href="#error-contract">division by zero</a> is one.
-        It needs care, because <code>+</code>, <code>-</code>, <code>*</code> and <code>sum</code> on integers would all become expressions that can raise:
+        Users almost never want that, so we lean toward a <a href="#errors">failure</a>, as for a division by zero.
+        It deserves careful thought, because <code>+</code>, <code>-</code>, <code>*</code>, <code>abs</code> and <code>sum</code> on integers would all become able to fail:
       </p>
       <ul>
-        <li><strong>A dropped row could fail the query.</strong>
-        Today an expression that can raise may do so on a row that a filter drops.
-        For arithmetic that is hardly acceptable, so this waits for filters to be guards, by <a href="#error-values">error values</a>.</li>
+        <li><strong>It adds a check to nearly every pipeline that computes on integers,</strong> where other failures are rare.
+        The <a href="#cost-of-failures">cost above</a> is small, and is not yet measured on real pipelines.</li>
         <li><strong>A sum must not depend on how the rows are divided.</strong>
-        One task’s part of a sum can overflow although the total fits.
-        A sum in 128 bits that is checked at the end avoids it.</li>
-        <li><strong>DataFusion does half of it.</strong>
-        <code>BinaryExpr</code> has <code>with_fail_on_overflow</code>, which a physical rule could turn on, and its own <code>sum</code> always wraps <em>(checked: binary.rs:90, sum.rs:300)</em>.
-        What the checks cost in our loops is not measured.</li>
-        <li><strong>Vortex already fails on overflow,</strong> so it could then <a href="storage.html#vortex">evaluate integer arithmetic in a scan</a>, which we now keep from it.
-        It would have to fail on the same rows.</li>
+        One task’s part of a sum can overflow although the total fits, so the state is 128 bits wide and only the total is checked.
+        Summing the high and the low halves apart makes it nearly free: 0.10 ns for a value instead of 0.09 <em>(run)</em>.
+        For <code>int32</code> nothing changes in the loop, since one list cannot overflow 64 bits.</li>
+        <li><strong>A product needs more than width.</strong>
+        Parts of it can overflow although a zero makes the total 0, so its state records both.</li>
+        <li><strong>The checks are ours.</strong>
+        DataFusion can check <code>+</code>, <code>-</code> and <code>*</code>, but ends the query on overflow, and its loops are five times slower than wrapping <em>(run; binary.rs:90)</em>.
+        Its own <code>sum</code> always wraps <em>(checked: sum.rs:300)</em>.</li>
+        <li><strong>Vortex ends the query too,</strong> so integer arithmetic stays <a href="storage.html#vortex">out of its scans</a> either way.</li>
+        <li><strong>Conversions have the same problem.</strong>
+        In Hail&nbsp;2 <code>hl.int32</code> of 2⁴⁰ is 0, and of 10²⁰ as a float 2147483647 <em>(run on 0.2.139)</em>.</li>
       </ul>
       <p>
         <strong>Alternatives.</strong>
         Return <code>NA</code>, which hides the problem as wrapping does.
         Compute on <code>int32</code> in 64 bits, which makes overflow rare and changes the types of Hail&nbsp;2.
-        Either way a pipeline that relies on wrapping needs functions that say so.
+        Either way a pipeline that relies on wrapping, such as one that computes a hash, needs functions that say so.
         The work is in the issue <a href="../../issues/error-values.md">error values</a>.
       </p>
     </div>
 
-    <div class="decision open" id="error-value-form">
-      <div class="decision-title">Open: how an error value is stored</div>
+    <div class="decision" id="error-value-form">
+      <div class="decision-title">A failure is a column of its own, beside the value</div>
       <p>
-        An <a href="#error-values">error value</a> that leaves its expression has to be a column.
-        The likely form is <code>struct&lt;value: T, error: E&gt;</code>, with <code>error</code> null except on failure: <code>value</code> stays an ordinary Arrow column that every kernel accepts.
-        Arrow’s Union type is the closest match to a Rust enum, and DataFusion&nbsp;56 has <code>union_tag</code> and <code>union_extract</code>, but we believe few kernels accept a union and Parquet cannot store one.
-        The Variant type is meant for semi-structured data whose type differs from value to value, where ours is known.
-        Neither statement about support has been checked.
-        The work is in the issue <a href="../../issues/error-values.md">error values</a>.
+        Within a statement a failure is a Boolean expression, one bit for each row or entry.
+        Where a row field leaves the statement with failures, its column has a second one beside it: a string, null except where the value failed, that holds the message.
+        For an entry field it is a list of Booleans.
+        The value stays an ordinary column that every function and every scan accepts, a field that nobody reads is dropped with its failures, and DataFusion’s own <code>min</code> and <code>bool_or</code> combine them in an aggregation.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        <code>struct&lt;value, error&gt;</code>.
+        Every operator we tried accepts it <em>(run on 56.0.0: filters, joins, sorts, groups, aggregates, exchanges and Parquet)</em>, but every use of the value would have to take it out of the struct.
+      </p>
+      <p>
+        Arrow’s Union type, the closest match to a Rust enum.
+        <code>min</code> rejects it and writing it to Parquet panics <em>(run)</em>.
+        The Variant type is for data whose type differs from value to value, and each value has to be decoded <em>(not run)</em>.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        DataFusion gaining failed values of its own.
       </p>
     </div>
 

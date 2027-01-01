@@ -49,11 +49,10 @@
       Rewrites and cost-based choices are legitimate additions (<a href="optimizations.html#opt-8">Opt&nbsp;8</a>, <a href="optimizations.html#opt-9">Opt&nbsp;9</a>).
       The risk is adding them one at a time without a measured gain or a stated scope, until the layer is a second query optimizer nobody designed.
       The list of <a href="datafusion-delegation.html#what-we-decide">what we decide ourselves</a> shows how far that has gone.</li>
-      <li><strong>Pipelines that rely on a filter to prevent an error.</strong>
-      Only <a href="../modules/expr.html#errors">conditionals are guards</a>, so such a pipeline can work on a small dataset and raise on a large one.
-      Hail’s own Python methods may rely on it too, which is the issue <a href="../../issues/audit-guards-in-hail-methods.md">audit guards in Hail’s methods</a>.
-      The answer is <a href="../modules/expr.html#error-values">error values</a>, which we want before anything is released to users.
-      They touch <code>functions</code>, <code>expr</code>, <code>aggregators</code>, <code>schedule</code>, <code>lower</code> and the sinks.</li>
+      <li><strong>Failures are designed and not built.</strong>
+      By the design <a href="../modules/expr.html#errors">a query fails only if its result depends on what failed</a>, whatever the plan is.
+      In the prototype a function that fails ends the query, so a pipeline that filters first can work on a small dataset and fail on a large one.
+      Building it touches <code>functions</code>, <code>expr</code>, <code>aggregators</code>, <code>schedule</code>, <code>lower</code>, <code>df_ext</code> and <code>model</code>, and every function added before it has to be changed (<a href="../../issues/error-values.md">error values</a>).</li>
       <li><strong>Fill tracking is new logic:</strong> a plan-time evaluator and a small declaration table (<a href="../modules/combine.html#design-detail">fills and combining</a>).
       Missing declarations are safe; a wrong one silently gives wrong values on sparse data, so the table needs property tests against the dense layout.
       None of it is built.</li>

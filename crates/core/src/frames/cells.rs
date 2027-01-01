@@ -10,7 +10,7 @@ use super::{
     THIS, Term,
 };
 use crate::expr::{Expr, FieldRef, TypedKind};
-use crate::types::Name;
+use crate::types::{HailType, Name, Value};
 
 /// Why the passes have nothing to do for blocks.
 pub(crate) const NO_BLOCKS: &str = "only the meaning of a scheduled frame has blocks";
@@ -457,11 +457,22 @@ pub(crate) fn rebuild_lines(
             let value = value.expect("a line has a value");
             Line { over, value }
         });
-        Output {
+        let mut new = Output {
             name: output.name.clone(),
             aggregator: output.aggregator.clone(),
             lines: lines.collect(),
+        };
+        // Each value may now be known to be alone in its cell. To count one thing is an error, since a
+        // person who writes it left something out, so the same number is written as a sum.
+        if let [Line { over, value }] = new.lines.as_mut_slice()
+            && let Body::Term(term) = value
+            && new.aggregator.as_deref() == Some("count")
+            && over.is_each()
+        {
+            new.aggregator = Some("sum".into());
+            term.args = vec![Expr::Literal(HailType::Int64, Value::Int64(1))];
         }
+        new
     });
     let outputs: Vec<Output<Expr>> = outputs.collect();
     let bare = outputs.is_empty().then(|| {

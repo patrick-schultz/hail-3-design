@@ -375,7 +375,7 @@ impl Loop {
 
     /// Whether each value is written where it was computed. One written through an index field is not, even if
     /// its values are known to be alone there: the keys that rows are grouped by may be unique.
-    fn is_each(&self) -> bool {
+    pub(super) fn is_each(&self) -> bool {
         let mut to = self.to.values();
         self.clauses.is_empty() && to.all(|at| matches!(at, Subscript::Var(_)))
     }

@@ -258,3 +258,25 @@ fn a_copy_that_is_read_where_a_lookup_finds_nothing_is_missing() {
     );
     assert_same_result(&Action::Collect(Frame::index(read).unwrap()), &dataset);
 }
+
+/// Once the pass has read through `F.at`, the count goes over one row for each row. It may not be
+/// written as a count then, which has to say what it counts.
+#[test]
+fn a_count_that_comes_to_count_one_thing_is_written_as_a_sum() {
+    let dataset = dataset(&mut Choices::new(vec![4, 3]));
+    let read = Action::Collect(dataset.rows.clone()).to_string();
+    let (read, _) = read.rsplit_once("collect").unwrap();
+    let program = "\
+F [row] = { at[r]: -> row (1:1, onto, ord) = r  for r in R }
+F1 [row] = { n[F.at[r]] <- count() }
+collect F1
+";
+    let text = format!("{read}{program}");
+    let action = Action::parse(&text, &dataset.stored()).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let restricted = restrict(&action).unwrap();
+    let expected = "F [row] = { n[r] <- sum(1i64)  for r in R }";
+    assert!(restricted.to_string().contains(expected), "{restricted}");
+    let read = |source: &_, frame: &_| dataset.read(source, frame);
+    let results = [&action, &restricted].map(|action| eval(action, &read, OnError::Raise).unwrap());
+    assert_eq!(results[0], results[1]);
+}

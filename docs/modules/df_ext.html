@@ -44,6 +44,7 @@ pub struct RangesExec { /* operator: the rows of each partition that are in its 
 pub struct PackExec { /* operator: rows that agree on some columns as one row, with lists of the others */ }
 pub struct OrderedIntervalJoin { /* logical node, with its operator driving interval_merge */ }
 pub struct AssertOrdered { /* logical node and operator */ }
+pub struct Raise { /* logical node and operator: ends the query at the first row whose check is true */ }
 pub struct OrderedUnion { /* logical node and operator: merges sorted inputs, one range of keys per partition */ }
 pub struct Expand { /* logical node and operator: what each of several branches gives for each row */ }
 pub struct InTasks { /* logical node and operator: the rows of several partitions in one, with no exchange */ }
@@ -61,6 +62,8 @@ pub fn physical_rules() -&gt; Vec&lt;Arc&lt;dyn PhysicalOptimizerRule&gt;&gt;;  
       <code>RangesExec</code> returns each row of its input in the partition that has the row’s key in its range, in order, and declares both.
       <code>PackExec</code> returns one row for each value of its key, in order, with lists that have the other columns of its input in their order.
       <code>AssertOrdered</code> passes sorted input through and fails on unsorted input.
+      <code>Raise</code> passes its input on, in order, and fails if a check is true in some row.
+      No filter and no projection moves past it.
       <code>OrderedUnion</code> returns every row of every input, in order, with ties in the order of the inputs, and declares that order and the inputs’ partitioning.
       <code>Expand</code> returns, for each row and each branch whose condition is true, the columns of that branch, in any order.
       <code>InTasks</code> returns every row of its input once, in at most as many partitions as it was asked for and in any order, and fails if a partition of its input does.

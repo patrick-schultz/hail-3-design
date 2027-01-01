@@ -653,7 +653,7 @@ collect F1</code></pre>
       <li><strong>There is a coordinate for every number.</strong>
       One with none is an error when the plan runs, so <code>elem</code> is never <code>NA</code>.
       It is found where a call gets its dimension: when a dataset is written, in the lookup below, and where a literal becomes the value of a field.
-      As for <a href="expr.html#error-contract">other errors</a>, a call can be made <code>NA</code> first, with a conditional.</li>
+      It ends the query at once, as <a href="expr.html#failed-coordinates">a key that failed</a> does, so a call that may have such a number is made <code>NA</code> first, with a conditional.</li>
     </ul>
     <p>
       A dataset says what its calls hold, and the read names a frame that lists it, because a run has to know how many there are.

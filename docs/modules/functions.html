@@ -53,7 +53,7 @@ pub struct ScalarFunction {
     pub pure: bool,
     pub strict: &amp;'static [bool],                 // per argument: an NA there makes the result NA
     pub annihilators: &amp;'static [Annihilator],    // (argument, constant, result): 0.0 in either argument of * gives 0.0
-    pub never_raises: bool,                      // declared only when true of every input
+    pub fails: Option&lt;fn(Vec&lt;DfExpr&gt;) -&gt; DfExpr&gt;,   // where it fails on arguments that did not; None: nowhere
     pub build: fn(Vec&lt;DfExpr&gt;) -&gt; DfExpr,        // the DataFusion form, given translated arguments
 }
 
@@ -68,6 +68,8 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
     <p>
       For every entry, <code>build</code> has Hail’s semantics for that function, and each declaration is true of it.
       A missing declaration is always safe; a false one is a bug this module owns.
+      <code>build</code> and <code>fails</code> never end the query, whatever their arguments are.
+      Where <code>fails</code> is true the value means nothing (<a href="expr.html#errors">failures</a>).
       DataFusion 55.2 declares volatility and short-circuiting for its functions but not per-argument strictness, so <code>strict</code> and <code>annihilators</code> are ours for wrapped functions too.
     </p>
 
@@ -77,9 +79,9 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
     </p>
     <ul>
       <li><em>Declarations.</em>
-      <code>NA</code> in each argument declared strict, each annihilator against generated other arguments, repeated calls for purity, generated and edge inputs to every function declared never to raise.</li>
+      <code>NA</code> in each argument declared strict, each annihilator against generated other arguments, repeated calls for purity, and generated and edge inputs to every function, none of which may end the query.</li>
       <li><em>Semantics.</em>
-      Each function against a checked-in fixture of inputs and the outputs Hail 2 computed for them, except where we differ <a href="#index-out-of-bounds">on purpose</a>.
+      Each function against a checked-in fixture of inputs and the outputs Hail 2 computed for them, except where we differ <a href="#where-they-differ">on purpose</a>.
       A function with no fixture fails the suite unless it is listed as new in Hail 3, in which case it needs hand-written cases.</li>
     </ul>
     <p>
@@ -102,7 +104,7 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       <li><code>zip_map(l1, …, lk, [mask], (x1, …, xk) -&gt; body)</code>: maps across aligned entry lists.
       Captured outer columns are <strong>row fields</strong> (from <code>R</code> or <code>E</code>); extra list arguments carry <strong>column fields</strong> (from <code>K</code>).
       An optional boolean <code>present</code> mask lets it skip the body on filtered-out entries, and the function evaluates in cache-sized slices of the child buffer.
-      The mask saves work and is not a <a href="expr.html#errors">guard</a>.
+      The mask saves work, and what fails on an entry it leaves out is dropped with the entry (<a href="expr.html#guards">guards</a>).
       The list arguments must share coordinates.
       Lists from one entry group always do; lists from different groups are aligned first by the rule in <a href="combine.html#design-detail">fills and combining</a> (for a sparse fiber against a dense list, one gather by <code>idx</code>).</li>
       <li><code>take(list, idx)</code>: gathers elements within a list.
@@ -147,11 +149,83 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       Against a constant it is one more conjunct, so the comparison can still be pushed to a scan.</li>
       <li><strong><code>/</code> on integers</strong> gives a float in Hail and an integer in DataFusion.</li>
       <li><strong><code>//</code></strong> rounds down in Hail and toward zero in DataFusion.
-      Dividing the smallest integer by −1 wraps in Hail and is an error in DataFusion.</li>
+      Dividing the smallest integer by −1 wraps in Hail and ends the query in DataFusion.</li>
       <li><strong>Integer overflow</strong> wraps around in both, which is <a href="expr.html#integer-overflow">probably not what we want</a>.</li>
-      <li><strong><code>sqrt</code> of a negative number</strong> is NaN in Hail and an error in DataFusion.</li>
-      <li><strong><code>a[i]</code></strong> counts from 0 in Hail and from 1 in DataFusion, which raises on an index of 2³¹ or more.</li>
+      <li><strong><code>sqrt</code> of a negative number</strong> is NaN in Hail and ends the query in DataFusion.</li>
+      <li><strong><code>a[i]</code></strong> counts from 0 in Hail and from 1 in DataFusion, where an index of 2³¹ or more ends the query.</li>
     </ul>
+
+    <h3 id="functions-that-fail">Functions that can fail</h3>
+    <p>
+      DataFusion’s own functions end the query where they fail, so each of these needs <a href="expr.html#error-values">a value and a check</a> that do not.
+      What Hail&nbsp;2 does was run on 0.2.139:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Function</th>
+            <th>Fails where</th>
+            <th>Value and check</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>//</code>, <code>%</code></td>
+            <td>The divisor is 0</td>
+            <td>A conditional around DataFusion’s, and a comparison</td>
+          </tr>
+          <tr>
+            <td><code>+</code>, <code>-</code>, <code>*</code>, <code>abs</code>, conversion to a smaller integer</td>
+            <td>The result does not fit, if <a href="expr.html#integer-overflow">overflow is a failure</a>.
+            Hail&nbsp;2 never fails</td>
+            <td>DataFusion’s, which wraps, and a kernel of ours</td>
+          </tr>
+          <tr>
+            <td><code>hl.int32('x')</code> and the other conversions from a string</td>
+            <td>The string is not one.
+            <code>hl.parse_int32</code> and its like give <code>NA</code></td>
+            <td><code>try_cast</code>, and whether it made an <code>NA</code> from a string that was not</td>
+          </tr>
+          <tr>
+            <td><code>parse_call</code>, <code>parse_locus</code>, <code>parse_variant</code>, <code>parse_json</code></td>
+            <td>The string is not one, or the locus is not in the reference genome</td>
+            <td>Kernels of ours</td>
+          </tr>
+          <tr>
+            <td><code>hl.locus</code></td>
+            <td>It is not in the reference genome</td>
+            <td>A kernel of ours</td>
+          </tr>
+          <tr>
+            <td><code>dict[key]</code>, and an index into an array, a string, a call or an ndarray</td>
+            <td><a href="#lookups">There is no such element</a></td>
+            <td>The lookup that gives <code>NA</code>, and a comparison of the index or a search for the key</td>
+          </tr>
+          <tr>
+            <td>Arithmetic on two arrays, <code>zip</code>, operations on ndarrays</td>
+            <td>Their lengths or shapes differ</td>
+            <td>The check compares the lengths, and the kernel has to accept lists that differ</td>
+          </tr>
+          <tr>
+            <td><code>hl.range</code></td>
+            <td>The step is 0</td>
+            <td>A conditional around it</td>
+          </tr>
+          <tr>
+            <td><code>or_error</code></td>
+            <td>Its argument is <code>NA</code></td>
+            <td>The argument, and <code>IS NULL</code></td>
+          </tr>
+          <tr>
+            <td><a href="#python-functions">A Python function</a></td>
+            <td>It throws an exception for a row</td>
+            <td>The call catches it.
+            For a function on whole batches, every row of the batch fails</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <h2 id="risks">Risks and remaining work</h2>
     <p>
@@ -179,42 +253,25 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       </p>
     </div>
 
-    <div class="decision" id="index-out-of-bounds">
-      <div class="decision-title">An array index out of bounds is missing</div>
+    <div class="decision" id="lookups">
+      <div class="decision-title">A lookup fails where there is no element</div>
       <p>
-        <code>a[i]</code> is <code>NA</code> when <code>i</code> is outside the array, where Hail&nbsp;2 raises.
-        Indexing after a filter that makes it valid is common, as in <code>mt.alleles[1]</code> after keeping biallelic rows, and a filter is <a href="expr.html#error-contract">not a guard</a>.
-        If the index raised, such a pipeline could fail depending on its plan and its data.
-        DataFusion’s <code>array_element</code> already returns <code>NULL</code> here <em>(checked in 56.0.0: extract.rs:248)</em>.
+        <code>a[i]</code> with an index outside the array, the string, the call or the ndarray <a href="expr.html#errors">fails</a>, as in Hail&nbsp;2, and so does <code>dict[key]</code> with an absent key.
+        A wrong index is then found, and a filter still makes an index safe, as in <code>mt.alleles[1]</code> after keeping biallelic rows, because <a href="expr.html#guards">a filter is a guard</a>.
+        A user who wants <code>NA</code> has <code>dict.get(key)</code>, or a conditional on the length.
+      </p>
+      <p>
+        DataFusion’s <code>array_element</code> returns <code>NULL</code> here <em>(checked in 56.0.0: extract.rs:248)</em>, so it is the value and a comparison with the length is the check.
+        Until <a href="../../issues/error-values.md">failures are built</a>, the prototype gives <code>NA</code> for an array.
       </p>
       <p>
         <strong>Alternatives.</strong>
-        Raise as Hail&nbsp;2 does, and have the <a href="hail2.html">Hail 2 layer</a> wrap entry expressions in a conditional after <code>filter_entries</code>.
-        That covers entries and not rows.
+        <code>NA</code> for all of them.
+        It is consistent, and it hides a wrong index or a mistyped key.
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        Users being misled by a wrong index that gives missing values silently.
-        Once <a href="expr.html#error-values">error values</a> exist, raising would be safe after a filter too.
-      </p>
-    </div>
-
-    <div class="decision" id="other-lookups">
-      <div class="decision-title">Other failed lookups raise</div>
-      <p>
-        <code>dict[key]</code> with an absent key raises, as in Hail&nbsp;2, and so does an index out of bounds into a string, a call or an ndarray.
-        A user who wants <code>NA</code> has <code>dict.get(key)</code>.
-        Until there are <a href="expr.html#error-values">error values</a>, this can raise for a row that a filter removes, which is why <a href="#index-out-of-bounds">an array index</a> is missing instead.
-        We accept that here, because error values come before the first release, and raising is then what we want.
-      </p>
-      <p>
-        <strong>Alternatives.</strong>
-        <code>NA</code>, as for an array.
-        It is consistent, and it hides a mistyped key.
-      </p>
-      <p>
-        <strong>Would reverse it.</strong>
-        A release without error values.
+        A release without failures, where an index that fails could end a query on a row that a filter dropped.
       </p>
     </div>
 

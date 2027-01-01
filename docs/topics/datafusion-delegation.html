@@ -306,9 +306,8 @@
     <h2 id="where-delegation-needs-care">Where delegation needs care</h2>
     <ul>
       <li><strong>Errors.</strong>
-      DataFusion has no general notion of an expression that can fail; release 56 has local lists of exceptions.
-      Moving a filter can change whether an error is raised.
-      We accept that: <a href="../modules/expr.html#errors">only a conditional is a guard</a>, and <code>CASE</code> keeps that promise for us.</li>
+      DataFusion has no general notion of an expression that can fail, and moves such expressions past the filters that protect them.
+      So <a href="../modules/expr.html#error-values">no expression we give it can end a query</a>: a failure is a column, and an operator of our own looks at it.</li>
       <li><strong>Work done twice.</strong>
       A filter on a computed column moves below the projection that computes it, and the function then runs in both.
       So an expensive kernel <a href="../modules/lower.html#kernels-under-filters">is declared volatile</a>.</li>

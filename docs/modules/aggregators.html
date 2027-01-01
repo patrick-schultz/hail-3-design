@@ -60,6 +60,8 @@ pub trait GroupedState {
     fn merge(&amp;mut self, states: &amp;[ArrayRef], groups: Groups, num_groups: usize) -&gt; Result&lt;()&gt;;
     fn partial(&amp;mut self) -&gt; Result&lt;Vec&lt;ArrayRef&gt;&gt;;  // one row of state per group
     fn finish(&amp;mut self) -&gt; Result&lt;ArrayRef&gt;;        // one result per group
+    /// The groups whose result failed, as a sum that does not fit its type. None: it cannot.
+    fn failed(&amp;self) -&gt; Option&lt;BooleanBuffer&gt; { None }
     /// Take out the first groups, if that copies no state. A group with a large state is given out this way once it is done.
     fn split(&amp;mut self, first: usize) -&gt; Option&lt;Box&lt;dyn GroupedState&gt;&gt; { None }
 }
@@ -94,6 +96,11 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
       The result of a group depends on its own rows only, never on which groups share the state.
       <code>empty</code> equals <code>finish</code> on a fresh state, and it is what DataFusion gets as the function’s <code>default_value</code>.
       An update with a value in <code>skips</code> leaves every state as it was.</li>
+      <li><em>Failures.</em>
+      An aggregator never sees <a href="expr.html#errors">an argument that failed</a>.
+      The statement gives it weight 0, and reduces the failures beside it with DataFusion’s <code>bool_or</code> or <code>min</code>.
+      Which groups <code>failed</code> names does not depend on how the rows were divided, so a state has to hold whatever a part of the rows can add up to.
+      No method ends the query on account of a value.</li>
       <li><em>Combinators.</em>
       Each equals the inner aggregator applied to the expanded input: <code>over(A)</code> on a list equals <code>A</code> on its elements, <code>each(A)</code> equals one <code>A</code> per position, whichever way a row gives its positions, <code>scatter(A)</code> equals <code>each(A)</code> on lists with an element for every position, <code>at(A)</code> equals <code>scatter(A)</code> on lists of one element, <code>runs(A)</code> equals <code>A</code> at every position each run covers.</li>
       <li><em>Groups.</em>

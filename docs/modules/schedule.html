@@ -982,6 +982,21 @@ collect F1</code></pre>
       <li><strong>Reading a field of its group at each row is a join</strong> of the groups with the rows they were made from.</li>
     </ul>
 
+    <h3 id="where-a-failure-ends-the-query">Where a failure ends the query</h3>
+    <p>
+      A statement whose expressions can <a href="expr.html#errors">fail</a> ends the query itself, unless what failed can still be dropped.
+      The pass marks such a statement with <code>carry</code>:
+    </p>
+    <pre><code>F2 [g] = { s[g] &lt;- sum(F1.x[r] // F1.y[r]), n[g] &lt;- count() }  carry s      -- a later filter may drop g
+F3 [g] = { s[g] = F2.s[G1.at[g]] }                                            -- nothing is left that could</code></pre>
+    <ul>
+      <li><strong>The rule:</strong> carry a failure if a <a href="expr.html#guards">guard</a> is left on some way from the statement to a result, and end the query otherwise.
+      For a frame with several readers, one reader with no guard is enough to end it.</li>
+      <li><strong>It is forced by the action,</strong> and depends on no size and on no other choice of the pass.</li>
+      <li><strong>It changes no result.</strong>
+      It decides when a query that will fail stops, and what a frame stores.</li>
+    </ul>
+
     <h3 id="schedule-in-steps">Later: scheduling again after a materialized frame</h3>
     <p>
       Every choice above is made before anything runs.

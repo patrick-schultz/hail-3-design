@@ -4,7 +4,7 @@ The Hail 2 layer starts by emitting a Filter for every method that filters, then
 `docs/modules/restrict.html#weights-as-restrictions` sketches the three rules `restrict` then needs.
 They were worked through on paper for a filter followed by maps, by a reduction over the same dimension or another, and for a predicate that is itself an aggregate.
 
-An expression may be evaluated, and may raise, where the keep mask is false (`docs/modules/expr.html#errors`), so the rules need not prevent it.
+An expression may be evaluated where the keep mask is false, since a failure there is dropped (`docs/modules/expr.html#guards`), so the rules need not prevent it.
 
 To do:
 

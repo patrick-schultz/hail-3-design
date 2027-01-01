@@ -40,20 +40,15 @@
     Continuous { domain: Domain },
 }
 pub enum ModelField {
-    Cells(BTreeMap&lt;Vec&lt;Coord&gt;, Value&gt;),            // a value at every combination of coordinates
+    Cells(BTreeMap&lt;Vec&lt;Coord&gt;, Result&lt;Value, Failure&gt;&gt;),   // at every combination of coordinates
     Pieces(Vec&lt;Piece&gt;),                            // (other coordinates, lo, hi, value) on a continuous dimension
     Stretches(Vec&lt;(Point, Point, Point)&gt;),         // (lo, hi, where lo goes): an index field between two continuous dimensions
 }
 pub struct ModelFrame { pub roles: BTreeMap&lt;Name, DimensionId&gt;, pub fields: BTreeMap&lt;Name, ModelField&gt; }
 
-pub enum OnError {
-    Raise,
-    Substitute(Seed),                              // a failed expression gets a generated value of its type
-}
-
-pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;ModelFrame&gt;, on_error: OnError) -&gt; Result&lt;ModelResult, EvalError&gt;;
+pub fn eval(action: &amp;Action, sources: &amp;dyn Fn(SourceId) -&gt; Vec&lt;ModelFrame&gt;) -&gt; Result&lt;ModelResult, Failure&gt;;
 /// The same, where `split` says which block each coordinate of a dimension is in.
-pub fn eval_in_blocks(action: &amp;Action, sources: …, split: Split, on_error: OnError) -&gt; Result&lt;ModelResult, EvalError&gt;;</code></pre>
+pub fn eval_in_blocks(action: &amp;Action, sources: …, split: Split) -&gt; Result&lt;ModelResult, Failure&gt;;</code></pre>
     <p>
       It evaluates expressions with <code>expr::eval</code>, one combination of coordinates at a time, and updates each aggregator from <code>aggregators</code> one value at a time.
       So it shares scalar functions and aggregators with production, and nothing else: layouts, fills, joins, kernels and loop orders are all independent.
@@ -88,15 +83,10 @@ pub fn eval_in_blocks(action: &amp;Action, sources: …, split: Split, on_error:
 
     <h3 id="correct-result">What a correct result is</h3>
     <p>
-      An action has at most one correct result, and an engine that returns a result returns that one.
-      What remains is to say what is correct when an expression failed.
-    </p>
-    <p>
-      A failed expression stands for an unknown value of its type, not missing.
-      A result is correct if it is the same whatever that value is.
-      If no result is, the action must raise.
-      So an action whose failed field nobody reads may succeed, and one that writes the failed value must raise.
-      Raising is allowed more widely than that, and what limits it is the <a href="expr.html#errors">guards</a>.
+      An action has at most one correct result, or it <a href="expr.html#errors">fails</a>, and an engine has to do the same.
+      The model keeps a failure in a field like a value, by the table of <a href="expr.html#what-fails">what fails</a>.
+      The action fails if one is in a result, or <a href="expr.html#failed-coordinates">in a key</a> that decides which coordinates there are.
+      Which of several failures is reported is left open.
     </p>
     <p>
       “At most one” has exceptions, where several results are correct:
@@ -115,15 +105,13 @@ pub fn eval_in_blocks(action: &amp;Action, sources: …, split: Split, on_error:
       Wherever a suite says two results are the same, it means this:
     </p>
     <ul>
-      <li>If the engine returns a result, it equals the model’s, up to the exceptions above.
-      If the model raises, it runs twice more with different substitutes for the failed values.
-      When those two runs differ, the engine should have raised.
-      When they agree, the engine’s result must equal theirs.</li>
-      <li>If the engine raises and the model does not, the action must contain an expression that can raise outside a guard.</li>
+      <li>If the model returns a result, the engine returns one that equals it, up to the exceptions above.</li>
+      <li>If the model fails, the engine fails.</li>
     </ul>
     <p>
-      Two substitutes agreeing does not prove that every value would, so the check can miss a wrong result but never reports a correct one.
-      Most generated actions have to be free of unguarded expressions that can raise, or the second rule hides real failures.
+      So generated actions can hold any expression that can fail.
+      Until <a href="expr.html#risks">failures are built</a>, the prototype may fail where the model does not, if the action has an expression that can fail outside a conditional.
+      If the model fails, it runs twice more with different values in place of the failed ones, and an engine that returns a result has to agree with both.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>

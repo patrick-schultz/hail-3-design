@@ -88,7 +88,7 @@ write C4 to path</code></pre>
       <code>cs</code> has a value for every cohort at every row, but Hail&nbsp;2’s dictionary holds only the cohorts that had an entry to aggregate: the key is created by the first one <em>(checked: GroupedAggregator.scala:185)</em>.
       The difference shows in the next line, since <code>qc['A']</code> raises when the key is absent <em>(checked: DictFunctions.scala:49)</em>.
       So this pipeline raises if every cohort-A entry of a row in <code>R1</code> was filtered.
-      It may also raise on account of a row the <code>AF</code> filter drops, since <a href="../modules/expr.html#errors">a filter is not a guard</a>.
+      It does not raise on account of a row the <code>AF</code> filter drops, since <a href="../modules/expr.html#guards">a filter is a guard</a>.
     </p>
 
     <h3 id="canary-1-restrict">After <code>restrict</code></h3>
@@ -286,7 +286,7 @@ write L to ld</code></pre>
       It is true exactly where a call or a reference block is.
       <code>LGT</code> is already <code>NA</code> elsewhere, and both results here skip an <code>NA</code> genotype.
       <code>hl.agg.count()</code> would need the field, because it <a href="../modules/hail2.html#entry-filtering">counts the entries that exist</a>.</li>
-      <li>Nothing here can raise, so the <a href="../modules/expr.html#errors">error contract</a> is not tested.</li>
+      <li>Nothing here can <a href="../modules/expr.html#errors">fail</a>, so this does not show how a failure is carried.</li>
     </ul>
 
     <h3 id="canary-2-restrict">After <code>restrict</code></h3>
@@ -921,7 +921,7 @@ Summary    = γ[; over(each(each(count)))(to_x, to_y)](F1)   -- one exchange</co
       A strip that crosses one is read by two tasks.</li>
       <li><strong>The check that variants are biallelic is part of a value.</strong>
       Hail&nbsp;2 wraps the row in a conditional that raises, and the layer emits the same for <code>locus</code> and <code>alleles</code>.
-      By the <a href="../modules/expr.html#errors">error contract</a> it runs only if one of them is used.
+      It <a href="../modules/expr.html#errors">fails the query</a> only if the result depends on one of them.
       Here the join uses both, and in (b) the error code uses <code>locus</code>.</li>
     </ul>
 

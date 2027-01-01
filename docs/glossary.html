@@ -81,6 +81,13 @@
         It is stored as a null, but a null in a lowered plan may also be a missing row, which reads as the fill.
         <div class="avoid"><em>Avoid:</em> null, for the logical value; filtered or absent entry, which is a convention of the <a href="modules/hail2.html#entry-filtering">Hail 2 layer</a>.</div>
       </dd>
+      <dt id="failure">Failure</dt>
+      <dd>
+        What an expression has in place of a value where it has none for its inputs, such as a division by zero.
+        It stands for an unknown value, and ends the query only if a result depends on it.
+        See <a href="modules/expr.html#errors"><code>expr</code></a>.
+        <div class="avoid"><em>Avoid:</em> error, which we keep for what ends a query or a build; <code>NA</code>, which is a value.</div>
+      </dd>
       <dt id="frame">Frame</dt>
       <dd>
         A set of fields that span exactly the same dimensions, in the same roles.
@@ -107,6 +114,10 @@
       <dt id="gather">Gather</dt>
       <dd>
         Reading a field through an index field.
+      </dd>
+      <dt id="guard">Guard</dt>
+      <dd>
+        A construct that can keep a <a href="#failure">failure</a> from the result, such as a conditional or a filter.
       </dd>
       <dt id="reduce-by">Reduce-by</dt>
       <dd>

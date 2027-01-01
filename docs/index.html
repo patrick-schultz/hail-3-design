@@ -29,7 +29,7 @@
     <ul>
       <li><strong>Users keep writing Hail&nbsp;2 Python.</strong>
       Tables, MatrixTables, BlockMatrices and VDSs keep their methods.
-      One difference they may notice: a filter no longer protects a later step from raising an error, only a conditional does (<a href="modules/expr.html#error-contract">when an error is raised</a>).</li>
+      One difference they may notice: an expression that fails on a row they drop later no longer ends the query (<a href="modules/expr.html#errors">failures</a>).</li>
       <li><strong>A Rust backend replaces the Scala one.</strong>
       It turns a pipeline into a query plan, and DataFusion optimizes and runs that plan.</li>
       <li><strong>Datasets get a new format,</strong> designed together with the backend: a directory of Vortex files.</li>
