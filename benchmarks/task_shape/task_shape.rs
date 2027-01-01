@@ -1,6 +1,8 @@
 //! Tasks that take some rows and every sample, against tasks that take some blocks of samples and many rows.
 //!
 //! `task_shape statistics SAMPLES` times two means for each sample.
+//! `task_shape filtered SAMPLES` times the mean depth of each sample over the variants with a high call rate, and over
+//! all of them.
 //! `task_shape regression SAMPLES PHENOTYPES` times the sums of a linear regression, which are for each variant and
 //! phenotype.
 //!
@@ -16,7 +18,7 @@ mod plans;
 
 use std::time::Instant;
 
-use entries::{BLOCK, Boxes, Entries, Field};
+use entries::{BLOCK, Boxes, Entries, Field, Fields};
 use plans::{Bench, Run};
 
 const REPEATS: usize = 3;
@@ -49,8 +51,12 @@ fn report(name: &str, bench: &Bench, cells: usize, held: usize) {
     if std::env::var("EXPLAIN").is_ok() {
         println!("{}", bench.explain());
     }
-    bench.run();
-    let mut runs: Vec<Run> = (0..REPEATS).map(|_| bench.run()).collect();
+    report_runs(name, || bench.run(), cells, held);
+}
+
+fn report_runs(name: &str, run: impl Fn() -> Run, cells: usize, held: usize) {
+    run();
+    let mut runs: Vec<Run> = (0..REPEATS).map(|_| run()).collect();
     runs.sort_by(|a, b| a.seconds.total_cmp(&b.seconds));
     let run = &runs[REPEATS / 2];
     let mb = |bytes: usize| bytes as f64 / 1e6;
@@ -82,8 +88,8 @@ fn statistics(samples: usize) {
     let rows = (16_384 * 1_000_000 / samples).next_multiple_of(TASKS);
     let cells = rows * samples;
     println!("two means for each of {samples} samples, over {rows} rows");
-    let full = Entries::generate(samples, samples, Field::Depth);
-    let blocked = Entries::generate(samples, BLOCK, Field::Depth);
+    let full = Entries::generate(samples, samples, &[("x", Field::Depth)]);
+    let blocked = Entries::generate(samples, BLOCK, &[("x", Field::Depth)]);
     let blocks = samples.div_ceil(BLOCK);
     let by_strips = by_rows(blocks, rows);
     let one_row = 1;
@@ -94,6 +100,45 @@ fn statistics(samples: usize) {
     report("cut by rows, merged in blocks", &bench, cells, 0);
     let bench = Bench::statistics(&blocked, by_samples(samples, rows), of_block, true);
     report("cut by samples", &bench, cells, 0);
+}
+
+fn filtered(samples: usize) {
+    // As many entries for each number of samples, so the tasks have more rows where there are fewer samples.
+    let rows = (16_384 * 1_000_000 / samples).next_multiple_of(TASKS);
+    let cells = rows * samples;
+    let in_task = rows / TASKS;
+    println!("the mean depth of {samples} samples over the {rows} rows that have enough calls");
+    println!("a task of whole rows has {in_task} of them");
+    let fields: Fields = &[("gt", Field::SomeCalls), ("dp", Field::SomeDepth)];
+    let full = Entries::generate(samples, samples, fields);
+    let blocked = Entries::generate(samples, BLOCK, fields);
+    let batch = hail_exec::df_ext::ENTRIES_IN_A_BATCH;
+    let whole = Bench::filtered(&full, by_rows(1, rows), (batch / samples).max(1), samples);
+    report("cut by rows", &whole, cells, 0);
+    let boxes = || by_samples(samples, rows);
+    let kept = Bench::kept(&blocked, boxes(), batch / BLOCK, samples);
+    let of_kept = Bench::of_kept(&blocked, boxes(), batch / BLOCK);
+    if std::env::var("EXPLAIN").is_ok() {
+        println!("{}{}", kept.explain(), of_kept.explain());
+    }
+    let run = || {
+        let mut first = kept.run();
+        plans::set_kept(&first.result, rows);
+        let second = of_kept.run();
+        first.stages.extend(second.stages);
+        Run {
+            seconds: first.seconds + second.seconds,
+            stages: first.stages,
+            last: second.last,
+            peak: first.peak.max(second.peak),
+            ..second
+        }
+    };
+    report_runs("cut by samples", run, cells, 0);
+    let of_all = Bench::mean(&full, by_rows(1, rows), (batch / samples).max(1), false);
+    report("every row, cut by rows", &of_all, cells, 0);
+    let of_all = Bench::mean(&blocked, boxes(), batch / BLOCK, true);
+    report("every row, cut by samples", &of_all, cells, 0);
 }
 
 fn regression(samples: usize, phenotypes: usize) {
@@ -107,8 +152,8 @@ fn regression(samples: usize, phenotypes: usize) {
     let cells = rows * samples;
     println!("sums for {phenotypes} phenotypes of {samples} samples, over {rows} rows");
     let start = Instant::now();
-    let full = Entries::generate(samples, samples, Field::Calls);
-    let blocked = Entries::generate(samples, BLOCK, Field::Calls);
+    let full = Entries::generate(samples, samples, &[("x", Field::Calls)]);
+    let blocked = Entries::generate(samples, BLOCK, &[("x", Field::Calls)]);
     plans::phenotypes(samples, phenotypes);
     eprintln!("generated in {:.1} s", start.elapsed().as_secs_f64());
     // Of every sample for a worker, or of a block for each task.
@@ -139,7 +184,8 @@ fn main() {
     let number = |i: usize| args[i].parse::<usize>().unwrap();
     match args[1].as_str() {
         "statistics" => statistics(number(2)),
+        "filtered" => filtered(number(2)),
         "regression" => regression(number(2), number(3)),
-        other => panic!("{other} is not statistics or regression"),
+        other => panic!("{other} is not statistics, filtered or regression"),
     }
 }

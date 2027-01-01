@@ -25,14 +25,106 @@
       What comes next, and why, is in <a href="../issues/epic-core-design.md">the plan</a>.
     </p>
 
+    <h2 id="why">What this design can do that Hail 2 cannot</h2>
+    <p>
+      Hail&nbsp;2 has a MatrixTable, a BlockMatrix and a VDS, each with its own storage, methods and way to split work.
+      Hail&nbsp;3 has one representation, fields over dimensions, and is designed to choose for each query how data is laid out and how work is split.
+      Most of what follows comes from that.
+    </p>
+    <p>
+      It is also fast.
+      The prototype ran <a href="modules/engine.html#against-hail-2">dense queries</a> 11 to 28 times as fast as Hail&nbsp;2, and <a href="modules/engine.html#sparse-against-hail-2">three methods on a VDS</a> 34 to 280 times as fast.
+      A <a href="modules/engine.html#relatedness-against-hail-2">relatedness matrix</a> was 3 to 9 times as fast on 18 threads, and about 10% slower on one.
+      On Parquet files the dense queries were 2.5 to 15 times as fast, and the Vortex format, which decodes faster, gives another 2 to 5 times.
+      The methods on a VDS probably gain because they do work for each stored reference block, where Hail&nbsp;2 does it for each sample at each locus where a block starts.
+      All of this is on generated data, in memory, on one laptop: servers and cloud storage come next.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>The design can</th>
+            <th>Hail&nbsp;2</th>
+            <th>In the prototype</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Split work by samples as well as by variants, whichever suits the query</td>
+            <td>Splits a MatrixTable by variants only</td>
+            <td><strong>Partly.</strong>
+            A relatedness matrix of more than about 23,000 samples is split both ways.
+            For other queries we timed <a href="topics/one-query.html#split-by-samples">hand-written plans</a>.</td>
+          </tr>
+          <tr>
+            <td>Have more dimensions than variants and samples, such as phenotypes or alleles, in one dataset</td>
+            <td>Keeps them as arrays inside a field, which the user has to keep aligned</td>
+            <td><strong><a href="modules/layout.html#more-than-two-dimensions">Designed</a>.</strong>
+            What runs has two at a time, which can be others, such as exons and samples.</td>
+          </tr>
+          <tr>
+            <td>Multiply entries as a matrix in the same query as everything else, missing values included</td>
+            <td>Goes through a BlockMatrix for relatedness and most other products: a separate type, of numbers with none missing, written to disk first</td>
+            <td><strong>Runs</strong> for a <a href="topics/matrix-products.html">relatedness matrix</a></td>
+          </tr>
+          <tr>
+            <td>Query the sparse data of a VDS like any other, with work only for the blocks that are stored</td>
+            <td>Has two MatrixTables that special methods combine, and does work for each sample at each locus where a block starts</td>
+            <td><strong>Runs</strong> for <a href="topics/continuous-dimensions.html">three methods</a></td>
+          </tr>
+          <tr>
+            <td>Adapt while a query runs: a worker takes more work as it finishes, and saves its progress, and the sizes measured in one stage shape the plan of the next</td>
+            <td>Cuts the tasks before a stage runs, and starts a failed one again from its beginning.
+            Only some steps adapt, such as a sort.</td>
+            <td><strong>Designed</strong> for <a href="modules/distributed.html#work-at-run-time">the work of a task</a>.
+            Planning again between stages is an <a href="modules/schedule.html#schedule-in-steps">open decision</a>.</td>
+          </tr>
+          <tr>
+            <td>Choose how to join from the size of the table</td>
+            <td>Shuffles to join on a row field that is not the key, unless the user turns a small table into an <code>hl.literal</code>, which was 3 to 4 times as fast in <a href="modules/engine.html#against-hail-2">our test</a></td>
+            <td><strong>Runs</strong></td>
+          </tr>
+          <tr>
+            <td>Read only the entry fields that a query uses, and skip data by any row field</td>
+            <td>Reads every entry field, and skips data only by the key</td>
+            <td><strong>Runs</strong></td>
+          </tr>
+          <tr>
+            <td>Carry on when a value fails that the result does not need</td>
+            <td>Ends the query, even if the row is filtered out afterwards</td>
+            <td><strong><a href="modules/expr.html#errors">Designed</a></strong></td>
+          </tr>
+          <tr>
+            <td>Show a user each stage of a plan, as text that our tests also run</td>
+            <td>Writes its plans to a log, for developers</td>
+            <td><strong>Runs</strong> (<a href="topics/one-query.html">an example</a>)</td>
+          </tr>
+          <tr>
+            <td>Store datasets in files that other tools can open</td>
+            <td>Has a native format that only Hail reads, so other tools need an export</td>
+            <td><strong>Runs</strong>, with Parquet and Vortex files</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Part of this list is in the backend only.
+      Users still write Hail&nbsp;2 Python, which has no way to ask for a phenotype dimension or to multiply a MatrixTable, and <a href="modules/hail-python.html#python-surface">what a new Python interface should be</a> is an open decision.
+      So is whether <a href="modules/functions.html#python-functions">Python functions</a>, such as SciPy’s, can be called inside a query.
+    </p>
+    <p>
+      The rest of this page says how it works, and <a href="topics/one-query.html">one query</a> follows it from end to end.
+    </p>
+
     <h2 id="what-changes">What changes, and what does not</h2>
     <ul>
-      <li><strong>Users keep writing Hail&nbsp;2 Python.</strong>
+      <li><strong>Users can keep writing Hail&nbsp;2 Python.</strong>
       Tables, MatrixTables, BlockMatrices and VDSs keep their methods.
       One difference they may notice: an expression that fails on a row they drop later no longer ends the query (<a href="modules/expr.html#errors">failures</a>).</li>
       <li><strong>A Rust backend replaces the Scala one.</strong>
       It turns a pipeline into a query plan, and DataFusion optimizes and runs that plan.</li>
-      <li><strong>Datasets get a new format,</strong> designed together with the backend: a directory of Vortex files.</li>
+      <li><strong>Datasets get a new format,</strong> designed together with the backend: a directory of Vortex files.
+      The prototype can also use Parquet.</li>
     </ul>
 
     <h2 id="core-idea">The core idea: fields over dimensions</h2>
@@ -105,57 +197,54 @@ F [row1] = { mean_dp[r1] &lt;- mean(E.DP[R1.up[r1], c]) }          # one value f
     <div class="figure">
       <div class="figure-title">From Python to workers</div>
       <div class="svg-wrap">
-        <svg viewBox="0 0 780 128" width="780" height="128" role="img" aria-label="A query goes from Python through the Hail 2 layer, restrict, schedule and lower, which are our Rust code, to DataFusion and then to the workers">
-          <rect x="112" y="6" width="444" height="116" rx="10" fill="rgba(13,148,136,0.07)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
-          <text x="334" y="24" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">Our Rust code</text>
-
-          <rect x="8" y="36" width="92" height="72" rx="7" fill="rgba(37,99,235,0.08)" stroke="var(--chart-1, #2563eb)" stroke-width="1.4" />
-          <text x="54" y="59" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">Python</text>
-          <text x="54" y="78" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Hail 2</text>
-          <text x="54" y="92" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">methods</text>
-
-          <rect x="120" y="36" width="92" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
-          <text x="166" y="59" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">Hail 2 layer</text>
-          <text x="166" y="78" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">turns calls</text>
-          <text x="166" y="92" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">into frames</text>
-
-          <rect x="232" y="36" width="92" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
-          <text x="278" y="59" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">restrict</text>
-          <text x="278" y="78" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">reads only</text>
-          <text x="278" y="92" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">what is used</text>
-
-          <rect x="344" y="36" width="92" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
-          <text x="390" y="59" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">schedule</text>
-          <text x="390" y="78" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">sets loop order</text>
-          <text x="390" y="92" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">and tasks</text>
-
-          <rect x="456" y="36" width="92" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
-          <text x="502" y="59" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">lower</text>
-          <text x="502" y="78" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">translates,</text>
-          <text x="502" y="92" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">decides nothing</text>
-
-          <rect x="568" y="36" width="92" height="72" rx="7" fill="rgba(124,58,237,0.08)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.4" />
-          <text x="614" y="59" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">DataFusion</text>
-          <text x="614" y="78" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">optimizes and</text>
-          <text x="614" y="92" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">plans</text>
-
-          <rect x="680" y="36" width="92" height="72" rx="7" fill="rgba(217,119,6,0.08)" stroke="var(--chart-3, #d97706)" stroke-width="1.4" />
-          <text x="726" y="59" text-anchor="middle" font-size="12" font-weight="700" fill="var(--warning, #b45309)">Workers</text>
-          <text x="726" y="78" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">run DataFusion</text>
-          <text x="726" y="92" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">plans as tasks</text>
-
-          <line x1="100" y1="72" x2="112" y2="72" stroke="var(--muted-foreground, #475569)" stroke-width="1.6" />
-          <polygon points="119,72 111,67.5 111,76.5" fill="var(--muted-foreground, #475569)" />
-          <line x1="212" y1="72" x2="224" y2="72" stroke="var(--muted-foreground, #475569)" stroke-width="1.6" />
-          <polygon points="231,72 223,67.5 223,76.5" fill="var(--muted-foreground, #475569)" />
-          <line x1="324" y1="72" x2="336" y2="72" stroke="var(--muted-foreground, #475569)" stroke-width="1.6" />
-          <polygon points="343,72 335,67.5 335,76.5" fill="var(--muted-foreground, #475569)" />
-          <line x1="436" y1="72" x2="448" y2="72" stroke="var(--muted-foreground, #475569)" stroke-width="1.6" />
-          <polygon points="455,72 447,67.5 447,76.5" fill="var(--muted-foreground, #475569)" />
-          <line x1="548" y1="72" x2="560" y2="72" stroke="var(--muted-foreground, #475569)" stroke-width="1.6" />
-          <polygon points="567,72 559,67.5 559,76.5" fill="var(--muted-foreground, #475569)" />
-          <line x1="660" y1="72" x2="672" y2="72" stroke="var(--muted-foreground, #475569)" stroke-width="1.6" />
-          <polygon points="679,72 671,67.5 671,76.5" fill="var(--muted-foreground, #475569)" />
+        <svg viewBox="-2 0 784 112" width="784" height="112" role="img" aria-label="A query goes from Python through the Hail 2 layer, restrict, schedule and lower, which are our Rust code, to DataFusion’s planner. Our distributed step cuts the plan into tasks, and DataFusion’s engine runs each one on a worker.">
+          <rect x="98" y="2" width="388" height="106" rx="10" fill="rgba(13,148,136,0.07)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
+          <text x="292" y="20" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">Our Rust code</text>
+          <rect x="490" y="2" width="94" height="106" rx="10" fill="rgba(124,58,237,0.07)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.2" />
+          <text x="537" y="20" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-4, #7c3aed)">DataFusion</text>
+          <rect x="588" y="2" width="94" height="106" rx="10" fill="rgba(13,148,136,0.07)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
+          <text x="635" y="20" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">Our Rust code</text>
+          <rect x="686" y="2" width="94" height="106" rx="10" fill="rgba(124,58,237,0.07)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.2" />
+          <text x="733" y="20" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-4, #7c3aed)">DataFusion</text>
+          <rect x="4" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.4" />
+          <text x="47" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">Python</text>
+          <text x="47" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">Hail 2</text>
+          <text x="47" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">methods</text>
+          <rect x="102" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="145" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">Hail 2 layer</text>
+          <text x="145" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">turns calls</text>
+          <text x="145" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">into frames</text>
+          <polygon points="101,66 93,61.5 93,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="200" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="243" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">restrict</text>
+          <text x="243" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">reads only</text>
+          <text x="243" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">what is used</text>
+          <polygon points="199,66 191,61.5 191,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="298" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="341" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">schedule</text>
+          <text x="341" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">sets loop order</text>
+          <text x="341" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">and tasks</text>
+          <polygon points="297,66 289,61.5 289,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="396" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="439" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">lower</text>
+          <text x="439" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">translates,</text>
+          <text x="439" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">decides nothing</text>
+          <polygon points="395,66 387,61.5 387,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="494" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.4" />
+          <text x="537" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">Planner</text>
+          <text x="537" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">optimizes</text>
+          <text x="537" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">the plan</text>
+          <polygon points="493,66 485,61.5 485,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="592" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="635" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">distributed</text>
+          <text x="635" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">cuts the plan</text>
+          <text x="635" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">into tasks</text>
+          <polygon points="591,66 583,61.5 583,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="690" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.4" />
+          <text x="733" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">Engine</text>
+          <text x="733" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">runs each task</text>
+          <text x="733" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">on a worker</text>
+          <polygon points="689,66 681,61.5 681,70.5" fill="var(--muted-foreground, #475569)" />
         </svg>
       </div>
     </div>
@@ -164,9 +253,10 @@ F [row1] = { mean_dp[r1] &lt;- mean(E.DP[R1.up[r1], c]) }          # one value f
       In the example, only <code>AF</code> and <code>DP</code> are read for <code>mean_dp</code>, and <code>DP</code> only at the kept rows.</li>
       <li><a href="modules/schedule.html"><code>schedule</code></a> chooses the loop order and how the work is split into tasks, and writes both into the frames.</li>
       <li><a href="modules/lower.html"><code>lower</code></a> translates the scheduled frames to a DataFusion logical plan.</li>
-      <li>DataFusion does the rest: pushdown into the scans, joins, streaming aggregates, sorts.
+      <li>DataFusion’s planner does the rest: pushdown into the scans, joins, streaming aggregates, sorts.
       We add <a href="modules/functions.html">functions</a> that work on whole blocks of entries, <a href="modules/aggregators.html">Hail’s aggregators</a>, and a few <a href="modules/df_ext.html">operators</a> it has no equivalent of.</li>
-      <li><a href="modules/distributed.html"><code>distributed</code></a> cuts the finished plan into stages of tasks, which exchange files through object storage.</li>
+      <li><a href="modules/distributed.html"><code>distributed</code></a> cuts the finished plan into stages of tasks.
+      DataFusion’s engine runs each task on a worker, and the stages exchange files.</li>
     </ul>
     <p>
       We have an IR of our own because DataFusion sees only flat tables.
@@ -193,16 +283,16 @@ F [row1] = { mean_dp[r1] &lt;- mean(E.DP[R1.up[r1], c]) }          # one value f
 
     <h2 id="risks">What could sink it</h2>
     <ul>
-      <li><strong>The choices of <code>schedule</code> have not been run.</strong>
-      The prototype has one loop order, so when to use another, and how to shape the tasks for it, is known <a href="modules/schedule.html#risks">on paper only</a>.</li>
+      <li><strong><code>schedule</code> makes few of its choices yet.</strong>
+      For dense entries the prototype has one loop order and one shape of task.
+      The others were timed <a href="modules/schedule.html#why-cut-the-columns">as hand-written plans</a>, and the rules for choosing between them are not built.</li>
       <li><strong><code>lower</code> may not stay mechanical.</strong>
       One general statement replaces a long list of node kinds, so <code>lower</code> has to recognize its many forms.
       It does for what is built: the dense forms, lookups in tables, groups of rows, dense calls from a VDS, and a matrix product in blocks.
       The fallback is <a href="modules/frames.html#frames-first">fewer, more specific nodes</a>.</li>
       <li><strong>Speed and memory are only partly measured.</strong>
-      The prototype’s dense pipelines are <a href="modules/engine.html#against-hail-2">2.5 to 4 times as fast as Hail&nbsp;2</a> on one thread, and close to a hand-written loop.
-      Making dense calls from a VDS takes <a href="topics/walkthroughs.html#dense-calls-against-a-sweep">1.4 to 1.8 times as long</a> as such a loop.
-      Joins were measured only <a href="modules/lower.html#large-tables-are-joined">on their own</a>.
+      Every comparison with Hail&nbsp;2 is on generated data, in memory, on one laptop.
+      Making dense calls from a VDS takes <a href="topics/walkthroughs.html#dense-calls-against-a-sweep">1.4 to 1.8 times as long</a> as a hand-written loop.
       The <a href="../issues/run-the-first-experiments.md">first experiments</a> cover the rest.</li>
       <li><strong>DataFusion has to keep our tasks and sort orders.</strong>
       It did in <a href="topics/physical-planning.html#plans-built">small plans we built on release 56</a>.
@@ -215,7 +305,8 @@ F [row1] = { mean_dp[r1] &lt;- mean(E.DP[R1.up[r1], c]) }          # one value f
 
     <h2 id="where-to-read-next">Where to read next</h2>
     <p>
-      Start with <a href="topics/walkthroughs.html#canary-1-chained-multi-dimension-qc">Canary 1</a>, a QC pipeline followed from Python to its DataFusion plan, and keep the <a href="glossary.html">glossary</a> at hand.
+      Start with <a href="topics/one-query.html">One query, from Python to the workers</a>, which follows a small QC query through every stage.
+      The <a href="topics/walkthroughs.html">walkthroughs</a> follow larger ones, and the <a href="glossary.html">glossary</a> has the terms.
       After that, by question:
     </p>
     <div class="table-wrap">

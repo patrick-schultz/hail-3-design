@@ -47,6 +47,7 @@ mt = mt.filter_rows(mt.cr &gt; 0.95)
 mt = mt.annotate_cols(dp=hl.agg.mean(mt.DP))
 mt.rows().collect()                              # a list of hl.Struct
 mt.cols().collect()                              # in the order of the column key
+mt.cols().explain()                              # the text of every stage, from frames to DataFusion’s plans
 
 genes = hl.read_table(genes_path)                # its key is name
 mt = mt.filter_rows(hl.is_defined(genes[mt.gene]))

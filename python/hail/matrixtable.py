@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, fields
 from typing import Any
 
 from . import _bridge
@@ -129,6 +130,36 @@ class Table:
     def collect(self) -> list[Struct]:
         """Every row. This runs the pipeline."""
         return [of_arrow(row) for batch in self._table.collect() for row in batch.to_pylist()]
+
+    def explain(self, physical: bool = False) -> Explanation:
+        """How `collect` would run: the frames of this pipeline, and what each pass makes of them.
+
+        With `physical`, also the plans that DataFusion runs. To know them it has to compute every
+        frame that is materialized, which can take as long as `collect`.
+        """
+        return Explanation(*self._table.explain(physical))
+
+
+@dataclass(frozen=True, repr=False)
+class Explanation:
+    """Every stage of a query, as text."""
+
+    frames: str
+    """What the methods of Hail 2 became."""
+    restricted: str
+    """The same, without what nothing reads, and with filters moved toward the reads."""
+    scheduled: str
+    """The same, with the layouts and the tasks."""
+    logical: str
+    """A DataFusion plan for each materialized frame, and one for the result."""
+    physical: str | None
+    """The plans that DataFusion runs, if they were asked for."""
+
+    def __str__(self) -> str:
+        stages = ((field.name, getattr(self, field.name)) for field in fields(self))
+        return "\n\n".join(f"=== {name}\n{text.strip()}" for name, text in stages if text)
+
+    __repr__ = __str__
 
 
 def read_matrix_table(path: str | os.PathLike[str]) -> MatrixTable:

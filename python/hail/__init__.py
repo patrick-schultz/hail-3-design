@@ -29,6 +29,7 @@ from .expr import (
     tstr,
 )
 from .matrixtable import (
+    Explanation,
     GroupedMatrixTable,
     MatrixTable,
     Table,
@@ -41,6 +42,7 @@ from .struct import Struct
 
 __all__ = [
     "BlockMatrix",
+    "Explanation",
     "Expression",
     "GroupedMatrixTable",
     "HailError",

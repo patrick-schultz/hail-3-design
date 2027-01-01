@@ -31,8 +31,8 @@ fn keyed(names: &[&str]) -> DimensionKind {
 impl Example {
     fn new() -> Example {
         use HailType::{Bool, Call, Float64, Int32, Str};
-        let paths = ["data", "vds", "genes", "sites", "exons"];
-        let [data, vds, genes, sites, exons] = paths.map(|path| SourceId {
+        let paths = ["data", "vds", "genes", "sites", "exons", "mt"];
+        let [data, vds, genes, sites, exons, mt] = paths.map(|path| SourceId {
             path: path.into(),
             version: "1".into(),
         });
@@ -48,7 +48,9 @@ impl Example {
         let site = Dimension::read(&sites, "site", keyed(&["locus"]));
         let exon = Dimension::read(&exons, "exon", keyed(&["start", "end"]));
         let variant = Dimension::read(&vds, "variant", variants);
-        let sample = Dimension::read(&vds, "sample", unkeyed);
+        let sample = Dimension::read(&vds, "sample", unkeyed.clone());
+        let position = Dimension::read(&mt, "row", keyed(&["position"]));
+        let person = Dimension::read(&mt, "col", unkeyed.clone());
         let genome = Dimension::continuous(
             "genome",
             Domain {
@@ -103,6 +105,20 @@ impl Example {
                 "T",
                 vec![&exon],
                 vec![("start", Int32), ("end", Int32), ("size", Int32)],
+            ),
+            // What `python/examples/one_query.py` writes.
+            (
+                &mt,
+                "rows",
+                vec![&position],
+                vec![("position", Int32), ("rsid", Str), ("AF", Float64)],
+            ),
+            (&mt, "cols", vec![&person], vec![("s", Str), ("pop", Str)]),
+            (
+                &mt,
+                "entries",
+                vec![&position, &person],
+                vec![("GT", Call), ("DP", Int32), ("GQ", Int32)],
             ),
             (&vds, "R", vec![&variant], of_rows()),
             (&vds, "C", vec![&sample], of_cols()),
@@ -322,6 +338,24 @@ fn the_examples_on_the_pages_can_be_read() {
         }
     }
     assert!(wrong.is_empty(), "\n{wrong}");
+}
+
+/// The page that follows one query shows each stage of it, without the version of the dataset.
+#[test]
+fn the_stages_of_one_query_are_what_the_passes_make() {
+    let example = Example::new();
+    let blocks = blocks();
+    let shows = |id, printed: String| {
+        let printed = printed.replace("mt@1.", "mt.");
+        assert_eq!(printed.trim_end(), with_id(&blocks, id));
+    };
+    let action = with_id(&blocks, "one-query-frames");
+    let action = Action::parse(action, &example.frames).unwrap();
+    shows("one-query-frames", action.to_string());
+    let action = restrict(&action).unwrap();
+    shows("one-query-restricted", action.to_string());
+    let scheduled = schedule(&action, &example, Limits::default()).unwrap();
+    shows("one-query-scheduled", scheduled.to_string());
 }
 
 #[test]

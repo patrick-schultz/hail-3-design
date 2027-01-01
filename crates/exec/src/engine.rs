@@ -14,7 +14,7 @@ use datafusion::datasource::listing::ListingTableUrl;
 use datafusion::execution::SessionStateBuilder;
 use datafusion::object_store::ObjectStore;
 use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
-use datafusion::physical_plan::ExecutionPlan;
+use datafusion::physical_plan::{ExecutionPlan, displayable};
 use datafusion::prelude::{SessionConfig, SessionContext};
 use hail_core::frames::{Action, FrameError, FrameKind, ScheduledAction};
 use hail_core::layout::Layout;
@@ -55,6 +55,33 @@ pub enum EngineError {
 pub struct Output {
     pub layout: Layout,
     pub batches: Vec<RecordBatch>,
+}
+
+/// Every stage of a query, as text.
+#[derive(Clone, Debug)]
+pub struct Explanation {
+    /// The frames as the front end wrote them.
+    pub frames: String,
+    pub restricted: String,
+    pub scheduled: String,
+    /// A DataFusion plan for each materialized frame, and then one for the result.
+    pub logical: String,
+    /// The same plans, as DataFusion runs them.
+    pub physical: Option<String>,
+}
+
+/// Plans under the names that later ones read them by.
+fn titled(plans: impl IntoIterator<Item = String>) -> String {
+    let mut plans: Vec<String> = plans.into_iter().collect();
+    let last = plans.len() - 1;
+    for (i, plan) in plans.iter_mut().enumerate() {
+        let title = match i == last {
+            true => "result".to_string(),
+            false => format!("materialized_{i}"),
+        };
+        *plan = format!("{title}:\n{}", plan.trim_end());
+    }
+    plans.join("\n\n")
 }
 
 /// A session, which runs in this process unless it is given workers. Paths are of the local file
@@ -202,6 +229,38 @@ impl Engine {
     pub async fn lower(&self, action: &Action) -> Result<Lowered, EngineError> {
         let (scheduled, datasets) = self.schedule(action).await?;
         Ok(lower(&scheduled, &datasets).map_err(PlanError::from)?)
+    }
+
+    /// What each pass makes of an action on stored datasets. The physical plans are made only if they are
+    /// asked for, because that runs every materialized frame.
+    pub async fn explain(
+        &self,
+        action: &Action,
+        physical: bool,
+    ) -> Result<Explanation, EngineError> {
+        let restricted = restrict(action).map_err(PlanError::from)?;
+        let (scheduled, datasets) = self.schedule(action).await?;
+        let lowered = lower(&scheduled, &datasets).map_err(PlanError::from)?;
+        let steps = lowered.materialized.iter().map(|(step, _)| step);
+        let steps = steps.chain([&lowered.action]);
+        let logical = titled(steps.map(|step| step.plan.display_indent().to_string()));
+        let physical = match physical {
+            true => {
+                let plans = self.physical_plans(&lowered).await?;
+                let plans = plans
+                    .iter()
+                    .map(|plan| displayable(plan.as_ref()).indent(false).to_string());
+                Some(titled(plans))
+            }
+            false => None,
+        };
+        Ok(Explanation {
+            frames: action.to_string(),
+            restricted: restricted.to_string(),
+            scheduled: scheduled.to_string(),
+            logical,
+            physical,
+        })
     }
 
     /// The schedule of an action on stored datasets, and those datasets.

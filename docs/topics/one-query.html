@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>One query, from Python to the workers · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Start here</div>
+      </div>
+      <h1>One query, from Python to the workers</h1>
+      <p class="subtitle">
+        A Hail&nbsp;3 query says what to compute and leaves open how.
+        Later passes decide how, and each choice can be read: here the prototype makes the plan that Hail&nbsp;2 would use, and the same query could also be split by samples.
+      </p>
+    </header>
+
+    <p>
+      This page follows one small query from Python to the workers.
+      Everything shown comes from a real run of the prototype, shortened where noted, except for one marked sketch.
+      By the end you will know what a frame is, and who decides what.
+    </p>
+
+    <h2 id="the-query">The query says what to compute, and not how</h2>
+    <p>
+      The query computes each sample’s mean read depth over common variants with a high call rate.
+      Here <code>AF</code> is allele frequency (how common the alternate allele is), <code>DP</code> is read depth (how many sequencing reads cover a site in a sample), and call rate is the share of samples with a genotype, <code>GT</code>, at a variant:
+    </p>
+    <pre><code>mt = hl.read_matrix_table(path)
+mt = mt.filter_rows(mt.AF &gt; 0.01)
+mt = mt.annotate_rows(call_rate=hl.agg.fraction(hl.is_defined(mt.GT)))
+mt = mt.filter_rows(mt.call_rate &gt; 0.95)
+mt = mt.annotate_cols(mean_dp=hl.agg.mean(mt.DP))
+mt.cols().collect()</code></pre>
+    <p>
+      The query aggregates both ways: call rate runs across samples to pick the variants, and mean depth runs across those variants.
+      Split by variants, call rate finishes inside a task and mean depth needs a merge; split by samples, it is the other way round.
+      Hail&nbsp;2 always splits a MatrixTable by variants, whereas here the query does not say and a later pass decides.
+    </p>
+    <p>
+      The dataset is generated: 4,000 variants by 300 samples in four Parquet files (2,748 pass <code>AF</code>; 1,789 pass call rate).
+      <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/python/examples/one_query.py"><code>python/examples/one_query.py</code></a> writes it as Parquet files with the prototype’s own description of the dataset, because <code>hl.read_matrix_table</code> keeps the Hail&nbsp;2 name but cannot read Hail&nbsp;2’s <code>.mt</code> files.
+      <code>print(mt.cols().explain())</code> shows every stage up to DataFusion’s logical plans; <code>explain(physical=True)</code> adds the physical ones, and takes about as long as the query because it has to run most of it.
+    </p>
+
+    <div class="figure">
+      <div class="figure-title">What each stage does to this query</div>
+      <div class="svg-wrap">
+        <svg viewBox="-2 0 784 112" width="784" height="112" role="img" aria-label="The query goes from Python to frames, then through restrict, schedule and lower to DataFusion’s planner. Our distributed step cuts the plan into tasks, and DataFusion’s engine runs each one.">
+          <rect x="98" y="2" width="388" height="106" rx="10" fill="rgba(13,148,136,0.07)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
+          <text x="292" y="20" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">Our Rust code</text>
+          <rect x="490" y="2" width="94" height="106" rx="10" fill="rgba(124,58,237,0.07)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.2" />
+          <text x="537" y="20" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-4, #7c3aed)">DataFusion</text>
+          <rect x="588" y="2" width="94" height="106" rx="10" fill="rgba(13,148,136,0.07)" stroke="var(--chart-2, #0d9488)" stroke-width="1.2" />
+          <text x="635" y="20" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">Our Rust code</text>
+          <rect x="686" y="2" width="94" height="106" rx="10" fill="rgba(124,58,237,0.07)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.2" />
+          <text x="733" y="20" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-4, #7c3aed)">DataFusion</text>
+          <rect x="4" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.4" />
+          <text x="47" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">Python</text>
+          <text x="47" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">six lines</text>
+          <text x="47" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">of Hail 2</text>
+          <rect x="102" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="145" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">Frames</text>
+          <text x="145" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">say what</text>
+          <text x="145" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">to compute</text>
+          <polygon points="101,66 93,61.5 93,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="200" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="243" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">restrict</text>
+          <text x="243" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">drops GQ,</text>
+          <text x="243" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">rsid, position</text>
+          <polygon points="199,66 191,61.5 191,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="298" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="341" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">schedule</text>
+          <text x="341" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">one table row</text>
+          <text x="341" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">per variant</text>
+          <polygon points="297,66 289,61.5 289,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="396" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="439" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">lower</text>
+          <text x="439" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">an operator</text>
+          <text x="439" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">for each line</text>
+          <polygon points="395,66 387,61.5 387,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="494" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.4" />
+          <text x="537" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">Planner</text>
+          <text x="537" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">moves a filter</text>
+          <text x="537" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">into the scan</text>
+          <polygon points="493,66 485,61.5 485,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="592" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="635" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">distributed</text>
+          <text x="635" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">four tasks</text>
+          <text x="635" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">and a merge</text>
+          <polygon points="591,66 583,61.5 583,70.5" fill="var(--muted-foreground, #475569)" />
+          <rect x="690" y="30" width="86" height="72" rx="7" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.4" />
+          <text x="733" y="53" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">Engine</text>
+          <text x="733" y="72" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">runs each task</text>
+          <text x="733" y="86" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">on a worker</text>
+          <polygon points="689,66 681,61.5 681,70.5" fill="var(--muted-foreground, #475569)" />
+        </svg>
+      </div>
+      <div class="figure-caption">Each stage takes the same query further, and only the last one reads the entries.</div>
+    </div>
+
+    <h2 id="python-adds-frames">Each Python call adds frames, and runs nothing</h2>
+    <p>
+      As in Hail&nbsp;2, each Python call checks its types at once so a mistake fails on the line that made it; here Rust does the check.
+      Rather than a tree of MatrixTable operations, the backend builds a list of frames.
+      Reading this dataset adds three of them (a fourth frame would hold globals, which this dataset lacks):
+    </p>
+    <pre><code>cols    [col]      = read mt.cols {s, pop}
+entries [row, col] = read mt.entries {GT, DP, GQ}
+rows    [row]      = read mt.rows {position, rsid, AF}</code></pre>
+    <p>
+      Take <code>rows [row]</code>: it says <code>position</code>, <code>rsid</code>, and <code>AF</code> each have a value for every variant.
+      That introduces three ideas:
+    </p>
+    <ul>
+      <li>A <a href="../glossary.html#dimension"><strong>dimension</strong></a> is something fields vary along: <code>row</code> for variants and <code>col</code> for samples.</li>
+      <li>A <a href="../glossary.html#field"><strong>field</strong></a> has a value at every combination of coordinates of its dimensions: <code>AF</code> at every variant, <code>GT</code> at every variant and sample.</li>
+      <li>A <a href="../glossary.html#frame"><strong>frame</strong></a> is the fields sharing the same dimensions, named in square brackets.</li>
+    </ul>
+    <p>
+      In Hail&nbsp;2’s terms, these are row, column, and entry fields; a Table is one frame over one dimension.
+      Because Python turns everything into frames, the rest of the compiler has no MatrixTable, no Table, and no separate kinds of node for rows, columns, and entries.
+      Nothing has been read yet beyond the dataset’s description; execution starts at <code>collect()</code>.
+    </p>
+
+    <h2 id="a-filter-makes-a-dimension">A filter makes a new dimension</h2>
+    <p>
+      After <code>filter_rows</code>, row fields and entries must lose the same variants even though they are separate frames.
+      Hail&nbsp;3 makes the kept variants a new dimension, <code>row1</code>, and records how it maps to <code>row</code>:
+    </p>
+    <pre><code>rows1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(rows, AF &gt; 0.01)
+entries1 [row1, col] = entries.{GT, DP, GQ}[rows1.up[r1], c]</code></pre>
+    <p>
+      The braces <code>{+ up: …}</code> add an <a href="../glossary.html#index-field"><strong>index field</strong></a> called <code>up</code> to <code>rows1</code>: for each kept variant, it says which original variant in <code>row</code> it is.
+      In the second line, <code>entries.{GT, DP, GQ}</code> takes those three fields, <code>r1</code> stands for a kept variant, and <code>c</code> for a sample.
+      Like indexing a NumPy array with positions, <code>dp[up, :]</code>, that line defines the filtered entries by reading <code>entries</code> through <code>rows1.up</code>, copying nothing.
+      The note <code>(1:1, ord)</code> records that no variant repeats and the order is kept, so later stages know no sort is needed.
+      The second filter repeats this, making <code>row2</code> and <code>entries2</code>.
+    </p>
+    <p>
+      Because alignment is always written out, later passes see where rows need matching and where they already line up.
+      Groups and sorts work this way in the prototype, and lookups in a table (the common kind of join) are built too; joins and explodes are designed this way and not built.
+    </p>
+
+    <h2 id="an-aggregation-is-a-loop">An aggregation is a loop with no order</h2>
+    <p>
+      With both filters in place, the query can take its mean.
+      Here is what <code>hl.agg.mean(mt.DP)</code> in <code>annotate_cols</code> becomes:
+    </p>
+    <pre><code>F1 [col] = { a0[c] &lt;- mean(entries2.DP[r2, c]) }</code></pre>
+    <p>
+      <code>F1 [col]</code> has one value per sample <code>c</code>.
+      Inside the braces, <code>r2</code> is a variant that survived both filters and <code>c</code> is a sample, like loop indices.
+      Because <code>c</code> appears on both sides, there is one result per sample; because <code>r2</code> appears only on the right, <code>mean</code> runs over it.
+      The arrow <code>&lt;-</code>, rather than <code>=</code>, says that many values are combined into one.
+    </p>
+    <p>
+      Read it as the loop “for each variant, for each sample, add <code>DP</code> to that sample’s mean,” without saying in what order or where it runs.
+      Row aggregation swaps the roles: call rate counts over <code>c</code> and gives a result for each <code>r1</code>.
+      Annotations, aggregations, and matrix products all use statements like this one (with <code>=</code> where nothing is combined), while filters, sorts, and groups are the other kind of line, which makes a dimension.
+      (<code>a0</code> is a temporary name from the Hail&nbsp;2 layer; the next line binds it to <code>mean_dp</code>.)
+    </p>
+
+    <h2 id="restrict"><code>restrict</code> drops what nobody uses</h2>
+    <p>
+      At <code>collect()</code>, two rewriting passes run, starting with <code>restrict</code>, which asks what has to be read.
+      Each pass numbers its frames afresh, so a name like <code>F1</code> changes meaning at each stage: here the second filter is <code>F2</code>, and the mean that was <code>F1</code> is <code>F3</code>:
+    </p>
+    <pre><code>entries [row, col] = read mt.entries {GT, DP}
+rows [row] = read mt.rows {AF}
+rows1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(rows, AF &gt; 0.01)
+…
+F1 [row1] = { call_rate[r1] = F.a0[r1] / F.a1[r1] }        # shortened
+F2 [row2] {+ up: -&gt; row1 (1:1, ord)} = filter(F1, call_rate &gt; 0.95)
+F3 [col] = { a0[c] &lt;- mean(entries.DP[rows1.up[F2.up[r2]], c]) }</code></pre>
+    <p>
+      <code>GQ</code>, <code>rsid</code>, and <code>position</code> are gone because nobody asked for them.
+      Hail&nbsp;2 drops unused fields too, but reads every entry field from disk; here each field is its own column in the file, so unused bytes are skipped.
+      The frames <code>entries1</code> and <code>entries2</code> are gone too, so <code>F3</code> reads <code>entries.DP</code> directly through both index fields.
+      Read <code>rows1.up[F2.up[r2]]</code> from the inside out: kept variant, to variant that passed <code>AF</code>, to stored variant.
+      It is still the same frame language, and means the same.
+    </p>
+
+    <h2 id="schedule"><code>schedule</code> says how the work is done</h2>
+    <p>
+      Until now, the frames have said <em>what</em> to compute; <code>schedule</code> says <em>how</em>.
+      It sets the entries’ <a href="../glossary.html#layout"><strong>layout</strong></a> (which dimensions are table rows and which are nested lists), what shares one pass, and what runs first.
+      Frames are numbered afresh again, so the mean is now <code>F5</code>, and two new marks appear: a second pair of brackets and <code>@materialize</code>:
+    </p>
+    <pre><code>F [row] = read mt.rows {AF}[row], mt.entries {GT, DP}[row][col]
+F1 [row1 : kept] {+ up = coord} = filter(F, AF &gt; 0.01)
+F2 = F1 + {
+  a0[r1] &lt;- count()  where is_defined(F1.GT[r1][c])
+  a1[r1] &lt;- count()  over c in F1.GT[r1][c]
+}
+F3 = F2 + { call_rate[r1] = F2.a0[r1] / F2.a1[r1] }        # shortened
+F4 [row2 : kept] {+ up_2 = coord} = filter(F3, call_rate &gt; 0.95)
+@materialize
+F5 [] = { a0[][c] &lt;- mean(F4.DP[r2][c]) }</code></pre>
+    <p>
+      The first bracket is a table row; the second is a place in a list on that row.
+      This dataset is already stored with one row per variant and the entries as lists beside the row fields, and <code>schedule</code> keeps that: <code>[row][col]</code> means one row per variant, with <code>GT</code> and <code>DP</code> as lists over the 300 samples.
+      Putting both in the first bracket, <code>[row, col]</code>, would mean one table row per entry.
+      We expect one table row per entry to be slow, and have not measured it here.
+    </p>
+    <p>
+      Because everything about a variant sits on one table row, this schedule needs no join: <code>F</code> reads <code>AF</code> beside the entries, <code>F2</code> and <code>F3</code> compute call rate (<code>a0</code> counts the calls, and <code>a1</code> all samples), <code>F4</code> drops failing variants with their depths, and <code>F5</code> averages what is left.
+      Hail&nbsp;2 runs it the same way.
+    </p>
+    <p>
+      Four marks record how that pass runs:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>In the schedule</th>
+            <th>What it says</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>[row1 : kept]</code> and <code>up = coord</code></td>
+            <td>Remaining rows keep their old numbers, so <code>up</code> is the row number itself and takes no storage.</td>
+          </tr>
+          <tr>
+            <td><code>F2 = F1 + {…}</code></td>
+            <td>Adds columns to the rows of <code>F1</code>, so it takes no join.</td>
+          </tr>
+          <tr>
+            <td><code>F5 []</code></td>
+            <td>Empty first bracket: a single row holding 300 means, the only place variants combine and tasks meet.</td>
+          </tr>
+          <tr>
+            <td><code>@materialize</code></td>
+            <td>Computed first and held for later frames to read; here it is 300 numbers.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      A few lines after <code>F5</code> are not shown: they turn the list back into one row per sample and sort by <code>s</code>, reading no entries.
+    </p>
+    <p>
+      Erase the second brackets and these marks, and what is left is an ordinary unscheduled query that means the same, which the tests check.
+      So a different schedule can run the same query with the same answer.
+    </p>
+
+    <h2 id="split-by-samples">The same query could be split by samples</h2>
+    <p>
+      The design also stores entries in groups of 4,096 samples, which this small dataset does not need.
+      The entries then form a grid, and a task can take a slice of it in either direction.
+      Split by variants, a task has every sample of its variants.
+      It finishes their call rates, but its means cover only some of the variants, so they have to be merged.
+      Split by samples, a task has every variant for one group of samples, so its means are final.
+      Its counts of calls are not: they are first added up for each variant, and then other tasks read <code>DP</code> for the variants that are kept.
+      Hail&nbsp;2 can split a BlockMatrix both ways, and a MatrixTable only by variants.
+    </p>
+    <div class="figure">
+      <div class="figure-title">Two ways to split the entries into tasks</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 640 186" width="640" height="186" role="img" aria-label="Two grids of variants by groups of samples. In the first a task is some variants and every group. In the second a task is one group and every variant.">
+          <text x="160" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">Split by variants</text>
+          <text x="160" y="33" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">variants down, groups of samples across</text>
+          <rect x="40" y="42" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="88" y="42" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="136" y="42" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="184" y="42" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="232" y="42" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="40" y="68" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="88" y="68" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="136" y="68" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="184" y="68" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="232" y="68" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="40" y="94" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="88" y="94" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="136" y="94" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="184" y="94" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="232" y="94" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="40" y="120" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="88" y="120" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="136" y="120" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="184" y="120" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="232" y="120" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="40" y="68" width="240" height="26" fill="var(--chart-2, #0d9488)" fill-opacity="0.16" stroke="var(--chart-2, #0d9488)" stroke-width="2" />
+          <text x="160" y="85" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--chart-2, #0d9488)">one task</text>
+          <text x="160" y="164" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">call rate: finished in the task</text>
+          <text x="160" y="179" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">mean depth: merged from every task</text>
+          <text x="480" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">Split by samples</text>
+          <text x="480" y="33" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">variants down, groups of samples across</text>
+          <rect x="360" y="42" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="408" y="42" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="456" y="42" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="504" y="42" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="552" y="42" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="360" y="68" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="408" y="68" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="456" y="68" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="504" y="68" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="552" y="68" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="360" y="94" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="408" y="94" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="456" y="94" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="504" y="94" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="552" y="94" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="360" y="120" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="408" y="120" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="456" y="120" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="504" y="120" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="552" y="120" width="48" height="26" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" stroke-width="1" />
+          <rect x="408" y="42" width="48" height="104" fill="var(--chart-4, #7c3aed)" fill-opacity="0.16" stroke="var(--chart-4, #7c3aed)" stroke-width="2" />
+          <text x="432" y="98" text-anchor="middle" font-size="9" font-weight="700" fill="var(--chart-4, #7c3aed)">one task</text>
+          <text x="480" y="164" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">call rate: merged from every task</text>
+          <text x="480" y="179" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">mean depth: finished in the task</text>
+        </svg>
+      </div>
+      <div class="figure-caption">What one way finishes inside a task, the other has to merge.</div>
+    </div>
+    <p>
+      For dense entries the prototype’s <code>schedule</code> makes only the first of these, so we timed both as hand-written plans.
+      There are a million generated samples here, where the merge is largest, and no <code>AF</code> filter.
+      The second pair of rows also leaves out the call rate filter:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Query</th>
+            <th>Split by</th>
+            <th>Time</th>
+            <th>Sent</th>
+            <th>Most memory</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Mean depth over variants with a high call rate</td>
+            <td>Variants</td>
+            <td>1.4&nbsp;s</td>
+            <td>4.1&nbsp;GB</td>
+            <td>3.5&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>Mean depth over variants with a high call rate</td>
+            <td>Samples</td>
+            <td>2.6&nbsp;s</td>
+            <td>0.09&nbsp;GB</td>
+            <td>0.09&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>Mean depth over all variants</td>
+            <td>Variants</td>
+            <td>2.0&nbsp;s</td>
+            <td>4.1&nbsp;GB</td>
+            <td>3.6&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>Mean depth over all variants</td>
+            <td>Samples</td>
+            <td>0.8&nbsp;s</td>
+            <td>Nothing</td>
+            <td>0.01&nbsp;GB</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      If nothing is needed for each variant first, splitting by samples is more than twice as fast, because every mean is finished where it is computed.
+      With the call rate filter it is slower, because the counts have to be exchanged before the means can start.
+      It still sends about 45 times less and needs about 39 times less memory, so it is a way out when merging a value for each sample from every task takes too much.
+    </p>
+    <p>
+      So neither way is always right, and the choice belongs to a pass that sees the whole query, and not to the user or the file format.
+      By the design’s <a href="../modules/schedule.html#order-inside-a-box">rules</a>, a query like ours, which uses a result for each variant together with the entries of that variant, is split by variants if the merge fits in memory.
+      Choosing is designed and not built.
+    </p>
+    <p>
+      The runs went over 200 million entries in memory many times, 16 billion in all, on 18 threads of an Apple M5 Max with DataFusion 56.0.0.
+      Each plan had its entries stored the way that suits it, tasks exchanged files on a local disk, and memory is without the entries.
+      Over a network, where sending costs more, nothing is tested.
+      The <a href="../modules/schedule.html#why-cut-the-columns">measurements</a> have more sizes and what the time went to.
+    </p>
+    <details class="deep-dive" id="dd-by-samples">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">The schedule for tasks split by samples</span>
+          </div>
+          <div class="dd-preview">A sketch: the prototype does not make this one yet.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>
+          Written by hand and shortened, with fresh names (<code>R</code> for rows, <code>E</code> for entries, <code>R1</code> for the first filter).
+          Here <code>cb</code> is a group of samples and <code>c</code> a place in it, so <code>E [row, cb]</code> has a table row per variant and group, holding 4,096 entries.
+        </p>
+        <pre><code>R  [row]     = read mt.rows {AF}[row]
+E  [row, cb] = read mt.entries {GT, DP}[row, cb][c]          # a table row for each variant and group
+R1 [row1 : kept] {+ up = coord} = filter(R, AF &gt; 0.01)
+@materialize
+F  [row1] = { call_rate[r1] &lt;- fraction(is_defined(E.GT[R1.up[r1], cb][c])) }    # the groups meet here
+F1 [row2 : kept] {+ up_2 = coord} = filter(F, call_rate &gt; 0.95)
+F2 [cb] = { a0[cb][c] &lt;- mean(E.DP[R1.up[F1.up_2[r2]], cb][c]) }                 # nothing left to merge</code></pre>
+        <p>
+          <code>F</code> combines every group of a variant into one <code>call_rate</code>, so tasks exchange data here.
+          <code>F1</code> keeps the good variants, and <code>F2</code> has one row per group, <code>[cb]</code>, holding its samples’ means in <code>a0</code> with nothing to merge.
+          <code>R1.up[F1.up_2[r2]]</code> maps each kept variant <code>r2</code> back to its stored row, as in <code>restrict</code>; the frames before <code>schedule</code> are the same for both.
+          The plan that was timed differs in two ways: it has no <code>AF</code> filter, and it passes on only which variants are kept.
+        </p>
+      </div>
+    </details>
+
+    <h2 id="datafusion">DataFusion plans it</h2>
+    <p>
+      DataFusion is a Rust library that runs queries on tables, using batches of rows held column by column in Arrow’s memory format.
+      For a Hail&nbsp;2 developer, it replaces our generated code and the operators inside one task.
+      It has a planner, which this section is about, and an engine, which runs a plan; between the two, our own code <a href="#workers">cuts the plan into tasks</a>.
+      <code>lower</code> translates scheduled frames into DataFusion’s logical plan (what to compute) with no choices: each line becomes one main operator, plus a small step on the last one that gives each sample a value even if no variant is left.
+      Both plan excerpts below are shortened by hand, omitting missing-value checks and that step; read the logical plan from the bottom up:
+    </p>
+    <pre><code>Aggregate: each(mean)(DP)                                   # F5
+  Filter: call_rate &gt; 0.95                                  # F4
+    Projection: …, a0 / a1 AS call_rate                     # F3
+      Projection: …, over(count)(…) AS a0, … AS a1          # F2
+        Filter: AF &gt; 0.01                                   # F1
+          TableScan: mt.row projection=[row, AF, GT, DP]    # F</code></pre>
+    <p>
+      DataFusion knows nothing about variants or samples; it sees a table with list columns.
+      We supply the list functions: <code>over(count)</code> counts within one row’s list, and <code>each(mean)</code> keeps one mean per place across rows.
+      DataFusion 56.0.0 then turns the logical plan into a physical plan, which lists the operators that run:
+    </p>
+    <pre><code>AggregateExec: mode=Final, aggr=[each(mean)(DP)]
+  CoalescePartitionsExec                                   # where the partial results meet
+    AggregateExec: mode=Partial, aggr=[each(mean)(DP)]
+      FilterExec: call_rate &gt; 0.95
+        ProjectionExec: a0 / a1 AS call_rate, DP
+          DataSourceExec: file_groups={4 groups}, predicate=AF &gt; 0.01,
+                          projection=[DP, over(count)(…) AS a0, … AS a1]</code></pre>
+    <p>
+      DataFusion 56.0.0 did three things on its own:
+    </p>
+    <ul>
+      <li>It moved the <code>AF</code> filter into the Parquet scan, where each chunk’s smallest and largest <code>AF</code> can rule it out before reading (here every chunk has common variants, so none is skipped).</li>
+      <li>It moved the counting into the scan too.</li>
+      <li>It split the aggregation into a parallel partial pass and a final merge.</li>
+    </ul>
+    <p>
+      A test in the repo checks that a query like this one scans the entries once and joins nothing; that this plan has no sort of the entries is visible in the plan itself.
+    </p>
+    <p>
+      We timed nearly the same query, without the <code>AF</code> filter, against Hail&nbsp;0.2.139 on its Spark backend, on 49,152 generated variants by 4,000 samples, with the files already in memory, on an Apple M5 Max, with equal results (seconds; full comparison in <a href="../modules/engine.html#against-hail-2"><code>engine</code></a>):
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Threads</th>
+            <th>Hail&nbsp;2</th>
+            <th>Hand-written loop, Parquet</th>
+            <th>Hail&nbsp;3, Parquet</th>
+            <th>Hail&nbsp;3, Vortex</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>1</td>
+            <td>3.04</td>
+            <td>1.16</td>
+            <td>1.22</td>
+            <td>0.27</td>
+          </tr>
+          <tr>
+            <td>18</td>
+            <td>0.43</td>
+            <td>0.089</td>
+            <td>0.105</td>
+            <td>0.034</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      On Vortex, the format we plan to use, this is 11 and 13 times as fast as Hail&nbsp;2; on Parquet, which this page uses, it is 2.5 and 4 times as fast.
+      Most of the time goes to reading the files, so most of Vortex’s gain comes from faster decoding.
+      On the same Parquet files, the hand-written loop took 1.16&nbsp;s against our 1.22&nbsp;s on one thread, and 0.089&nbsp;s against 0.105&nbsp;s on 18, so frames and DataFusion cost little here.
+      This is a favourable case: little work per entry, data in memory, nothing measured against cloud storage.
+    </p>
+
+    <h2 id="workers">We cut the plan into tasks, and DataFusion runs each one</h2>
+    <p>
+      DataFusion runs a plan inside one process, and has no cluster.
+      So the last stage of ours, <a href="../modules/distributed.html"><code>distributed</code></a>, comes between its planner and its engine.
+      After <code>hl.init(workers=2)</code> it takes the physical plan, cuts it into tasks and sends them to worker processes, where DataFusion’s engine runs each one.
+      It cuts where partial results meet, here at the final merge: what is below is a <a href="../modules/distributed.html#stages">stage</a>, and each input part of a stage is a task.
+      The example asks for one task per file, so four Parquet files give four tasks (by default there is one per core).
+      Each reads one file, drops failing variants, keeps a sum and count for each of the 300 samples, and writes one small file, which the driver (the process that started the query) reads and merges.
+    </p>
+    <p>
+      What a task writes depends on the number of samples, and not on how many variants it read.
+      A lost worker’s task is run again by another.
+      In the prototype, workers are processes on one machine sharing a directory; object storage for the exchange is designed and not tested.
+    </p>
+
+    <h2 id="who-decides-what">Who decides what</h2>
+    <p>
+      Each stage has one kind of decision, and the next one takes it as given:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Stage</th>
+            <th>What it decides</th>
+            <th>In this query</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>restrict</code></td>
+            <td>What has to be read</td>
+            <td>Drops <code>GQ</code>, <code>rsid</code> and <code>position</code>, and reads the entries through both filters</td>
+          </tr>
+          <tr>
+            <td><code>schedule</code></td>
+            <td>The layout, how the work is split, what shares a pass, and what is computed first</td>
+            <td>One table row for each variant with its entries as lists, and tasks that have every sample</td>
+          </tr>
+          <tr>
+            <td><code>lower</code></td>
+            <td>Nothing: it translates</td>
+            <td>An operator for each line</td>
+          </tr>
+          <tr>
+            <td>DataFusion’s planner</td>
+            <td>Where filters run, and how an aggregation is split</td>
+            <td>The <code>AF</code> filter in the scan; a partial mean in each task, and one merge</td>
+          </tr>
+          <tr>
+            <td><code>distributed</code></td>
+            <td>Where the plan is cut into tasks, and when a task is run again</td>
+            <td>Four tasks, and a merge in the driver</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="checked">Every stage can be checked</h2>
+    <p>
+      Because each stage is text with a defined meaning, each can be run on its own.
+      We keep a second, deliberately simple evaluator called the <a href="../modules/model.html">model</a> that evaluates frames with nested loops: slow, and easy to believe.
+      The tests generate small random datasets and queries, requiring the model to give the same answer before and after each pass and DataFusion to match it too.
+      This catches mistakes in the passes, though it is testing on small generated data, not a proof.
+    </p>
+
+    <h2 id="what-this-leaves-out">What this query leaves out</h2>
+    <p>
+      This query kept to a dense MatrixTable and two aggregations; other pages cover what it leaves out:
+    </p>
+    <ul>
+      <li>A <strong>VDS</strong>, with sparse calls and interval reference data: <a href="continuous-dimensions.html">continuous dimensions</a>.</li>
+      <li><strong>Joins and groups</strong>: <a href="../modules/frames.html#lookup-and-join">lookups and joins</a> and <a href="../modules/schedule.html#groups-of-the-rows">groups of the rows</a> (table lookups and row groups run in the prototype).</li>
+      <li><strong>Writing a result as a dataset</strong>, which is not built.</li>
+      <li><strong>Expressions that fail and random numbers</strong>, both designed and not built: <a href="../modules/expr.html#errors">failures</a> and <a href="random-numbers.html">random numbers</a>.</li>
+    </ul>
+    <p>
+      For larger queries followed the same way, lowered by hand rather than run, see the <a href="walkthroughs.html">walkthroughs</a>.
+    </p>
+
+    <h2 id="complete-stages">The complete stages</h2>
+    <p>
+      The fold-outs hold the prototype’s complete output for this query, with the dataset’s path shortened to <code>mt</code>.
+      The excerpts above come from them, shortened by hand in the DataFusion plans and in <code>call_rate</code>, whose full line also handles a variant with no entries.
+    </p>
+    <details class="deep-dive" id="dd-frames">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">The frames that the Python calls add</span>
+          </div>
+          <div class="dd-preview">The query as the methods of Hail 2 write it.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <pre class="unscheduled" id="one-query-frames"><code>dims:
+  row : key(position)
+  col : unkeyed
+
+cols [col] = read mt.cols {s, pop}
+entries [row, col] = read mt.entries {GT, DP, GQ}
+rows [row] = read mt.rows {position, rsid, AF}
+rows1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(rows, AF &gt; 0.01)
+entries1 [row1, col] = entries.{GT, DP, GQ}[rows1.up[r1], c]
+rows2 = rows1.{position, rsid, AF}
+F [row1] = {
+  a0[r1] &lt;- count()  where is_defined(entries1.GT[r1, c])
+  a1[r1] &lt;- count()  over c in cols  for r1 in rows2
+}
+rows3 = rows2 + {
+  call_rate[r1] = if F.a1[r1] == to_int64(0) then NA: float64 else to_float64(F.a0[r1]) / to_float64(F.a1[r1])
+}
+rows4 [row2] {+ up: -&gt; row1 (1:1, ord)} = filter(rows3, call_rate &gt; 0.95)
+entries2 [row2, col] = entries1.{GT, DP, GQ}[rows4.up[r2], c]
+F1 [col] = { a0[c] &lt;- mean(entries2.DP[r2, c]) }
+cols1 = cols + { mean_dp[c] = F1.a0[c] }
+cols2 [col1 : key*(s)] {+ up: -&gt; col (1:1, onto)} = sort(cols1, s)
+cols3 = cols2.{s, pop, mean_dp}
+collect cols3</code></pre>
+      </div>
+    </details>
+
+    <details class="deep-dive" id="dd-restricted">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">After restrict</span>
+          </div>
+          <div class="dd-preview">The same query, reading only what it uses.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <pre class="unscheduled" id="one-query-restricted"><code>dims:
+  row : key(position)
+  col : unkeyed
+
+cols [col] = read mt.cols {s, pop}
+cols1 [col1 : key*(s)] {+ up: -&gt; col (1:1, onto)} = sort(cols, s)
+entries [row, col] = read mt.entries {GT, DP}
+rows [row] = read mt.rows {AF}
+rows1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(rows, AF &gt; 0.01)
+F [row1] = {
+  a0[r1] &lt;- count()  where is_defined(entries.GT[rows1.up[r1], c])
+  a1[r1] &lt;- count()  over c in cols  for r1 in rows1
+}
+F1 [row1] = {
+  call_rate[r1] = if F.a1[r1] == to_int64(0) then NA: float64 else to_float64(F.a0[r1]) / to_float64(F.a1[r1])
+}
+F2 [row2] {+ up: -&gt; row1 (1:1, ord)} = filter(F1, call_rate &gt; 0.95)
+F3 [col] = { a0[c] &lt;- mean(entries.DP[rows1.up[F2.up[r2]], c]) }
+cols2 = cols1.{s, pop} + { mean_dp[c1] = F3.a0[cols1.up[c1]] }
+collect cols2</code></pre>
+      </div>
+    </details>
+
+    <details class="deep-dive" id="dd-scheduled">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">After schedule</span>
+          </div>
+          <div class="dd-preview">The same query, with its layouts and what is computed first.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <pre class="scheduled" id="one-query-scheduled"><code>dims:
+  col : unkeyed
+  row : key(position)
+
+cols [col] = read mt.cols {s, pop}[col]
+@materialize
+cols1 [][col] = cols.{s, pop}[c] + { at[][c]: -&gt; col (1:1, onto, ord) = c }
+F [row] = read mt.rows {AF}[row], mt.entries {GT, DP}[row][col]
+F1 [row1 : kept] {+ up = coord} = filter(F, AF &gt; 0.01)
+F2 = F1 + {
+  a0[r1] &lt;- count()  where is_defined(F1.GT[r1][c])
+  a1[r1] &lt;- count()  over c in F1.GT[r1][c]
+}
+F3 = F2 + {
+  call_rate[r1] = if F2.a1[r1] == to_int64(0) then NA: float64 else to_float64(F2.a0[r1]) / to_float64(F2.a1[r1])
+}
+F4 [row2 : kept] {+ up_2 = coord} = filter(F3, call_rate &gt; 0.95)
+@materialize
+F5 [] = { a0[][c] &lt;- mean(F4.DP[r2][c]) }
+cols2 [col] = cols1.{s, pop}[][c] + { a0[c] = F5.a0[][c] }
+cols3 [col1 : key*(s)] {+ up: -&gt; col (1:1, onto)} = sort(cols2, s)
+@materialize
+cols4 [][col1] = cols3.{s, pop, a0}[c1] + { at[][c1]: -&gt; col (1:1, onto) = cols3.up[c1] }
+cols5 [col1] = cols4.{s, pop}[][c1] + { mean_dp[c1] = cols4.a0[][c1] }
+collect cols5</code></pre>
+      </div>
+    </details>
+
+    <details class="deep-dive" id="dd-logical">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">DataFusion’s logical plans</span>
+          </div>
+          <div class="dd-preview">What lower makes: a plan for each frame that is materialized, and one for the result.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <pre id="one-query-logical"><code>materialized_0:
+Projection: CASE WHEN s IS NULL THEN List([]) ELSE s END AS s, CASE WHEN pop IS NULL THEN List([]) ELSE pop END AS pop, CASE WHEN at IS NULL THEN List([]) ELSE at END AS at
+  Aggregate: groupBy=[[]], aggr=[[array_agg(mt.col.s) ORDER BY [mt.col.col ASC NULLS LAST] AS s, array_agg(mt.col.pop) ORDER BY [mt.col.col ASC NULLS LAST] AS pop, array_agg(mt.col.col) ORDER BY [mt.col.col ASC NULLS LAST] AS at]]
+    TableScan: mt.col projection=[col, s, pop]
+
+materialized_1:
+Projection: array_resize(a0, CAST(array_length((&lt;subquery&gt;)) AS Int64), Float64(NaN)) AS a0
+  Subquery:
+    Projection: materialized_0.s
+      TableScan: materialized_0
+  Aggregate: groupBy=[[]], aggr=[[each(mean)(mt.row.DP) AS a0]]
+    Filter: call_rate &gt; Float64(0.95) AND NOT isnan(call_rate)
+      Projection: mt.row.row, mt.row.AF, mt.row.GT, mt.row.DP, a0, a1, CASE WHEN a1 = CAST(Int32(0) AS Int64) IS NULL THEN Float64(NULL) ELSE CASE WHEN a1 = CAST(Int32(0) AS Int64) THEN Float64(NULL) ELSE CAST(a0 AS Float64) / CAST(a1 AS Float64) END END AS call_rate
+        Projection: mt.row.row, mt.row.AF, mt.row.GT, mt.row.DP, over(count)(zip_map(mt.row.GT, (x0) -&gt; x0 IS NOT NULL)) AS a0, count(CAST(CAST(array_length(mt.row.GT) AS Int64) AS UInt64)) AS a1
+          Filter: mt.row.AF &gt; Float64(0.01) AND NOT isnan(mt.row.AF)
+            TableScan: mt.row projection=[row, AF, GT, DP]
+
+materialized_2:
+Projection: CASE WHEN s IS NULL THEN List([]) ELSE s END AS s, CASE WHEN pop IS NULL THEN List([]) ELSE pop END AS pop, CASE WHEN a0 IS NULL THEN List([]) ELSE a0 END AS a0, CASE WHEN at IS NULL THEN List([]) ELSE at END AS at
+  Aggregate: groupBy=[[]], aggr=[[array_agg(s) ORDER BY [col ASC NULLS LAST] AS s, array_agg(pop) ORDER BY [col ASC NULLS LAST] AS pop, array_agg(a0) ORDER BY [col ASC NULLS LAST] AS a0, array_agg(up) ORDER BY [col ASC NULLS LAST] AS at]]
+    Projection: CAST(row_number() ORDER BY [s ASC NULLS LAST, col ASC NULLS LAST] ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW AS Int64) - Int64(1) AS col, s, pop, a0, col AS up
+      WindowAggr: windowExpr=[[row_number() ORDER BY [s ASC NULLS LAST, col ASC NULLS LAST] ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW]]
+        Projection: col, s, pop, a0
+          Projection: col, s, pop, a0
+            Unnest: lists[col|depth=1, s|depth=1, pop|depth=1, a0|depth=1] structs[]
+              Projection: col, s, pop, a0
+                Projection: range(Int64(0), CAST(array_length((&lt;subquery&gt;)) AS Int64), Int64(1)) AS col, (&lt;subquery&gt;) AS s, (&lt;subquery&gt;) AS pop, (&lt;subquery&gt;) AS a0
+                  Subquery:
+                    Projection: materialized_0.s
+                      TableScan: materialized_0
+                  Subquery:
+                    Projection: materialized_0.s
+                      TableScan: materialized_0
+                  Subquery:
+                    Projection: materialized_0.pop
+                      TableScan: materialized_0
+                  Subquery:
+                    Projection: materialized_1.a0
+                      TableScan: materialized_1
+                  EmptyRelation: rows=1
+
+result:
+Sort: col ASC NULLS LAST
+  Projection: col, s, pop, mean_dp
+    Projection: col, s, pop, mean_dp
+      Unnest: lists[col|depth=1, s|depth=1, pop|depth=1, mean_dp|depth=1] structs[]
+        Projection: col, s, pop, mean_dp
+          Projection: range(Int64(0), CAST(array_length((&lt;subquery&gt;)) AS Int64), Int64(1)) AS col, (&lt;subquery&gt;) AS s, (&lt;subquery&gt;) AS pop, (&lt;subquery&gt;) AS mean_dp
+            Subquery:
+              Projection: materialized_2.s
+                TableScan: materialized_2
+            Subquery:
+              Projection: materialized_2.s
+                TableScan: materialized_2
+            Subquery:
+              Projection: materialized_2.pop
+                TableScan: materialized_2
+            Subquery:
+              Projection: materialized_2.a0
+                TableScan: materialized_2
+            EmptyRelation: rows=1</code></pre>
+      </div>
+    </details>
+
+    <details class="deep-dive" id="dd-physical">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">DataFusion’s physical plans</span>
+          </div>
+          <div class="dd-preview">What runs.
+          The pass over the entries is materialized_1.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <pre id="one-query-physical"><code>materialized_0:
+ProjectionExec: expr=[CASE WHEN s@0 IS NULL THEN [] ELSE s@0 END as s, CASE WHEN pop@1 IS NULL THEN [] ELSE pop@1 END as pop, CASE WHEN at@2 IS NULL THEN [] ELSE at@2 END as at]
+  AggregateExec: mode=Single, gby=[], aggr=[array_agg(mt.col.s) ORDER BY [mt.col.col ASC NULLS LAST] as s, array_agg(mt.col.pop) ORDER BY [mt.col.col ASC NULLS LAST] as pop, array_agg(mt.col.col) ORDER BY [mt.col.col ASC NULLS LAST] as at]
+    DataSourceExec: file_groups={1 group: [[mt/col/part-00000.parquet]]}, projection=[col, s, pop], output_ordering=[col@0 ASC NULLS LAST], file_type=parquet
+
+materialized_1:
+ScalarSubqueryExec: subqueries=1
+  ProjectionExec: expr=[array_resize(a0@0, CAST(array_length(scalar_subquery(&lt;pending&gt;)) AS Int64), NaN) as a0]
+    AggregateExec: mode=Final, gby=[], aggr=[each(mean)(mt.row.DP) as a0]
+      CoalescePartitionsExec
+        AggregateExec: mode=Partial, gby=[], aggr=[each(mean)(mt.row.DP) as a0]
+          FilterExec: __common_expr_6@0 &gt; 0.95 AND NOT isnan(__common_expr_6@0), projection=[DP@1]
+            ProjectionExec: expr=[CASE WHEN __common_expr_7@0 IS NULL THEN NULL ELSE CASE WHEN __common_expr_7@0 THEN NULL ELSE CAST(a0@2 AS Float64) / CAST(a1@3 AS Float64) END END as __common_expr_6, DP@1 as DP]
+              ProjectionExec: expr=[a1@2 = 0 as __common_expr_7, DP@0 as DP, a0@1 as a0, a1@2 as a1]
+                DataSourceExec: file_groups={4 groups: [[mt/row/part-00000.parquet], [mt/row/part-00001.parquet], [mt/row/part-00002.parquet], [mt/row/part-00003.parquet]]}, projection=[DP, over(count)(zip_map(GT@1, (x0) -&gt; x0@2147483651 IS NOT NULL)) as a0, count(CAST(CAST(array_length(GT@1) AS Int64) AS UInt64)) as a1], file_type=parquet, predicate=AF@6 &gt; 0.01 AND NOT isnan(AF@6), pruning_predicate=AF_null_count@1 != row_count@2 AND AF_max@0 &gt; 0.01, required_guarantees=[]
+  DataSourceExec: partitions=1, partition_sizes=[1]
+
+materialized_2:
+ScalarSubqueryExec: subqueries=3
+  ProjectionExec: expr=[CASE WHEN s@0 IS NULL THEN [] ELSE s@0 END as s, CASE WHEN pop@1 IS NULL THEN [] ELSE pop@1 END as pop, CASE WHEN a0@2 IS NULL THEN [] ELSE a0@2 END as a0, CASE WHEN at@3 IS NULL THEN [] ELSE at@3 END as at]
+    AggregateExec: mode=Single, gby=[], aggr=[array_agg(s) ORDER BY [col ASC NULLS LAST] as s, array_agg(pop) ORDER BY [col ASC NULLS LAST] as pop, array_agg(a0) ORDER BY [col ASC NULLS LAST] as a0, array_agg(up) ORDER BY [col ASC NULLS LAST] as at]
+      SortExec: expr=[col@0 ASC NULLS LAST], preserve_partitioning=[false]
+        ProjectionExec: expr=[CAST(row_number() ORDER BY [s ASC NULLS LAST, col ASC NULLS LAST] ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW@4 AS Int64) - 1 as col, s@1 as s, pop@2 as pop, a0@3 as a0, col@0 as up]
+          BoundedWindowAggExec: wdw=[row_number() ORDER BY [s ASC NULLS LAST, col ASC NULLS LAST] ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW: Field { "row_number() ORDER BY [s ASC NULLS LAST, col ASC NULLS LAST] ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW": UInt64 }, frame: ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW], mode=[Sorted]
+            SortExec: expr=[s@1 ASC NULLS LAST, col@0 ASC NULLS LAST], preserve_partitioning=[false]
+              UnnestExec
+                ProjectionExec: expr=[range(0, CAST(array_length(__common_expr_1@0) AS Int64), 1) as col, __common_expr_1@0 as s, scalar_subquery(&lt;pending&gt;) as pop, scalar_subquery(&lt;pending&gt;) as a0]
+                  ProjectionExec: expr=[scalar_subquery(&lt;pending&gt;) as __common_expr_1]
+                    PlaceholderRowExec
+  DataSourceExec: partitions=1, partition_sizes=[1]
+  DataSourceExec: partitions=1, partition_sizes=[1]
+  DataSourceExec: partitions=1, partition_sizes=[1]
+
+result:
+ScalarSubqueryExec: subqueries=3
+  SortExec: expr=[col@0 ASC NULLS LAST], preserve_partitioning=[false]
+    UnnestExec
+      ProjectionExec: expr=[range(0, CAST(array_length(__common_expr_1@0) AS Int64), 1) as col, __common_expr_1@0 as s, scalar_subquery(&lt;pending&gt;) as pop, scalar_subquery(&lt;pending&gt;) as mean_dp]
+        ProjectionExec: expr=[scalar_subquery(&lt;pending&gt;) as __common_expr_1]
+          PlaceholderRowExec
+  DataSourceExec: partitions=1, partition_sizes=[1]
+  DataSourceExec: partitions=1, partition_sizes=[1]
+  DataSourceExec: partitions=1, partition_sizes=[1]</code></pre>
+      </div>
+    </details>
+  </article>
+</body>
+</html>

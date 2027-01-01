@@ -77,14 +77,18 @@ Write like a senior engineer explaining a plan to their team.
 - **Connect the sentences.** Each follows from the one before, and says how: because, so, but. A run of true, unconnected statements is notes; turn it into an argument, a list or a table.
 - **Headings make claims.** "A filter makes a new dimension", so that the headings alone tell the story.
 - **Every page has a take-away:** what its reader should understand or believe after reading it, in a sentence or two. Everything on the page supports it, and what does not moves to another page. An idea's problem, example, cost and decisions usually support the same one.
+- **Build a page around what is new.** Where Hail 3 does the same as Hail 2, say so in a sentence and move on.
 - **Plain words.** Use the everyday word, and a term of ours only where the exact concept matters, with its gloss at first use.
 - **A figure for a shape, a table for a comparison, code for a form.** Each is explained by the text beside it.
+- **Every name in an excerpt is explained,** before the excerpt or right beside it. Say so when a name comes to mean something else, as when a pass numbers its frames again.
 - **Length:** aim for about 1,000 words for the overview, and at most 2,500 for any other page of the guide. If a page needs more for its take-away, go over, and tell the user why it needs the length and what you would do to shorten it. Say so in the proposal if you can see it coming, and otherwise in the report.
 
 ### Claims
 
 - Check a statement about the code against the code, and take printed frames, plans and output from a run.
 - Say how far the evidence reaches: the machine, the data, the release, what was not tried. "On 4,096 generated samples" is a result; "scales well" is a hope.
+- Say what a measured gain comes from, as well as how large it is. A faster file format and a better plan are different claims.
+- Before presenting something as an advantage, check in the Hail 2 source whether Hail 2 already does it.
 - Keep what is known apart from what is expected, in words: "we measured", "we read in DataFusion 56", "we expect", "not tested".
 - Say where a claim about another project's source was checked, by file and line: (checked: groups_accumulator.rs:130).
 - State weaknesses where the reader would meet them. This is a proposal to people who will look for the holes, and naming them first earns trust.
@@ -133,6 +137,7 @@ Write fresh from the outline, reusing sentences that fit; trimming in place keep
 - Keep the meaning of the design. If a statement looks wrong or two pages disagree, report it.
 - Move decision blocks whole, with their ids.
 - When restructuring a list, table or diagram, compare the old and new items by script.
+- If another agent writes the prose, check every fact in its brief against the code before you send it. The writer has no reason to doubt the brief, so its mistakes end up on the page.
 - Repoint inbound links, which the survey lists, in pages, issues, code, readmes and `AGENTS.md`.
 
 Done when every row of the table is carried out.

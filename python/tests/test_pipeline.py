@@ -131,6 +131,24 @@ def test_the_tracer(mt, data):
     assert [col.s for col in found_cols] == [cols[i]["s"] for i in in_order]
 
 
+def test_every_stage_can_be_read(mt):
+    mt = mt.filter_rows(mt.AF > 0.01)
+    mt = mt.annotate_cols(dp=hl.agg.mean(mt.DP))
+    stages = mt.cols().explain()
+    assert "filter(rows, AF > 0.01)" in stages.frames and "gene" in stages.frames
+    # Nothing reads the other fields.
+    assert "gene" not in stages.restricted and "GT" not in stages.restricted
+    assert "[row][col]" in stages.scheduled and "[row][col]" not in stages.restricted
+    # A later plan reads a materialized frame by the name that its own plan has here.
+    assert "materialized_0:\n" in stages.logical and "TableScan: materialized_0\n" in stages.logical
+    assert "\nresult:\n" in stages.logical
+    assert stages.physical is None and "=== physical" not in str(stages)
+    stages = mt.cols().explain(physical=True)
+    assert stages.physical.count("AggregateExec: mode=Partial") == 1
+    for stage in ["frames", "restricted", "scheduled", "logical", "physical"]:
+        assert f"=== {stage}\n" in str(stages)
+
+
 def test_a_statistic_before_and_after_a_filter_of_the_columns(mt, data):
     mt = mt.annotate_rows(cr=hl.agg.fraction(hl.is_defined(mt.GT)), dp=hl.agg.mean(mt.DP))
     mt = mt.annotate_entries(above=mt.DP - mt.dp)

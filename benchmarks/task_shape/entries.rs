@@ -35,18 +35,25 @@ const STRIP: usize = 256;
 /// Rows and blocks of samples, for each task.
 pub type Boxes = Vec<(Range<usize>, Range<usize>)>;
 
-/// The field of an entry, of which there is one, since no plan here reads two.
+/// A field of an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Depth,
     Calls,
+    /// The calls where a third of the rows have too few of them, and the depth of the entries that have a call.
+    SomeCalls,
+    SomeDepth,
 }
+
+/// The fields of a table, by name.
+pub type Fields = &'static [(&'static str, Field)];
 
 pub struct Entries {
     /// How many rows are in memory.
     stored: usize,
-    /// The lists of each block, one for each row. In whole rows there is one block.
-    blocks: Vec<ListArray>,
+    fields: Fields,
+    /// The lists of each block and then of each field, one for each row. In whole rows there is one block.
+    blocks: Vec<Vec<ListArray>>,
 }
 
 /// `splitmix64`.
@@ -57,31 +64,39 @@ pub fn random(seed: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// It depends on the cell alone, so both layouts have the same data. One in 33 is missing.
+/// It depends on the cell alone, so both layouts have the same data. One in 33 is missing, or where rows differ, one
+/// in 50 or in 10.
 fn cell(row: usize, col: usize, field: Field) -> (i32, bool) {
     let bits = random(((row as u64) << 32) | col as u64);
     let unit = |bits: u64| (bits & 0xFFFF) as f64 / 65536.0;
     let value = match field {
         // About 30, and hardly ever below 10.
-        Field::Depth => {
+        Field::Depth | Field::SomeDepth => {
             let parts = (0..6).map(|i| (bits >> (40 + 4 * i) & 7) as i32);
             6 + parts.sum::<i32>() * 8 / 7
         }
         // As Hail packs it.
-        Field::Calls => {
+        Field::Calls | Field::SomeCalls => {
             let frequency = unit(random(row as u64)).powi(4) * 0.5;
             let alternate = |shift: u32| i32::from(unit(bits >> shift) < frequency);
             (alternate(0) + alternate(16)) << 3 | 4
         }
     };
-    (value, unit(bits >> 32) < 0.97)
+    let called = match field {
+        Field::Depth | Field::Calls => 0.97,
+        Field::SomeDepth | Field::SomeCalls if random(row as u64 | 1 << 61).is_multiple_of(3) => {
+            0.90
+        }
+        Field::SomeDepth | Field::SomeCalls => 0.98,
+    };
+    (value, unit(bits >> 32) < called)
 }
 
 impl Entries {
-    pub fn generate(samples: usize, width: usize, field: Field) -> Arc<Entries> {
+    pub fn generate(samples: usize, width: usize, fields: Fields) -> Arc<Entries> {
         let stored = (CELLS / samples).next_multiple_of(STRIP);
         let blocks = samples.div_ceil(width);
-        let list = |block: usize| {
+        let list = |block: usize, field: Field| {
             let cols = block * width..samples.min((block + 1) * width);
             // Many threads for whole rows, which are one list array.
             let threads = if blocks == 1 { 16 } else { 1 };
@@ -104,6 +119,12 @@ impl Entries {
             let offsets = OffsetBuffer::from_lengths(std::iter::repeat_n(cols.len(), stored));
             ListArray::new(element.into(), offsets, Arc::new(values), None)
         };
+        let list = |block| {
+            fields
+                .iter()
+                .map(|&(_, field)| list(block, field))
+                .collect::<Vec<_>>()
+        };
         let list = &list;
         let blocks: Vec<usize> = (0..blocks).collect();
         let lists = blocks.chunks(16).flat_map(|blocks| {
@@ -120,6 +141,7 @@ impl Entries {
         });
         let entries = Entries {
             stored,
+            fields,
             blocks: lists.collect(),
         };
         Arc::new(entries)
@@ -127,12 +149,15 @@ impl Entries {
 
     /// Some rows of a block, which do not cross the end of what is stored.
     fn batch(&self, block: usize, rows: Range<usize>, schema: &SchemaRef) -> RecordBatch {
-        let entries = self.blocks[block].slice(rows.start % self.stored, rows.len());
-        let columns: Vec<ArrayRef> = vec![
+        let mut columns: Vec<ArrayRef> = vec![
             Arc::new(Int64Array::from(vec![block as i64; rows.len()])),
-            Arc::new(Int64Array::from_iter_values(rows.map(|row| row as i64))),
-            Arc::new(entries),
+            Arc::new(Int64Array::from_iter_values(
+                rows.clone().map(|row| row as i64),
+            )),
         ];
+        for lists in &self.blocks[block] {
+            columns.push(Arc::new(lists.slice(rows.start % self.stored, rows.len())));
+        }
         RecordBatch::try_new(Arc::clone(schema), columns).unwrap()
     }
 }
@@ -154,7 +179,7 @@ fn tables() -> &'static RwLock<Vec<Arc<Entries>>> {
     TABLES.get_or_init(RwLock::default)
 }
 
-/// The entries as a table with `block`, `row` and `x`, cut into boxes.
+/// The entries as a table with `block`, `row` and their fields, cut into boxes.
 #[derive(Clone, Debug)]
 pub struct Scan {
     sent: Sent,
@@ -165,10 +190,13 @@ impl Scan {
     pub fn new(entries: &Arc<Entries>, boxes: Boxes, together: usize) -> Scan {
         let mut blocks: Vec<_> = boxes.iter().map(|(_, blocks)| blocks.clone()).collect();
         blocks.dedup();
-        let mut tables = tables().write().unwrap();
-        tables.push(Arc::clone(entries));
+        let table = {
+            let mut tables = tables().write().unwrap();
+            tables.push(Arc::clone(entries));
+            tables.len() - 1
+        };
         Scan::of(Sent {
-            table: tables.len() - 1,
+            table,
             is_by_block: blocks.len() == boxes.len(),
             boxes,
             together,
@@ -177,11 +205,17 @@ impl Scan {
 
     fn of(sent: Sent) -> Scan {
         let list = DataType::new_list(DataType::Int32, true);
-        let schema = Arc::new(Schema::new(vec![
+        let mut columns = vec![
             ArrowField::new("block", DataType::Int64, false),
             ArrowField::new("row", DataType::Int64, false),
-            ArrowField::new("x", list, false),
-        ]));
+        ];
+        let fields = tables().read().unwrap()[sent.table].fields;
+        columns.extend(
+            fields
+                .iter()
+                .map(|(name, _)| ArrowField::new(*name, list.clone(), false)),
+        );
+        let schema = Arc::new(Schema::new(columns));
         let count = sent.boxes.len();
         let partitioning = if sent.is_by_block {
             let block: Arc<dyn PhysicalExpr> = Arc::new(Column::new("block", 0));

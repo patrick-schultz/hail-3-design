@@ -12,6 +12,9 @@ export RAYON_NUM_THREADS=1
 for samples in 100000 1000000; do
     "$task_shape" statistics "$samples"
 done
+for samples in 10000 100000 1000000; do
+    "$task_shape" filtered "$samples"
+done
 for samples in 100000 500000; do
     for phenotypes in 1 10 100 1000; do
         "$task_shape" regression "$samples" "$phenotypes"

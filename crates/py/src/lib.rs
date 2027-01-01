@@ -23,7 +23,7 @@ use hail_core::layout::{COORDINATE, Coord, Layout};
 use hail_core::schedule::ScheduleError;
 use hail_core::types::{HailType, Name, Value};
 use hail_exec::distributed::processes::Processes;
-use hail_exec::engine::{Engine, EngineError, PlanError};
+use hail_exec::engine::{Engine, EngineError, Explanation, PlanError};
 use hail_exec::lower::LowerError;
 use hail_exec::storage::{
     Format, NewDataset, NewSparse, NewStrips, StorageError, StoredDataset, StoredFrame,
@@ -387,8 +387,23 @@ impl Table {
     fn collect(&self, py: Python<'_>) -> PyResult<Batches> {
         collect(py, self.0.collect())
     }
+
+    /// The text of each stage of collecting the table. The last is there only if it is asked for.
+    fn explain(&self, py: Python<'_>, physical: bool) -> PyResult<Stages> {
+        let (engine, action) = (engine()?, self.0.collect());
+        let explained = wait(py, async move { engine.explain(&action, physical).await })?;
+        let Explanation {
+            frames,
+            restricted,
+            scheduled,
+            logical,
+            physical,
+        } = explained.map_err(of_engine)?;
+        Ok((frames, restricted, scheduled, logical, physical))
+    }
 }
 
+type Stages = (String, String, String, String, Option<String>);
 type Batches = PyArrowType<Box<dyn RecordBatchReader + Send>>;
 
 /// Run an action. The result has its fields, and not its coordinates.
