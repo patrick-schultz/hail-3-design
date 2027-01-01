@@ -3,7 +3,7 @@
 
 Usage: survey.py docs/index.html        (run from the repo root)
 
-Words exclude figures. Links are counted per file, from pages and issues.
+Words exclude figures. Links are counted per file, from pages, issues, code and readmes.
 """
 import os
 import re
@@ -29,10 +29,10 @@ def inbound(page):
     """Return {anchor or '': set of files} for every link to `page` from another file."""
     found = {}
     files = ["README.md", "AGENTS.md"]
-    for top in ("docs", "issues"):
+    for top in ("docs", "issues", "crates", "python", "benchmarks"):
         for root, dirs, names in os.walk(top):
-            dirs[:] = [d for d in dirs if d != "background"]
-            files += [os.path.join(root, n) for n in names if n.endswith((".html", ".md"))]
+            dirs[:] = [d for d in dirs if d not in ("background", "target", ".venv")]
+            files += [os.path.join(root, n) for n in names if n.endswith((".html", ".md", ".rs", ".py"))]
     for path in files:
         if os.path.normpath(path) == page or not os.path.exists(path):
             continue

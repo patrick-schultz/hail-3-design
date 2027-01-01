@@ -8,48 +8,31 @@ The repo is public: use generated data in tests and examples, never real samples
 
 Plain git. Do not use jj here: no `jj git init`, no `jj-adopt-worktree`.
 
-## What the docs say
+## Docs
 
-- **The current design only.** Do not record how we got here, earlier versions, or what changed.
-- **Written like a senior engineer explaining a plan to their team.** Concise, clear, easy to follow, with concrete examples.
-- **Risk and remaining work are pointed out where they apply.** Say when a claim is unverified. When a claim was checked, say where: `(checked: groups_accumulator.rs:130)`.
-- **A property that holds today is not a constraint.** "The baseline has no rewrite rules" describes the design; it does not forbid adding one.
+The `dev-docs` skill says how to write docs: who the readers are, which fact goes where, and the steps.
+Use it for every page, Rust doc comment and readme.
+
 - **Statements about DataFusion are checked against its latest release,** and say which release.
 - **The design holds itself to three principles,** stated at `docs/index.html#three-principles`. `lower` matches local patterns and makes no choices, and the scheduled IR is the unscheduled one with marks that can be erased; our compiler decides nothing DataFusion could have; adapting to the data at run time is preferred over complex planning up front. A decision DataFusion could have made but we make ourselves is an exception: list it, with its reason, on `docs/topics/datafusion-delegation.html`.
+- **A property that holds today is not a constraint.** "The baseline has no rewrite rules" describes the design; it does not forbid adding one.
 
-## Pages
-
-Everything a reader opens is under `docs/`.
+Everything a reader of the guide opens is under `docs/`, which is published from `main` at https://patrick-schultz.github.io/hail-3-design/.
 
 | Path | Holds |
 | --- | --- |
-| `docs/index.html` | The overview, for a Hail developer’s first visit. Keep it to about 1,000 words; detail goes on the pages below. |
-| `docs/modules/<name>.html` | One page per module, even when the page is short. |
-| `docs/format/<name>.html` | The dataset format: what is on disk and why. |
-| `docs/topics/<name>.html` | Content that spans modules: the code structure and list of modules, walkthroughs, optimizations, cross-cutting risks. |
+| `docs/index.html` | The overview, for a Hail developer’s first visit. |
+| `docs/topics/<name>.html` | The guide. |
+| `docs/modules/<name>.html` | One page per module. The guide and the Rust docs are replacing these. Keep a page correct until its content has moved, and then delete it. |
 | `docs/glossary.html` | The glossary. |
 | `docs/background/` | Inputs not yet converted into pages. Do not edit them. |
 | `docs/assets/` | The shared stylesheet and script. |
-
-Storage and compute are designed together. The format pages describe the data on disk.
-`docs/modules/storage.html` describes only the code that reads and writes it.
-
-A module page has these sections, in this order:
-
-1. What it holds
-2. Depends on, and used by
-3. Interface (a sketch: types and signatures, just enough to be concrete)
-4. Contract
-5. Suite (how the module is tested through its interface alone)
-6. Design detail
-7. Risks and remaining work
-8. Decisions
 
 Link to another page by name, to the page and anchor. Do not refer to sections by number.
 
 ## Decisions
 
-There is no ADR directory. A decision is recorded on the page it concerns, as one anchored block:
+There is no ADR directory. A decision that spans modules is recorded on the page of the idea it concerns, as one anchored block:
 
 - a title that states the decision ("Keep our own expression tree");
 - one to three sentences: the context, the decision, the reason;
@@ -58,7 +41,9 @@ There is no ADR directory. A decision is recorded on the page it concerns, as on
 
 An open decision uses the same block, marked open.
 A question whose answer would change the design is an open decision block, even when an issue holds the work of answering it.
-The shape matches an ADR on purpose, so the blocks can be extracted into ADRs when implementation starts.
+The shape matches an ADR on purpose, so the blocks can be extracted into ADRs.
+
+A decision that only one module can see is a sentence with its reason in the Rust docs of that module.
 
 ## Work
 
@@ -73,7 +58,7 @@ Planned work is recorded in two places, and each item in only one. `tools/check.
 | Open decision | A block on the page it concerns. | A question whose answer changes the design. |
 | Issue | `issues/<slug>.md` | A piece of work with an end: an investigation, a check, a rewrite. |
 
-A page carries no status. When a change to the design leaves pages behind, list them in one issue, with what is superseded on each.
+When a change to the design leaves pages behind, list them in one issue, with what is superseded on each.
 
 An issue has a title, the question or problem, the steps, and a "Done when".
 Do not copy an issue's steps onto a page or into the readme; link to the issue.
@@ -89,7 +74,7 @@ There is no status line. An issue that exists is open; when it is done, move its
 
 ## Risks
 
-A risk is recorded on the page of the module it concerns.
+A risk is recorded where a reader meets what it concerns: on a page of the guide, or in the Rust docs of a module if only that module can see it.
 For a risk of the form "this assumption may not hold" (performance is not good enough, a dependency changes), sketch how we would handle it with changes local to that module.
 A risk whose handling is not local goes on `docs/topics/risks.html`, with the modules it would touch.
 
@@ -100,7 +85,7 @@ Its code is kept, so a module starts small but with its real interface.
 
 - **Crates.** `crates/core` holds tiers 0 and 1. The other two are on `docs/topics/code-structure.html#crates-or-modules`. The Python package is in `python/`.
 - **A module starts with a doc comment** that says what it holds and ends with what is not built yet. A form that is not built is an error that names it, never a wrong answer.
-- **The page says what the module will be, the code what it is.** When code shows the design to be wrong, change the page in the same commit.
+- **When code shows the design to be wrong,** change the page in the same commit.
 - **A suite tests a module through its interface alone,** in `crates/core/src/tests/<module>.rs`. Prefer a law over generated input to a list of cases. Generators are in the `testing` module.
 - **After writing a property, check that it can fail:** look at what the generator produces, and break the code once.
 - **Scalar functions are checked against Hail 2** by `crates/core/fixtures/scalar_functions.json`. To add a function, extend `generate.py` beside it and run it.
