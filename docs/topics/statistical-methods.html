@@ -303,7 +303,7 @@ D1 = D + { drop[k] = independent_set(D.edges[k]) }</code></pre>
       <li><strong>Speed is not measured.</strong>
       The solvers and the products are BLAS and LAPACK calls either way; reading the entries once per PCA step is the likeliest problem.</li>
       <li><strong>The remaining methods have not been written out.</strong>
-      They are listed in the issue <a href="../../issues/check-frame-ir-against-requirements.md">check the frame IR against the requirements</a>.</li>
+      They are listed in the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/check-frame-ir-against-requirements.md">check the frame IR against the requirements</a>.</li>
       <li><strong>Which rows can stay sparse has not been looked at.</strong>
       SKAT is used on rare variants, where nearly every genotype is 0.
       Its product is dense here.</li>

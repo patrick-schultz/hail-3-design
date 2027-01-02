@@ -27,7 +27,7 @@ It also decides more of what we can say about the design.
 2. **Comparisons with Hail 2:** `issues/benchmarks-on-a-server.md`.
    Those on this machine are on `docs/modules/engine.html#against-hail-2`.
    Monday depends on these.
-3. **Pages:** `issues/revise-pages-for-the-frame-ir.md`, with `issues/name-the-optimizations.md`.
+3. **Pages:** step 1 of `issues/rewrite-the-docs-as-a-guide.md`, with `issues/revise-pages-for-the-frame-ir.md` and `issues/name-the-optimizations.md`.
 4. **Slides, and a way in for a new reader:** `issues/introduce-the-design.md`.
 
 ## If there is time

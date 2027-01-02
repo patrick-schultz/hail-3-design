@@ -167,7 +167,7 @@ E1 [row, col] = { x[r, c] = rand_unif(0.0, 1.0, seed=4, uid=[R.uid[r], C.uid[c]]
 
     <h2 id="cost">What it costs</h2>
     <p>
-      For a uniform number in each entry, on one thread of an Apple M5 Max (<a href="../../benchmarks/random_numbers/README.md">benchmark</a>):
+      For a uniform number in each entry, on one thread of an Apple M5 Max (<a href="https://github.com/patrick-schultz/hail-3-design/blob/main/benchmarks/random_numbers/README.md">benchmark</a>):
     </p>
     <div class="table-wrap">
       <table>
@@ -247,7 +247,7 @@ E [row, col] = { GT[r, c] = unphased(rand_cat(hardy_weinberg(R2.af[r][C1.pop[c]]
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong>None of this is built,</strong> except the function, in the benchmark.
-      The work is in <a href="../../issues/build-random-functions.md">its issue</a>.</li>
+      The work is in <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/build-random-functions.md">its issue</a>.</li>
       <li><strong>The order of rows with equal keys.</strong>
       A Join leaves it open, so a result that is stored and read again could have its ties in another order, and their later random numbers with them.
       If that matters, the writer can order ties by their uid.</li>

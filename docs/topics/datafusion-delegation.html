@@ -20,17 +20,32 @@
       </p>
     </header>
 
-    <h2 id="the-principle">The principle</h2>
+    <h2 id="three-principles">Three principles keep our compiler small</h2>
     <p>
-      Every decision our passes make is code we maintain and a way for our plans to fall behind DataFusion’s improvements.
-      So a pass decides something only when DataFusion cannot, and each such case is a row in <a href="#what-we-decide">the table below</a>.
-      The line is not always sharp.
-      The rule is that a known exception is written down with its reason, and the reasons are re-read at each DataFusion release.
+      We have a compiler of our own because DataFusion sees only flat tables, and knows nothing of variants or samples.
+      We could translate each Hail call straight to DataFusion, but that would settle how the entries are laid out before the rest of the query is known.
+      We could also write a full compiler for two-dimensional data, but that would rebuild half a query engine.
+      So ours is small, and three principles keep it that way:
     </p>
+    <ul>
+      <li id="the-principle"><strong>Our compiler makes no decision DataFusion could have made for us.</strong>
+      Every decision our passes make is code we maintain, and a way for our plans to fall behind DataFusion’s improvements.
+      So a pass decides something only when DataFusion cannot, and each such case is a row in <a href="#what-we-decide">the table below</a>, with its reason.
+      We read the reasons again at each DataFusion release.</li>
+      <li><strong><code>lower</code> makes no choices.</strong>
+      A choice that needs the whole query, or statistics of the data, is made by an earlier pass and written in the scheduled frames.
+      What is left for <code>lower</code> is <a href="../modules/lower.html#function-of-the-ir-alone">matching local patterns</a>, so its output can be predicted from the text in front of it.
+      The prototype still breaks this in three places, such as the size of a batch (<a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/make-lower-local.md">the issue</a>).
+      The scheduled frames are still the unscheduled ones, with <a href="notation.html#marks-can-be-erased">marks that can be erased</a>.</li>
+      <li><strong>Prefer adapting to the data at run time over complex planning up front.</strong>
+      A plan made in advance rests on estimates, and a running query has the real sizes.
+      The first version cuts the work into small tasks that idle workers take from a list.
+      <a href="../modules/distributed.html#work-at-run-time">Handing out work at run time</a> is the planned improvement.</li>
+    </ul>
     <div class="callout warn">
       <div class="callout-title">How this page was checked</div>
       <p>
-        The statements about DataFusion come from a research agent reading the source of release 55.2.0 and then the differences in 56.0.0, the latest release.
+        The statements about DataFusion come from a research agent reading the source of release 55.2.0 and then the differences in 56.0.0, the release that the prototype uses.
         The citations were not re-read.
         A row marked <em>(run)</em> was confirmed by planning and running small queries on 56.0.0 (<a href="physical-planning.html#plans-built">what building the plans showed</a>).
         Treat every other row as a claim to confirm when the code that depends on it is written.

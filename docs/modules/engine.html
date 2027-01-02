@@ -400,7 +400,7 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
       <li><strong>The advantage shrinks as the samples grow,</strong> because the product grows with their square and everything around it does not.</li>
       <li><strong>A server will give other numbers.</strong>
       It has no matrix unit like this one, and there Hail&nbsp;2 uses a native library.
-      It is <a href="../../issues/benchmarks-on-a-server.md">not measured</a>.</li>
+      It is <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/benchmarks-on-a-server.md">not measured</a>.</li>
     </ul>
     <p>
       The prototype is compared with a loop <a href="../topics/matrix-products.html#small-products-measured">on the page of matrix products</a>, and the scripts are in <code>benchmarks/matrix_product</code>.
@@ -409,6 +409,7 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
     <h4 id="sparse-against-hail-2">Methods on a VDS</h4>
     <p>
       <code>hl.vds.sample_qc</code>, <code>hl.vds.interval_coverage</code> and <code>hl.vds.to_dense_mt</code> were compared the same way, with every output but the four ratios of <code>sample_qc</code>.
+      The first two were written by hand as frames, because the Hail&nbsp;2 layer does not have them yet; <code>schedule</code> and <code>lower</code> made their plans as for any query.
       The generated VDS has 32,768 variants over 819,200 loci, in eight strips of Parquet files, and there are 400 exons of 150 loci.
       With 4,000 samples it has 2.6 million calls and 11.8 million reference blocks, and with others in proportion.
       All the results were equal <em>(run on 56.0.0 and Hail 0.2.139, Apple M5 Max)</em>:
@@ -669,7 +670,7 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
     <ul>
       <li><strong>The <a href="#against-hail-2">comparison with Hail&nbsp;2</a> is on generated data that is in memory, on one machine.</strong>
       It has no aggregation by group within a row, which is not built, and no lookup by anything but a key the rows are sorted by or a small table.
-      <a href="../../issues/benchmarks-on-a-server.md">A server</a> is next.</li>
+      <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/benchmarks-on-a-server.md">A server</a> is next.</li>
       <li><strong>The size of a batch counts entries, not bytes.</strong>
       It was measured on one machine, with 4-byte entry fields.
       An entry that holds an array or a string is larger, and a slower kernel may prefer another size.

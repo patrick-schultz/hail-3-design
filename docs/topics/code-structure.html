@@ -20,7 +20,7 @@
     </header>
 
     <p>
-      Each module has a page with its interface, its <a href="../glossary.html#contract">contract</a>, and how its <a href="../glossary.html#suite">suite</a> tests that contract through the interface alone.
+      Each module has a page with its interface, its <a href="#how-it-is-tested">contract</a>, and how its <a href="#how-it-is-tested">suite</a> tests that contract through the interface alone.
       The types and signatures there are sketches, concrete enough to argue about; the names are not fixed.
     </p>
 
@@ -40,6 +40,10 @@
     </ol>
 
     <h2 id="how-it-is-tested">How it is tested</h2>
+    <p>
+      Each module’s page has a <strong>contract</strong>, which is what its callers rely on beyond what the compiler checks, and a <strong>suite</strong>, which is its tests.
+      A test makes a claim about the contract, and reaches the module only through its interface.
+    </p>
     <p>
       <strong>One executable specification.</strong>
       The <a href="../modules/model.html"><code>model</code></a> module evaluates every frame by definition, with naive loops over in-memory fields.
@@ -259,7 +263,7 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
     <h2 id="built">What is built</h2>
     <p>
       The prototype takes one thin pipeline through every module, and grows from there.
-      What runs so far is for dense data, for dense calls made from sparse data, for a relatedness matrix of either, and for statistics of each sample or variant on sparse data:
+      What runs so far is for dense data, for dense calls made from sparse data, for a relatedness matrix of either, and for statistics of each sample or interval on sparse data, which are written by hand as frames and cannot be called from Python yet:
     </p>
     <ul>
       <li><strong>What a frame means:</strong> <code>types</code>, <code>layout</code>, <code>functions</code>, <code>aggregators</code>, <code>expr</code>, <code>frames</code>, <code>model</code> and the generators, in <code>crates/core</code>.</li>
@@ -274,7 +278,8 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
       <li><strong>Several processes:</strong> <code>distributed</code>, in <code>crates/exec</code>.
       It cuts a plan into stages, exchanges rows between them, and runs their tasks again when a worker is lost.</li>
       <li><strong>The two ends:</strong> <code>storage</code> in <code>crates/exec</code>, <code>bridge</code> in <code>crates/py</code>, and the package in <code>python/hail</code>.
-      A dataset is <a href="../modules/storage.html#first-format">plain Parquet files</a>, and so is <a href="../modules/storage.html#first-strips">a small VDS</a>.</li>
+      A dataset is <a href="../modules/storage.html#first-format">plain Parquet files</a>, and so is <a href="../modules/storage.html#first-strips">a small VDS</a>.
+      A build with the <code>vortex</code> feature can use Vortex files instead.</li>
     </ul>
     <p>
       A script can therefore run <a href="../modules/hail-python.html#interface">these pipelines</a> from Python to their results, in one process or with <a href="../modules/distributed.html#worker-processes">workers on one machine</a>.

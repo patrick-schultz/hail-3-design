@@ -14,7 +14,7 @@ The `dev-docs` skill says how to write docs: who the readers are, which fact goe
 Use it for every page, Rust doc comment and readme.
 
 - **Statements about DataFusion are checked against its latest release,** and say which release.
-- **The design holds itself to three principles,** stated at `docs/index.html#three-principles`. `lower` matches local patterns and makes no choices, and the scheduled IR is the unscheduled one with marks that can be erased; our compiler decides nothing DataFusion could have; adapting to the data at run time is preferred over complex planning up front. A decision DataFusion could have made but we make ourselves is an exception: list it, with its reason, on `docs/topics/datafusion-delegation.html`.
+- **The design holds itself to three principles,** stated at `docs/topics/datafusion-delegation.html#three-principles`. `lower` matches local patterns and makes no choices, and the scheduled IR is the unscheduled one with marks that can be erased; our compiler decides nothing DataFusion could have; adapting to the data at run time is preferred over complex planning up front. A decision DataFusion could have made but we make ourselves is an exception: list it, with its reason, on `docs/topics/datafusion-delegation.html`.
 - **A property that holds today is not a constraint.** "The baseline has no rewrite rules" describes the design; it does not forbid adding one.
 
 Everything a reader of the guide opens is under `docs/`, which is published from `main` at https://patrick-schultz.github.io/hail-3-design/.
@@ -29,6 +29,7 @@ Everything a reader of the guide opens is under `docs/`, which is published from
 | `docs/assets/` | The shared stylesheet and script. |
 
 Link to another page by name, to the page and anchor. Do not refer to sections by number.
+Only `docs/` is published, so a page links to an issue, or any other file outside it, by its address on GitHub: `https://github.com/patrick-schultz/hail-3-design/blob/main/issues/<slug>.md`.
 
 ## Decisions
 
@@ -98,9 +99,10 @@ For Python, run these in `python/`: `uv run maturin develop --uv`, `uv run pytes
 
 - **Code structure.** Use the `codebase-design` skill's terms: module, interface, implementation, depth, seam, adapter, leverage, locality. Avoid component, service, API, boundary.
 - **Established words first.** Before naming a concept, look for it on `docs/topics/prior-art.html`. Use the established word unless there is a reason not to, and state the reason in the glossary entry.
-- **The design's own terms.** `docs/glossary.html` is the only glossary. Never create a `GLOSSARY.md`.
-  It holds the design's terms (dataset, dimension, role, field, frame, index field, statement, schedule, keep mask, layout, level, fill, measure, scalars, weight) and our two testing terms, contract and suite.
-  An entry is one or two sentences saying what the term is, plus the synonyms to avoid. It has no implementation detail.
+- **The glossary.** `docs/glossary.html` is the only one. Never create a `GLOSSARY.md`.
+  It starts from Hail 2's words, and holds the design's terms and the words of DataFusion and Arrow that the guide uses. It has no genetics: a page explains such a word where it first uses it.
+  A term that only one page uses is defined on that page.
+  An entry is one or two sentences saying what the term is, with no implementation detail.
 
 ## HTML source
 

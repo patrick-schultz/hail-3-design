@@ -850,7 +850,7 @@ collect F1</code></pre>
       Of these, only dense calls are <a href="../topics/walkthroughs.html#canary-2-standardize">scheduled and lowered</a>.</li>
       <li><strong>Lines over different variables are not scheduled yet,</strong> except those over the calls next to those over the reference data, which have a pass each.
       All of <code>sample_qc</code> is one statement that agrees with Hail&nbsp;2 in <code>model</code> <em>(run)</em>.
-      How it becomes one pass is in <a href="../../issues/group-the-lines-of-a-statement.md">an issue</a>.</li>
+      How it becomes one pass is in <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/group-the-lines-of-a-statement.md">an issue</a>.</li>
       <li><strong>Filtering a range-keyed dimension keeps its integers.</strong>
       A key survives a filter, so the rows of a filtered matrix keep their original numbers.
       NumPy renumbers from 0; doing so here is a scan the front end adds.
@@ -1219,7 +1219,7 @@ collect F1</code></pre>
         Nothing compares how two dimensions were made, so two different ones are never taken for the same.
         A constructor need not give the same coordinates each time, and a pass can rewrite a condition and keep its dimension.
         Hail&nbsp;2 works this way too: combining fields of two tables that were built separately is an error, and the user writes a lookup by key.
-        How a stored dataset states its version belongs to the <a href="../../issues/write-the-format-pages.md">format pages</a>, which are not written.
+        How a stored dataset states its version belongs to the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/write-the-format-pages.md">format pages</a>, which are not written.
       </p>
       <p>
         <strong>Alternatives.</strong>

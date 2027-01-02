@@ -20,20 +20,21 @@
     </header>
 
     <p>
-      <strong>Status:</strong> proposal for discussion.
-      Only a <a href="topics/code-structure.html#built">prototype of the first modules</a> is built.
-      What comes next, and why, is in <a href="../issues/epic-core-design.md">the plan</a>.
+      Hail&nbsp;3 is a proposal for a new backend for Hail Query.
+      It replaces Hail&nbsp;2’s Table, MatrixTable, BlockMatrix and VDS with one idea: fields over dimensions.
+      That lets one backend do things Hail&nbsp;2 cannot, while keeping its Python methods.
+      A prototype <a href="#risks">runs part of it</a> today, and this page sets out what works, how it runs and what we do not know yet.
     </p>
 
     <h2 id="why">What this design can do that Hail 2 cannot</h2>
     <p>
-      Hail&nbsp;2 has a MatrixTable, a BlockMatrix and a VDS, each with its own storage, methods and way to split work.
-      Hail&nbsp;3 has one representation, fields over dimensions, and is designed to choose for each query how data is laid out and how work is split.
+      In Hail&nbsp;2, each of those types has its own storage, its own methods and its own way to split work.
+      With one representation, Hail&nbsp;3 is designed to choose for each query how data is laid out and how work is split.
       Most of what follows comes from that.
     </p>
     <p>
       It is also fast.
-      The prototype ran <a href="modules/engine.html#against-hail-2">dense queries</a> 11 to 28 times as fast as Hail&nbsp;2, and <a href="modules/engine.html#sparse-against-hail-2">three methods on a VDS</a> 34 to 280 times as fast.
+      The prototype ran <a href="modules/engine.html#against-hail-2">dense queries</a> 11 to 28 times as fast as Hail&nbsp;2, and <a href="modules/engine.html#sparse-against-hail-2">three methods on a VDS</a> 34 to 280 times as fast, two of them written by hand as frames because Python cannot call them yet.
       A <a href="modules/engine.html#relatedness-against-hail-2">relatedness matrix</a> was 3 to 9 times as fast on 18 threads, and about 10% slower on one.
       On Parquet files the dense queries were 2.5 to 15 times as fast, and the Vortex format, which decodes faster, gives another 2 to 5 times.
       The methods on a VDS probably gain because they do work for each stored reference block, where Hail&nbsp;2 does it for each sample at each locus where a block starts.
@@ -70,7 +71,7 @@
           <tr>
             <td>Query the sparse data of a VDS like any other, with work only for the blocks that are stored</td>
             <td>Has two MatrixTables that special methods combine, and does work for each sample at each locus where a block starts</td>
-            <td><strong>Runs</strong> for <a href="topics/continuous-dimensions.html">three methods</a></td>
+            <td><strong>Runs</strong> for <a href="topics/continuous-dimensions.html">three methods</a>, two of them not yet from Python</td>
           </tr>
           <tr>
             <td>Adapt while a query runs: a worker takes more work as it finishes, and saves its progress, and the sizes measured in one stage shape the plan of the next</td>
@@ -82,7 +83,8 @@
           <tr>
             <td>Choose how to join from the size of the table</td>
             <td>Shuffles to join on a row field that is not the key, unless the user turns a small table into an <code>hl.literal</code>, which was 3 to 4 times as fast in <a href="modules/engine.html#against-hail-2">our test</a></td>
-            <td><strong>Runs</strong></td>
+            <td><strong>Partly.</strong>
+            A small table is looked up by any row field, and a large one only by the key that its rows and ours are stored by.</td>
           </tr>
           <tr>
             <td>Read only the entry fields that a query uses, and skip data by any row field</td>
@@ -119,78 +121,109 @@
     <h2 id="what-changes">What changes, and what does not</h2>
     <ul>
       <li><strong>Users can keep writing Hail&nbsp;2 Python.</strong>
-      Tables, MatrixTables, BlockMatrices and VDSs keep their methods.
+      In the design, Tables, MatrixTables, BlockMatrices and VDSs keep their methods.
       One difference they may notice: an expression that fails on a row they drop later no longer ends the query (<a href="modules/expr.html#errors">failures</a>).</li>
       <li><strong>A Rust backend replaces the Scala one.</strong>
       It turns a pipeline into a query plan, and DataFusion optimizes and runs that plan.</li>
       <li><strong>Datasets get a new format,</strong> designed together with the backend: a directory of Vortex files.
-      The prototype can also use Parquet.</li>
+      The prototype can also use Parquet, and cannot read Hail&nbsp;2’s files.</li>
     </ul>
 
-    <h2 id="core-idea">The core idea: fields over dimensions</h2>
+    <h2 id="core-idea">One idea replaces four types</h2>
     <p>
-      The backend has no Table, MatrixTable or VDS.
-      It has <strong>dimensions</strong>, such as the variants and the samples, and <strong>fields</strong>, each of which has a value at every point of the dimensions it spans.
-      A <strong>frame</strong> is the fields that span the same dimensions, and each frame is one relation.
+      In Hail&nbsp;2, the four types each have their own operations, and moving between them takes work.
+      Turning entries into a BlockMatrix writes them to disk first, and a VDS has special methods of its own.
+    </p>
+    <p>
+      The idea that replaces them has three parts, and a MatrixTable shows all of them.
+      Its variants are a <a href="glossary.html#dimension"><strong>dimension</strong></a>, and its samples are another.
+      A <a href="glossary.html#field"><strong>field</strong></a> has a value at every point of its dimensions: <code>AF</code> has one for each variant, and <code>GT</code> has one for each variant and sample.
+      The fields that span the same dimensions make up a <a href="glossary.html#frame"><strong>frame</strong></a>, which is one table to the engine.
       A MatrixTable is four frames:
+    </p>
+    <div class="figure">
+      <div class="figure-title">A MatrixTable is four frames</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 650 246" width="650" height="246" role="img" aria-label="Four frames drawn as rectangles. G spans no dimension, C spans the samples, R spans the variants, and E spans both. A fifth frame spans the variants and the phenotypes, and sits beside E because they share the variants. G and the fifth are dashed, because they are not built.">
+          <line x1="254" y1="30" x2="470" y2="30" stroke="var(--muted-foreground, #475569)" stroke-width="1.2" />
+          <polygon points="470,30 462,25.5 462,34.5" fill="var(--muted-foreground, #475569)" />
+          <text x="362" y="20" text-anchor="middle" font-size="11" fill="var(--muted-foreground, #475569)"><tspan font-weight="700">col</tspan>: the samples</text>
+          <line x1="490" y1="30" x2="640" y2="30" stroke="var(--muted-foreground, #475569)" stroke-width="1.2" />
+          <polygon points="640,30 632,25.5 632,34.5" fill="var(--muted-foreground, #475569)" />
+          <text x="565" y="20" text-anchor="middle" font-size="11" fill="var(--muted-foreground, #475569)"><tspan font-weight="700">phenotype</tspan></text>
+          <line x1="98" y1="98" x2="98" y2="236" stroke="var(--muted-foreground, #475569)" stroke-width="1.2" />
+          <polygon points="98,236 93.5,228 102.5,228" fill="var(--muted-foreground, #475569)" />
+          <text x="88" y="162" text-anchor="end" font-size="11" fill="var(--muted-foreground, #475569)"><tspan font-weight="700">row</tspan>:</text>
+          <text x="88" y="177" text-anchor="end" font-size="11" fill="var(--muted-foreground, #475569)">the variants</text>
+          <rect x="110" y="40" width="134" height="48" rx="6" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1.5" stroke-dasharray="5 4" />
+          <text x="177" y="61" text-anchor="middle" font-size="12" font-weight="700" font-family="var(--font-mono, monospace)" fill="var(--muted-foreground, #475569)">G []</text>
+          <text x="177" y="77" text-anchor="middle" font-size="11" fill="var(--muted-foreground, #475569)">globals</text>
+          <rect x="254" y="40" width="216" height="48" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
+          <text x="362" y="61" text-anchor="middle" font-size="12" font-weight="700" font-family="var(--font-mono, monospace)" fill="var(--chart-3, #d97706)">C [col]</text>
+          <text x="362" y="77" text-anchor="middle" font-size="11" fill="var(--muted-foreground, #475569)">s, pop</text>
+          <rect x="110" y="98" width="134" height="138" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="177" y="164" text-anchor="middle" font-size="12" font-weight="700" font-family="var(--font-mono, monospace)" fill="var(--chart-1, #2563eb)">R [row]</text>
+          <text x="177" y="180" text-anchor="middle" font-size="11" fill="var(--muted-foreground, #475569)">locus, AF</text>
+          <rect x="254" y="98" width="216" height="138" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <text x="362" y="164" text-anchor="middle" font-size="12" font-weight="700" font-family="var(--font-mono, monospace)" fill="var(--chart-2, #0d9488)">E [row, col]</text>
+          <text x="362" y="180" text-anchor="middle" font-size="11" fill="var(--muted-foreground, #475569)">GT, DP</text>
+          <rect x="490" y="98" width="150" height="138" rx="6" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" stroke-dasharray="5 4" />
+          <text x="565" y="164" text-anchor="middle" font-size="12" font-weight="700" font-family="var(--font-mono, monospace)" fill="var(--chart-4, #7c3aed)">A [row, phenotype]</text>
+          <text x="565" y="180" text-anchor="middle" font-size="11" fill="var(--muted-foreground, #475569)">beta, p_value</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        The brackets name the dimensions a frame spans.
+        The dashed frames are designed and not built: globals, and the results of an association test.
+        Those have an effect size <code>beta</code> and a <code>p_value</code> for each variant and phenotype, so they share <code>row</code> with the rest.
+      </div>
+    </div>
+    <p>
+      In Hail&nbsp;2, the results of the test would sit in an array inside a row field, whose order the user has to remember.
+      Here, phenotypes are a dimension like the others.
+      A new kind of data needs a new dimension and no new type, and the same idea covers every type in Hail&nbsp;2:
     </p>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>In Hail 2</th>
-            <th>Frame</th>
-            <th>Spans</th>
+            <th>In Hail 3</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td>Globals</td>
-            <td><code>G</code></td>
-            <td>nothing</td>
+            <td>Table</td>
+            <td>One frame over one dimension, and one for its globals</td>
           </tr>
           <tr>
-            <td>Row fields</td>
-            <td><code>R</code></td>
-            <td><code>row</code></td>
+            <td>MatrixTable</td>
+            <td>Four frames, over nothing, <code>row</code>, <code>col</code>, and both</td>
           </tr>
           <tr>
-            <td>Column fields</td>
-            <td><code>C</code></td>
-            <td><code>col</code></td>
+            <td>BlockMatrix</td>
+            <td>One field over two dimensions</td>
           </tr>
           <tr>
-            <td>Entry fields</td>
-            <td><code>E</code></td>
-            <td><code>row</code> and <code>col</code></td>
+            <td>The reference data of a VDS</td>
+            <td>A frame over the samples and the genome, which is a <a href="topics/continuous-dimensions.html">continuous dimension</a></td>
+          </tr>
+          <tr>
+            <td>An array of results, one for each phenotype</td>
+            <td>A field over <code>row</code> and <code>phenotype</code> (designed, not built)</td>
           </tr>
         </tbody>
       </table>
     </div>
     <p>
-      A Table is the case with one dimension.
-      The reference data of a VDS is a frame too, over the samples and a <a href="topics/continuous-dimensions.html">continuous dimension</a>, the genome.
-      Dense, sparse and run-length-encoded data differ only in how a frame is stored, its <a href="modules/layout.html">layout</a>, and never in what a query on it means.
+      Entries can be stored densely, sparsely, or as runs, where one value covers a stretch of the genome as in a reference block.
+      These differ only in their <a href="modules/layout.html">layout</a>, which is how a frame is stored.
+      They never differ in what a query means, so one query can be written for dense and for sparse data.
     </p>
-
-    <h3 id="example">An example</h3>
-    <pre><code>mt = mt.filter_rows(mt.AF &gt; 0.01)
-mt = mt.annotate_rows(mean_dp = hl.agg.mean(mt.DP))</code></pre>
-    <p>The backend writes this as two lines:</p>
-    <pre class="unscheduled"><code>R1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)      # the kept rows, a new dimension
-F [row1] = { mean_dp[r1] &lt;- mean(E.DP[R1.up[r1], c]) }          # one value for each kept row</code></pre>
-    <ul>
-      <li>The filter makes a new dimension, the kept rows.
-      It comes with an <strong>index field</strong>, <code>up</code>, which says which original row each kept row is.
-      No two kept rows are the same one, and they are in the same order: <code>1:1</code> and <code>ord</code>.</li>
-      <li>The entries are not copied or filtered.
-      The second line reads them through <code>up</code>.</li>
-      <li>The second line is an <strong>index statement</strong>.
-      Annotations, aggregations and matrix products are all this one form.</li>
-    </ul>
     <p>
-      Groupings, joins, sorts and explodes work as the filter does: each makes a dimension, with index fields that connect it to the old ones.
-      The full account is on <a href="modules/frames.html"><code>frames</code></a>.
+      Every operation is written in one small language.
+      Filters, groups, sorts and (in the design) joins make a new dimension, while annotations, aggregations and matrix products all take one form, a <a href="glossary.html#index-statement">statement</a> that says how to compute a field.
+      One compiler therefore handles all four types, and <a href="topics/one-query.html">one query</a> shows it at work.
     </p>
 
     <h2 id="how-a-query-runs">How a query runs</h2>
@@ -248,118 +281,100 @@ F [row1] = { mean_dp[r1] &lt;- mean(E.DP[R1.up[r1], c]) }          # one value f
         </svg>
       </div>
     </div>
+    <p>
+      Python calls only build frames.
+      Our passes rewrite them until they say how the work is done: <a href="modules/restrict.html"><code>restrict</code></a> drops unused data, <a href="modules/schedule.html"><code>schedule</code></a> chooses loop order and task splits, and <a href="modules/lower.html"><code>lower</code></a> translates the result for DataFusion.
+      DataFusion, an open-source query engine in Rust over tables held column by column, optimizes the plan and runs each task.
+      Because it runs inside one process, <a href="modules/distributed.html"><code>distributed</code></a> cuts the plan into tasks in between.
+    </p>
+    <h2 id="risks">What runs today, and what we do not know yet</h2>
+    <p>
+      The prototype runs from Python to a result, in one process or across worker processes on one machine:
+    </p>
     <ul>
-      <li><a href="modules/restrict.html"><code>restrict</code></a> drops the fields nobody uses and moves filters toward the reads.
-      In the example, only <code>AF</code> and <code>DP</code> are read for <code>mean_dp</code>, and <code>DP</code> only at the kept rows.</li>
-      <li><a href="modules/schedule.html"><code>schedule</code></a> chooses the loop order and how the work is split into tasks, and writes both into the frames.</li>
-      <li><a href="modules/lower.html"><code>lower</code></a> translates the scheduled frames to a DataFusion logical plan.</li>
-      <li>DataFusion’s planner does the rest: pushdown into the scans, joins, streaming aggregates, sorts.
-      We add <a href="modules/functions.html">functions</a> that work on whole blocks of entries, <a href="modules/aggregators.html">Hail’s aggregators</a>, and a few <a href="modules/df_ext.html">operators</a> it has no equivalent of.</li>
-      <li><a href="modules/distributed.html"><code>distributed</code></a> cuts the finished plan into stages of tasks.
-      DataFusion’s engine runs each task on a worker, and the stages exchange files.</li>
+      <li><strong>Dense MatrixTables:</strong> filters, annotations, aggregations, table lookups and row groups.</li>
+      <li><strong>VDSs:</strong> <code>to_dense_mt</code>, which makes dense calls.
+      <code>sample_qc</code> and <code>interval_coverage</code> also run and agree with Hail&nbsp;2, but from frames written by hand, and not yet from Python.</li>
+      <li><strong>Relatedness:</strong> a relatedness matrix, showing how related each pair of samples is.</li>
     </ul>
     <p>
-      We have an IR of our own because DataFusion sees only flat tables.
-      Translating each Hail call straight to a DataFusion plan would fix the plan’s shape before later filters are known.
-      A full two-dimensional compiler above DataFusion would rebuild half a query engine.
-      The frame IR handles only what DataFusion cannot see: datasets made of several relations, and choices that need the whole pipeline.
+      Most methods of Hail&nbsp;2 are not built yet.
+      Nor are globals, writing a result as a dataset, the VDS combiner, or our designs for failures and random numbers.
+      <a href="topics/code-structure.html#built">What is built</a> has the details.
     </p>
     <p>
-      The same frames can also be run by <a href="modules/model.html"><code>model</code></a>, a naive evaluator that defines the right answer, and every pass is tested against it.
+      Four unknowns could still make us change the design:
     </p>
-
-    <h2 id="three-principles">Three principles</h2>
     <ul>
-      <li><strong><code>lower</code> makes no choices.</strong>
-      A choice that needs the whole action, or statistics of the data, is made before it and written in the scheduled IR.
-      What is left is <a href="modules/lower.html#function-of-the-ir-alone">matching local patterns</a>.
-      The scheduled IR is still the unscheduled one, with <a href="topics/notation.html#marks-can-be-erased">marks that show the layout and can be erased</a>.</li>
-      <li><strong>Our compiler makes no decision DataFusion could have made for us.</strong>
-      The exceptions are listed, with their reasons, on <a href="topics/datafusion-delegation.html">what we leave to DataFusion</a>.</li>
-      <li><strong>Prefer adapting to the data at run time over complex planning up front.</strong>
-      The first version cuts the work into small tasks that idle workers take from a list.
-      <a href="modules/distributed.html#work-at-run-time">Handing out work at run time</a> is the planned improvement.</li>
-    </ul>
-
-    <h2 id="risks">What could sink it</h2>
-    <ul>
+      <li><strong>Nothing has run on a cluster or against cloud storage.</strong>
+      So far everything ran on one laptop, and <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/benchmarks-on-a-server.md">server benchmarks</a> come next.
+      A plan that makes many small requests would be slow against cloud storage.</li>
       <li><strong><code>schedule</code> makes few of its choices yet.</strong>
-      For dense entries the prototype has one loop order and one shape of task.
-      The others were timed <a href="modules/schedule.html#why-cut-the-columns">as hand-written plans</a>, and the rules for choosing between them are not built.</li>
-      <li><strong><code>lower</code> may not stay mechanical.</strong>
-      One general statement replaces a long list of node kinds, so <code>lower</code> has to recognize its many forms.
-      It does for what is built: the dense forms, lookups in tables, groups of rows, dense calls from a VDS, and a matrix product in blocks.
-      The fallback is <a href="modules/frames.html#frames-first">fewer, more specific nodes</a>.</li>
-      <li><strong>Speed and memory are only partly measured.</strong>
-      Every comparison with Hail&nbsp;2 is on generated data, in memory, on one laptop.
-      Making dense calls from a VDS takes <a href="topics/walkthroughs.html#dense-calls-against-a-sweep">1.4 to 1.8 times as long</a> as a hand-written loop.
-      The <a href="../issues/run-the-first-experiments.md">first experiments</a> cover the rest.</li>
-      <li><strong>DataFusion has to keep our tasks and sort orders.</strong>
-      It did in <a href="topics/physical-planning.html#plans-built">small plans we built on release 56</a>.
-      The prototype’s pipelines also keep them on workers, with joins, aggregates by key, and dense calls from a VDS.
-      Larger plans are not tested, and nothing has run against an object store.</li>
+      For dense entries it always splits tasks by variants, except in a large matrix product.
+      Splitting by samples was timed only as <a href="modules/schedule.html#why-cut-the-columns">hand-written plans</a>, and the rules for choosing are not built.
+      A poor choice makes a plan slow, never wrong.</li>
+      <li><strong><code>lower</code> may not stay simple.</strong>
+      One kind of statement covers annotations, aggregations and matrix products, so <code>lower</code> must recognize its many forms, as it does for what is built.
+      It is meant to make no choices of its own, and three are left.
+      If that gets out of hand, the fallback is to use more specific kinds of statement (<a href="modules/frames.html#frames-first">frames first</a>), which would touch most of the compiler.</li>
+      <li><strong>DataFusion can claim an order that does not hold.</strong>
+      It may then drop a sort that was needed, and give a wrong result without an error.
+      We know of one such bug.
+      It affects no join we build, and <code>lower</code> refuses one that it would, but larger plans are not tested.</li>
     </ul>
     <p>
-      The others are on <a href="topics/risks.html">key risks</a> and on each module’s page.
+      <a href="topics/risks.html">Key risks</a> lists the others, and <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/epic-core-design.md">the plan</a> says what comes next, and why.
     </p>
 
     <h2 id="where-to-read-next">Where to read next</h2>
     <p>
       Start with <a href="topics/one-query.html">One query, from Python to the workers</a>, which follows a small QC query through every stage.
-      The <a href="topics/walkthroughs.html">walkthroughs</a> follow larger ones, and the <a href="glossary.html">glossary</a> has the terms.
-      After that, by question:
+      Keep the <a href="glossary.html">glossary</a> open beside it: its first table goes from Hail&nbsp;2’s words to ours.
+      After that, in this order or by what you want to know:
     </p>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>Question</th>
+            <th>About</th>
             <th>Pages</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td>What exactly is the IR?</td>
-            <td><a href="modules/frames.html"><code>frames</code></a>, <a href="topics/notation.html">its notation</a>; <a href="topics/algebra.html">the algebra of fields</a>, for the mathematics</td>
+            <td>The ideas</td>
+            <td><a href="modules/frames.html"><code>frames</code></a> for dimensions, fields and frames, and <a href="topics/notation.html">how they are written</a>; <a href="modules/layout.html"><code>layout</code></a> for dense, sparse and run-length data; <a href="topics/continuous-dimensions.html">continuous dimensions</a> and <a href="topics/run-groups.html">run groups</a> for how a VDS works</td>
           </tr>
           <tr>
-            <td>How does a VDS work?</td>
-            <td><a href="topics/continuous-dimensions.html">Continuous dimensions</a>, <a href="topics/run-groups.html">run groups</a>, <a href="topics/combiner.html">combining VDSs and gVCFs</a></td>
+            <td>How a query runs</td>
+            <td><a href="modules/restrict.html"><code>restrict</code></a>, <a href="modules/schedule.html"><code>schedule</code></a>, <a href="modules/lower.html"><code>lower</code></a> and <a href="modules/distributed.html"><code>distributed</code></a> for our stages; <a href="topics/datafusion-delegation.html">what we leave to DataFusion</a> and <a href="topics/physical-planning.html">physical planning</a> for its part; <a href="modules/model.html"><code>model</code></a> for how we know a result is right; <a href="topics/walkthroughs.html">walkthroughs</a> of three large pipelines</td>
           </tr>
           <tr>
-            <td>How is work split up and run?</td>
-            <td><a href="modules/schedule.html"><code>schedule</code></a>, <a href="topics/physical-planning.html">physical planning</a>, <a href="modules/distributed.html"><code>distributed</code></a>, <a href="topics/reordering.html">reordering a dataset</a>, <a href="topics/matrix-products.html">matrix products</a></td>
+            <td>What changes for Hail&nbsp;2 users</td>
+            <td><a href="modules/expr.html#errors">Failures</a>, <a href="topics/random-numbers.html">random numbers</a>, <a href="modules/hail2.html#entry-filtering">filtered entries</a> and <a href="modules/expr.html#integer-overflow">integer overflow</a>; the <a href="background/hail-query-ir-requirements.md">requirements</a> and <a href="background/hail-ir-stress-test.md">stress tests</a> the design has to meet, and a <a href="topics/walkthroughs.html#sec-scorecard">scorecard</a> against them</td>
           </tr>
           <tr>
-            <td>What do we leave to DataFusion, and what do we build?</td>
-            <td><a href="topics/datafusion-delegation.html">What we leave to DataFusion</a>, <a href="topics/build-inventory.html">build inventory</a></td>
+            <td>The evidence</td>
+            <td><a href="modules/engine.html#against-hail-2">Comparisons with Hail&nbsp;2</a> and <a href="topics/risks.html">key risks</a></td>
           </tr>
           <tr>
-            <td>How is data stored?</td>
-            <td><a href="modules/layout.html"><code>layout</code></a>, <a href="modules/storage.html"><code>storage</code></a>.
-            The format has no pages yet, only two older documents that do not match the layout design: <a href="background/mt-vds-memory-hierarchy-storage.html">storage around the memory hierarchy</a> and <a href="background/columnar-format-evolution-proposal.md">evolving the columnar format</a></td>
+            <td>One subject in depth</td>
+            <td><a href="topics/matrix-products.html">Matrix products</a>, <a href="topics/statistical-methods.html">statistical methods as frames</a>, <a href="topics/reordering.html">reordering a dataset</a>, <a href="topics/algebra.html">the algebra of fields</a>, <a href="topics/prior-art.html">prior art</a></td>
           </tr>
           <tr>
-            <td>How will it get faster?</td>
-            <td><a href="topics/optimizations.html">Optional optimizations</a>, <a href="topics/nested-aggregator-fast-paths.html">nested aggregator fast paths</a></td>
+            <td>What is planned</td>
+            <td><a href="topics/optimizations.html">Optional optimizations</a> and <a href="topics/nested-aggregator-fast-paths.html">fast paths for nested aggregators</a>; <a href="topics/combiner.html">combining VDSs and gVCFs</a>; the storage format, in <a href="modules/storage.html"><code>storage</code></a> and two older documents that do not match the layout design, <a href="background/mt-vds-memory-hierarchy-storage.html">storage around the memory hierarchy</a> and <a href="background/columnar-format-evolution-proposal.md">evolving the columnar format</a></td>
           </tr>
           <tr>
-            <td>Does it cover what Hail does today?</td>
-            <td><a href="background/hail-query-ir-requirements.md">Requirements</a>, <a href="background/hail-ir-stress-test.md">stress tests</a>, the <a href="topics/walkthroughs.html#sec-scorecard">scorecard</a> that rates the design against them, and <a href="topics/statistical-methods.html">statistical methods as frames</a>, <a href="topics/random-numbers.html">random numbers</a></td>
-          </tr>
-          <tr>
-            <td>How is the code organized?</td>
-            <td><a href="topics/code-structure.html">Code structure</a>, with every module</td>
-          </tr>
-          <tr>
-            <td>Where do the ideas come from?</td>
-            <td><a href="topics/prior-art.html">Prior art</a></td>
+            <td>The code</td>
+            <td><a href="topics/code-structure.html">Code structure</a>, with every module, and <a href="topics/build-inventory.html">what we have to build</a></td>
           </tr>
         </tbody>
       </table>
     </div>
     <p>
-      Some pages still use the terms of an earlier IR; <a href="../issues/revise-pages-for-the-frame-ir.md">this issue</a> says how to read them.
+      We are rewriting these pages in this order.
+      Some still use the terms of an earlier design; <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/revise-pages-for-the-frame-ir.md">this issue</a> says how to read them.
     </p>
   </article>
 </body>

@@ -250,7 +250,7 @@ Ref1 [genome, sample] = Ref.{DP, …}[p, s]</code></pre>
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong>Reading 4,096 files in a task has not been tried.</strong>
-      It is one of the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.
+      It is one of the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/run-the-first-experiments.md">first experiments</a>.
       The fallback is the intermediate dataset above.</li>
       <li><strong>One parse has three readers.</strong>
       Calls, reference blocks and alleles all come from the same text, and a DataFusion plan is a tree.
@@ -265,7 +265,7 @@ Ref1 [genome, sample] = Ref.{DP, …}[p, s]</code></pre>
       In a large cohort 32&nbsp;kb hold several thousand loci.
       A write of dense entries has to cut such a strip into pieces of at most 4,096 rows, and a task that makes them holds the whole strip.</li>
       <li><strong>How many blocks go in a file is not chosen.</strong>
-      The format has to allow <a href="../../issues/write-the-format-pages.md">stored edges, shared files, and neighbouring blocks in one request</a>.</li>
+      The format has to allow <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/write-the-format-pages.md">stored edges, shared files, and neighbouring blocks in one request</a>.</li>
       <li><strong>Resuming after a failure is not designed.</strong>
       Hail&nbsp;2 saves its plan after every merge.
       Here there is one long stage, so a restart should skip the boxes that are already written.</li>

@@ -434,13 +434,13 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
     </ul>
     <p>
       Strips are put together within a task only, so a task that reads few strips can still write a small one.
-      Strips of different heights are something the <a href="../../issues/write-the-format-pages.md">format</a> has to allow.
+      Strips of different heights are something the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/write-the-format-pages.md">format</a> has to allow.
     </p>
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
       <li><strong>Vortex was tried on a local disk only.</strong>
-      Each piece of a file is a request, or shares one with its neighbours, and what that costs in an object store is <a href="../../issues/vortex-in-the-prototype.md">not measured</a>.
+      Each piece of a file is a request, or shares one with its neighbours, and what that costs in an object store is <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/vortex-in-the-prototype.md">not measured</a>.
       Its releases are frequent, and each one works with one release of DataFusion, so an upgrade of either waits for the other.
       The fallback is to stay with Parquet, which only this module would notice.</li>
       <li><strong>Joining strips was tested for its result only.</strong>
@@ -478,7 +478,7 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
       </p>
       <p>
         <strong>Would reverse it.</strong>
-        Building the <a href="../../issues/write-the-format-pages.md">format of the design</a>, which is Vortex files only, or a result against Vortex on an object store.
+        Building the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/write-the-format-pages.md">format of the design</a>, which is Vortex files only, or a result against Vortex on an object store.
       </p>
     </div>
     <div class="decision open" id="rows-and-entries-in-one-file">
@@ -487,7 +487,7 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
         <a href="#first-format">In one file</a>, the scan of a file reads both, and we write no zipped scan.
         In separate files, as <a href="#zipped-scan">planned</a>, a new row field does not rewrite the entries, and the row fields are stored once when entries are cut into column blocks.
         The second needs a scan of our own, and so does any other layout with column blocks.
-        It is decided with the <a href="../../issues/write-the-format-pages.md">format</a>.
+        It is decided with the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/write-the-format-pages.md">format</a>.
       </p>
     </div>
 

@@ -49,7 +49,8 @@ Each fact has one **home**, chosen by what would make it change. Everywhere else
 | A measurement | The guide's performance page; the readme beside the benchmark says how to run it |
 | Something designed and not built | The guide's "Planned" section; the page it would change gets one sentence and a link |
 | Steps of work | An issue |
-| A term | `docs/glossary.html`, and a short gloss where a page first uses it |
+| A term of ours, or of DataFusion or Arrow | `docs/glossary.html`, and a short gloss where a page first uses it |
+| A term that only one page uses, or a word from genetics | The page, where it first uses it |
 
 The guide describes what runs, in the present tense, and "Planned" what does not.
 A reader should never need the code to tell which one they are reading.
@@ -62,7 +63,7 @@ A reader should never need the code to tell which one they are reading.
 | The ideas | Teach one concept each, in an order where each page needs only those before it |
 | How a query runs | Follow the work through the passes, DataFusion and the workers, and say how we know a result is right |
 | For Hail 2 users | Say what stays the same, and each difference a user can notice |
-| Evidence | Show what was measured, and what could still sink the design |
+| Evidence | Show what was measured, and what we do not know yet that could change the design |
 | Going deeper | Treat one specialist subject fully, for someone who has read the ideas |
 | Planned | Describe what is designed and not built, with what it would gain and cost |
 

@@ -311,7 +311,7 @@ p &amp; q             value:  p AND q                          failed:  one of t
       <strong>Failures are not built.</strong>
       In the prototype a function that fails ends the query, and only a conditional is a guard: <code>CASE</code> evaluates a branch only on the rows that take it <em>(checked in 56.0.0: case.rs:1000)</em>.
       That is enough to prove the rest of the design, and not for users.
-      The work is the issue <a href="../../issues/error-values.md">error values</a>.
+      The work is the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/error-values.md">error values</a>.
     </p>
     <p>
       <strong>A function that still ends the query breaks the rule without a sign,</strong> since it fails only under some plans.
@@ -417,7 +417,7 @@ p &amp; q             value:  p AND q                          failed:  one of t
         Return <code>NA</code>, which hides the problem as wrapping does.
         Compute on <code>int32</code> in 64 bits, which makes overflow rare and changes the types of Hail&nbsp;2.
         Either way a pipeline that relies on wrapping, such as one that computes a hash, needs functions that say so.
-        The work is in the issue <a href="../../issues/error-values.md">error values</a>.
+        The work is in the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/error-values.md">error values</a>.
       </p>
     </div>
 

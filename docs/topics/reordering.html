@@ -137,7 +137,7 @@ E1 = Write(Sort[w](Scan(Y)))      -- w is stored with Y</code></pre>
       If blocks had a fixed height, a task would read each block for a sixth of its rows.
       So the strips of <code>M</code> end wherever a piece ends, and blocks of different heights have to be allowed.
       The alternative is a format that can read part of a block.
-      This is a requirement on the <a href="../../issues/write-the-format-pages.md">format pages</a>, which are not written.
+      This is a requirement on the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/write-the-format-pages.md">format pages</a>, which are not written.
     </p>
 
     <h2 id="size-by-disk">Later: size boxes by local disk</h2>
@@ -199,7 +199,7 @@ E1 = Write(Sort[w](Scan(Y)))      -- w is stored with Y</code></pre>
       <li><strong>DataFusion’s sort has not been tried on rows this wide.</strong>
       It copies every row at least once, and once more per merge.
       The fallback is local to the task: place rows directly at positions that are already known, in a box that fits in memory.
-      Measuring it is one of the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>
+      Measuring it is one of the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/run-the-first-experiments.md">first experiments</a>.</li>
       <li><strong>Finding a piece costs a request too.</strong>
       A task needs the place of its piece in every file.
       If it reads that from each file, the number of requests doubles; if the driver sends it, the driver holds one entry per piece.</li>

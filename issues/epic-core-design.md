@@ -2,6 +2,7 @@
 
 This is the top-level plan. It holds the order of the work and the reasons for it; the work itself is in the issues it links.
 Until 5 January 2027, `issues/epic-first-presentation.md` goes first.
+The rest of `issues/rewrite-the-docs-as-a-guide.md` is done beside the other work, one page or module at a time.
 
 ## The goal
 

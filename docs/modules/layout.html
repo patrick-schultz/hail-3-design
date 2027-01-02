@@ -509,7 +509,7 @@ Table:         G
       <li><strong><code>PL</code> and <code>LPL</code> are indexed by genotype</strong> (unordered allele pairs), a dimension derived from the allele dimension.
       Restricting alleles must remap it, as <code>number='G'</code> does in <code>local_to_global</code>.
       This is not designed yet.
-      Working out the alleles is <a href="../../issues/alleles-as-a-dimension.md">an issue of its own</a>.</li>
+      Working out the alleles is <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/alleles-as-a-dimension.md">an issue of its own</a>.</li>
       <li><strong>Phenotypes do not need a stored third dimension.</strong>
       <code>Y</code> spans <code>{sample, phenotype}</code> and association results span <code>{variant, phenotype}</code>; the three-dimension product <code>G[v,s] · Y[s,p]</code> exists only inside an expression, until the sum over samples removes it.
       What that needs is one dimension shared between two datasets (here the sample dimension), which no dataset in the first version has.</li>

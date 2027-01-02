@@ -15,337 +15,481 @@
       </div>
       <h1>Glossary</h1>
       <p class="subtitle">
-        The design’s own terms, each defined once.
-        A definition says what the term is; the page it links to says how it works.
+        The words this guide uses for its own ideas, and those it takes from DataFusion and Arrow.
+        Start with the Hail&nbsp;2 table or the first ten terms, and look up the rest as you meet them.
       </p>
     </header>
 
-    <h2 id="the-ir">The IR</h2>
+    <nav class="toc" aria-label="Contents">
+      <div class="toc-header">
+        <h2 class="toc-title">Contents</h2>
+      </div>
+      <ul>
+        <li><a href="#from-hail-2">From Hail 2’s words to ours</a></li>
+        <li><a href="#start-with">Ten terms to know first</a></li>
+        <li><a href="#our-other-terms">Our other terms</a>
+          <ul>
+            <li><a href="#about-dimensions">Dimensions</a></li>
+            <li><a href="#about-queries">What a query says</a></li>
+            <li><a href="#about-storage">How data is laid out</a></li>
+            <li><a href="#about-running">How work is done</a></li>
+          </ul>
+        </li>
+        <li><a href="#datafusion">Words from DataFusion and Arrow</a></li>
+      </ul>
+    </nav>
+
+    <h2 id="from-hail-2">From Hail 2’s words to ours</h2>
+    <p>
+      Find the Hail&nbsp;2 word you know on the left, and follow the links on the right.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>In Hail 2</th>
+            <th>In Hail 3</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Table</td>
+            <td>One <a href="#frame">frame</a> over one <a href="#dimension">dimension</a>, plus one over none for globals.</td>
+          </tr>
+          <tr>
+            <td>MatrixTable</td>
+            <td>Four <a href="#frame">frames</a>: globals, row, column and entry fields.</td>
+          </tr>
+          <tr>
+            <td>VDS</td>
+            <td>Ordinary <a href="#frame">frames</a>: variant calls over variants and samples, and reference data over the genome (a <a href="#continuous-dimension">continuous dimension</a>) and samples.</td>
+          </tr>
+          <tr>
+            <td>BlockMatrix</td>
+            <td>A <a href="#field">field</a> over two <a href="#dimension">dimensions</a> whose blocks are <a href="#tile">tiles</a>.
+            There is no separate backend type, and <a href="#na"><code>NA</code></a> is allowed.</td>
+          </tr>
+          <tr>
+            <td>Row, column and entry fields</td>
+            <td>A <a href="#field">field</a> over <code>row</code>, <code>col</code>, or both.</td>
+          </tr>
+          <tr>
+            <td>Globals</td>
+            <td><a href="#field">Fields</a> spanning no <a href="#dimension">dimension</a>.
+            Designed, not yet in the prototype.</td>
+          </tr>
+          <tr>
+            <td>Row key</td>
+            <td>A <a href="#dimension">dimension</a>’s <a href="#key">key</a>: fields that sort it, possibly with <a href="#ties">ties</a>, or none.
+            Two <a href="#frame">frames</a> over one dimension line up without comparing keys.
+            A MatrixTable’s column key is an ordinary field.</td>
+          </tr>
+          <tr>
+            <td>Missing</td>
+            <td><a href="#na"><code>NA</code></a>.</td>
+          </tr>
+          <tr>
+            <td>Filtered entry</td>
+            <td>Frames have no filtered state: every <a href="#field">field</a> is a value or <a href="#na"><code>NA</code></a> everywhere.
+            The Hail&nbsp;2 layer keeps a Boolean field for which entries exist (<a href="modules/hail2.html#entry-filtering">entry filtering</a>).</td>
+          </tr>
+          <tr>
+            <td>Reference block</td>
+            <td>A run: a stretch of genome where a sample’s reference <a href="#field">fields</a> keep one value (<a href="#run-group">run group</a>).</td>
+          </tr>
+          <tr>
+            <td>Aggregation, <code>hl.agg</code></td>
+            <td>A <a href="#index-statement">statement</a> in which many values combine into one, written <code>&lt;-</code>: over a whole <a href="#dimension">dimension</a>, or into the groups of a new one.</td>
+          </tr>
+          <tr>
+            <td><code>ht[key]</code></td>
+            <td>A lookup, making an <a href="#index-field">index field</a> from your rows to the table’s.
+            Fields are then read through it (<a href="#gather">gather</a>).</td>
+          </tr>
+          <tr>
+            <td>Partition</td>
+            <td>Two things here: a <a href="#strip">strip</a> is a stored piece and a <a href="#box">box</a> is one <a href="#task">task</a>’s work, so files can be read in other pieces.
+            <a href="#partition">Partition</a> itself is DataFusion’s word, below.</td>
+          </tr>
+          <tr>
+            <td>Block of a BlockMatrix</td>
+            <td>A <a href="#tile">tile</a>.
+            Hail&nbsp;2 defaults to 4,096 on a side, prototype tiles to 256 rows by 4,096 samples, and the design leaves the size open.</td>
+          </tr>
+          <tr>
+            <td><code>checkpoint</code>, <code>persist</code></td>
+            <td>Writing a <a href="#dataset">dataset</a> and reading it back as <a href="#frame">frames</a> (writing is not built).
+            Inside a query, <a href="#schedule"><code>schedule</code></a> can also hold a computed frame, marked <code>@materialize</code>.</td>
+          </tr>
+          <tr>
+            <td>IR, lowering</td>
+            <td><a href="#frame">Frames</a> are our one IR, where Hail&nbsp;2 separates table, matrix and value nodes.
+            Lowering turns <a href="#scheduled">scheduled frames</a> into a DataFusion <a href="#logical-plan">logical plan</a>.</td>
+          </tr>
+          <tr>
+            <td><code>CollectDistributedArray</code></td>
+            <td>A <a href="#stage">stage</a>: many <a href="#task">tasks</a> running one piece of plan on different input.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="start-with">Ten terms to know first</h2>
+    <p>
+      These ten are on almost every page.
+      Read them in order if the guide is new to you.
+    </p>
     <dl class="glossary">
-      <dt id="dataset">Dataset</dt>
-      <dd>
-        Named fields and the dimensions they span.
-        A dataset names its dimensions and does not own them: a dimension is shared by every dataset derived from the one it was read into.
-        It is a term of the front ends and of storage; the IR has frames.
-        <div class="avoid"><em>Avoid:</em> table, which is Hail&nbsp;2’s dataset with one dimension.</div>
-      </dd>
       <dt id="dimension">Dimension</dt>
       <dd>
-        Something fields vary along: variants, samples, the loci of a genome.
-        It has an identity of its own: each call of a constructor makes a new one, and reading one stored dataset twice gives the same ones.
-        Two fields are aligned when they refer to the same dimension, never because their keys or labels compare equal.
-        See <a href="modules/frames.html#what-a-dimension-is"><code>frames</code></a>.
-        <div class="avoid"><em>Avoid:</em> axis, which elsewhere is an integer position; scope.</div>
-      </dd>
-      <dt id="coordinate">Coordinate</dt>
-      <dd>
-        A point of a discrete dimension.
-        It is opaque: the IR promises nothing about its value or type.
-      </dd>
-      <dt id="key">Key</dt>
-      <dd>
-        Fields whose values name the coordinates of a discrete dimension.
-        The distinct keys are unique and sorted.
-        A dimension may have no key, and a plain matrix is keyed by a dense integer range.
-      </dd>
-      <dt id="ties">Ties</dt>
-      <dd>
-        Coordinates that share one key, told apart only by their order.
-        A dimension whose key is unique has none.
-        <div class="avoid"><em>Avoid:</em> duplicates.</div>
-      </dd>
-      <dt id="position">Position</dt>
-      <dd>
-        A coordinate’s integer place in its dimension’s order, counting from 0.
-        A dimension does not carry positions; a statement computes them when asked, at the cost of a pass, unless the dimension is as it was stored.
-        <div class="avoid"><em>Avoid:</em> position for a place on a chromosome, which is a locus; index.</div>
-      </dd>
-      <dt id="uid">Uid</dt>
-      <dd>
-        Integers that no other coordinate of a dimension has, and that are the same each time a query is run.
-        A <a href="topics/random-numbers.html">random function</a> is given one.
-        Hail&nbsp;2’s word.
-        <div class="avoid"><em>Avoid:</em> row id.</div>
-      </dd>
-      <dt id="continuous-dimension">Continuous dimension</dt>
-      <dd>
-        A dimension that is an ordered domain whose points are not listed, such as the loci of a genome.
-        Apart from its key, fields that hold values on it are piecewise constant.
-        See <a href="topics/continuous-dimensions.html">continuous dimensions</a>.
+        An axis data varies along, such as variants (<code>row</code>), samples (<code>col</code>) or genome loci.
+        Each has its own identity: reading a dataset twice gives the same dimensions, while a filter or sort makes a new one.
+        Fields align only when they share a dimension, never by equal keys (<a href="modules/frames.html#what-a-dimension-is"><code>frames</code></a>).
       </dd>
       <dt id="field">Field</dt>
       <dd>
-        A named value at every combination of coordinates of the dimensions it spans: a field over variants and samples.
-        A field spanning no dimensions is a global.
-        The word is used as in physics, for a value over a domain, and not only for a member of a record.
-        <div class="avoid"><em>Avoid:</em> variable, which we keep for index variables; column, which is what a field is stored or lowered as.</div>
-      </dd>
-      <dt id="na"><code>NA</code></dt>
-      <dd>
-        The one kind of missing value.
-        A field is <code>NA</code> at a coordinate; a coordinate is never absent from a field.
-        <code>NA</code> is the value the model and a user see.
-        It is stored as a null, but a null in a lowered plan may also be a missing row, which reads as the fill.
-        <div class="avoid"><em>Avoid:</em> null, for the logical value; filtered or absent entry, which is a convention of the <a href="modules/hail2.html#entry-filtering">Hail 2 layer</a>.</div>
-      </dd>
-      <dt id="failure">Failure</dt>
-      <dd>
-        What an expression has in place of a value where it has none for its inputs, such as a division by zero.
-        It stands for an unknown value, and ends the query only if a result depends on it.
-        See <a href="modules/expr.html#errors"><code>expr</code></a>.
-        <div class="avoid"><em>Avoid:</em> error, which we keep for what ends a query or a build; <code>NA</code>, which is a value.</div>
+        A named value at every point of the <a href="#dimension">dimensions</a> it spans, such as <code>AF</code> over <code>row</code> or <code>GT</code> and <code>DP</code> over <code>row</code> and <code>col</code>.
+        A field over no dimensions is a global, replacing Hail&nbsp;2’s separate field scopes.
       </dd>
       <dt id="frame">Frame</dt>
       <dd>
-        A set of fields that span exactly the same dimensions, in the same roles.
-        It is one logical relation.
-        A <a href="#scheduled">scheduled frame</a> may also hold fields that span more, as values.
-        See <a href="modules/frames.html#dimensions-and-fields"><code>frames</code></a>.
-        <div class="avoid"><em>Avoid:</em> table, dataset.
-        SQL’s frame is always written “window frame”.</div>
+        The <a href="#field">fields</a> spanning the same <a href="#dimension">dimensions</a>, such as all row fields of a MatrixTable, treated as one table.
+        A <a href="#scheduled">scheduled frame</a> can also hold extra dimensions as nested lists (<a href="modules/frames.html#dimensions-and-fields"><code>frames</code></a>).
+      </dd>
+      <dt id="index-field">Index field</dt>
+      <dd>
+        A <a href="#field">field</a> pointing into another <a href="#dimension">dimension</a>, like a foreign key.
+        After filtering <code>row</code> to <code>row1</code>, an index field on <code>row1</code> records each kept row’s original variant (<a href="modules/frames.html#index-fields"><code>frames</code></a>).
+      </dd>
+      <dt id="index-statement">Statement</dt>
+      <dd>
+        The one computing operation in the IR: one or more <a href="#line">lines</a> computing the <a href="#field">fields</a> of a <a href="#frame">frame</a>.
+        Annotations, aggregations and matrix products are all statements (<a href="modules/frames.html#the-index-statement"><code>frames</code></a>).
+      </dd>
+      <dt id="schedule">Schedule</dt>
+      <dd>
+        Execution choices attached to a <a href="#index-statement">statement</a>: loop order, how work splits into <a href="#task">tasks</a>, and which dimensions become table rows or nested lists.
+        The <a href="modules/schedule.html"><code>schedule</code></a> pass writes it, separate from a cluster’s job scheduler.
+      </dd>
+      <dt id="layout">Layout</dt>
+      <dd>
+        How a stored or <a href="#scheduled">scheduled</a> <a href="#frame">frame</a> arranges its data.
+        For example, entries can sit as lists of samples on each variant row or in blocks, with omitted entries reading as a default value.
+        Layout changes speed, never results (<a href="modules/layout.html"><code>layout</code></a>).
+      </dd>
+      <dt id="strip">Strip</dt>
+      <dd>
+        A stored chunk of neighbouring rows that is read together: up to 4,096 rows, or a <a href="topics/combiner.html#strip-edges">stretch of the genome</a> in a VDS.
+        The entries of a strip can also be cut into groups of samples, and each group is then stored by itself.
+      </dd>
+      <dt id="box">Box</dt>
+      <dd>
+        The part of a <a href="#index-statement">statement</a>’s work that one <a href="#task">task</a> does (<a href="modules/schedule.html#tasks-are-boxes"><code>schedule</code></a>).
+        For example, a box can be some rows by every sample, or every row by one group of samples.
+      </dd>
+      <dt id="model">Model</dt>
+      <dd>
+        A slow, simple evaluator that computes any <a href="#frame">frame</a> by definition with nested loops.
+        Its result defines what a frame means, and every pass is tested against it (<a href="modules/model.html"><code>model</code></a>).
+      </dd>
+    </dl>
+
+    <h2 id="our-other-terms">Our other terms</h2>
+
+    <h3 id="about-dimensions">Dimensions</h3>
+    <dl class="glossary">
+      <dt id="dataset">Dataset</dt>
+      <dd>
+        Named fields and the dimensions they span, as Python and storage see them.
+        Datasets made from one another share dimensions.
+        The compiler has no datasets, only frames.
+      </dd>
+      <dt id="coordinate">Coordinate</dt>
+      <dd>
+        One point of a discrete dimension, such as one variant of <code>row</code> or one sample of <code>col</code>.
+        A query can read the fields at a coordinate, but the coordinate itself has no value to look at.
+      </dd>
+      <dt id="key">Key</dt>
+      <dd>
+        One or more fields whose values name the coordinates of a discrete dimension and sort them, like a Hail&nbsp;2 row key.
+        A dimension may have no key.
+        The rows and the columns of a plain matrix are keyed by their number.
+      </dd>
+      <dt id="ties">Ties</dt>
+      <dd>
+        <a href="#coordinate">Coordinates</a> sharing one <a href="#key">key</a>, told apart only by their order.
+        A unique key has none.
+      </dd>
+      <dt id="position">Position</dt>
+      <dd>
+        A <a href="#coordinate">coordinate</a>’s 0-based place in its dimension’s order.
+        Requesting positions takes a pass unless the dimension is unchanged from storage.
+      </dd>
+      <dt id="uid">Uid</dt>
+      <dd>
+        One or more integers that no other <a href="#coordinate">coordinate</a> of the dimension has, and that are the same on every run.
+        A <a href="topics/random-numbers.html">random function</a> is given one, so that its results do not depend on how work is split.
+        The word is Hail&nbsp;2’s.
+        Designed, not built.
       </dd>
       <dt id="role">Role</dt>
       <dd>
         A frame’s name for one use of a dimension.
-        It is the dimension’s label, unless the frame uses one dimension twice.
-        A frame’s roles are a set: nothing refers to a dimension by its place in a list.
-        <div class="avoid"><em>Avoid:</em> slot, mode.</div>
+        Usually it is the dimension’s name, like <code>row</code>, but a sample-by-sample matrix uses samples twice with two roles.
+        Roles are a set, never addressed by position.
       </dd>
-      <dt id="index-field">Index field</dt>
+      <dt id="continuous-dimension">Continuous dimension</dt>
       <dd>
-        A field whose values are coordinates of another dimension, like a foreign key.
-        It lives on a frame over the dimension it points from.
-        See <a href="modules/frames.html#index-fields"><code>frames</code></a>.
-        <div class="avoid"><em>Avoid:</em> dimension map, index map; index variable, CF’s name for it, which here means a statement’s local variable; foreign key as the name, since the dimension it points into may have no key; pointer.</div>
-      </dd>
-      <dt id="gather">Gather</dt>
-      <dd>
-        Reading a field through an index field.
-      </dd>
-      <dt id="guard">Guard</dt>
-      <dd>
-        A construct that can keep a <a href="#failure">failure</a> from the result, such as a conditional or a filter.
-      </dd>
-      <dt id="reduce-by">Reduce-by</dt>
-      <dd>
-        Writing a field through an index field, with an aggregator combining the values that land on one coordinate.
-        It lowers to an aggregate grouped by the index field, which is why it is not called a scatter.
-      </dd>
-      <dt id="scatter">Scatter</dt>
-      <dd>
-        Writing through index fields where nothing is combined, because no cell can get two values.
-      </dd>
-      <dt id="dimension-constructor">Dimension constructor</dt>
-      <dd>
-        An operation on frames that makes a new dimension, and index fields relating it to the old ones: Filter, Group, Join, Sort, Unnest, Concat.
-        Lookup makes an index field and no dimension.
-      </dd>
-      <dt id="filter">Filter</dt>
-      <dd>
-        The dimension constructor that keeps the coordinates where a condition holds: a new dimension, and an index field from it into the old one.
-        A filter of a DataFusion plan is written <code>σ</code> and makes no dimension.
-        <div class="avoid"><em>Avoid:</em> restriction, mask.</div>
-      </dd>
-      <dt id="index-statement">Index statement</dt>
-      <dd>
-        The one computing node: a list of <a href="#line">lines</a> that write into the fields of one frame.
-        Usually just “statement”.
-        See <a href="modules/frames.html#the-index-statement"><code>frames</code></a>.
-      </dd>
-      <dt id="line">Line</dt>
-      <dd>
-        One equation of a statement: a field, index variables over dimensions, input frames with subscripts, a body, and for each variable whether it is kept, reduced or scanned.
-        The variables are local to it, and several lines can write one field.
-        See <a href="modules/frames.html#lines"><code>frames</code></a>.
-        <div class="avoid"><em>Avoid:</em> branch, source, term.</div>
-      </dd>
-      <dt id="schedule">Schedule</dt>
-      <dd>
-        What a statement states beyond what to compute: its loop order, how it is cut into tasks, and which variables are top-level and which nested.
-        The pass that writes it is <a href="modules/schedule.html"><code>schedule</code></a>.
-        The cluster’s scheduler is a different thing.
-        <div class="avoid"><em>Avoid:</em> ordered, which elsewhere means sorted.</div>
-      </dd>
-      <dt id="scheduled">Scheduled frames</dt>
-      <dd>
-        Frames whose statements carry a schedule.
-        Each is one relation over the top-level variables, and holds every field that shares its rows.
-        Front ends write unscheduled frames.
-      </dd>
-      <dt id="kernel">Kernel</dt>
-      <dd>
-        A function of ours over fibers or tiles, such as <code>zip_map</code>, that handles the nested variables of a statement.
-        No form of the IR names one.
-      </dd>
-      <dt id="keep-mask">Keep mask</dt>
-      <dd>
-        A Boolean field saying which coordinates a filter keeps: true means kept.
-        It is used as a 0-or-1 weight.
-        A front end may carry one in place of making a new dimension; the IR’s dimensions carry none.
-        Usually just “mask”, and to mask a field is to make it <code>NA</code> where the keep mask is false.
-        <div class="avoid"><em>Avoid:</em> membership.</div>
-      </dd>
-      <dt id="restriction">Restriction</dt>
-      <dd>
-        The part of a <a href="#continuous-dimension">continuous dimension</a> a read is limited to, as an interval set, because nothing reads the rest.
-        It leaves the dimension as it is, where a <a href="#filter">Filter</a> makes a new one.
-        See <a href="modules/restrict.html"><code>restrict</code></a>.
-      </dd>
-      <dt id="measure">Measure</dt>
-      <dd>
-        What a reduction over a continuous dimension weighs each stretch by, such as base pairs or centimorgans.
-      </dd>
-    </dl>
-
-    <h2 id="stored-data">Stored data</h2>
-    <dl class="glossary">
-      <dt id="dataset-format">Dataset format</dt>
-      <dd>
-        The specification of a stored dataset, which is a directory of files with a manifest.
-        The <em>file format</em> is the format of one of those files, which is Vortex.
-        <div class="avoid"><em>Avoid:</em> file format or storage format for the whole; table format, which is what Iceberg and Lance call theirs.</div>
-      </dd>
-      <dt id="layout">Layout</dt>
-      <dd>
-        What a stored or <a href="#scheduled">scheduled</a> frame says about its storage: which variables are top-level and which nested, how each dimension is cut into blocks, which rows may be missing, and the fill of each field.
-        See <a href="modules/layout.html"><code>layout</code></a>.
-        <div class="avoid"><em>Avoid:</em> format, for this.
-        Vortex’s layout, the arrangement of one file, is always written “Vortex layout”.</div>
-      </dd>
-      <dt id="level">Level</dt>
-      <dd>
-        How a nested dimension is held inside a value: dense, with a value at every place, or sparse, with only some.
-        A word for storage only; a dimension’s keys and ties are not levels.
-      </dd>
-      <dt id="placement">Placement</dt>
-      <dd>
-        Where a dimension lives in the plan: top-level, as a column of the relation, or nested, inside its values.
-        A scheduled statement writes the top-level variables in the first bracket of a subscript and the nested ones in the second (<a href="modules/schedule.html#two-brackets"><code>schedule</code></a>).
-      </dd>
-      <dt id="fill">Fill</dt>
-      <dd>
-        The value a field reads as at coordinates its frame does not store: <code>NA</code> or a constant.
-        It is written after <code>fill</code>.
-        See <a href="modules/combine.html"><code>combine</code></a>.
-      </dd>
-      <dt id="grid">Grid</dt>
-      <dd>
-        How a dimension is cut into blocks: an index field from the dimension to its blocks that keeps order.
-        A coordinate is then also a pair, a block and a place in it, and frames can be combined place by place only if they use the same grid.
-        See <a href="modules/layout.html#grids"><code>layout</code></a>.
-      </dd>
-      <dt id="block">Block</dt>
-      <dd>
-        Neighbouring coordinates of a dimension that are stored and scheduled together.
-        The blocks of a grid are a dimension of their own; blocks of rows are <a href="#strip">strips</a>, and blocks of columns are column blocks.
-        <div class="avoid"><em>Avoid:</em> chunk, partition; tile, which is a stored value.</div>
-      </dd>
-      <dt id="place">Place</dt>
-      <dd>
-        Where a coordinate is among those of one block, counting from 0.
-        The places in a block are a dimension, which is <a href="#ragged">ragged</a> in the blocks.
-        <div class="avoid"><em>Avoid:</em> offset; position, which is the place in the whole dimension.</div>
+        An ordered domain whose points are not listed, such as genome loci.
+        Fields on it, like VDS reference depth, stay constant across stretches (<a href="topics/continuous-dimensions.html">continuous dimensions</a>).
       </dd>
       <dt id="ragged">Ragged</dt>
       <dd>
-        Said of a dimension that has a list of coordinates for each coordinate of another, which is its parent: the elements of an array, the places in a block, the <a href="#ties">ties</a> under a key.
-        It can have several parents.
-        <div class="avoid"><em>Avoid:</em> dependent dimension, jagged.</div>
+        Said of a dimension that has a list of its own for each point of another, its parent, so the lists can differ in length.
+        Examples are the elements of an array on each row, the <a href="#ties">ties</a> under a key, and the <a href="#place">places</a> in each block, which are the only ones built.
       </dd>
-      <dt id="fiber">Fiber</dt>
+      <dt id="measure">Measure</dt>
       <dd>
-        The value of a field over one remaining dimension when the others are fixed: the entries of one row across a column block, or of one sample across a strip.
-        See <a href="modules/fibers.html"><code>fibers</code></a>.
-      </dd>
-      <dt id="tile">Tile</dt>
-      <dd>
-        The value of a field over two remaining dimensions: one cell of the 4096 × 4096 grid a frame is stored on.
-        See <a href="modules/tiles.html"><code>tiles</code></a>.
-      </dd>
-      <dt id="strip">Strip</dt>
-      <dd>
-        A block of neighbouring rows that is stored and read together: up to 4,096 rows, or for a VDS a <a href="topics/combiner.html#strip-edges">stretch of the genome</a>.
-        A strip by a column block is one stored block of entries.
-      </dd>
-      <dt id="allele-id">Allele id</dt>
-      <dd>
-        A 64-bit name for an allele at a locus, made from its trimmed reference and alternate alleles alone, so it is the same in every dataset.
-        See <a href="topics/combiner.html#allele-ids">combining VDSs and gVCFs</a>.
-      </dd>
-      <dt id="entry-field-group">Entry field group</dt>
-      <dd>
-        A set of fields that are stored together and share stored coordinates.
-        A term of storage and the readers only; the IR sees frames.
-      </dd>
-      <dt id="run-group">Run group</dt>
-      <dd>
-        Fields stored as runs along a continuous dimension that share one run structure.
-        A term of storage and the readers only.
-        See <a href="topics/run-groups.html">run groups</a>.
-      </dd>
-      <dt id="bundle">Bundle</dt>
-      <dd>
-        The named relations the frames of one stored dataset are read from.
-        See <a href="modules/layout.html#dataset-bundles">dataset bundles</a>.
+        What weighs each stretch in a reduction over a <a href="#continuous-dimension">continuous dimension</a>.
+        Weighing by base pairs gives the mean depth over the bases of an exon.
+        Centimorgans are another measure, designed and not built.
       </dd>
     </dl>
 
-    <h2 id="aggregation">Aggregation</h2>
+    <h3 id="about-queries">What a query says</h3>
     <dl class="glossary">
-      <dt id="combinator">Combinator</dt>
+      <dt id="line">Line</dt>
       <dd>
-        Something that wraps an aggregator and returns a new aggregator: <code>over</code>, <code>by</code>, <code>each</code>, <code>runs</code>.
-        They are Rust functions; no form of the IR has them.
-        See <a href="modules/aggregators.html"><code>aggregators</code></a>.
+        One equation in a <a href="#index-statement">statement</a>, such as <code>mean_dp[c] &lt;- mean(DP[r, c])</code>.
+        It names the output field, inputs, expression, and which index variables are kept, reduced or scanned.
+        Variables are local to it, and several lines can feed one field (<a href="modules/frames.html#lines"><code>frames</code></a>).
+      </dd>
+      <dt id="action">Action</dt>
+      <dd>
+        What a call such as <code>collect()</code> starts: the frames that its result needs, compiled and run together.
+      </dd>
+      <dt id="dimension-constructor">Dimension constructor</dt>
+      <dd>
+        An operation that makes a new dimension, and <a href="#index-field">index fields</a> from it to the old ones.
+        Filter, Group and Sort are built; Join, Unnest and Concat are designed.
+        A lookup makes only an index field.
+      </dd>
+      <dt id="filter">Filter</dt>
+      <dd>
+        The <a href="#dimension-constructor">dimension constructor</a> keeping <a href="#coordinate">coordinates</a> where a condition holds, returning a new dimension and an <a href="#index-field">index field</a> to the old one.
+        A DataFusion filter (<code>σ</code>) drops rows and makes no dimension.
+      </dd>
+      <dt id="gather">Gather</dt>
+      <dd>
+        Reading a field through an <a href="#index-field">index field</a>, like NumPy indexing (<code>dp[up, :]</code>).
+      </dd>
+      <dt id="reduce-by">Reduce-by</dt>
+      <dd>
+        Sending each value to a target <a href="#coordinate">coordinate</a> through an <a href="#index-field">index field</a> and combining values that land in the same place.
+        To get a mean per gene from variant values, each variant writes to its gene and an aggregator combines them.
+        It lowers to a grouped aggregate, unlike a <a href="#scatter">scatter</a>.
+      </dd>
+      <dt id="scatter">Scatter</dt>
+      <dd>
+        Writing values through an <a href="#index-field">index field</a> where no two values land on the same <a href="#coordinate">coordinate</a>, so nothing is combined.
+        Putting the rows of a small table at their places in a larger one is a scatter.
+        Designed, not built.
       </dd>
       <dt id="group-join">Group-join</dt>
       <dd>
-        A reduction with a result for each coordinate of a dimension, including those no row reached.
-        A scheduled statement asks for one with <code>for every</code>.
-        See <a href="modules/schedule.html#for-every"><code>schedule</code></a>.
+        A reduction that gives a result for every <a href="#coordinate">coordinate</a> of the output dimension, even one that no value reached.
+        For example, a gene with no variant left still gets its count, 0.
+        A scheduled statement asks for it with <code>for every</code> (<a href="modules/schedule.html#for-every"><code>schedule</code></a>).
+        Designed, not built.
       </dd>
       <dt id="weight">Weight</dt>
       <dd>
-        An optional number per update that scales it: 0 or 1 for a keep mask, a natural number for a run length or a fill, a signed integer for a difference array, a real for a measure.
+        An optional number scaling each update in a reduction.
+        A <a href="#keep-mask">keep mask</a> uses 0 or 1 to drop filtered rows, a run of constant reference depth uses its length, and a continuous reduction uses a <a href="#measure">measure</a> like base pairs.
       </dd>
-      <dt id="scalars">Scalars</dt>
+      <dt id="keep-mask">Keep mask</dt>
       <dd>
-        The numbers an aggregator’s updates can be scaled by: naturals, Booleans, integers, or reals.
-        They decide which weight types the aggregator accepts.
+        A Boolean field marking kept <a href="#coordinate">coordinates</a> (true means kept), often used as a 0-or-1 <a href="#weight">weight</a>.
+        Masking a field sets it to <a href="#na"><code>NA</code></a> where the mask is false.
       </dd>
-    </dl>
-
-    <h2 id="planning">Planning</h2>
-    <dl class="glossary">
-      <dt id="cursor">Cursor</dt>
+      <dt id="na"><code>NA</code></dt>
       <dd>
-        A way through the coordinates that a list stores, in order, that can seek (<a href="modules/fibers.html#cursors"><code>fibers</code></a>).
-        Two lists line up where their cursors meet.
+        The one kind of missing value: a field can be <code>NA</code> at a <a href="#coordinate">coordinate</a>, and no coordinate is absent.
+        Stored as null, though in a lowered plan a null can also mark an omitted row reading as the <a href="#fill">fill</a>.
       </dd>
-      <dt id="box">Box</dt>
+      <dt id="failure">Failure</dt>
       <dd>
-        The part of a statement’s work that one task does: a range of blocks along each of its block variables (<a href="modules/schedule.html#tasks-are-boxes"><code>schedule</code></a>).
-        Compilers call this an iteration-space tile, but a tile here is a stored value.
-        <div class="avoid"><em>Avoid:</em> task shape, partition (DataFusion’s term for what a box becomes).</div>
+        What an expression has in place of a value where it has none for its inputs, such as division by zero.
+        It stands for an unknown value, which is not the same as <code>NA</code>, and it ends the query only if a result depends on it.
+        Designed, not built (<a href="modules/expr.html#errors"><code>expr</code></a>).
       </dd>
     </dl>
 
-    <h2 id="testing">Testing</h2>
+    <h3 id="about-storage">How data is laid out</h3>
     <dl class="glossary">
-      <dt id="contract">Contract</dt>
+      <dt id="top-level">Top-level and nested</dt>
       <dd>
-        The logical properties callers of a module rely on beyond what the compiler checks.
+        Whether a dimension has a table row for each point, like <code>row</code>, or is a list on each of those rows, like <code>col</code>.
+        After scheduling, the first bracket holds the top-level ones and the second the nested ones: <code>GT[r][c]</code> is one table row for each <code>r</code>, with a list over <code>c</code> on it (<a href="modules/schedule.html#two-brackets"><code>schedule</code></a>).
       </dd>
-      <dt id="suite">Suite</dt>
+      <dt id="relation">Relation</dt>
       <dd>
-        The tests of one module.
-        Each test makes a claim about that module’s contract and reaches the module only through its interface.
+        A table in the sense of a database: rows that all have the same columns.
+        To DataFusion, each scheduled frame is one relation.
       </dd>
-      <dt id="model">Model</dt>
+      <dt id="level">Level</dt>
       <dd>
-        A naive evaluator of the frame IR.
-        Its result is the meaning of a frame.
-        See <a href="modules/model.html"><code>model</code></a>.
+        How a <a href="#top-level">nested</a> dimension is stored inside a list.
+        A dense level stores every <a href="#place">place</a>, like genotypes for every sample, while a sparse level stores present places and lets the rest read as the <a href="#fill">fill</a>.
+      </dd>
+      <dt id="fill">Fill</dt>
+      <dd>
+        The constant or <a href="#na"><code>NA</code></a> a field reads as where nothing is stored, written after <code>fill</code>.
+        For example, a sparse matrix uses <code>0.0</code> so zeros need no storage (<a href="modules/combine.html"><code>combine</code></a>).
+      </dd>
+      <dt id="grid">Grid</dt>
+      <dd>
+        How a dimension is cut into <a href="#block">blocks</a>, such as samples into groups of 4,096.
+        Two frames can be combined block by block, without matching samples, only if they are cut in the same way (<a href="modules/layout.html#grids"><code>layout</code></a>).
+      </dd>
+      <dt id="block">Block</dt>
+      <dd>
+        Neighbouring <a href="#coordinate">coordinates</a> of one dimension stored and scheduled together.
+        Row blocks are <a href="#strip">strips</a>, and column blocks group samples.
+      </dd>
+      <dt id="place">Place</dt>
+      <dd>
+        A <a href="#coordinate">coordinate</a>’s 0-based offset inside its <a href="#block">block</a>.
+        Blocks can differ in length, so places form a <a href="#ragged">ragged</a> dimension.
+      </dd>
+      <dt id="fiber">Fiber</dt>
+      <dd>
+        A field’s values along one remaining dimension: one row’s <code>DP</code> across a column <a href="#block">block</a>, or one sample’s across a <a href="#strip">strip</a> (<a href="modules/fibers.html"><code>fibers</code></a>).
+      </dd>
+      <dt id="tile">Tile</dt>
+      <dd>
+        A two-dimensional <a href="#block">block</a> of values for one field, like a Hail&nbsp;2 BlockMatrix block.
+        Hail&nbsp;2 defaults to 4,096 on a side, prototype tiles to 256 rows by 4,096 samples, and the design leaves the size open (<a href="modules/tiles.html"><code>tiles</code></a>).
+      </dd>
+      <dt id="run-group">Run group</dt>
+      <dd>
+        Reference fields stored as runs along a <a href="#continuous-dimension">continuous dimension</a> that share run boundaries (<a href="topics/run-groups.html">run groups</a>).
+      </dd>
+      <dt id="dataset-format">Dataset format</dt>
+      <dd>
+        How a stored <a href="#dataset">dataset</a> is laid out: a directory of files with a manifest.
+        The <em>file format</em> is <a href="#vortex">Vortex</a> in the design, and either Vortex or <a href="#parquet">Parquet</a> in the prototype.
+      </dd>
+    </dl>
+
+    <h3 id="about-running">How work is done</h3>
+    <dl class="glossary">
+      <dt id="scheduled">Scheduled frames</dt>
+      <dd>
+        Frames after <a href="#schedule"><code>schedule</code></a> adds loop orders, <a href="#layout">layouts</a> and task splits.
+        Each is one table over its <a href="#top-level">top-level</a> variables, while front ends write unscheduled frames.
+      </dd>
+      <dt id="materialize">Materialize</dt>
+      <dd>
+        To compute a frame once and hold it for the frames that read it, such as a mean for each sample.
+        <code>schedule</code> marks such a frame <code>@materialize</code>.
+      </dd>
+      <dt id="restriction">Restriction</dt>
+      <dd>
+        The part of a <a href="#continuous-dimension">continuous dimension</a> that a query needs, so that a scan reads no more.
+        After <code>filter_rows</code> on the variants of a VDS, reference data is needed only at the loci that are left.
+        The genome stays the same dimension, where an interval filter on the VDS is a <a href="#filter">Filter</a> and makes a new one (<a href="modules/restrict.html"><code>restrict</code></a>).
+        Designed, not built.
+      </dd>
+      <dt id="kernel">Kernel</dt>
+      <dd>
+        A function of ours that DataFusion calls to work on a whole list or <a href="#tile">tile</a> at once, such as adding two lists of depths.
+        Frames never name one: <code>lower</code> picks it.
+      </dd>
+      <dt id="stage">Stage</dt>
+      <dd>
+        A piece of a <a href="#physical-plan">physical plan</a> whose <a href="#task">tasks</a> run without waiting for other tasks of the same stage, though it can wait on earlier stages.
+        <a href="modules/distributed.html"><code>distributed</code></a> cuts a plan where tasks’ rows meet, like a Spark stage.
+      </dd>
+      <dt id="task">Task</dt>
+      <dd>
+        What one <a href="#worker">worker</a> runs at a time: one <a href="#stage">stage</a> on one <a href="#box">box</a> of input.
+        It leaves its result in a file and reruns elsewhere if its worker is lost.
+      </dd>
+      <dt id="worker">Driver and worker</dt>
+      <dd>
+        As in Hail&nbsp;2, the driver runs the script, plans the query, hands out <a href="#task">tasks</a> and merges final results.
+        Workers run tasks, and in the prototype they are processes on one machine.
+      </dd>
+    </dl>
+
+    <h2 id="datafusion">Words from DataFusion and Arrow</h2>
+    <p>
+      DataFusion is an open-source query engine in Rust whose planner and engine replace Hail&nbsp;2’s generated code.
+      Facts below were read in release 56.0.0.
+    </p>
+    <dl class="glossary">
+      <dt id="logical-plan">Logical plan</dt>
+      <dd>
+        What <code>lower</code> builds from <a href="#scheduled">scheduled frames</a>: a tree of relational steps (filter, join, aggregate) saying what to compute.
+        DataFusion optimizes it before picking algorithms.
+      </dd>
+      <dt id="physical-plan">Physical plan</dt>
+      <dd>
+        What DataFusion makes from a <a href="#logical-plan">logical plan</a>: the <a href="#operator">operators</a> that run, their algorithms (like <a href="#hash-join">hash join</a> rather than merge), and how rows divide among <a href="#partition">partitions</a>.
+        <a href="modules/distributed.html"><code>distributed</code></a> cuts it into <a href="#stage">stages</a>.
+      </dd>
+      <dt id="operator">Operator</dt>
+      <dd>
+        One step of a <a href="#physical-plan">physical plan</a>, such as <code>FilterExec</code>.
+        It takes <a href="#batch">batches</a> from below and passes batches on, so several steps run in one pass without storing intermediates.
+      </dd>
+      <dt id="partition">Partition</dt>
+      <dd>
+        One of the streams of rows that an <a href="#operator">operator</a> works on in parallel.
+        In Hail&nbsp;2 a partition is both a stored piece and a unit of work.
+        Here the unit of work is a <a href="#task">task</a> and the stored piece is a <a href="#strip">strip</a>.
+      </dd>
+      <dt id="exchange">Exchange</dt>
+      <dd>
+        Moving rows between <a href="#partition">partitions</a>, so that rows with the same key meet, or so that partial results are merged.
+        Hail&nbsp;2’s shuffle is the first kind.
+        DataFusion exchanges rows inside one process, and Hail&nbsp;3 exchanges them between <a href="#task">tasks</a> through files.
+      </dd>
+      <dt id="batch">Batch</dt>
+      <dd>
+        The rows an <a href="#operator">operator</a> handles at once.
+        DataFusion defaults to up to 8,192 rows, so we shrink batches when rows hold thousands of entries (<a href="modules/engine.html#rows-in-a-batch">rows in a batch</a>).
+      </dd>
+      <dt id="arrow">Arrow</dt>
+      <dd>
+        A standard memory format for tables: each column is an array of values plus a bitmap of missing values.
+        Lists are one array of elements plus where each starts, which can hold entries like <code>GT</code> or <code>DP</code>.
+      </dd>
+      <dt id="pushdown">Pushdown</dt>
+      <dd>
+        Moving a filter or column choice into the scan, so unneeded data is never read or decoded.
+      </dd>
+      <dt id="two-phase">Partial and final aggregation</dt>
+      <dd>
+        Each <a href="#partition">partition</a> first combines its own rows, and a final step merges those partial results.
+        Hail&nbsp;2 does the same with <code>seqOp</code> and <code>combOp</code>.
+      </dd>
+      <dt id="hash-join">Hash join</dt>
+      <dd>
+        A join that puts one input in a hash table in memory and looks up each row of the other, so neither has to be sorted.
+        Our lookups do not use one: a small table is held as one value and searched, and a large one is merged in key order.
+      </dd>
+      <dt id="parquet">Parquet and row groups</dt>
+      <dd>
+        A widely used file format storing each column separately.
+        A row group is a horizontal chunk with each column’s smallest and largest value, so scans can skip chunks a filter rules out.
+        The prototype can store datasets in it.
+      </dd>
+      <dt id="vortex">Vortex</dt>
+      <dd>
+        A newer open file format for columns that the design uses because it decodes faster.
+        The prototype reads and writes Vortex files in a directory with a manifest (<a href="#dataset-format">dataset format</a>).
       </dd>
     </dl>
   </article>

@@ -549,9 +549,9 @@ collect F1</code></pre>
       the size of a batch comes from the longest list of any frame that a step is made from;
       padding needs the length of a packed dimension, which comes from the frame that packed it;
       and a frame with two readers is computed for each, which the text does not say.
-      The issue is <a href="../../issues/make-lower-local.md">leave no choice to <code>lower</code></a>.
+      The issue is <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/make-lower-local.md">leave no choice to <code>lower</code></a>.
       Every join in the plans was a Lookup, an index field in a subscript, or two inputs read at the same variable <em>(run on generated actions)</em>.
-      Still a bet is a reduction with <code>for every</code>, and the rest is in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
+      Still a bet is a reduction with <code>for every</code>, and the rest is in the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
       The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
       <li><strong>Entries that stay sparse hold in the forms that three methods need.</strong>
       These are a reduction of calls to each sample or to each variant, one that also reads a field of the variants, a reduction of runs with a measure, runs that are grouped by the intervals they meet, and dense calls <em>(run on generated actions)</em>.

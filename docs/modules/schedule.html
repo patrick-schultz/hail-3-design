@@ -618,7 +618,7 @@ F4 = F3 + { mean_dp[cb, x][j] = F3.sum_dp[cb, x][j] / X1.size[][x] }</code></pre
     </p>
     <p>
       Entries stored in column blocks can be read in either shape.
-      What that costs a box that needs whole rows is not measured (<a href="../../issues/full-width-or-blocked.md">the issue</a>).
+      What that costs a box that needs whole rows is not measured (<a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/full-width-or-blocked.md">the issue</a>).
       The scripts are in <code>benchmarks/task_shape</code>.
     </p>
 
@@ -1278,7 +1278,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       The next choice to build is a box cut along the columns, which <a href="#why-cut-the-columns">was better for results per column</a> in hand-written plans.
       The box rule was tried in a small simulation on products and on statistics per row and per column.
       For the product above it found the best of all boxes of its volume, at each of the three input sizes.
-      The default limits are not chosen, and need the <a href="../../issues/run-the-first-experiments.md">first experiments</a>.</li>
+      The default limits are not chosen, and need the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/run-the-first-experiments.md">first experiments</a>.</li>
       <li><strong>Dense entries and entries that stay sparse each have a schedule of their own.</strong>
       The prototype takes one or the other for a whole action, by whether a statement reads the stored calls or reference blocks where they are, and an action that needs both is an error.
       The two differ in what holds the rows: a relation with a row each, or lists for each strip.
@@ -1402,7 +1402,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       <p>
         Whether a frame is a value or a relation decides between a search and a join, and between positions and keys for a group.
         One limit in bytes answers it everywhere, from an upper bound that follows from stored sizes.
-        The default waits for the <a href="../../issues/run-the-first-experiments.md">first experiments</a>, and it is not a setting for users until one needs it.
+        The default waits for the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/run-the-first-experiments.md">first experiments</a>, and it is not a setting for users until one needs it.
       </p>
       <p>
         <strong>Alternatives.</strong>
@@ -1528,7 +1528,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       <p>
         A choice that depends on the size of a computed frame is made from a bound, and a bound after a filter or a group can be far off.
         The candidate is to <a href="#schedule-in-steps">schedule what is left after each materialized frame</a>, from its exact sizes, and to materialize a frame only to measure it where the plans to choose between are far apart.
-        Whether it pays depends on how often bounds are wrong in real pipelines, and on what a materialization costs next to the join it removes (<a href="../../issues/schedule-from-measured-sizes.md">the issue</a>).
+        Whether it pays depends on how often bounds are wrong in real pipelines, and on what a materialization costs next to the join it removes (<a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/schedule-from-measured-sizes.md">the issue</a>).
       </p>
       <p>
         <strong>Alternatives.</strong>

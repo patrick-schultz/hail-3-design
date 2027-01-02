@@ -23,19 +23,19 @@
       A poor choice makes a plan slow and never wrong, but <code>lower</code> needs a plan for each choice, and <code>storage</code> has to serve all of them.
       The first test compared <a href="../modules/schedule.html#order-measured">two orders in a box that spans every column</a>, and there the order matters little.
       <a href="../modules/schedule.html#why-cut-the-columns">The second</a> compared boxes cut along the rows and along the columns, and the rules pick the better one for the three statements that were tried.
-      Reading was not part of either (<a href="../../issues/full-width-or-blocked.md">the issue</a>).</li>
+      Reading was not part of either (<a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/full-width-or-blocked.md">the issue</a>).</li>
       <li><strong>The frame IR may not lower as mechanically as it reads.</strong>
       One general statement replaces a list of node kinds, and <a href="../modules/lower.html#risks"><code>lower</code></a> dispatches on its form.
       This holds for everything that is built, with <a href="../modules/lower.html#risks">three exceptions</a>; a reduction with <code>for every</code> is not.
       If the dispatch grows past what a person can follow, the change is not local: it touches <code>frames</code>, <code>schedule</code>, <code>lower</code>, <code>model</code> and <code>hail2</code>.
       The fallback is fewer, more specific nodes, down to the whole-dataset design kept at the tag <code>whole-dataset-nodes</code> (<a href="../modules/frames.html#frames-first">frames first</a>).
-      The next test is the issue <a href="../../issues/alleles-as-a-dimension.md">alleles as a dimension</a>.</li>
+      The next test is the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/alleles-as-a-dimension.md">alleles as a dimension</a>.</li>
       <li><strong>Nothing has run against an object store.</strong>
       Datasets and exchanges were on a local disk, where a request costs almost nothing.
       A plan that makes many small requests would be slow in the cloud: a scan of a few columns of a small strip, an exchange by key, or a merge of many tasks’ files.
       This touches <code>storage</code>, <code>distributed</code> and <code>engine</code>.
       The remedies we know are larger and shared files, <a href="../modules/distributed.html#one-file-per-task">one exchange file for each task</a>, and reading ahead.
-      It is measured with <a href="../../issues/vortex-in-the-prototype.md">the storage format</a>.</li>
+      It is measured with <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/vortex-in-the-prototype.md">the storage format</a>.</li>
       <li><strong>DataFusion can declare an order that does not hold.</strong>
       One such bug is open for us in the latest release: <a href="physical-planning.html#order-after-a-join">the order after a join in which keys repeat on both sides</a>.
       It can remove a sort that was needed, which gives a wrong result without an error.
@@ -44,7 +44,7 @@
       <li><strong>Statements about DataFusion are behind the latest release or unconfirmed.</strong>
       The citations marked “checked” on these pages were made against release 55.2.0, and the plans marked “run” on 56.0.0; the latest is 56.1.0.
       The statements on <a href="datafusion-delegation.html">what we leave to DataFusion</a> come from reading the source, except the rows marked as run.
-      The re-check is the issue <a href="../../issues/recheck-datafusion-citations.md">re-check DataFusion citations</a>.</li>
+      The re-check is the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/recheck-datafusion-citations.md">re-check DataFusion citations</a>.</li>
       <li><strong>Unplanned growth of the Rust layer:</strong> the baseline has three passes (<code>restrict</code>, <code>schedule</code> and <code>lower</code>), each with one job, and no rewrite rules.
       Rewrites and cost-based choices are legitimate additions (<a href="optimizations.html#opt-8">Opt&nbsp;8</a>, <a href="optimizations.html#opt-9">Opt&nbsp;9</a>).
       The risk is adding them one at a time without a measured gain or a stated scope, until the layer is a second query optimizer nobody designed.
@@ -52,7 +52,7 @@
       <li><strong>Failures are designed and not built.</strong>
       By the design <a href="../modules/expr.html#errors">a query fails only if its result depends on what failed</a>, whatever the plan is.
       In the prototype a function that fails ends the query, so a pipeline that filters first can work on a small dataset and fail on a large one.
-      Building it touches <code>functions</code>, <code>expr</code>, <code>aggregators</code>, <code>schedule</code>, <code>lower</code>, <code>df_ext</code> and <code>model</code>, and every function added before it has to be changed (<a href="../../issues/error-values.md">error values</a>).</li>
+      Building it touches <code>functions</code>, <code>expr</code>, <code>aggregators</code>, <code>schedule</code>, <code>lower</code>, <code>df_ext</code> and <code>model</code>, and every function added before it has to be changed (<a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/error-values.md">error values</a>).</li>
       <li><strong>Fill tracking is new logic:</strong> a plan-time evaluator and a small declaration table (<a href="../modules/combine.html#design-detail">fills and combining</a>).
       Missing declarations are safe; a wrong one silently gives wrong values on sparse data, so the table needs property tests against the dense layout.
       None of it is built.</li>
@@ -72,7 +72,7 @@
       The benchmarks that test the performance assumptions above can run on hand-built plans, before the prototype has the parts they need.
       The dense pipelines the prototype runs were <a href="../modules/engine.html#against-hail-2">compared with Hail&nbsp;2 and a plain loop</a>, and hold up.
       Dense calls from a VDS were <a href="walkthroughs.html#dense-calls-against-a-sweep">compared with a hand-written sweep</a>.
-      The others are listed in the issue <a href="../../issues/run-the-first-experiments.md">run the first experiments</a>.
+      The others are listed in the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/run-the-first-experiments.md">run the first experiments</a>.
     </p>
 
   </article>

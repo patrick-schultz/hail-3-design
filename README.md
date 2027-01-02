@@ -11,20 +11,21 @@ It also holds a prototype, which is expected to move to the main Hail repo.
 
 ## Reading
 
-Clone the repo and open `docs/index.html` in a browser.
+The docs are online at https://patrick-schultz.github.io/hail-3-design/.
+To read them in a clone, open `docs/index.html` in a browser.
 
 | Path | What it is |
 | --- | --- |
-| `docs/index.html` | The overview: what changes, the core idea, how a query runs, what could sink it, and where to read next. |
+| `docs/index.html` | The overview: what the design can do that Hail 2 cannot, the core idea, how a query runs, what runs today, and where to read next. |
 | `docs/modules/` | One page per module: what it holds, its interface, contract and suite, the design detail, risks and decisions. |
 | `docs/topics/` | Content that spans modules: the code structure, continuous dimensions, what we leave to DataFusion, walkthroughs, physical planning, optimizations, risks. |
-| `docs/glossary.html` | The design's terms. |
+| `docs/glossary.html` | The design's terms, starting from Hail 2's words, and those of DataFusion. |
 | `docs/background/` | The storage design and the requirements the design is checked against. |
 
 ## Status
 
 The design is being tried out in a prototype, one thin pipeline through every module.
-Built so far, for dense data, dense calls from a VDS, and relatedness matrices of up to 23,000 samples:
+Built so far, for dense data, dense calls from a VDS, and relatedness matrices, all from Python, and for two more methods on a VDS, written by hand as frames:
 
 - `crates/core`: types, scalar functions, expressions, aggregators, layouts, the frame IR, the model that defines what a frame means, and the passes from Hail 2 methods to scheduled frames;
 - `crates/exec`: stored datasets, scheduled frames as DataFusion plans, and running them, in one process or on workers.

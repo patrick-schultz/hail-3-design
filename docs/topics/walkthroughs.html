@@ -37,7 +37,7 @@ mt.cols().write(path)</code></pre>
       Everything below was lowered by hand from the tables on <a href="../modules/lower.html#forms-and-plans"><code>lower</code></a>.
       The shape of the plan was <a href="physical-planning.html#plans-built">built and run</a> on small tables, with simple arithmetic in place of our kernels.
       The tables do not cover all of it.
-      What they miss is listed in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
+      What they miss is listed in the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
     </p>
 
     <h3 id="canary-1-unscheduled">What the Hail 2 layer emits</h3>
@@ -206,7 +206,7 @@ hl.ld_matrix(mt.LGT.n_alt_alleles(), mt.locus, radius=1e6).write(…)       # (c
       Everything below was lowered by hand.
       The shapes of the plans were <a href="physical-planning.html#plans-built">built and run</a> on small tables, except the steps after <code>F</code> in (b).
       The arithmetic was checked by running each form as small relational steps in Python on about 200,000 small random datasets, against a direct evaluation.
-      What the tables on <a href="../modules/lower.html#forms-and-plans"><code>lower</code></a> miss, and the choices below that are not settled, are listed in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
+      What the tables on <a href="../modules/lower.html#forms-and-plans"><code>lower</code></a> miss, and the choices below that are not settled, are listed in the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
     </p>
 
     <h3 id="canary-2-unscheduled">What the Hail 2 layer emits</h3>
@@ -674,7 +674,7 @@ summary, by_sample, by_variant = hl.concordance(mt, truth)                # (c)<
       Everything below was lowered by hand.
       The shapes of the plan for the entries in (a) and of the join in (c) were <a href="physical-planning.html#plans-built">built and run</a> on small tables.
       The arithmetic of each part was compared with a direct evaluation in Python on 60,000 small random datasets.
-      The gaps it found are listed in the issue <a href="../../issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
+      The gaps it found are listed in the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
     </p>
 
     <h3 id="canary-3-split">(a) Splitting multiallelic variants</h3>

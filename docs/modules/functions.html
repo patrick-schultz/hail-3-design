@@ -264,7 +264,7 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       </p>
       <p>
         DataFusion’s <code>array_element</code> returns <code>NULL</code> here <em>(checked in 56.0.0: extract.rs:248)</em>, so it is the value and a comparison with the length is the check.
-        Until <a href="../../issues/error-values.md">failures are built</a>, the prototype gives <code>NA</code> for an array.
+        Until <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/error-values.md">failures are built</a>, the prototype gives <code>NA</code> for an array.
       </p>
       <p>
         <strong>Alternatives.</strong>

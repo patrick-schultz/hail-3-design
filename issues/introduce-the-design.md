@@ -26,7 +26,7 @@ It follows one pipeline from Python to its plan, and brings in each idea where t
 5. From frames to a plan: `restrict`, `schedule`, `lower`, and what DataFusion does.
 6. How we know it is right: the model, and the laws tested against it.
 7. What was measured, against Hail 2 and against loops.
-8. What could sink it, what is not built, and what we want from the team.
+8. What we do not know yet that could change the design, what is not built, and what we want from the team.
 
 Leave a third of the time for questions.
 Parts 4 and 6 can be cut if it runs long.

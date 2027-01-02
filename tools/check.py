@@ -6,6 +6,8 @@ For every .html page under the docs directory (skipping `background`):
   - inline SVG figures are well-formed;
   - every link, stylesheet and script reference points at a file that exists, and every
     #anchor points at an id on the target page;
+  - no relative link leaves the docs directory, which is all that is published: a file elsewhere in
+    the repo, such as an issue, is linked by its address on GitHub, and has to exist here;
   - the page has no <style> block and no inline <script>;
   - every decision block has an id and a title.
 For every issue, a .md file under `issues/` beside the docs directory:
@@ -26,6 +28,7 @@ import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 
 VOID = {"meta", "br", "hr", "img", "input", "link", "line", "rect", "circle", "path", "polygon"}
+ON_GITHUB = "https://github.com/patrick-schultz/hail-3-design/blob/main/"
 FORBIDDEN_FILES = {"GLOSSARY.md", "GLOSSARY-MAP.md", "CONTEXT.md", "CONTEXT-MAP.md"}
 
 
@@ -102,6 +105,16 @@ def check_page(path):
     return page, errors
 
 
+def linked_file(ref, page, repo):
+    """Return the file of this repo that a link on a page points to, or None if it points elsewhere."""
+    target = ref.partition("#")[0]
+    if target.startswith(ON_GITHUB):
+        return os.path.join(repo, target[len(ON_GITHUB):])
+    if re.match(r"[a-z][a-z0-9+.-]*:", ref, re.I):
+        return None  # http:, https:, mailto:
+    return os.path.normpath(os.path.join(os.path.dirname(page), target)) if target else page
+
+
 def ids_of(path, cache):
     if path not in cache:
         with open(path, encoding="utf-8") as f:
@@ -161,11 +174,8 @@ def main(argv):
         id_cache[path] = page.ids
         rel = os.path.relpath(path, repo)
         open_blocks |= {f"{rel}#{ident}" for ident, is_open, _ in page.decisions if is_open}
-        page_refs[rel] = {
-            os.path.relpath(os.path.normpath(os.path.join(os.path.dirname(path), r.partition("#")[0])), repo)
-            for r in page.refs
-            if not re.match(r"[a-z][a-z0-9+.-]*:", r, re.I) and r.partition("#")[0]
-        }
+        files = (linked_file(ref, path, repo) for ref in page.refs)
+        page_refs[rel] = {os.path.relpath(f, repo) for f in files if f and f != path}
         if list_decisions:
             for ident, is_open, title in page.decisions:
                 if (only_open or work) and not is_open:
@@ -177,13 +187,14 @@ def main(argv):
                 print(line)
             continue
         for ref in page.refs:
-            if re.match(r"[a-z][a-z0-9+.-]*:", ref, re.I):
-                continue  # http:, https:, mailto:
+            other, frag = linked_file(ref, path, repo), ref.partition("#")[2]
+            if other is None:
+                continue
             links += 1
-            target, _, frag = ref.partition("#")
-            other = os.path.normpath(os.path.join(os.path.dirname(path), target)) if target else path
             if not os.path.exists(other):
                 errors.append(f"missing file for link {ref}")
+            elif not ref.startswith(ON_GITHUB) and not other.startswith(docs + os.sep):
+                errors.append(f"{ref} is not on the published site: link to it under {ON_GITHUB}")
             elif frag and other.endswith(".html") and frag not in ids_of(other, id_cache):
                 errors.append(f"missing anchor for link {ref}")
         for e in errors:
