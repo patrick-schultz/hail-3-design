@@ -1,19 +1,11 @@
 # Revise the remaining pages for the frame IR
 
-Five pages were written when a dataset was a Table or a MatrixTable with entry field groups, and the passes were dataset nodes with a demand pass.
+Four pages were written when a dataset was a Table or a MatrixTable with entry field groups, and the passes were dataset nodes with a demand pass.
 This is the one list of them: what on each page still stands, how to read it until it is revised, and what the revision waits on.
 
 ## `docs/modules/aggregators.html`
 
 - Partly revised. The table of how each combinator rewrites the group index, its figure, and the per-layout table still speak of entry field groups and of `V`, `Ref` and `Called`; read those as frames stored in the named layouts.
-
-## `docs/topics/run-groups.html`
-
-- Stands: the account of how fields on a continuous dimension lower: the `searchsorted` change of coordinates, `runs(A)`, clipping, and measures as weights.
-- The model is now on `docs/topics/continuous-dimensions.html`: reference data is fields on a continuous dimension, not a group of a MatrixTable.
-- Read `filter_intervals` as a Filter of the genome and one of the variants (`docs/topics/continuous-dimensions.html#filtering`), not as a restriction of one row key space.
-- Read `Ref` as the fields on `genome`, `Called` as the `covered` field, "sampling at rows" as a gather through `at_locus`, and "presence" as the Boolean fields `present` and `covered`.
-- Superseded: the three type rules, by the four rules on the continuous-dimensions page; "no entry", by `NA`; `blocks()` and the per-group filter, which are not operations of the frame IR.
 
 ## `docs/topics/walkthroughs.html`
 

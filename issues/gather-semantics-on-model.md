@@ -3,7 +3,7 @@
 The model is the specification every suite compares against, but the statements that define what a query means sit with the modules that implement them:
 
 - fills and how they combine, in `crates/core/src/combine.rs`;
-- the rules for continuous dimensions, on `docs/topics/continuous-dimensions.html`;
+- the rules for continuous dimensions, on `docs/topics/notation.html#continuous`;
 - the aggregator laws, on `docs/modules/aggregators.html`;
 - what Hail 2's filtered entries mean, on `docs/modules/hail2.html`.
 

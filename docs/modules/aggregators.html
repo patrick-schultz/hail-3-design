@@ -164,7 +164,7 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
           <tr>
             <td>Natural numbers</td>
             <td><code>sum</code>, <code>count</code>, <code>mean</code>, <code>stats</code>, <code>hist</code>, <code>counter</code>, sketches</td>
-            <td><em>n</em> copies of one value in one update: the length of a run (<a href="../topics/run-groups.html">run groups</a>), or a fill (<a href="#entry-aggregates-on-any-layout">entry aggregates on any layout</a>)</td>
+            <td><em>n</em> copies of one value in one update: the length of a run (<a href="../topics/vds.html#base-pairs">counting base pairs</a>), or a fill (<a href="#entry-aggregates-on-any-layout">entry aggregates on any layout</a>)</td>
           </tr>
           <tr>
             <td>Boolean (idempotent: <code>m ⊕ m = m</code>)</td>
@@ -174,12 +174,12 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
           <tr>
             <td>Integers (invertible)</td>
             <td><code>sum</code>, <code>count</code>, <code>mean</code>, <code>call_stats</code> (not <code>min</code>, <code>max</code>, or <code>stats</code>, which carries them)</td>
-            <td>Negative weights: the difference array of <code>runs(A)</code> (<a href="../topics/run-groups.html#three-consequences">run groups: three consequences</a>)</td>
+            <td>Negative weights: the difference array of <code>runs(A)</code> (<a href="../topics/optimizations.html#opt-1">aggregating over runs</a>, not built)</td>
           </tr>
           <tr>
             <td>Reals</td>
             <td>Floating-point <code>sum</code>, <code>mean</code>, the moments in <code>stats</code></td>
-            <td>Measures that are not whole numbers, such as centimorgans (<a href="../topics/run-groups.html#three-consequences">run groups: three consequences</a>)</td>
+            <td>Measures that are not whole numbers, such as centimorgans (<a href="../topics/notation.html#continuous">continuous dimensions</a>, not built)</td>
           </tr>
         </tbody>
       </table>
@@ -199,7 +199,7 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
       A coordinate whose weight is zero contributes nothing (<a href="../topics/layouts.html#what-to-visit">what a plan can skip</a>).</li>
       <li><code>(a + b)·m = a·m ⊕ b·m</code>.
       A run split in two contributes what the whole run does.
-      This is why aggregates cannot observe where storage cut the runs (<a href="../topics/run-groups.html">run groups</a>).</li>
+      This is why aggregates cannot observe where storage cut the runs (<a href="../topics/vds.html#genome">how a VDS works</a>).</li>
       <li><code>(a × b)·m = a·(b·m)</code>.
       Keep mask, run length, and measure multiply into one weight.</li>
       <li><code>a·(m ⊕ n) = a·m ⊕ a·n</code>.
@@ -323,7 +323,7 @@ F1 = F + { cs[r] = call_stats(F.ac[r], len(R.alleles[r])) }     # pads them, and
           </tr>
           <tr>
             <td>A per-locus aggregate over reference blocks</td>
-            <td>A <a href="../topics/continuous-dimensions.html">continuous</a> variable that is kept</td>
+            <td>A <a href="../topics/notation.html#continuous">continuous</a> variable that is kept</td>
             <td><code>each(A)</code> with ranges, or <code>runs(A)</code></td>
           </tr>
         </tbody>
@@ -409,7 +409,7 @@ F2 = F1 + { x[r] = dict_of_arrays(F1.seen[r], F1.lens[r], F1.sums[r]) }</code></
           </tr>
           <tr>
             <td><code>runs(A)</code></td>
-            <td>Per-row reductions over a sampled run group (<a href="../topics/run-groups.html#three-consequences">run groups: three consequences</a>)</td>
+            <td>Per-row reductions over runs that are read at each row (<a href="../topics/optimizations.html#opt-1">aggregating over runs</a>)</td>
             <td>Two weighted updates per run, <code>+w</code> at <code>site_lo</code> and <code>−w</code> at <code>site_hi</code>, then one prefix merge.
             Needs integer scalars.
             A cheaper <code>each(A)</code> for ranges when they are long</td>

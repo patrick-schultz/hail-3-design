@@ -168,7 +168,6 @@
     <p>
       The cheapest block to read is one that is not stored.
       A block where every value is the <a href="layouts.html#what-a-layout-says">fill</a> needs no table rows at all, so a matrix in which only blocks near the diagonal matter, as often with LD (how strongly two variants are correlated), stores only those, as Hail&nbsp;2’s BlockMatrix can.
-      Whether the rest reads as 0 or as <code>NA</code> is the choice of whoever stores it, and leaving out zeros <a href="why-layouts.html#zeros-left-out">assumes that no data is missing</a>.
       This is designed for matrices and not built.
     </p>
 
@@ -266,7 +265,7 @@
     <p>
       In one pass over the data, every way to cut it reads the same number of entries in all, since they are the area of the grid.
       In most queries everything else belongs to one sample or to one variant, so what a task needs of it is along the edges of its box.
-      There are two kinds, and both count:
+      What lies along an edge is of two kinds, and both count:
     </p>
     <ul>
       <li><strong>Inputs:</strong> for each sample, the phenotypes and covariates of a regression; for each variant, its annotations.
@@ -412,7 +411,7 @@
         <p>
           Linear regression builds a result for each variant, so a task with every sample sends nothing.
           With one column block it sends partial sums, two for each variant and phenotype.
-          But it also reads inputs for each sample, the phenotypes.
+          But the regression also reads inputs for each sample, the phenotypes.
           With one phenotype they are small, so taking every sample wins easily.
           With 1,000 phenotypes they take 4&nbsp;GB that each worker must hold, against 0.6&nbsp;GB in column blocks for its 18 tasks (computed), and the times are close at 8.1 and 9.2&nbsp;s.
           With more samples or phenotypes they no longer fit.
@@ -492,13 +491,13 @@ strip 1   calls      r  = [4]        DP = [31]
       Its <code>to_dense_mt</code> therefore runs a scan carrying each sample’s latest block from one partition to the next <em>(checked: <code>hl.scan._densify</code>, <code>vds/methods.py:52</code>)</em>.
     </p>
     <p>
+      Matching cuts will also make it cheap to add samples to a VDS: they become new column blocks, and the old blocks stay as they are.
+      That needs a few more things, and is designed and not built (<a href="combiner.html#combining-vdss">combining VDSs</a>).
+    </p>
+    <p>
       Combining block by block only works when two datasets are cut at the same places.
       When they differ, one has to be cut again to match, which takes a pass over its data.
       The design has a step for that, and it is not built.
-    </p>
-    <p>
-      Matching cuts will also make it cheap to add samples to a VDS: they become new column blocks, and the old blocks stay as they are.
-      That needs a few more things, and is designed and not built (<a href="combiner.html#combining-vdss">combining VDSs</a>).
     </p>
 
     <h2 id="built">What is built</h2>
@@ -509,7 +508,7 @@ strip 1   calls      r  = [4]        DP = [31]
       What depends on them, or on blocks that are left out, is not built either.</li>
     </ul>
     <p>
-      The next page is on the other dimension a VDS is cut along: <a href="continuous-dimensions.html">the genome</a>, which is not a list of rows at all.
+      The next page is on what the reference data of a VDS means, and on the dimension it is over: <a href="vds.html">the genome</a>, which is not a list of rows at all.
     </p>
   </article>
 </body>

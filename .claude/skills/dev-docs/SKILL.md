@@ -92,6 +92,7 @@ Write like a senior engineer explaining a plan to their team.
 - Say how far the evidence reaches: the machine, the data, the release, what was not tried. "On 4,096 generated samples" is a result; "scales well" is a hope.
 - Say what a measured gain comes from, as well as how large it is. A faster file format and a better plan are different claims.
 - Before presenting something as an advantage, check in the Hail 2 source whether Hail 2 already does it.
+- Say how far each thing runs: from Python, only from frames written by hand, or designed and not built. A section on something designed says so before it explains it.
 - Keep what is known apart from what is expected, in words: "we measured", "we read in DataFusion 56", "we expect", "not tested".
 - Say where a claim about another project's source was checked, by file and line: (checked: groups_accumulator.rs:130).
 - State weaknesses where the reader would meet them. This is a proposal to people who will look for the holes, and naming them first earns trust.

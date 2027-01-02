@@ -1226,7 +1226,7 @@ E [row] = read data.E {GT, DP}[row][K1.up[][col1]]                              
       When rows are <a href="#new-order">put in a new order</a>, a box lists the input strips its rows come from, and only those are read.
       Finding the rows inside them is still a join.
       The list can be made because the frame with the index field is materialized.</li>
-      <li><strong>A gather into a <a href="../topics/continuous-dimensions.html#filtering">filtered genome</a> folds in the same way.</strong>
+      <li><strong>A gather into a <a href="../topics/notation.html#filtering-a-genome">filtered genome</a> folds in the same way.</strong>
       The read is given the kept intervals, and each run that meets them is clipped.</li>
     </ul>
 
@@ -1336,7 +1336,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       The last strip a task writes is usually short, because the number of rows in a key range is not known before the run.</li>
     </ul>
     <p>
-      In a statement with several <a href="../topics/continuous-dimensions.html#lines">lines</a> that share no input each has a schedule of its own.
+      In a statement with several <a href="../topics/notation.html#several-lines">lines</a> that share no input each has a schedule of its own.
       The statement says one thing more, whether its rows are needed in order, which decides between two kinds of union (<a href="lower.html#forms-and-plans">forms and their plans</a>).
       An aggregate over the result does not need order; a write does.
     </p>

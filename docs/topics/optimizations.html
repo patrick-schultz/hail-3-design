@@ -46,35 +46,103 @@
     <div class="opt-card" id="opt-1">
       <div class="opt-card-head">
         <h3 class="opt-card-title">Opt 1.
-        Aggregating Over Run Levels Without Building Tiles</h3>
-        <span class="pill pill-s">Asymptotic Win: O(V×N) → O(#ref + #var + V)</span>
+        Aggregate over runs without making dense calls</h3>
+        <span class="pill pill-s">Fewer updates: <em>V</em>×<em>N</em> → #blocks + #calls + <em>V</em></span>
       </div>
       <div class="opt-meta">
-        <span><strong>Applies to:</strong> <a href="frames.html">Demand Pass</a> &amp; <a href="run-groups.html">Continuous Locus Dimension</a></span>
-        <span><strong>Cost:</strong> 1 more natively supported layout on the row-aggregate nodes + 1 overlap check</span>
+        <span><strong>Applies to:</strong> a result for each variant from <a href="vds.html#dense-calls">dense calls</a>, as in <code>variant_qc</code></span>
+        <span><strong>Cost:</strong> one rewrite of a statement, and one plan for reductions over runs</span>
       </div>
       <p>
-        <strong>Baseline trade-off:</strong> <code>hl.vds.to_dense_mt(vds)</code> lowers to a per-entry choice between calls and sampled reference blocks (<a href="run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a>).
-        In the baseline, the row-aggregate nodes handle only the dense layout natively, so <code>hl.variant_qc(mt)</code> gets a conversion to dense tiles inserted in front of it and then aggregates across samples—an <em>O</em>(<em>V</em> × <em>N</em>) pipeline—even though the storage note’s difference-array kernel computes the same answer in <em>O</em>(#ref + #var + <em>V</em>).
-        The fast path is used only when an aggregate reads a run group directly.
+        <strong>Today:</strong> <code>hl.vds.to_dense_mt(vds)</code> followed by <code>hl.agg.sum(mt.DP)</code> for each variant makes a value for each of the <em>V</em> variants and <em>N</em> samples, and then adds them up.
+        Most of those values come from reference blocks, and a block that covers 500 variants gives 500 equal ones.
       </p>
       <p>
-        <strong>Incremental fix:</strong> The rule behind this fix is that an aggregate over two groups whose stored coordinates are disjoint is the merge of one aggregate per group: the monoid form of Σ(A + B) = ΣA + ΣB.
-        After <code>searchsorted</code>, the overlay is already a run-level group over site positions: a block is a run <code>[site_lo, site_hi)</code> and a call is a run of length one.
-        Let the row-aggregate nodes declare that layout as natively supported, so no conversion is inserted and the aggregate lowers to <code>runs(A)</code> over the union.
-        No new <code>Demand</code> component and no rewrite rule is needed.
-        Lowering takes this path only when three conditions hold, and otherwise converts as in the baseline:
+        <strong>Instead:</strong> dense calls are one field with <a href="notation.html#several-lines">two lines</a>, so the aggregate can take the values of each line directly: the calls, and the blocks.
+        For the blocks, <code>searchsorted</code> on the sorted positions of a strip’s variants turns each run of positions into a range of variants.
+        Every variant in the range gets the same value, so the aggregate needs two updates for a block, however many variants it covers: add the value at the start of the range, and take it off at the end.
+        One pass over that <em>difference array</em> then gives the result for every variant.
+        The combinator that does this is called <code>runs(A)</code> (<a href="../modules/aggregators.html#design-detail">aggregators</a>), and it is not built.
+      </p>
+      <div class="figure">
+      <div class="figure-title">Two reference blocks of one sample, added up at six variants</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 285" width="780" height="285" role="img" aria-label="Two reference blocks on the genome, with depths 30 and 24, and six variants. Each block becomes a range of variants, 0 up to 3 and 4 up to 6. A difference array adds the depth at the start of each range and subtracts it at the end, and its running sum is 30, 30, 30, 0, 24, 24.">
+          <!-- Genomic dimension -->
+          <text x="20" y="28" font-size="11.5" font-weight="700" fill="var(--foreground, #0f172a)">1. The genome (one sample, one strip)</text>
+          <line x1="30" y1="62" x2="750" y2="62" stroke="var(--muted-foreground, #64748b)" stroke-width="1.5" />
+
+          <!-- Reference blocks -->
+          <rect x="44" y="42" width="230" height="28" rx="4" fill="rgba(124,58,237,0.16)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.4" />
+          <text x="159" y="60" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="var(--chart-4, #7c3aed)">Ref block 1: [1000, 5000) DP=30</text>
+
+          <rect x="296" y="42" width="110" height="28" rx="4" fill="rgba(225,29,72,0.10)" stroke="var(--chart-5, #e11d48)" stroke-dasharray="4,2" />
+          <text x="351" y="60" text-anchor="middle" font-size="9.5" fill="var(--chart-5, #e11d48)">no block</text>
+
+          <rect x="424" y="42" width="305" height="28" rx="4" fill="rgba(124,58,237,0.16)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.4" />
+          <text x="576" y="60" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="var(--chart-4, #7c3aed)">Ref block 2: [6500, 14000) DP=24</text>
+
+          <!-- Discrete sites (triangles) -->
+          <text x="20" y="96" font-size="11" font-weight="700" fill="var(--chart-1, #2563eb)">2. The variants, S = [1200, 3100, 4800, 5800, 7200, 11000]</text>
+          <!-- Site markers -->
+          <g fill="var(--chart-1, #2563eb)">
+            <circle cx="90" cy="112" r="4.5" /><text x="90" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">i=0 (1200)</text>
+            <circle cx="176" cy="112" r="4.5" /><text x="176" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">i=1 (3100)</text>
+            <circle cx="256" cy="112" r="4.5" /><text x="256" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">i=2 (4800)</text>
+            <circle cx="350" cy="112" r="4.5" /><text x="350" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--chart-5, #e11d48)">i=3 (5800)</text>
+            <circle cx="482" cy="112" r="4.5" /><text x="482" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">i=4 (7200)</text>
+            <circle cx="640" cy="112" r="4.5" /><text x="640" y="129" text-anchor="middle" class="mono" font-size="9.5" fill="var(--foreground, #1e293b)">i=5 (11000)</text>
+          </g>
+          <!-- Vertical projection lines -->
+          <line x1="90" y1="70" x2="90" y2="106" stroke="var(--chart-1, #2563eb)" stroke-dasharray="2,2" />
+          <line x1="176" y1="70" x2="176" y2="106" stroke="var(--chart-1, #2563eb)" stroke-dasharray="2,2" />
+          <line x1="256" y1="70" x2="256" y2="106" stroke="var(--chart-1, #2563eb)" stroke-dasharray="2,2" />
+          <line x1="482" y1="70" x2="482" y2="106" stroke="var(--chart-1, #2563eb)" stroke-dasharray="2,2" />
+          <line x1="640" y1="70" x2="640" y2="106" stroke="var(--chart-1, #2563eb)" stroke-dasharray="2,2" />
+
+          <!-- Step 3: Change of coordinates -->
+          <rect x="20" y="148" width="356" height="122" rx="8" fill="rgba(13,148,136,0.08)" stroke="var(--chart-2, #0d9488)" stroke-width="1.4" />
+          <text x="34" y="170" font-size="11.5" font-weight="700" fill="var(--chart-2, #0d9488)">3. searchsorted(S, lo / hi): one run per block</text>
+          <text x="34" y="191" class="mono" font-size="10" fill="var(--foreground, #1e293b)">Block 1 [1000, 5000)  → variants [0, 3)  DP=30</text>
+          <text x="34" y="209" class="mono" font-size="10" fill="var(--foreground, #1e293b)">Block 2 [6500, 14000) → variants [4, 6)  DP=24</text>
+          <text x="34" y="233" font-size="10.5" fill="var(--muted-foreground, #475569)">A block that spans 500 variants is still</text>
+          <text x="34" y="249" font-size="10.5" fill="var(--muted-foreground, #475569)">one run, and not 500 values.</text>
+
+          <!-- Arrow -->
+          <line x1="376" y1="209" x2="400" y2="209" stroke="var(--chart-2, #0d9488)" stroke-width="2" />
+          <polygon points="404,209 395,204 395,214" fill="var(--chart-2, #0d9488)" />
+
+          <!-- Step 4: Difference array -->
+          <rect x="406" y="148" width="354" height="122" rx="8" fill="rgba(217,119,6,0.08)" stroke="var(--chart-3, #d97706)" stroke-width="1.4" />
+          <text x="420" y="170" font-size="11.5" font-weight="700" fill="var(--warning, #b45309)">4. runs(sum), with a difference array</text>
+          <text x="420" y="191" class="mono" font-size="10" fill="var(--foreground, #1e293b)">diff[0] += 30;  diff[3] -= 30   // Block 1</text>
+          <text x="420" y="209" class="mono" font-size="10" fill="var(--foreground, #1e293b)">diff[4] += 24;  diff[6] -= 24   // Block 2</text>
+          <text x="420" y="233" class="mono" font-size="10" font-weight="700" fill="var(--success, #15803d)">prefix_sum(diff) → [30, 30, 30, 0, 24, 24]</text>
+          <text x="420" y="251" font-size="10.5" fill="var(--muted-foreground, #475569)">Two updates per block, then one pass.</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+The made-up sample has no calls.
+The running sum is what it adds to the total depth at each variant.
+</div>
+</div>
+      <p>
+        Three conditions have to hold:
       </p>
       <ol>
-        <li>Every map between the overlay and the aggregate is point-wise and reads no row field, so its value is constant along a run.</li>
-        <li>The aggregator has integer scalars (<a href="../modules/aggregators.html#design-detail">the aggregator framework</a>), so it supports range updates.</li>
-        <li>For one sample, a call and a reference block never cover the same locus.
-        Otherwise the union double-counts where the entry map would have taken only the call.</li>
+        <li>What is computed between the choice and the aggregate reads no field of the variant, so its value is the same all along a run.</li>
+        <li>The aggregator can take a value off again (<a href="../modules/aggregators.html#design-detail">it has integer scalars</a>).
+        <code>sum</code>, <code>count</code> and <code>call_stats</code> can, and <code>min</code> and <code>max</code> cannot.</li>
+        <li>For one sample, a call and a reference block never cover the same position.
+        Otherwise both would be counted, where the choice takes only the call.</li>
       </ol>
       <p>
-        <strong>Open question:</strong> condition 3 is a property of VDS storage that we have not confirmed.
-        If overlaps can occur, the fix needs a correction term (subtract the block’s contribution at each covered call), which costs one extra lookup join.
-        <code>call_stats</code> meets condition 1, because its alleles are used only <a href="../modules/aggregators.html#group-arguments">after the reduction</a>.
+        <strong>A result for each sample</strong> takes even less: each block’s value counts once for each variant in its range, so the range’s length is a weight, and no difference array is needed.
+      </p>
+      <p>
+        <strong>Open question:</strong> we have not confirmed the third one for stored VDSs.
+        If a block can lie under a call, its contribution has to be taken off at each such call, which costs one more join.
+        <code>call_stats</code> meets the first condition, because its alleles are used only <a href="../modules/aggregators.html#group-arguments">after the reduction</a>.
       </p>
     </div>
 
@@ -227,11 +295,11 @@
         <span class="pill pill-v">VDS Win: At Most 1.4–1.8× on Densification</span>
       </div>
       <div class="opt-meta">
-        <span><strong>Applies to:</strong> <a href="run-groups.html">Run Groups</a> &amp; <a href="../modules/lower.html#design-detail">Canary 2</a></span>
+        <span><strong>Applies to:</strong> <a href="vds.html#dense-calls">dense calls</a> that stay dense</span>
         <span><strong>Cost:</strong> 1 physical substitution rule + 1 fused sweep Exec</span>
       </div>
       <p>
-        <strong>Baseline trade-off:</strong> The generic conversion from the call and reference-block groups to dense tiles (<code>searchsorted Projection → Union → scatter Aggregate</code>, <a href="run-groups.html#vds-methods-are-compositions">VDS methods as compositions</a>) moves the lists of calls and runs through intermediate Arrow batches before scattering into the output tile.
+        <strong>Baseline trade-off:</strong> The plan that makes dense values from calls and reference blocks (<a href="vds.html#dense-calls">how a VDS works</a>) moves the lists of calls and runs through intermediate Arrow batches before scattering into the output tile.
         A hand-written sweep was <a href="walkthroughs.html#dense-calls-against-a-sweep">1.4 to 1.8 times as fast</a>, more so the fewer rows a run covers.
       </p>
       <p>
@@ -367,8 +435,8 @@
           <tr>
             <td><a href="#opt-1"><strong>Opt 1</strong></a></td>
             <td><code>to_dense_mt → variant_qc</code> densifies unnecessarily</td>
-            <td><span class="good">Asymptotic (<em>V×N</em> → #runs)</span></td>
-            <td>Run-level overlay supported natively by row aggregates</td>
+            <td><span class="good">Fewer updates (<em>V×N</em> → #blocks + #calls + <em>V</em>)</span></td>
+            <td>The lines of a statement, and a plan for reductions over runs</td>
           </tr>
           <tr>
             <td><a href="#opt-2"><strong>Opt 2</strong></a></td>

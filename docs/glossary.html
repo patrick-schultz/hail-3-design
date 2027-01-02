@@ -95,7 +95,7 @@
           </tr>
           <tr>
             <td>Reference block</td>
-            <td>A run: a stretch of genome where a sample’s reference <a href="#field">fields</a> keep one value (<a href="#run-group">run group</a>).</td>
+            <td>A run: a stretch of genome where a sample’s reference <a href="#field">fields</a> keep one value (<a href="topics/layouts.html#three-ways">run layouts</a>).</td>
           </tr>
           <tr>
             <td>Aggregation, <code>hl.agg</code></td>
@@ -241,7 +241,7 @@
       <dt id="continuous-dimension">Continuous dimension</dt>
       <dd>
         An ordered domain whose points are not listed, such as genome loci.
-        Fields on it, like VDS reference depth, stay constant across stretches (<a href="topics/continuous-dimensions.html">continuous dimensions</a>).
+        Fields on it, like VDS reference depth, stay constant across stretches (<a href="topics/vds.html#genome">how a VDS works</a>).
       </dd>
       <dt id="ragged">Ragged</dt>
       <dd>
@@ -262,7 +262,7 @@
       <dd>
         One equation in a <a href="#index-statement">statement</a>, such as <code>mean_dp[c] &lt;- mean(DP[r, c])</code>.
         It names the output field, inputs, expression, and which index variables are kept, reduced or scanned.
-        Variables are local to it, and several lines can feed one field (<a href="topics/continuous-dimensions.html#lines">more</a>).
+        Variables are local to it, and several lines can feed one field (<a href="topics/notation.html#several-lines">more</a>).
       </dd>
       <dt id="action">Action</dt>
       <dd>
@@ -371,10 +371,6 @@
       <dd>
         A two-dimensional <a href="#block">block</a> of values for one field, like a Hail&nbsp;2 BlockMatrix block.
         Hail&nbsp;2 defaults to 4,096 on a side, prototype tiles to 256 rows by 4,096 samples, and the design leaves the size open (<a href="modules/tiles.html"><code>tiles</code></a>).
-      </dd>
-      <dt id="run-group">Run group</dt>
-      <dd>
-        Reference fields stored as runs along a <a href="#continuous-dimension">continuous dimension</a> that share run boundaries (<a href="topics/run-groups.html">run groups</a>).
       </dd>
       <dt id="dataset-format">Dataset format</dt>
       <dd>

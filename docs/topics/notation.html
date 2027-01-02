@@ -381,7 +381,7 @@ Ref [genome, sample] = read vds.Ref {DP} where genome in X.interval        # onl
           <tr>
             <td>Filter</td>
             <td>A frame over the coordinates where a condition holds: the given frame’s fields, and an index field into the old dimension</td>
-            <td>On either kind of dimension (<a href="continuous-dimensions.html#filtering">filtering a genome</a>).
+            <td>On either kind of dimension (<a href="#filtering-a-genome">filtering a genome</a>).
             Order is preserved.</td>
           </tr>
           <tr>
@@ -542,7 +542,7 @@ F4 [row] = { dp[r] &lt;- mean(E.DP[r, c])  weight C.mean_dp[c] }</code></pre>
       A <code>count()</code> that reduces nothing would be 1 everywhere, so it is an error that asks for <code>over</code>.</li>
       <li><strong><code>for</code>: a variable that is kept,</strong> and that the line reads nothing at.</li>
       <li><strong><code>where</code>: a condition,</strong> and only values for which it holds are counted.</li>
-      <li><strong><code>weight</code>: a number,</strong> or a measure of a <a href="continuous-dimensions.html">continuous dimension</a>, as in <code>weight bp(p)</code>.
+      <li><strong><code>weight</code>: a number,</strong> or a measure of a <a href="#continuous">continuous dimension</a>, as in <code>weight bp(p)</code>.
       A line can have both, as in <code>where E.GQ[r, c] &gt;= 20  weight C.mean_dp[c]</code>.</li>
     </ul>
 
@@ -572,9 +572,10 @@ F4 [row] = { dp[r] &lt;- mean(E.DP[r, c])  weight C.mean_dp[c] }</code></pre>
   dp[r] &lt;- mean(E.DP[r, c])
   n[r] &lt;- count()  over c in C  for r in R
 }</code></pre>
-    <p>
-      Lines with the same field on the left <a href="continuous-dimensions.html#lines">send their values to one aggregator,</a> which sees them in the order of the lines.
-      They are printed next to each other.
+    <p id="several-lines">
+      <strong>Several lines can have the same field on the left,</strong> because parts of a frame can come from different places.
+      It is how <a href="vds.html#dense-calls">calls and reference data</a> are put together.
+      They are written like a function that is defined by several equations, and are printed next to each other.
       Here an entry of low quality gets the mean depth of its sample:
     </p>
     <pre class="unscheduled"><code>F [row, col] = {
@@ -583,9 +584,88 @@ F4 [row] = { dp[r] &lt;- mean(E.DP[r, c])  weight C.mean_dp[c] }</code></pre>
   is_own[r, c] &lt;- first(True)  where E.GQ[r, c] &gt;= 20
   is_own[r, c] &lt;- first(False)  for r, c in R[r], C[c]
 }</code></pre>
+    <ul>
+<li><strong>An aggregator combines the values that reach one cell,</strong> from any line of the field.
+It is one function, so every line sends it the same types, and it sees their values in the order of the lines.
+<code>first</code> takes the first value that was sent, even if that value is <code>NA</code>.</li>
+<li><strong><code>=</code> is allowed only when no cell can get two values,</strong> and that has to follow from the types.
+Each line writes every one of its variables, through one-to-one index fields, and along some dimension the lines go through different inputs of one Concat, or onto parts of a genome that are known not to overlap.</li>
+<li><strong>A cell that no line reaches</strong> has the aggregator’s empty result, or <code>NA</code> if there is no aggregator.</li>
+<li><strong><code>where</code> is a weight of 0 or 1,</strong> as anywhere else.
+A choice between lines usually needs it, because fields are <a href="frames.html#fields-are-total">total</a>: without it, a missing value of the first line would hide the value of the second.</li>
+<li><strong>A line can move along several dimensions at once,</strong> as in an outer <a href="../modules/hail2.html#unions"><code>union_cols</code></a>.</li>
+<li><strong>A field that is scanned has one line.</strong></li>
+</ul>
+    <p>
+      So a Concat is needed only when the new dimension is wanted for itself, as here, where two sets of samples become one:
+    </p>
+    <pre><code>D [all] {s}, C1a [col] {+ to_d: -&gt; all (1:1, ord)}, C2a [sample] {+ to_d: -&gt; all (1:1, ord)}
+  = concat(C1, C2)
+E [row, all] = {
+  DP[r, C1a.to_d[c]] = E1.DP[r, c]                 # no cell can get two values
+  DP[r, C2a.to_d[s]] = E2.DP[r, s]
+}</code></pre>
+    <p>
+      Counting alleles per variant over the same two takes no Concat, and is one <code>sum</code> with two lines.
+    </p>
     <p>
       The scheduled form has one part after another, with an empty line between them, and each part has at most one line for a field.
     </p>
+
+    <h3 id="continuous">Rules for a continuous dimension</h3>
+    <p>
+      <a href="vds.html#genome">The genome</a> is an ordered domain whose points nobody lists.
+      It has a key like any other dimension, which is called <code>locus</code>, and <code>points(genome)</code> is the frame that has it.
+      Four rules follow from not listing the points:
+    </p>
+    <ul>
+<li><strong>A field on it is constant along stretches.</strong>
+It is stored as runs <code>[lo, hi)</code>, each with one value.
+A statement that reads only such fields, and fields that are not over the genome, makes another one.
+The key is the exception, since it differs at every point.
+An expression may use it if the result is constant along stretches: <code>locus &lt; c</code>, or a Lookup of the interval that contains it.
+A new field equal to <code>locus</code> is an error.
+In the prototype the key can be used in a Lookup only, and a new field over the genome can be made only by one.</li>
+<li><strong>A reduction over it names a <a href="../glossary.html#measure">measure</a>,</strong> as in <code>weight bp(p)</code>.
+In base pairs each point weighs one, so the reduction means what it would if the points were listed.
+The measure is the aggregator’s weight, so the aggregator has to accept its type (<a href="../modules/aggregators.html#design-detail">scalars</a>): <code>count</code> takes base pairs and not centimorgans, which are not built.</li>
+<li><strong>Another dimension reads it through an index field.</strong>
+The field points from each of its coordinates to a point of the genome, and a Lookup of the locus in <code>points(genome)</code> makes it.</li>
+<li id="cuts-are-not-seen"><strong>No result depends on where runs are cut.</strong>
+Two equal runs that touch are the same field as their union.
+For an aggregate this is the scaling law <code>(a + b)·m = a·m ⊕ b·m</code>, which for floating-point state holds up to rounding.</li>
+</ul>
+    <p id="filtering-a-genome">
+      <strong>A filter makes a smaller dimension,</strong> by the same constructor as for samples.
+      It is designed, and not built.
+      Here the reference data <code>Ref</code> is restricted to the exons of a table <code>X</code>, and with it the variants <code>R</code> (<code>Genome</code> is <code>points(genome)</code>):
+    </p>
+    <pre><code>G1 [genome] {+ x_of: -&gt;? exon (ord)} = lookup(Genome.{locus} in X, contains)
+G2 [genome1] {+ up: -&gt; genome (1:1, ord)} = filter(G1, is_defined(x_of))
+Ref1 [genome1, sample] = Ref.{DP, covered}[G2.up[p1], s]
+
+R1 [variant] {+ at: -&gt;? genome1 (ord)} = lookup(R.{locus} in G2)          # NA outside the exons
+R2 [variant1] {+ up: -&gt; variant (1:1, ord)} = filter(R1, is_defined(at))</code></pre>
+    <ul>
+<li><strong>Its index field shifts stretches.</strong>
+One from a continuous dimension into another, such as <code>G2.up</code>, takes each stretch to one of the same length, in the same order.
+The first rule above is for fields that hold values, and an index field holds coordinates.</li>
+<li><strong>Measures carry over.</strong>
+Base pairs are the same on <code>genome1</code>, because lengths are kept.
+Any other measure is read through <code>G2.up</code>.</li>
+<li><strong>Runs may touch where something was removed.</strong>
+Two equal runs on either side of an intron are one run on <code>genome1</code>, and nothing can tell.</li>
+<li><strong>What points into the genome has to be pointed again.</strong>
+Reading <code>Ref1</code> at a variant takes an index field into <code>genome1</code>.
+That is the Lookup in the fourth line, and it also filters the variants.
+<a href="../modules/restrict.html#lookup-into-a-filter"><code>restrict</code></a> undoes the detour, so the calls and the reference data are read by locus as before.</li>
+<li><strong>None of this costs anything in the plan.</strong>
+A coordinate is <a href="frames.html#what-a-dimension-is">opaque</a>, so a point of <code>genome1</code> is stored as the locus it came from.
+Then <code>G2.up</code> is the identity and takes no column, and the filter only clips runs: the larger of the two starts, and the smaller of the two ends.</li>
+<li><strong>A dataset written after such a filter stores the kept intervals</strong> as the extent of its genome.
+The Hail&nbsp;2 VDS format has no place for them.
+Written there, the data is put back on the whole genome with <code>NA</code> outside, and a later reader cannot tell what was removed from what was missing.</li>
+</ul>
 
     <h3 id="names-and-values">Names, values and frames with no field</h3>
     <ul>

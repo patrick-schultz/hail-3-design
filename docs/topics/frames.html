@@ -93,7 +93,7 @@ entries [row, col] {GT, DP}</code></pre>
     </p>
     <p>
       Not every dimension is a list, however.
-      The genome is a dimension too: a continuous stretch rather than a list of coordinates, with <a href="continuous-dimensions.html">a page of its own</a>.
+      The genome is a dimension too: a continuous stretch rather than a list of coordinates, with <a href="vds.html#genome">a page of its own</a>.
     </p>
 
     <h3 id="same-dimension">Filtering twice gives two dimensions</h3>
@@ -426,7 +426,7 @@ genes [row2 : key(gene)] {gene}, rare2 [row1] {+ to_group: -&gt; row2 (onto)} = 
     </p>
     <p>
       One thing the table above does not show is that a statement can have more than one line writing into the same field.
-      That is how the calls and the reference data of a VDS are put together, with one line for each (<a href="continuous-dimensions.html#lines">several lines for one field</a>).
+      That is how the calls and the reference data of a VDS are put together, with one line for each (<a href="vds.html#dense-calls">how a VDS works</a>).
     </p>
 
     <h2 id="costs">What this costs, and what is not built</h2>

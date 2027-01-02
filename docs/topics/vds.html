@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>How a VDS works · Hail 3 design</title>
+<link rel="stylesheet" href="../assets/style.css" />
+<script src="../assets/doc.js"></script>
+</head>
+<body>
+<article class="doc">
+<header class="doc-header">
+<div class="header-top">
+<div class="eyebrow"><a href="../index.html">Hail 3 design</a> / The ideas</div>
+</div>
+<h1>How a VDS works</h1>
+<p class="subtitle">
+The reference data of a VDS has a value at every position of the genome, so the genome is a dimension of its own, next to the variants.
+</p>
+</header>
+
+<p>
+The last two pages showed how a VDS’s reference blocks are stored, as <a href="layouts.html#three-ways">runs</a> cut into <a href="blocks.html#cut-alike">strips</a>; this page says what they mean.
+Reference data has a value at every position of the genome, not only at variants or where a block happens to start.
+Treating the genome as a dimension of its own therefore lets ordinary queries answer what <code>hl.vds</code> needs special methods for, with no VDS type in the compiler.
+Of those methods, <code>to_dense_mt</code> runs from Python today, and <code>interval_coverage</code> and <code>sample_qc</code> run from frames written by hand.
+Most others are designed and not built, and a few do not fit the idea yet.
+</p>
+
+<h2 id="on-rows">Hail&nbsp;2 stores a reference block on the row where it starts</h2>
+
+<p>
+In Hail&nbsp;2, a VDS is a pair of MatrixTables, <code>variant_data</code> and <code>reference_data</code>.
+A row of <code>reference_data</code> is a position where some sample’s block starts, and the block is that sample’s entry on that row, with its depth and its length, <code>LEN</code>.
+Yet a block is a statement about a whole stretch of the genome, not one site: in the small VDS from the last two pages, sample <code>d</code>’s first block gives a depth of 30 across 249 positions, even though it is an entry on only one row.
+A question about any of the other 248 positions therefore cannot be answered from that position’s row, if a row for it even exists.
+Instead, the code has to look back for the block that reaches there, which is why <code>to_dense_mt</code> runs a scan carrying every sample’s latest block forward from row to row <em>(checked: <code>vds/methods.py:52</code>)</em>.
+</p>
+
+<p>
+That mismatch turns a simple question into a trap.
+Suppose we ask in how many bases of an exon (a stretch of a gene that codes for protein, which is what many studies sequence) sample <code>d</code> has a depth of at least 20, leaving calls aside for now.
+In the figure, the exon spans positions 200 up to 600, so the first block covers 50 of its bases and the second covers 120, giving 170 of 400.
+The obvious Hail&nbsp;2 query keeps the rows of <code>reference_data</code> inside the exon and adds up the blocks that are deep enough:
+</p>
+<pre><code>rd = hl.filter_intervals(vds.reference_data, [exon])
+rd.annotate_cols(deep=hl.agg.filter(rd.DP &gt;= 20, hl.agg.sum(rd.LEN)))   # 220 for d</code></pre>
+<p>
+Only the second block <em>starts</em> in the exon, however, and its <code>LEN</code> is 220 because it runs past position 600.
+So the sum is 220, and counting entries instead would give 1: both are wrong, and nothing says so <em>(run on Hail&nbsp;0.2.139)</em>.
+</p>
+<div class="figure">
+<div class="figure-title">Two reference blocks of sample <code>d</code>, and an exon</div>
+<div class="svg-wrap">
+<svg viewBox="0 0 660 200" width="660" height="200" role="img" aria-label="Two reference blocks of sample d. One covers positions 1 up to 250 with depth 30, and the other 480 up to 700 with depth 24. Hail 2 stores an entry for each at the position where it starts, with lengths 249 and 220. An exon from 200 up to 600 overlaps 50 bases of the first and 120 of the second.">
+<rect x="264.0" y="24" width="280.0" height="172" fill="var(--chart-3, #d97706)" opacity="0.10" />
+<text x="2" y="16" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">Position</text>
+<text x="124.7" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">1</text>
+<line x1="124.7" y1="24" x2="124.7" y2="196" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+<text x="264.0" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">200</text>
+<line x1="264.0" y1="24" x2="264.0" y2="196" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+<text x="299.0" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">250</text>
+<line x1="299.0" y1="24" x2="299.0" y2="196" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+<text x="460.0" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">480</text>
+<line x1="460.0" y1="24" x2="460.0" y2="196" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+<text x="544.0" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">600</text>
+<line x1="544.0" y1="24" x2="544.0" y2="196" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+<text x="614.0" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">700</text>
+<line x1="614.0" y1="24" x2="614.0" y2="196" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+<text x="404.0" y="38" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">the exon</text>
+<text x="2" y="66" text-anchor="start" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">reference.DP</text>
+<text x="2" y="81" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">two blocks</text>
+<rect x="124.7" y="56" width="174.3" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+<text x="211.8" y="74.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">30</text>
+<rect x="460.0" y="56" width="154.0" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+<text x="537.0" y="74.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">24</text>
+<text x="2" y="118" text-anchor="start" font-size="12" font-weight="700" fill="var(--foreground, #0f172a)">Hail&nbsp;2</text>
+<text x="2" y="133" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">an entry per block</text>
+<circle cx="124.7" cy="122" r="4.5" fill="var(--chart-4, #7c3aed)" />
+<text x="133.7" y="126" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">LEN 249</text>
+<circle cx="460.0" cy="122" r="4.5" fill="var(--chart-4, #7c3aed)" />
+<text x="469.0" y="126" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">LEN 220</text>
+<text x="2" y="170" text-anchor="start" font-size="12" font-weight="700" fill="var(--chart-3, #d97706)">In the exon</text>
+<text x="2" y="185" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">bases covered</text>
+<rect x="264.0" y="160" width="35.0" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-3, #d97706)" stroke-width="1.3" />
+<text x="281.5" y="178.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">50</text>
+<rect x="460.0" y="160" width="84.0" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-3, #d97706)" stroke-width="1.3" />
+<text x="502.0" y="178.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">120</text>
+</svg>
+</div>
+<div class="figure-caption">
+Blocks are drawn along the genome, not to scale with anything else, and each runs from its first position up to, and not including, its end.
+In Hail&nbsp;2 each is one entry, on the row of its first position.
+The exon runs from 200 up to 600, so it has 400 positions.
+The data is made up.
+</div>
+</div>
+
+<p>
+<code>hl.vds.interval_coverage</code> does return 170, because it first rewrites the reference data so that a block begins where each interval begins and none runs past its end, and only then adds up lengths <em>(checked: <code>vds/methods.py:824</code>)</em>.
+Each method that asks about positions needs code of its own like this, because the rows of <code>reference_data</code> record where blocks happen to start rather than what a question is about.
+A question with no method leaves that work to the user.
+</p>
+
+<h2 id="genome">The genome is a dimension whose positions nobody lists</h2>
+
+<p>
+What a query really wants is a field giving sample <code>d</code>’s depth at position <code>p</code> for every position <code>p</code>.
+On <a href="frames.html#what-a-dimension-is">the page about frames</a>, however, a field needs a dimension, and a dimension was an ordered list of coordinates—yet nobody wants to list the 249 million positions of chromosome&nbsp;1.
+Hail&nbsp;3 therefore has a second kind of dimension, a <a href="../glossary.html#continuous-dimension"><strong>continuous dimension</strong></a>, which is known by its range and never has its positions listed.
+Reference data then becomes an ordinary field over the genome and the samples.
+Here is the small VDS of the last two pages as four frames:
+</p>
+
+<pre><code>dims:
+  row    : key(position)
+  col    : unkeyed
+  genome : continuous(chr1, 1..248956422)
+
+rows      [row]         {position}
+cols      [col]         {s}
+calls     [row, col]    {GT, DP, present}
+reference [genome, col] {DP, covered}</code></pre>
+
+<p>
+Here <code>calls</code> spans the variants, <code>reference</code> spans the genome, and both share the same samples, <code>col</code>.
+There is no VDS type in the compiler: only the layer that offers <code>hl.vds</code> knows that these four frames are a VDS.
+In <code>reference</code>, <code>reference.DP</code> is 30 for sample <code>d</code> from position 1 up to 250, 24 from 480 up to 700, and <code>NA</code> everywhere else, while <code>covered</code> says whether there is a block, as <code>present</code> says whether there is a call.
+</p>
+<p>
+Such a field has to stay the same over stretches, because that is how it can be stored without listing positions: as <a href="layouts.html#three-ways">runs</a>, one for each block.
+So its size depends on how many blocks there are, not on the 249 million positions, and no plan ever goes position by position.
+</p>
+
+<p>
+It follows that a query cannot see where a block was cut.
+If <code>d</code>’s first block were stored in two pieces, [1, 100) and [100, 250), it would still be the same field, because it would have the same value at every position.
+So the file format can cut blocks at <a href="blocks.html#cut-alike">strip edges</a>, as it does, and no result changes.
+In Hail&nbsp;2, by contrast, a cut adds a row, and a query can see it.
+</p>
+
+<h2 id="dense-calls">A variant points to its place on the genome</h2>
+
+<p>
+To see a continuous dimension at work, start with <code>to_dense_mt</code>: for each variant and sample, take the call if there is one, and otherwise take the reference block there.
+Because <code>calls</code> spans <code>row</code> and <code>reference</code> spans <code>genome</code>, the two frames live over different dimensions, so something has to connect the variants with the genome.
+That is what an <a href="frames.html#index-fields">index field</a> is for.
+Looking up each variant’s position in the genome gives an index field, <code>at</code>, pointing from each variant to its place on the genome, and the query then reads <code>reference</code> through it.
+</p>
+
+<div class="figure">
+<div class="figure-title">Where each dense depth of sample <code>d</code> comes from</div>
+<div class="svg-wrap">
+<svg viewBox="0 0 660 250" width="660" height="250" role="img" aria-label="Each of five variants points to its position on the genome. At 250 and 700 sample d has calls, with depths 28 and 31, and the result takes those. At 100 and 520 it has none, so the result takes the depth of the reference block there, 30 and 24. At 400 there is neither, and the result is NA.">
+<text x="2" y="20" text-anchor="start" font-size="12" font-weight="700" fill="var(--foreground, #0f172a)">row</text>
+<text x="2" y="35" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">the variants</text>
+<text x="194.0" y="14" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">100</text>
+<circle cx="194.0" cy="26" r="4.5" fill="var(--foreground, #0f172a)" />
+<line x1="194.0" y1="32" x2="194.0" y2="62" stroke="var(--foreground, #0f172a)" stroke-width="1" />
+<polygon points="194.0,67 190.0,60 198.0,60" fill="var(--foreground, #0f172a)" />
+<text x="299.0" y="14" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">250</text>
+<circle cx="299.0" cy="26" r="4.5" fill="var(--foreground, #0f172a)" />
+<line x1="299.0" y1="32" x2="299.0" y2="62" stroke="var(--foreground, #0f172a)" stroke-width="1" />
+<polygon points="299.0,67 295.0,60 303.0,60" fill="var(--foreground, #0f172a)" />
+<text x="404.0" y="14" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">400</text>
+<circle cx="404.0" cy="26" r="4.5" fill="var(--foreground, #0f172a)" />
+<line x1="404.0" y1="32" x2="404.0" y2="62" stroke="var(--foreground, #0f172a)" stroke-width="1" />
+<polygon points="404.0,67 400.0,60 408.0,60" fill="var(--foreground, #0f172a)" />
+<text x="488.0" y="14" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">520</text>
+<circle cx="488.0" cy="26" r="4.5" fill="var(--foreground, #0f172a)" />
+<line x1="488.0" y1="32" x2="488.0" y2="62" stroke="var(--foreground, #0f172a)" stroke-width="1" />
+<polygon points="488.0,67 484.0,60 492.0,60" fill="var(--foreground, #0f172a)" />
+<text x="614.0" y="14" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">700</text>
+<circle cx="614.0" cy="26" r="4.5" fill="var(--foreground, #0f172a)" />
+<line x1="614.0" y1="32" x2="614.0" y2="62" stroke="var(--foreground, #0f172a)" stroke-width="1" />
+<polygon points="614.0,67 610.0,60 618.0,60" fill="var(--foreground, #0f172a)" />
+<text x="202.0" y="50" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">at</text>
+<text x="2" y="73" text-anchor="start" font-size="12" font-weight="700" fill="var(--foreground, #0f172a)">genome</text>
+<text x="2" y="88" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">every position</text>
+<line x1="124.7" y1="69" x2="642.0" y2="69" stroke="var(--foreground, #0f172a)" stroke-width="1.5" />
+<text x="2" y="117" text-anchor="start" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">reference.DP</text>
+<text x="2" y="132" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">runs</text>
+<rect x="124.7" y="106" width="174.3" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+<text x="211.8" y="124.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)"></text>
+<rect x="460.0" y="106" width="154.0" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+<text x="537.0" y="124.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)"></text>
+<text x="246.5" y="124" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">30</text>
+<text x="551.0" y="124" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">24</text>
+<text x="2" y="169" text-anchor="start" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">calls.DP</text>
+<text x="2" y="184" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">sparse</text>
+<rect x="279.0" y="158" width="40.0" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" />
+<text x="299.0" y="176.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">28</text>
+<rect x="594.0" y="158" width="40.0" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" />
+<text x="614.0" y="176.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">31</text>
+<text x="2" y="225" text-anchor="start" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">dense.DP</text>
+<text x="2" y="240" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">the result</text>
+<line x1="194.0" y1="69" x2="194.0" y2="212" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+<rect x="174.0" y="214" width="40.0" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+<text x="194.0" y="232.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">30</text>
+<line x1="299.0" y1="69" x2="299.0" y2="212" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+<rect x="279.0" y="214" width="40.0" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" />
+<text x="299.0" y="232.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">28</text>
+<line x1="404.0" y1="69" x2="404.0" y2="212" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+<rect x="384.0" y="214" width="40.0" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1.3" stroke-dasharray="4 3" />
+<text x="404.0" y="232.0" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">NA</text>
+<line x1="488.0" y1="69" x2="488.0" y2="212" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+<rect x="468.0" y="214" width="40.0" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+<text x="488.0" y="232.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">24</text>
+<line x1="614.0" y1="69" x2="614.0" y2="212" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+<rect x="594.0" y="214" width="40.0" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" />
+<text x="614.0" y="232.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">31</text>
+</svg>
+</div>
+<div class="figure-caption">
+The result takes the call where there is one, at positions 250 and 700, and otherwise the value of the reference data at the variant’s place.
+At 400 there is neither.
+Solid boxes are stored or computed values, and the dashed one is <code>NA</code>.
+</div>
+</div>
+
+<p>
+Written as unscheduled frames, the same computation takes two steps: the lookup onto the genome, and then the choice between a call and a reference block.
+</p>
+
+<pre class="unscheduled" id="dense-calls-frames"><code>dims:
+  row    : key(position)
+  col    : unkeyed
+  genome : continuous(chr1, 1..248956422)
+
+rows [row] = read small.rows {position}
+calls [row, col] = read small.calls {GT, DP, present}
+reference [genome, col] = read small.reference {DP, covered}
+loci [genome] {locus} = points(genome)
+rows1 [row] {+ at: -&gt;? genome (1:1, ord)} = lookup(rows.{position} in loci)
+dense [row, col] = {
+  GT[r, c] &lt;- first(calls.GT[r, c])  where calls.present[r, c]
+  GT[r, c] &lt;- first(call(0, 0))  where reference.covered[rows1.at[r], c]
+
+  DP[r, c] &lt;- first(calls.DP[r, c])  where calls.present[r, c]
+  DP[r, c] &lt;- first(reference.DP[rows1.at[r], c])  where reference.covered[rows1.at[r], c]
+}
+collect dense</code></pre>
+
+<p>
+First, <code>points(genome)</code> makes the frame <code>loci</code>, which has each position as the field <code>locus</code>.
+It is the one field that differs at every position, so nothing is stored for it and only a lookup can use it.
+Looking up each variant’s <code>position</code> in <code>loci</code> gives <code>rows1</code>, which is <code>rows</code> with <code>at</code>.
+(<code>-&gt;?</code> allows for a position that is not on the genome, and <code>1:1</code> says that no two variants here share one.)
+</p>
+<p>
+In <code>dense</code>, two lines write to the same field, <code>DP</code>, so both send values to the same cells and the aggregator decides.
+Here it is <code>first</code>, which takes the first value that is sent, and the lines are in order, so a call wins over a block.
+For that to work each line must send only where it has something to say, and that is what <code>where</code> does.
+Without <code>where calls.present</code>, the first line would send <code>NA</code> for every variant without a call, and the block would never be used.
+At 400 neither line sends anything, so the result is <code>NA</code>.
+</p>
+<p>
+The genotype follows the same pattern, with one difference.
+A reference block has no <code>GT</code>, but what it says is that the sample matches the reference, so its line sends <code>0/0</code>.
+For a field that only calls have, such as allele depths, the block’s line sends <code>NA</code>.
+</p>
+<p>
+These are the frames that <code>hl.vds.to_dense_mt</code> makes in the prototype, from Python, with one more field that says whether there is an entry at all.
+It is needed because in Hail&nbsp;2 the entry at 400 is filtered, which is not the same as an entry with missing fields (<a href="../modules/hail2.html#entry-filtering">entry filtering</a>).
+</p>
+
+<p>
+Because this is an ordinary statement, the compiler can treat it together with the rest of a query.
+Suppose a user only counts the genotypes at each variant.
+No depth is used, so the plan reads where the blocks are and not their depths <em>(seen in the prototype’s plan)</em>.
+Hail&nbsp;2 drops the depths as well, but its compiler needs a case for the scan inside <code>to_dense_mt</code> to do so <em>(read, not run: <code>AggOp.scala:79</code>)</em>.
+Here it follows from the rule that leaves out any unused field.
+</p>
+
+<h2 id="base-pairs">Adding up over the genome means saying what to count</h2>
+
+<p>
+Now return to counting bases.
+Over the variants, <code>count()</code> counts rows, because <code>row</code> is a list of coordinates.
+Over the genome, however, nobody listed anything, so there is nothing to count until the query says what one unit is—and counting stored blocks would fall back into the first section’s trap, where the answer depends on where blocks are cut.
+A statement that adds up over the genome therefore names a <a href="../glossary.html#measure"><strong>measure</strong></a> saying what each stretch weighs, such as <code>bp(p)</code> for its base pairs.
+Here is how to count the reference bases where each sample has a depth of at least 20:
+</p>
+
+<pre class="unscheduled" id="bases-per-sample"><code>dims:
+  genome : continuous(chr1, 1..248956422)
+  col    : unkeyed
+
+reference [genome, col] = read small.reference {DP}
+F [col] = { deep[c] &lt;- count()  where reference.DP[p, c] &gt;= 20  weight bp(p) }
+collect F</code></pre>
+
+<p>
+For <code>d</code>, that gives 249 + 220 = 469.
+It means “add one for each position that is deep enough”, and yet the plan never goes through positions: for each run it adds <code>hi - lo</code>, once.
+Other aggregators work the same way, so <code>sum</code> or <code>mean</code> of <code>DP</code> takes the depth once for each base of a run.
+</p>
+<p>
+Leaving the measure out is an error when the query is built: “genome is continuous, so what reduces it needs a measure of its stretches, as in <code>weight bp(p)</code>”.
+So a query cannot count blocks by accident.
+In Hail&nbsp;2 the methods multiply by the length themselves, as in <code>hl.agg.sum(1 + end - locus.position)</code> in <code>sample_qc</code> <em>(checked: <code>vds/sample_qc.py:257</code>)</em>, and a user who forgets gets a count of blocks.
+</p>
+<p>
+This count is the larger part of what <code>hl.vds.sample_qc</code> reports for a depth of 20.
+The rest is the calls, which are one base each.
+Both of <code>d</code>’s calls are deep enough, so the total is 469 + 2 = 471, as in Hail&nbsp;2.
+The prototype runs it from frames written by hand.
+</p>
+
+<p>
+Now count those bases for each exon.
+Every position has to know which exon it is in, which is another lookup—this time from the genome into a table of exons, matching each position to the interval that contains it.
+The resulting index field, <code>in_exon</code>, is the same all along an exon and <code>NA</code> between exons, so it is a field over the genome just like <code>DP</code>, and is stored as runs too:
+</p>
+
+<pre class="unscheduled" id="bases-per-exon"><code>dims:
+  genome : continuous(chr1, 1..248956422)
+  exon   : key(start, end)
+  col    : unkeyed
+
+reference [genome, col] = read small.reference {DP}
+exons [exon] = read exons.T {start, end}
+loci [genome] {locus} = points(genome)
+loci1 [genome] {+ in_exon: -&gt;? exon (ord)} = lookup(loci.{locus} in exons, contains)
+F [exon, col] = {
+  deep[loci1.in_exon[p], c] &lt;- count()  where reference.DP[p, c] &gt;= 20  weight bp(p)
+}
+collect F</code></pre>
+
+<p>
+The line writes each base into its exon through <code>in_exon</code>, as a <a href="frames.html#through-an-index-field">group-by</a> does on the page about frames, and a base in no exon goes nowhere.
+For <code>d</code> and the exon from 200 up to 600 it gives 170, with nothing in the query about block starts or about blocks that cross the edge of an exon.
+What Hail&nbsp;2’s method did by rewriting blocks happens in the plan instead, which goes through a sample’s runs and the exons side by side and adds up the overlaps.
+Since a base has only one <code>in_exon</code>, the exons must not overlap each other, which Hail&nbsp;2 assumes here too <em>(checked: <code>vds/methods.py:664</code>)</em>.
+In the prototype it is an error if they do.
+</p>
+<p>
+This is <code>hl.vds.interval_coverage</code> for one threshold.
+Like Hail&nbsp;2’s, it leaves out the calls.
+It too runs from frames written by hand, and gives the same results as Hail&nbsp;2.
+On generated data it and <code>sample_qc</code> were 34 to 280 times as fast as in Hail&nbsp;2, most likely because the plans do work only for the blocks that are stored (<a href="../modules/engine.html#sparse-against-hail-2">the timings</a>, from one laptop).
+</p>
+
+<h2 id="filtering">Filtering variants leaves the reference data alone</h2>
+
+<p>
+The two dimensions also settle what a filter on a VDS means.
+None of the filters in this section is built for a VDS yet, so this is the design.
+</p>
+<p>
+Because the variants and the genome are two dimensions, a filter says which one it is about.
+<code>hl.vds.filter_variants</code> is about the variants only.
+If the variant at 100 is dropped, sample <code>d</code> was still sequenced there, so the reference data stays as it is, as in Hail&nbsp;2.
+</p>
+<p>
+<code>hl.vds.filter_intervals</code> is about places, so it will filter both.
+Take the exon from 200 up to 600 again.
+The variants at 250, 400 and 520 stay.
+Filtering the genome makes a new, smaller genome of the exon’s 400 positions, just as filtering samples makes a smaller dimension of samples.
+On it, <code>d</code>’s reference data is the runs from 200 up to 250 and from 480 up to 600, and “the fraction that is covered” divides by 400.
+</p>
+
+<p>
+In Hail&nbsp;2 the result depends on an argument, which decides what becomes of a block that crosses the edge.
+By default such blocks are kept whole, so on our example <code>sample_qc</code> afterwards reports 470 bases at depth 20 or more, in an exon of 400 <em>(run on Hail&nbsp;0.2.139)</em>.
+With <code>split_reference_blocks=True</code> they are cut first, and it reports 171: the 170 reference bases and the one call in the exon.
+Here a filter has only one meaning, since there are only positions to keep or drop, and the answer will be 171 (<a href="../modules/hail2.html#interval-filters">interval filters</a>).
+</p>
+<p>
+Until it is built, the prototype raises an error for a filter on the genome.
+We compared the arithmetic with counting base by base on small random genomes, in a separate Python script (<a href="why-vds.html#not-checked">what has not been checked</a>).
+</p>
+
+<h2 id="methods">Most <code>hl.vds</code> methods become ordinary queries</h2>
+
+<p>
+What was special about a VDS is now in two places, a continuous dimension and a measure, and most methods that compute something are queries over them.
+The table has those, and how far each one is.
+(Left out are the methods that read and write files, and the two that only change how blocks are stored: <code>truncate_reference_blocks</code> and <code>store_ref_block_max_length</code>.)
+</p>
+
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>In <code>hl.vds</code></th>
+<th>As a query over fields</th>
+<th>Today</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>to_dense_mt</code></td>
+<td><a href="#dense-calls">The call, or else the reference depth at the variant’s place</a></td>
+<td>Runs from Python</td>
+</tr>
+<tr>
+<td><code>interval_coverage</code></td>
+<td><a href="#base-pairs">Base pairs counted for each interval and sample</a></td>
+<td>Runs from frames written by hand</td>
+</tr>
+<tr>
+<td><code>sample_qc</code></td>
+<td><a href="#base-pairs">Base pairs counted for each sample</a>, added to what its calls give</td>
+<td>Runs from frames written by hand</td>
+</tr>
+<tr>
+<td><code>filter_samples</code></td>
+<td>A filter on the samples, which both parts share</td>
+<td>Designed</td>
+</tr>
+<tr>
+<td><code>filter_variants</code>, <code>split_multi</code></td>
+<td>A change to the variants and the calls.
+The genome is not involved</td>
+<td>Designed</td>
+</tr>
+<tr>
+<td><code>filter_intervals</code>, <code>filter_chromosomes</code></td>
+<td><a href="#filtering">A filter on the variants and one on the genome</a></td>
+<td>Designed</td>
+</tr>
+<tr>
+<td><code>impute_sex_chromosome_ploidy</code></td>
+<td>Coverage of some intervals, then an expression for each sample</td>
+<td>Designed</td>
+</tr>
+<tr>
+<td><code>VariantDataset.union_rows</code>, <code>new_combiner</code></td>
+<td>For the reference data, one line for each dataset, since <a href="why-vds.html#one-genome">all of them are on one genome</a>.
+The variants still have to be matched (<a href="combiner.html">the combiner</a>)</td>
+<td>Designed</td>
+</tr>
+<tr>
+<td><code>to_merged_sparse_mt</code>, <code>segment_reference_blocks</code>, <code>merge_reference_blocks</code>, and <code>reference_data</code> as a MatrixTable</td>
+<td>None yet: each shows or uses where blocks start</td>
+<td>Open</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<p>
+The last line of the table is where the idea stops.
+Three of these show the user where reference blocks start, as rows, and <code>merge_reference_blocks</code> joins neighbouring blocks by a rule that the user gives.
+But by the rule above, no query can see where blocks are cut.
+The first three could still be offered if we fix one way to cut, such as joining neighbours that are equal, so that the result no longer depends on storage.
+Merging by a user’s rule could be a tool that rewrites a dataset, and not a query.
+Whether that is enough is open, and a method that people need and cannot have this way would be a reason to change the design (<a href="why-vds.html#continuous-dimensions">the decision</a>).
+</p>
+
+<p>
+The rest of what is missing:
+</p>
+<ul>
+<li><strong>A query that keeps a VDS sparse runs only if it ends in a result for each sample,</strong> or for each interval and sample, as <code>sample_qc</code> and <code>interval_coverage</code> do.
+Filters, sorts and groups on the way there are not built.</li>
+<li><strong>The prototype’s genome is a single contig.</strong></li>
+<li><strong>A new field over the genome cannot be computed,</strong> such as whether <code>d</code> is deep enough at each position.
+Inside a count or a sum, as above, the same expression works.</li>
+<li><strong>Base pairs are the only measure.</strong>
+Centimorgans, which measure a stretch by how often it is broken up when chromosomes are passed on, are designed.
+How a user names a measure in Python is not decided.</li>
+</ul>
+<p>
+The exact rules are on <a href="notation.html#continuous">the notation page</a>, and the decisions with their alternatives on <a href="why-vds.html">why a VDS is this way</a>.
+Faster ways to compute over runs are on <a href="optimizations.html#opt-1">the optimizations page</a>.
+</p>
+</article>
+</body>
+</html>

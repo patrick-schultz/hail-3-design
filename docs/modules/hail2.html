@@ -192,7 +192,7 @@ impl BlockMatrix { pub fn collect(&amp;self) -&gt; Action; }                    
           </tr>
           <tr>
             <td>VDS methods</td>
-            <td>Statements over fields on a discrete and a <a href="../topics/continuous-dimensions.html">continuous dimension</a></td>
+            <td>Statements over fields on a discrete and a <a href="../topics/vds.html#genome">continuous dimension</a></td>
           </tr>
           <tr>
             <td><code>persist</code>, <code>checkpoint</code>, <code>BlockMatrix.from_entry_expr</code></td>
@@ -238,7 +238,7 @@ impl BlockMatrix { pub fn collect(&amp;self) -&gt; Action; }                    
       A matrix table of dense calls has filtered entries from the start: <code>to_dense_mt</code> filters the ones with neither a call nor a reference block <em>(run on 0.2.139)</em>.
       So <code>hl.agg.count()</code> over a row counts the samples that have something there, and <code>hl.agg.fraction</code> divides by that count.
       The <code>call_rate</code> of <code>variant_qc</code> and <code>sample_qc</code> does not: it adds <code>n_filtered</code> back, and divides by every entry <em>(checked: <code>methods/qc.py:188</code>, <code>:343</code>)</em>.
-      <code>exists</code> is one more output of the <a href="../topics/continuous-dimensions.html#a-vds-as-fields">statement that makes the calls dense</a>.
+      <code>exists</code> is one more output of the <a href="../topics/vds.html#dense-calls">statement that makes the calls dense</a>.
     </p>
     <p>
       <code>annotate_entries</code> leaves a filtered entry filtered, and <code>group_rows_by(…).aggregate(…)</code> gives every group an entry in every column, even one with nothing in it <em>(run on 0.2.139)</em>.
@@ -344,7 +344,7 @@ T [entry : unkeyed] {elem, pos, parent: -&gt; row (ord)} = unnest(F.cells)</code
     <p>
       <code>Table.union</code> is a <a href="../topics/notation.html#lookup-and-join">Concat</a>.
       With <code>unify=True</code> the layer first gives every table the same fields, <code>NA</code> where it had none.
-      For a MatrixTable the entries follow by a statement with one <a href="../topics/continuous-dimensions.html#lines">line</a> per input.
+      For a MatrixTable the entries follow by a statement with one <a href="../topics/notation.html#several-lines">line</a> per input.
     </p>
     <p>
       <strong><code>union_rows</code></strong> concatenates the rows:
@@ -388,7 +388,7 @@ E [grp, all] = {
     </ul>
     <p>
       <strong><code>VariantDataset.union_rows</code></strong> is the first form for the variant data.
-      The reference data takes no Concat, because every dataset is on <a href="../topics/continuous-dimensions.html#one-genome">one genome</a>:
+      The reference data takes no Concat, because every dataset is on <a href="../topics/why-vds.html#one-genome">one genome</a>:
     </p>
     <pre><code># G1 and G2 are the parts of the genome that each dataset covers
 Ref [genome, all] = {
@@ -396,7 +396,7 @@ Ref [genome, all] = {
   DP[G2.up[p2], C2a.to_d[s2]] = Ref2.DP[p2, s2]
 }</code></pre>
     <p>
-      The layer knows that the parts do not overlap because <a href="../topics/continuous-dimensions.html#joining-genomes">a VDS records which part of the genome it covers</a>.
+      The layer knows that the parts do not overlap because <a href="../topics/why-vds.html#joining-genomes">a VDS records which part of the genome it covers</a>.
     </p>
     <p>
       <strong><code>hl.vds.new_combiner</code></strong> is a <code>union_cols</code> whose rows are matched by locus and whose alleles are merged.
@@ -406,7 +406,8 @@ Ref [genome, all] = {
 
     <h3 id="interval-filters">Interval filters on a VDS</h3>
     <p>
-      <code>hl.vds.filter_intervals</code> is a Filter of the variants and one of the <a href="../topics/continuous-dimensions.html#filtering">genome</a>, so reference data outside the intervals is gone, to the base.
+      <code>hl.vds.filter_intervals</code> is a Filter of the variants and one of the <a href="../topics/vds.html#filtering">genome</a>, so reference data outside the intervals is gone, to the base.
+      It is designed, and not built.
       Intervals that overlap are merged first.
     </p>
     <p>
@@ -420,8 +421,16 @@ Ref [genome, all] = {
     <p>
       <code>sample_qc</code> adds up the lengths of the blocks it is given <em>(checked: <code>vds/sample_qc.py:257</code>)</em>.
       Take a block over positions 1–1000 and a filter for 900–949: Hail&nbsp;2’s default counts 1,000 bases, and ours counts 50.
-      Its answer depends on where the blocks were cut, which <a href="../topics/continuous-dimensions.html#two-kinds-of-dimension">no result of ours may</a>.
-      <code>to_dense_mt</code> gives the same result either way.
+      Its answer depends on where the blocks were cut, which <a href="../topics/notation.html#cuts-are-not-seen">no result of ours may</a>.
+      <code>to_dense_mt</code> reads the blocks only at the variants that are kept, so it should give the same result either way.
+    </p>
+    <p>
+      In Hail&nbsp;2 it does not.
+      With <code>split_reference_blocks=True</code> a block is clipped by changing its <code>END</code>, and its <code>LEN</code> is left as it was <em>(checked: <code>vds/methods.py:745</code>)</em>.
+      <code>to_dense_mt</code> reads <code>LEN</code>, and so does anything after a write, which drops <code>END</code>.
+      So a block that now starts later seems to end later too.
+      In <a href="../topics/vds.html#filtering">the example on the page about VDSs</a>, sample <code>d</code> gets the genotype <code>0/0</code> and a depth of 30 at position 400, where it has no data <em>(run on 0.2.139; the code is the same on Hail’s main branch of 2 January 2027)</em>.
+      We do not copy this.
     </p>
     <p>
       The argument <code>split_reference_blocks</code> is accepted and changes nothing.

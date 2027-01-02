@@ -197,7 +197,7 @@ mt = hl.vds.to_dense_mt(vds)
 hl.realized_relationship_matrix(mt.LGT).write(…)                          # (b)
 hl.ld_matrix(mt.LGT.n_alt_alleles(), mt.locus, radius=1e6).write(…)       # (c)</code></pre>
     <p>
-      The stored dataset has the fields on <a href="continuous-dimensions.html#a-vds-as-fields">continuous dimensions</a>: <code>R</code> over <code>variant</code>, <code>C</code> over <code>sample</code>, the calls <code>V</code> over both, and the reference data <code>Ref</code> over <code>genome</code> and <code>sample</code>.
+      The stored dataset has the fields on <a href="vds.html#genome">a discrete and a continuous dimension</a>: <code>R</code> over <code>variant</code>, <code>C</code> over <code>sample</code>, the calls <code>V</code> over both, and the reference data <code>Ref</code> over <code>genome</code> and <code>sample</code>.
       <code>X</code> is the table of exons, which are disjoint, as Hail&nbsp;2 requires here.
       The entries are cut into <a href="combiner.html#strip-edges">genomic strips</a>, and no run crosses from one to the next.
       A plan reads <a href="why-layouts.html#vds-placement">a row for each sample in a strip</a>, with a list of its calls or of its runs.
@@ -277,10 +277,10 @@ write L to ld</code></pre>
       <li><code>std(g, mean, len)</code> stands for <code>coalesce((g - mean) / len, 0.0)</code>, and <code>near(a, b)</code> for two loci that are on one contig and at most 1&nbsp;Mb apart.</li>
       <li>One field, <code>x_of</code>, does all the interval work: it filters the genome, through it the variants, and it groups the bases.
       <code>interval_coverage</code> asks for the same Lookup again, on <code>genome1</code>; it is written once here.</li>
-      <li>The genome is <a href="continuous-dimensions.html#filtering">filtered like the samples</a> of Canary&nbsp;1: a Filter, and a gather for the fields that span it.</li>
+      <li>The genome is <a href="notation.html#filtering-a-genome">filtered like the samples</a> of Canary&nbsp;1: a Filter, and a gather for the fields that span it.</li>
       <li>Hail&nbsp;2 writes the standardized matrix to a temporary file, through <code>BlockMatrix.from_entry_expr</code>.
       The layer <a href="../modules/hail2.html#temporary-files">does not copy that</a>; whether <code>z</code> is stored is for <code>schedule</code> to decide.</li>
-      <li>Dense calls have two <a href="continuous-dimensions.html#lines">lines</a> for one field.
+      <li>Dense calls have two <a href="notation.html#several-lines">lines</a> for one field.
       The first one that has a value for a cell decides it, even if that value is <code>NA</code>.</li>
       <li>The <code>exists</code> field of the dense matrix is left out.
       It is true exactly where a call or a reference block is.
@@ -956,9 +956,9 @@ Summary    = γ[; over(each(each(count)))(to_x, to_y)](F1)   -- one exchange</co
                 <td>1</td>
                 <td>Continuous VDS locus dimension</td>
                 <td><span class="badge-grade grade-a">a</span></td>
-                <td><a href="run-groups.html">Run groups</a>: run groups over the locus part of the row key, in the same MatrixTable as the calls, lowered to the ordered interval join + <code>runs(A)</code>.
-                GT-only skipping is direct via field-liveness demand and the <code>Called</code> presence group.
-                <code>blocks()</code> must define a canonical cut, and the per-operation legality rules are not yet written out.</td>
+                <td><a href="vds.html">The genome is a dimension</a>, and reference data is fields over it.
+                A query that uses only genotypes reads no depths.
+                Methods that show where blocks start <a href="why-vds.html#not-checked">have no reading yet</a>.</td>
               </tr>
               <tr>
                 <td>2</td>

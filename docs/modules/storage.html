@@ -18,7 +18,7 @@
 
     <h2 id="holds">What it holds</h2>
     <p>
-      The dataset format: table providers, zipped scans, pruning, partitions, the list of <a href="../topics/continuous-dimensions.html#what-covered-stores">loci with neither a block nor a call</a>, and sinks.
+      The dataset format: table providers, zipped scans, pruning, partitions, the list of <a href="../topics/why-vds.html#what-covered-stores">loci with neither a block nor a call</a>, and sinks.
       It also holds the reader for gVCF files.
     </p>
 
@@ -76,7 +76,7 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
       <code>scan</code> after <code>write</code> returns what was written.
       <code>write</code> puts <a href="#small-strips">neighbouring strips</a> of a task together for as long as whole ones fit, and splits one only if it has more than 4,096 rows.
       It keeps the <a href="../topics/combiner.html#strip-edges">strip edges of a VDS</a> as they are.
-      <code>open_many</code> presents the <a href="../topics/continuous-dimensions.html#many-reads">Concat</a> of its datasets, and raises if their fields differ.
+      <code>open_many</code> presents the <a href="../topics/why-frames.html#many-reads-decision">Concat</a> of its datasets, and raises if their fields differ.
       A scan with a request equals the full scan filtered and projected by that request.
       The provider’s declared ordering and partitioning are true of what it returns.
       A dataset that would not read back is not written: lists of the wrong length and rows that are not sorted by their key are errors.

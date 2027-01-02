@@ -351,7 +351,7 @@ R2 [row] = { score[r] = G1.score[R1.at[r]] }</code></pre>
       <p>
         <strong>Alternatives.</strong>
         Make the rule the behaviour: no aggregator sees <code>NA</code>, a key with an <code>NA</code> in it has no group, and a front end writes the wrapper.
-        Then a map over an array, which is an Unnest and a Collect, drops the elements that are <code>NA</code> unless it is written with a wrapper, and <code>first</code> puts the reference value where <a href="continuous-dimensions.html#lines">a call is missing</a>.
+        Then a map over an array, which is an Unnest and a Collect, drops the elements that are <code>NA</code> unless it is written with a wrapper, and <code>first</code> puts the reference value where <a href="notation.html#several-lines">a call is missing</a>.
         Both mistakes give a wrong answer and no error.
         Group’s index field could also be <code>NA</code>.
         The gain is small, because <code>sum</code>, <code>mean</code> and <code>max</code> skip <code>NA</code> already.

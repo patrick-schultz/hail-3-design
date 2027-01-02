@@ -73,7 +73,7 @@ pub fn transpose(fibers: &amp;[Fiber]) -&gt; Vec&lt;Fiber&gt;;                  
     <p>
       The kinds of fiber are described under <a href="../topics/layouts.html#three-ways">dense, sparse and runs</a> and the conversions under <a href="schedule.html#converting-between-layouts">converting between layouts</a>, both on <code>layout</code>.
       Which kernel a statement uses is on <a href="align.html#which-lists-line-up"><code>align</code></a>.
-      Sampling a run group with <code>searchsorted</code> is on <a href="../topics/run-groups.html">run groups</a>.
+      Turning runs of positions into ranges of variants with <code>searchsorted</code> is on <a href="../topics/optimizations.html#opt-1">aggregating over runs</a>.
     </p>
 
     <h3 id="cursors">Cursors: one meaning for lining two lists up</h3>

@@ -31,7 +31,7 @@ The model describes commutative aggregators.
 For one that depends on order, bags become lists, and what survives has to be worked out.
 
 1. Say how three things relate: a value that is `NA`, a value a weight of 0 keeps from being sent, and a cell nothing reaches.
-   In the model the first two are the same, unless the value was wrapped, and the last is the identity of the aggregator's state (`docs/topics/continuous-dimensions.html#lines`).
+   In the model the first two are the same, unless the value was wrapped, and the last is the identity of the aggregator's state (`docs/topics/notation.html#several-lines`).
 2. Derive `combine::decide` from it (`crates/core/src/combine.rs`).
    An input is required if the body gives its zero wherever that input is zero, and the inputs are optional if it does so only where all of them are.
    "Strict in this argument" and "0 annihilates `*`" should be one rule about two different zeros: `NA` always, and 0 where the other argument is required (`docs/topics/why-layouts.html#required-fields`).

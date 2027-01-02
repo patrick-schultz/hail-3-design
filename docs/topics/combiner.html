@@ -74,7 +74,7 @@ Ref1 [genome, sample] = Ref.{DP, …}[p, s]</code></pre>
     </ul>
     <p>
       So calls and reference blocks are concatenated as they are, and <code>alleles</code> is the only thing computed.
-      The same happens when a <a href="continuous-dimensions.html#filtering">genome is filtered</a>, where a point keeps its old locus.
+      The same happens when a <a href="notation.html#filtering-a-genome">genome is filtered</a>, where a point keeps its old locus.
     </p>
     <p>
       The result is Hail&nbsp;2’s: numbering the ids by their place in <code>alleles</code> gave the same alleles and the same <code>LA</code> as a Python copy of Hail&nbsp;2’s merge, on 200,000 random sites of one to five inputs.
@@ -96,9 +96,9 @@ Ref1 [genome, sample] = Ref.{DP, …}[p, s]</code></pre>
 
     <h2 id="many-inputs">Many inputs are one read</h2>
     <p>
-      Written out, the statements above have one <a href="continuous-dimensions.html#lines">line</a> per input, and there may be 100,000 of them.
+      Written out, the statements above have one <a href="notation.html#several-lines">line</a> per input, and there may be 100,000 of them.
       They are alike except for the file they read.
-      So a list of datasets with the same fields is <a href="continuous-dimensions.html#many-reads">one read</a>, and the list is data, like <a href="matrix-products.html#list-of-boxes">the pairs of tiles of a product</a>.
+      So a list of datasets with the same fields is <a href="why-frames.html#many-reads-decision">one read</a>, and the list is data, like <a href="matrix-products.html#list-of-boxes">the pairs of tiles of a product</a>.
       The plan has one scan, whatever the number of files.
     </p>
     <p>
@@ -118,7 +118,7 @@ Ref1 [genome, sample] = Ref.{DP, …}[p, s]</code></pre>
       The default can change later, and datasets that have another one stay valid.</li>
       <li><strong>A combined VDS keeps the edges of its largest input.</strong>
       Inputs with the same edges are used as they are.
-      The others are cut again, which rewrites them but needs no exchange, because a reference block <a href="continuous-dimensions.html#two-kinds-of-dimension">can be split anywhere</a>.</li>
+      The others are cut again, which rewrites them but needs no exchange, because a reference block <a href="vds.html#genome">can be split anywhere</a>.</li>
       <li><strong>A write does not join small strips of a VDS,</strong> as it does <a href="../modules/storage.html#small-strips">for other datasets</a>.
       The edges would no longer match.</li>
     </ul>

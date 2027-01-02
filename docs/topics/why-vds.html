@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Why a VDS is this way · Hail 3 design</title>
+<link rel="stylesheet" href="../assets/style.css" />
+<script src="../assets/doc.js"></script>
+</head>
+<body>
+<article class="doc">
+<header class="doc-header">
+<div class="header-top">
+<div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+</div>
+<h1>Why a VDS is this way</h1>
+<p class="subtitle">
+The decisions behind <a href="vds.html">how a VDS works</a>, for someone who wants to question or change one.
+Each has the reason, what else was considered, and what would make us change it.
+</p>
+</header>
+
+<p>
+How calls and reference blocks are stored is decided on <a href="why-layouts.html">why layouts are this way</a>, and where their strips are cut on <a href="combiner.html#decisions">the combiner</a>.
+</p>
+
+<h2 id="the-genome">The genome</h2>
+<div class="decision" id="continuous-dimensions">
+      <div class="decision-title">The IR has two kinds of dimension, discrete and continuous</div>
+      <p>
+        Reference blocks have values between variants, and coverage statistics integrate over them.
+        Making the genome its own dimension, with constant pieces and a required measure, states this with the IR’s existing parts: sampling is a gather, and a filter on variants leaves the reference data alone because it is on another dimension.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One row dimension, with continuity as a property of each field or of an entry field group.
+        That is how <a href="#what-a-library-shows">a library could present it</a>, but in the IR every operation on rows would need a rule for what it does to continuous fields.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A required <code>hl.vds</code> operation that needs the runs themselves as coordinates and has no canonical cut.
+      </p>
+    </div>
+<div class="decision" id="one-genome">
+      <div class="decision-title">A genome is identified by its reference genome, not by the dataset</div>
+      <p>
+        A genome has no list of coordinates that could differ between datasets, so all of them share one, and reference data from several datasets combines with no comparison of keys.
+        A dataset that covers part of it, such as one written after a filter, is on a Filter of that genome, and the index field of the Filter leads back.
+        So reference data is put together by a statement with one <a href="notation.html#several-lines">line</a> per dataset, all writing onto the genome: for new samples in <a href="combiner.html">the combiner</a>, and for other chromosomes in <a href="../modules/hail2.html#unions"><code>union_rows</code></a>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A genome for each dataset, like any other dimension of a read.
+        Combining two would then take a Lookup from one genome into the other.
+        A Concat of genomes, which would give each locus two coordinates.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+<div class="decision" id="genome-filter-makes-a-dimension">
+      <div class="decision-title">Filtering a continuous dimension makes a new dimension</div>
+      <p>
+        Both kinds of dimension are then filtered in one way, and one rule in <code>restrict</code> moves both filters to the reads.
+        A reduction over the filtered genome covers what was kept.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A map that returns <code>NA</code> outside the kept intervals and leaves the dimension alone.
+        Every field stays on one genome, and the index field from the variants needs no second Lookup.
+        But <code>restrict</code> has to find the filter inside a conditional, what was removed looks like missing data, and the two kinds of dimension behave differently.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Pipelines that often combine reference data filtered in different ways, where each combination needs a gather.
+      </p>
+    </div>
+
+<h2 id="what-a-vds-stores">What a VDS stores</h2>
+<div class="decision" id="joining-genomes">
+      <div class="decision-title">A VDS records which part of the genome it covers</div>
+      <p>
+        <code>VariantDataset.union_rows</code> joins datasets with the same samples and different parts of the genome.
+        Its lines are a plain union of runs only if no locus is covered twice; otherwise a statistic counts that locus twice.
+        Hail&nbsp;2 documents that and does not check it <em>(checked: variant_dataset.py:428)</em>.
+        With the record, an overlap is an error before anything runs.
+      </p>
+      <p>
+        A Hail&nbsp;2 VDS has no such record.
+        There the sink raises when two runs of one sample overlap, which it sees because it writes them in order.
+        A pipeline that writes no VDS has no such check.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Datasets that overlap on purpose, which would need a rule for the loci they share.
+      </p>
+    </div>
+<div class="decision" id="what-covered-stores">
+      <div class="decision-title">A VDS can list the loci with neither a block nor a call, and the IR sees only <code>covered</code></div>
+      <p>
+        <code>covered</code> means that a reference block covers the locus, and the reader presents it next to the fields of the blocks.
+        A query that needs only genotypes reads the blocks just for that, and they are most of a VDS.
+        So a VDS can also store, for each sample, the runs of loci with <strong>no block and no stored call</strong>.
+        Where no call is stored, <code>covered</code> is the opposite of that list.
+        So the list can replace the blocks in a statement that uses <code>covered</code> only where there is no call, as dense calls do.
+        The list is a layout, chosen by <code>schedule</code>, and not a field.
+      </p>
+      <pre><code>loci     1–99   100   101–499   500–599   600–999
+stored   block  call  block     nothing   block
+listed                          500–599</code></pre>
+      <p>
+        The runs and the calls never share a locus, so an aggregation can go through each by itself.
+        The samples with no genotype at a variant are the runs that cover it, plus the stored calls that are <code>NA</code>.
+        Whether a block can lie under a call does not matter for the list.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        List the loci with no block, whether or not there is a call.
+        Blocks stop at a call, so nearly every call would add a run.
+        Or leave the list undefined where a call is stored, so that a run can go on across it.
+        That saves at most one run for each call in an empty stretch, and to count the missing genotypes each call then has to be looked up in the runs.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A real VDS with so many calls in empty stretches that they decide the size of the list.
+        Neither the sizes nor the time saved are measured.
+      </p>
+    </div>
+
+<h2 id="what-a-library-shows">What a library could show</h2>
+<p>
+A user does not need to see two dimensions of rows.
+A library can present one, whose fields are each discrete or continuous:
+</p>
+<ul>
+<li>a stored field is one or the other by how the reader presents it;</li>
+<li>a computed field is continuous if it reads only continuous fields, column fields and globals, and discrete otherwise, with the continuous inputs read at each variant’s place;</li>
+<li>an aggregate over rows of a continuous field requires a measure.</li>
+</ul>
+<p>
+That is a presentation of the same model, because “continuous” then means that the field is over the genome and not over the variants.
+The Hail&nbsp;2 layer does not do this.
+It presents <code>hl.vds.VariantDataset</code> with its existing methods.
+</p>
+
+<h2 id="not-checked">What has not been checked</h2>
+<ul>
+<li><strong>Methods that show where blocks start have no reading yet.</strong>
+These are <code>to_merged_sparse_mt</code>, <code>segment_reference_blocks</code>, and <code>reference_data</code> used as a MatrixTable.
+They need the runs as coordinates, and <a href="notation.html#cuts-are-not-seen">no result may depend on where runs are cut</a>.
+Either neighbouring runs that are equal are joined before they are shown, or the result is documented to depend on storage.</li>
+<li><strong><code>merge_reference_blocks</code> takes more than that.</strong>
+It joins neighbouring blocks by a rule that the user gives, and combines their values, as in the smallest <code>MIN_DP</code> of blocks with one <code>GQ</code>.
+The <a href="../background/hail-query-ir-requirements.md">requirements</a> treat it, and <code>truncate_reference_blocks</code>, as tools that rewrite a dataset outside of any query.
+Nobody has designed that tool.</li>
+<li><strong>Filtering a genome is worked through on paper.</strong>
+The arithmetic of the shifted stretches, the base counts and the Lookup into the filtered genome was compared with a count base by base on 100,000 small random genomes, in Python.
+No plan was built, and the prototype refuses the filter.</li>
+<li><strong>The typing rules are not complete.</strong>
+<code>frames</code> checks that a reduction has a measure and does not read the key, and it refuses a new field over the genome.
+That the pieces for one sample never overlap, and which functions of the key are constant along a stretch, are <a href="notation.html#continuous">stated in prose only</a>.</li>
+<li><strong>Combining two fields over the genome that have different runs is not built</strong> where a value is needed and only one of them has a run.
+That takes an interval join that splits runs.
+Where both are needed, clipping each to the other is enough, as when the reference data <a href="vds.html#base-pairs">meets the exons</a>.
+We know of no Hail&nbsp;2 operation that needs more, because the reference fields share their runs.</li>
+<li><strong>Counting the entries of a VDS may read every run.</strong>
+<code>hl.agg.count()</code> on one asks where there is a call or a block.
+<a href="#what-covered-stores">The list of loci with neither</a> would make that cheaper, and is not built.</li>
+<li><strong>Reference data and variants that are cut into different strips</strong> have not been tried.
+Within one dataset both have the same strips, and are joined by the number of the strip with no exchange (<a href="physical-planning.html#plans-built">what building the plans showed</a>).</li>
+</ul>
+
+<h2 id="later">Later directions</h2>
+<ul>
+<li><strong>Fields that are linear along a stretch,</strong> such as a genetic map or an interpolated annotation, would fit the same dimension.
+Nothing in the first version needs them.
+A map could then no longer be applied once for each run, and a measure would have to integrate.</li>
+<li><strong>A table keyed by intervals that do not overlap</strong> is a field on the genome.
+That may give annotation by interval a simpler reading than the interval match.
+It is not explored.</li>
+</ul>
+</article>
+</body>
+</html>

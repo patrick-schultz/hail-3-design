@@ -71,7 +71,7 @@ pub struct ReadRequest {
       <li><strong>Restricts where a continuous dimension is sampled.</strong>
       Filtering a genome is a Filter too, and its gathers move like any others.
       A filter on variants leaves the genome alone, but then its fields are read only at the variants that survive.
-      Those become a set of loci on the read of the <a href="../topics/continuous-dimensions.html">continuous</a> fields.
+      Those become a set of loci on the read of the <a href="../topics/notation.html#continuous">continuous</a> fields.
       It is only a hint: the dimension does not change, and nobody reads elsewhere.
       This is what lets <code>filter_rows</code> after a densification prune the reference scan instead of densifying and discarding.</li>
     </ul>
@@ -188,7 +188,7 @@ N1 [row, grp1] = { n[r, C3.at[c1]] &lt;- sum(n_alt_alleles(E.GT[r, C2.up[c1]])) 
 
     <h3 id="map-into-lines">A map below a choice</h3>
     <p>
-      When a dense call is made from a <a href="../topics/continuous-dimensions.html#lines">stored call or a reference block</a>, a map often follows it, such as the number of alternate alleles.
+      When a dense call is made from a <a href="../topics/vds.html#dense-calls">stored call or a reference block</a>, a map often follows it, such as the number of alternate alleles.
       <code>first</code> only chooses a value and does not change it, so the map can be applied to each line:
     </p>
 <pre><code># as emitted
