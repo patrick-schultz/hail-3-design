@@ -29,7 +29,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>, <a href="functions.html"><code>functions</code></a>, <a href="aggregators.html"><code>aggregators</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="../topics/frames.html"><code>frames</code></a>, <a href="hail2.html"><code>hail2</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="model.html"><code>model</code></a>, <a href="lower.html"><code>lower</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="../topics/frames.html"><code>frames</code></a>, <a href="hail2.html"><code>hail2</code></a>, <a href="../topics/layouts.html#what-to-visit"><code>combine</code></a>, <a href="model.html"><code>model</code></a>, <a href="lower.html"><code>lower</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -89,7 +89,7 @@ pub fn eval(expr: &amp;TypedExpr, bindings: &amp;dyn Fn(&amp;Name) -&gt; Result&
     <h2 id="design-detail">Design detail</h2>
     <p>
       Why Rust type-checks expressions is on <a href="bridge.html#design-detail"><code>bridge</code></a>.
-      Plan-time evaluation is used by the combining rule on <a href="combine.html#design-detail"><code>combine</code></a>.
+      Plan-time evaluation is used by the combining rule on <a href="../topics/layouts.html#what-to-visit"><code>combine</code></a>.
       The functions an expression applies are on <a href="functions.html"><code>functions</code></a>.
     </p>
     <div class="callout">
@@ -133,7 +133,7 @@ ht.annotate(z=ht.x // ht.y).filter(ht.y != 0)</code></pre>
           <tr>
             <td><code>f(x, y)</code></td>
             <td><code>f</code> itself does, as <code>x // y</code> where <code>y</code> is 0.
-            Or an argument failed, unless another one decides the result alone: an <code>NA</code> that <code>f</code> <a href="combine.html#maps">is declared strict in</a>, or a declared annihilator</td>
+            Or an argument failed, unless another one decides the result alone: an <code>NA</code> that <code>f</code> <a href="../topics/layouts.html#what-to-visit">is declared strict in</a>, or a declared annihilator</td>
           </tr>
           <tr>
             <td><code>if_else(c, a, b)</code>, <code>case</code>, <code>switch</code>, <code>or_missing</code></td>

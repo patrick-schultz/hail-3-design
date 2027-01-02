@@ -31,8 +31,8 @@ fn keyed(names: &[&str]) -> DimensionKind {
 impl Example {
     fn new() -> Example {
         use HailType::{Bool, Call, Float64, Int32, Str};
-        let paths = ["data", "vds", "genes", "sites", "exons", "mt"];
-        let [data, vds, genes, sites, exons, mt] = paths.map(|path| SourceId {
+        let paths = ["data", "vds", "genes", "sites", "exons", "mt", "small"];
+        let [data, vds, genes, sites, exons, mt, small] = paths.map(|path| SourceId {
             path: path.into(),
             version: "1".into(),
         });
@@ -51,6 +51,8 @@ impl Example {
         let sample = Dimension::read(&vds, "sample", unkeyed.clone());
         let position = Dimension::read(&mt, "row", keyed(&["position"]));
         let person = Dimension::read(&mt, "col", unkeyed.clone());
+        let small_row = Dimension::read(&small, "row", keyed(&["position"]));
+        let small_col = Dimension::read(&small, "col", unkeyed.clone());
         let genome = Dimension::continuous(
             "genome",
             Domain {
@@ -139,6 +141,21 @@ impl Example {
                 vec![&genome, &sample],
                 vec![("DP", Int32), ("GQ", Int32), ("covered", Bool)],
             ),
+            // The same five variants as in `mt`, stored as a VDS.
+            (&small, "rows", vec![&small_row], vec![("position", Int32)]),
+            (&small, "cols", vec![&small_col], vec![("s", Str)]),
+            (
+                &small,
+                "calls",
+                vec![&small_row, &small_col],
+                vec![("GT", Call), ("DP", Int32), ("present", Bool)],
+            ),
+            (
+                &small,
+                "reference",
+                vec![&small_col, &genome],
+                vec![("DP", Int32), ("covered", Bool)],
+            ),
         ];
         // Those whose calls hold the alleles of their row.
         let by_place = DimensionKind::Discrete {
@@ -205,10 +222,14 @@ impl Metadata for Example {
             return None;
         };
         let sample = ("sample", Coord::Position);
+        let col = ("col", Coord::Position);
         let (along, sparse) = match (&*source.path, &**name) {
             ("vds", "R") => (("variant", Coord::Flat), None),
             ("vds", "V") => (sample, Some(("variant", Coord::Flat))),
             ("vds", "Ref") => (sample, Some(("genome", Coord::Run))),
+            ("small", "rows") => (("row", Coord::Flat), None),
+            ("small", "calls") => (col, Some(("row", Coord::Flat))),
+            ("small", "reference") => (col, Some(("genome", Coord::Run))),
             _ => return None,
         };
         let sparse = sparse.map(|(role, coord)| (role.into(), Level::Sparse(coord)));
@@ -375,4 +396,20 @@ fn the_first_example_is_what_schedule_makes_of_it() {
         .unwrap()
         .to_string();
     assert_eq!(scheduled.trim_end(), with_id(&blocks, "example-scheduled"));
+}
+
+/// The page on layouts shows a sum over sparse calls, without where its tasks are cut.
+#[test]
+fn a_sum_of_sparse_calls_is_what_schedule_makes_of_it() {
+    let example = Example::new();
+    let blocks = blocks();
+    let action = Action::parse(with_id(&blocks, "sparse-sum"), &example.frames).unwrap();
+    let action = restrict(&action).unwrap();
+    let scheduled = schedule(&action, &example, Limits::default()).unwrap();
+    let printed = scheduled.to_string().replace("small@1.", "small.");
+    let lines = printed.trim_end().lines();
+    let lines: Vec<_> = lines
+        .map(|line| line.split("  cut by ").next().unwrap())
+        .collect();
+    assert_eq!(lines.join("\n"), with_id(&blocks, "sparse-sum-scheduled"));
 }

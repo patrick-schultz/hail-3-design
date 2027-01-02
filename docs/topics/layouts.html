@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dense, sparse and run layouts · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / The ideas</div>
+      </div>
+      <h1>Dense, sparse and run layouts</h1>
+      <p class="subtitle">
+        One field can be stored dense, sparse or as runs, and a query on it means the same.
+        The compiler uses what it knows of the storage to leave out the cells that do not matter.
+      </p>
+    </header>
+
+    <p>
+      In Hail&nbsp;3, a field means the same however it is stored.
+      Its layout says which values are stored and what the rest read as, so the compiler can work out which cells a query can skip.
+      That matters most on a VDS, where most cells are not stored and a query should do work only for what is stored, without the user or a method author writing it specially.
+      This page shows how by following one sample’s read depth at five variants.
+    </p>
+
+    <h2 id="a-type-for-each">Hail&nbsp;2 has a type for each way to store entries</h2>
+    <p>
+      In Hail&nbsp;2, how entries are stored is a matter of which type you hold.
+      A MatrixTable stores an entry for every row and column, in an array on each row.
+      A VDS splits the data into two of them, <code>reference_data</code> and <code>variant_data</code>, so that a reference block is stored once, on the row where it starts.
+      Ordinary methods work on either one, but a question about both together needs a method in <code>hl.vds</code> that is written for the pair, such as <code>to_dense_mt</code>, <code>sample_qc</code> or <code>interval_coverage</code>.
+      A BlockMatrix can likewise leave out blocks that are all zero, and each of its operations carries its own rule for them <em>(checked: <code>BlockMatrixIR.scala:370</code>)</em>.
+      Because meaning and storage are tied together, what a user can ask depends on how the data is stored, and every new way to store entries calls for new methods.
+    </p>
+    <p>
+      We want one kind of field instead, with a value at every coordinate as on <a href="frames.html#fields-are-total">the page on frames</a>.
+      How those values are stored becomes a separate fact that only the later stages of the compiler see.
+    </p>
+
+    <h2 id="three-ways">Depth can be stored dense, sparse or as runs</h2>
+    <p>
+      Take the five variants and four samples from <a href="frames.html">the page on frames</a>, and look at sample <code>d</code> alone, stored as a VDS.
+      Where <code>d</code> has an alternate allele there is a <em>call</em>; elsewhere it is covered by a <em>reference block</em>—a stretch of the genome where a sample matches the reference, stored once with one depth—except at position 400, where it has neither and nothing is known.
+      The figure shows <code>d</code>’s read depth, <code>DP</code>, in three fields stored in the ways that suit them:
+    </p>
+    <div class="figure">
+      <div class="figure-title">The read depth of sample <code>d</code>, three ways</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 660 200" width="660" height="200" role="img" aria-label="The read depth of sample d at five variants. The dense entries have a value for each: 30, 28, NA, 24 and 31. The sparse calls have two, 28 at position 250 and 31 at position 700, and read as NA elsewhere. The reference data has two runs: 30 from position 1 up to 250, and 24 from position 480 up to 700.">
+          <text x="2" y="16" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">Position of the variant</text>
+          <text x="169" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">100</text>
+          <line x1="169" y1="24" x2="169" y2="196" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+          <text x="234" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">250</text>
+          <line x1="234" y1="24" x2="234" y2="196" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+          <text x="298" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">400</text>
+          <line x1="298" y1="24" x2="298" y2="196" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+          <text x="350" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">520</text>
+          <line x1="350" y1="24" x2="350" y2="196" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+          <text x="427" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">700</text>
+          <line x1="427" y1="24" x2="427" y2="196" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" stroke-dasharray="2 4" opacity="0.6" />
+          <text x="486" y="16" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">What is stored</text>
+          <text x="2" y="47" text-anchor="start" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">entries.DP</text>
+          <text x="2" y="62" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">dense</text>
+          <rect x="149" y="36" width="40" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="169" y="54" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">30</text>
+          <rect x="214" y="36" width="40" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="234" y="54" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">28</text>
+          <rect x="278" y="36" width="40" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="298" y="54" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">NA</text>
+          <rect x="330" y="36" width="40" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="350" y="54" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">24</text>
+          <rect x="407" y="36" width="40" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="427" y="54" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">31</text>
+          <text x="486" y="54" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">DP = 30, 28, NA, 24, 31</text>
+          <text x="2" y="103" text-anchor="start" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">calls.DP</text>
+          <text x="2" y="118" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">sparse</text>
+          <rect x="149" y="92" width="40" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1.3" stroke-dasharray="4 3" />
+          <text x="169" y="110" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">NA</text>
+          <rect x="214" y="92" width="40" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" />
+          <text x="234" y="110" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">28</text>
+          <rect x="278" y="92" width="40" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1.3" stroke-dasharray="4 3" />
+          <text x="298" y="110" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">NA</text>
+          <rect x="330" y="92" width="40" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1.3" stroke-dasharray="4 3" />
+          <text x="350" y="110" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">NA</text>
+          <rect x="407" y="92" width="40" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" />
+          <text x="427" y="110" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">31</text>
+          <text x="486" y="103" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">r  = [1, 4]</text>
+          <text x="486" y="118" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">DP = [28, 31]</text>
+          <text x="2" y="159" text-anchor="start" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">reference.DP</text>
+          <text x="2" y="174" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">runs</text>
+          <text x="486" y="159" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">lo = [1, 480]</text>
+          <text x="486" y="174" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">hi = [250, 700]</text>
+          <text x="486" y="189" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">DP = [30, 24]</text>
+          <rect x="126" y="148" width="104" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="178" y="166" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">30</text>
+          <rect x="332" y="148" width="91" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="390" y="166" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">24</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Solid boxes are stored and dashed ones are not.
+        The dense values are <code>d</code>’s place in each of five lists, one for each variant.
+        Rows are numbered from 0, so <code>r = [1, 4]</code> names the second and fifth variants.
+        Each run goes from <code>lo</code> up to, and not including, <code>hi</code>.
+        The data is made up.
+      </div>
+    </div>
+    <p>
+      Each row of the figure stores sample <code>d</code>’s depth in a different way:
+    </p>
+    <ul>
+      <li><strong>Dense.</strong>
+      Every value is stored in order, so no positions are needed, and a missing value takes its place as <code>NA</code>.
+      It suits jointly called genotypes, where nearly every cell has something.</li>
+      <li><strong>Sparse.</strong>
+      Only some values are stored, with a list of where they are.
+      It suits VDS calls, which exist only where a sample differs from the reference.</li>
+      <li><strong>Runs.</strong>
+      One value covers a whole stretch, stored with its two ends, <code>lo</code> and <code>hi</code>.
+      It suits reference data, which stays constant over long stretches of a sample’s genome.
+      Its field varies along the genome rather than the variants, so a query reads it at a variant’s position—the subject of <a href="continuous-dimensions.html">continuous dimensions</a>, which explains how a VDS works.</li>
+    </ul>
+    <p>
+      What is stored does not change what a field is.
+      <code>calls.DP</code> has a value at all five variants, and the three that are not stored read as <code>NA</code>.
+      Stored dense it would be <code>NA, 28, NA, NA, 31</code>, and every query would give the same answer.
+    </p>
+    <p>
+      The three fields are different ones, though: <code>entries.DP</code> is made from the other two, as the call’s depth where there is a call and the block’s depth otherwise.
+      That is what <code>to_dense_mt</code> computes.
+    </p>
+
+    <h2 id="what-a-layout-says">A layout says what is stored, and what the rest reads as</h2>
+    <p>
+      The compiler learns which values are stored and what the rest read as from each frame’s <a href="../glossary.html#layout"><strong>layout</strong></a>.
+      Here are the three layouts above, in the prototype’s notation (without where they are read from):
+    </p>
+    <pre><code>entries   [row]        {DP[col]}
+calls     [strip, col] {DP[sparse r : row] fill NA, present[sparse r : row] = True fill False}
+reference [strip, col] {DP[sparse p : run] fill NA, covered[sparse p : run] = True fill False}</code></pre>
+    <p>
+      As on <a href="one-query.html#schedule">the page on one query</a>, the first bracket says what one table row in the engine is, and the second, on each field, says what sits in a list on that row.
+      So <code>entries</code> has one row per variant with a list over samples, while <code>calls</code> and <code>reference</code> have one row per sample in each <em>strip</em>, a stretch of neighbouring variants (<a href="blocks.html">blocks</a>), with a list along the strip.
+      Each goes the way that suits it: a reference block is long only along one sample’s genome, while dense entries are mostly used a variant at a time.
+      Inside those lists, <code>sparse r : row</code> stores only some variants alongside a list <code>r</code> of their row numbers, and <code>sparse p : run</code> does the same for runs <code>p</code> with two lists, <code>lo</code> and <code>hi</code>.
+    </p>
+    <p>
+      Anything left out reads as the field’s <code>fill</code>.
+      That covers both a variant missing from a sample’s list and a sample that has no row in a strip, because it has no call there.
+    </p>
+    <p>
+      A query may also need to know whether there is a call at all, which <code>DP</code> cannot say, because a stored call can have a missing depth.
+      That is what <code>present</code> is for: it is <code>True</code> for every stored call and reads as <code>False</code> elsewhere.
+      So each field has a fill of its own, and a field that is the same wherever something is stored is written as a constant, <code>= True</code>, and takes no space.
+      <code>covered</code> does the same for reference blocks.
+    </p>
+    <p>
+      Nothing that a user writes mentions a layout, and neither does any frame before <code>schedule</code>.
+      A dataset’s format fixes the layouts of its stored frames, and <code>schedule</code> picks those of the frames it computes.
+    </p>
+    <p>
+      So a layout can change what a query costs, and must never change its result.
+      We test that on generated queries over stored data: each has to give what <a href="../modules/model.html">the model</a> gives, our reference evaluator, which knows no layouts.
+    </p>
+
+    <h2 id="what-to-visit">The fill tells the compiler what it can skip</h2>
+    <p>
+      This is where the compiler uses a layout.
+      Take the sum of each sample’s read depth over its calls (for sample <code>d</code>, 28 + 31 = 59).
+      Written as unscheduled frames, the user’s query says nothing about what is stored:
+    </p>
+    <pre class="unscheduled" id="sparse-sum"><code>dims:
+  row : key(position)
+  col : unkeyed
+calls [row, col] = read small.calls {DP}
+F [col] = { dp[c] &lt;- sum(calls.DP[r, c]) }
+collect F</code></pre>
+    <p>
+      Must the plan visit variants where a sample has no call?
+      To decide, the compiler evaluates the expression on the fill: a cell with no call sends <code>NA</code>, and <code>sum</code> skips <code>NA</code>, so skipping unstored cells changes nothing.
+      Here is what <code>schedule</code> makes of it (with where its tasks are cut left out):
+    </p>
+    <pre class="scheduled" id="sparse-sum-scheduled"><code>dims:
+  col : unkeyed
+  row : key(position)
+grids:
+  row = (strip, r) by small.strips
+
+cols [col] = read small.cols {}[col]
+calls [strip, col] = read small.calls {DP[sparse r : row] fill NA}
+F [col] = { dp[c] &lt;- sum(calls.DP[strip, c][r])  fill 0i64 }
+cols1 = cols + { dp[c] = (F.dp[c] else 0i64) }
+collect cols1</code></pre>
+    <p>
+      The saving is in <code>F</code>.
+      It sums over <code>calls.DP[strip, c][r]</code>, which goes over the places in the list of each sample’s row in a strip, and no others.
+      A sample with no calls never reaches the sum, so <code>F</code> has no row for it, and <code>fill 0i64</code> says what that missing row reads as: a 64-bit zero, the sum of nothing.
+    </p>
+    <p>
+      The result still has to list every sample, so the last statement starts from <code>cols</code>, which has a row for each (and no fields, hence <code>{}</code>).
+      Where <code>F</code> has no row for a sample, <code>else 0i64</code> reads the fill.
+      (The line under <code>grids:</code> only says that the dataset, called <code>small</code> here, is stored in strips of its rows.)
+    </p>
+    <p>
+      The compiler works out other expressions in the same way, and only in the last row of the table below do variants with no call matter:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Computed from the calls</th>
+            <th>Where no call is stored</th>
+            <th>So the plan</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>sum(calls.DP[r, c])</code></td>
+            <td>It is sent <code>NA</code>, which <code>sum</code> skips</td>
+            <td>Visits the stored calls only</td>
+          </tr>
+          <tr>
+            <td><code>calls.DP[r, c] / 2</code></td>
+            <td><code>NA</code></td>
+            <td>Visits the stored calls only, and the result is sparse too: <code>fill NA</code></td>
+          </tr>
+          <tr>
+            <td><code>is_defined(calls.DP[r, c])</code></td>
+            <td><code>False</code></td>
+            <td>The same, with <code>fill False</code></td>
+          </tr>
+          <tr>
+            <td><code>count()  where ~is_defined(calls.DP[r, c])</code></td>
+            <td>It counts one</td>
+            <td>Has to visit every variant of every sample, and reads <code>(calls.DP[strip, c][r] else NA)</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The module that works this out is called <code>combine</code>, and it needs to know a little about each function: whether <code>NA</code> in gives <code>NA</code> out, and, for an aggregator, which values it skips.
+      Each function declares that once where it is defined, and where nothing is declared the compiler assumes unstored cells matter.
+      That default is slower and never wrong, whereas a wrong declaration would drop values silently, so the tests check each declaration, and compare the decision with visiting every cell on 4,000 generated statements in every run.
+    </p>
+    <p>
+      In the last row of the table the unstored cells do count, so the compiler writes <code>else NA</code> and every cell is visited.
+      The decision is built and the plan is not: over sparse data the prototype raises an error that says so.
+      A query of that kind asks for a value in every cell, which is what the dense layout is for.
+    </p>
+
+    <h3 id="two-inputs">With two inputs, it is the kind of join</h3>
+    <p>
+      With two sparse inputs, the same fill rule chooses the join between them.
+      Take two BlockMatrices, <code>A</code> and <code>B</code>, each storing only some blocks with <code>fill 0.0</code>.
+      Because <code>A * B</code> is zero wherever either lacks a block, only blocks that both have matter—an <em>inner join</em>, keeping only matching pairs.
+      By contrast, <code>A + B</code> is zero only where both lack a block, so any block either has matters—a <em>full outer join</em>, keeping blocks from both sides and reading a missing partner as <code>0.0</code>.
+      Hail&nbsp;2 has both rules too, and a third that refuses sparse input, and each BlockMatrix operation names the one it uses <em>(checked: <code>blockmatrix.py:1439</code>)</em>.
+      Here they would follow from the fill, for any expression over any fields, so nobody would write one for a new operation.
+    </p>
+    <p>
+      To skip a zero block in <code>A * B</code>, the compiler has to know that zero times anything is zero, and that depends on what the other value can be.
+      In Hail, zero times a missing value is missing.
+      So the compiler will track which fields are <em>required</em>, meaning never missing, as Hail&nbsp;2 does for its types (<a href="why-layouts.html#required-fields">the decision</a>).
+      If <code>B</code> is required, as the elements of a BlockMatrix are, a zero in <code>A</code> decides the product and its block can be skipped.
+      If <code>B</code> can be missing, only a missing value in <code>A</code> decides it, because that times anything is missing.
+    </p>
+    <p>
+      That leaves <code>NaN</code>, which is a value and not a missing one: in floating-point arithmetic <code>0 × NaN</code> is <code>NaN</code>, so skipping a zero block would change it to 0.
+      Hail&nbsp;2 accepts that in a product of two matrices, and whether we do as well is <a href="why-layouts.html#zero-times-nan">an open decision</a>.
+    </p>
+    <p>
+      All of this part is designed, and not built.
+      The prototype has no BlockMatrix operations yet, does not track which fields are required, and has no full outer join.
+    </p>
+
+    <h2 id="lists">One table row holds many entries</h2>
+    <p>
+      Someone who knows databases might expect a table row for each entry rather than lists on a row.
+      But DataFusion, the query engine, does some work for every table row, and a list shares that work among many entries, which our own functions then go through in a tight loop.
+      We timed hand-written plans in both forms from the same Parquet files (one thread of an Apple M5 Max, DataFusion 56.0.0, generated data in three shapes; <a href="../modules/storage.html#rows-as-lists">the timings</a>).
+      With a row for each entry, counting calls for <code>sample_qc</code> took 2.0 to 2.9 times as long, its counts on reference data 1.4 to 1.8 times, and making dense entries from both and then taking each variant’s mean depth 1.2 to 1.5 times.
+      We have not timed entries that are stored dense with a row for each.
+    </p>
+    <p>
+      Hail&nbsp;2 keeps a row’s entries in an array too, but as one array of structs, whereas here each field has its own list.
+      Hail&nbsp;2 also decodes only the fields that a query uses, but it has to step over the others in every entry <em>(checked: <code>EBaseStruct.scala:218</code>)</em>.
+      With a list for each field the others are not read at all, and one field’s values are next to each other in memory.
+      The cost is that DataFusion cannot see into lists, so joining calls by variant first has to make a row of each.
+    </p>
+
+    <h2 id="costs">What this costs, and what is not built</h2>
+    <p>
+      Separating layout from meaning carries a few costs and leaves several pieces not built yet:
+    </p>
+    <ul>
+      <li><strong>Two layouts that meet need code that lines them up.</strong>
+      We wrote the code that puts sparse calls and runs together into dense entries, but dense entries next to sparse ones, or two sparse lists next to each other, are not built; a query that needs one gets an error that names it.</li>
+      <li><strong>From Python, only <code>to_dense_mt</code> reads a VDS so far.</strong>
+      It makes entries dense before anything else, while the queries that stay sparse—<code>sample_qc</code> and <code>interval_coverage</code>—run from frames written by hand.</li>
+      <li><strong>No filter keeps calls sparse yet,</strong> a query cannot return entries that are sparse, and a MatrixTable whose entries are sparse cannot be stored.</li>
+      <li><strong>A fill is one constant,</strong> so a field whose unstored values would differ by row has to be stored in full (<a href="why-layouts.html#constant-fills-only">constant fills</a>).</li>
+    </ul>
+    <p>
+      How a dimension is cut into blocks is the other half of a layout, and has the next page (<a href="blocks.html">blocks</a>).
+      The decisions behind this page and their alternatives are on <a href="why-layouts.html">why layouts are this way</a>.
+    </p>
+  </article>
+</body>
+</html>

@@ -37,7 +37,7 @@ Q [col] = {
 - Erasing the groups gives the list of lines, so they are marks like the others.
 - **Lines can share a group if they have the same variables in their first brackets.** That can be read from the headers, and anything else is a type error. They can differ in the second bracket, as `n_het` and `n_transition` do: each then has a list of its own on the same row.
 - The groups are a choice, so `schedule` makes it, not `lower`.
-- The rule that decides which input may be missing (`docs/modules/combine.html`) applies to each group.
+- The rule that decides which input may be missing (`crates/core/src/combine.rs`) applies to each group.
 
 The plan of the example, with `S` for the strips of `A`:
 
@@ -86,7 +86,7 @@ Stop after each one to show what it taught us.
 2. Groups in `schedule`, by the first rule, and in `lower`: the union is no longer only below tiles. Lines are compared by what their variables stand for, not by name.
    The plans of what is built already must not change.
 3. Lines with different variables in the second bracket. This is where `issues/alleles-as-a-dimension.md` continues.
-4. Write the design onto the pages: `docs/modules/schedule.html`, `docs/modules/lower.html#forms-and-plans`, `docs/modules/combine.html` and `docs/topics/notation.html#lines`. The factoring goes on `docs/topics/optimizations.html`.
+4. Write the design onto the pages: `docs/modules/schedule.html`, `docs/modules/lower.html#forms-and-plans`, `crates/core/src/combine.rs` and `docs/topics/notation.html#lines`. The factoring goes on `docs/topics/optimizations.html`.
 
 ## Done when
 

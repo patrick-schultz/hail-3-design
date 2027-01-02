@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Blocks · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / The ideas</div>
+      </div>
+      <h1>Blocks</h1>
+      <p class="subtitle">
+        How a dimension is cut into blocks that are stored together, and how a frame names a block and a place in it.
+      </p>
+    </header>
+
+    <div class="callout warn">
+      <div class="callout-title">A stub</div>
+      <p>
+        This page’s text comes from an older page, and has not been rewritten for a first reading.
+        It uses the words of <a href="frames.html">fields, dimensions and frames</a> and of <a href="layouts.html">dense, sparse and run layouts</a>.
+        What blocks are good for is not here yet.
+        For now, <a href="../modules/schedule.html#why-cut-the-columns"><code>schedule</code></a> has measurements, and <a href="matrix-products.html">matrix products</a> has their main use.
+      </p>
+    </div>
+
+    <h2 id="grids">Grids</h2>
+    <p>
+      A stored dimension is cut into blocks: 4,096 coordinates each, or for the variants of a VDS a stretch of the genome.
+      Blocks of rows are strips and blocks of columns are column blocks.
+    </p>
+    <p>
+      A <strong>grid</strong> is an index field from the dimension to its blocks, “block of”, which keeps order.
+      The blocks are a dimension, and so are the places in them, which are <a href="#places-in-blocks">ragged</a> in the blocks (<a href="#blocks-are-dimensions">decision</a>):
+    </p>
+    <pre><code>row    = (st, r)      r: a place in strip st
+genome = (st, p)      the same strips, cut from another dimension
+col    = (cb, c)</code></pre>
+    <ul>
+      <li><strong>A pair means one coordinate of the dimension that is cut.</strong>
+      So <code>GT[r, cb][c]</code> is over the rows and the columns, and <code>c</code> alone is over neither.
+      At full width, in <code>GT[r][c]</code>, there is no grid, and <code>c</code> is over the columns.</li>
+      <li><strong>The places of a genome are its loci.</strong>
+      Nothing is numbered again, and the extent of a strip is a stretch of the genome.</li>
+      <li><strong>Work is cut only along top-level variables.</strong>
+      A list cannot span batches or tasks, so a nested variable stays within one block, or within the box of a full-width row.</li>
+      <li><strong>Each block has a number,</strong> a field of the frame over the blocks.
+      So an expression can compare two blocks, as the one that computes <a href="matrix-products.html#symmetric-products">half of a symmetric product</a> does.</li>
+      <li><strong>A block with no row stores nothing.</strong>
+      That is how block-sparse matrices and empty strips work, with no extra metadata.</li>
+      <li><strong>Two frames meet block by block if they have the same block dimension,</strong> and place by place if they have the same grid.
+      The calls and the reference data of a VDS are in the same strips, so they meet block by block, one by its variants and the other by its loci.
+      Where the block dimensions differ, <code>schedule</code> puts a conversion in front of one of them.</li>
+      <li><strong>A filter of a blocked frame keeps the blocks</strong> and makes new places.
+      The columns it keeps are then in uneven blocks, and every frame gathered through that filter has the same ones.
+      This holds for any index field that keeps order, and for no other: after a sort there is a new grid, or none.</li>
+      <li><strong>Blocks can also be counted as the rows arrive,</strong> as the strips of <a href="matrix-products.html#strips-are-counted">a product’s stored input</a> are.
+      Where they end then depends on the run, so they have no numbers, and a result that is over them is an error.</li>
+    </ul>
+
+    <h3 id="places-in-blocks">Places in blocks</h3>
+    <p>
+      The places in a block are ragged too, and <code>schedule</code> chooses the blocks.
+      A strip of the variants may hold 4,096 of them, and the last strip fewer:
+    </p>
+    <pre><code>row          0  1  2  3  4
+block of     0  0  0  1  1        # an index field from the rows to their strips, which keeps order
+(st, r)      (0, 0)  (0, 1)  (0, 2)  (1, 0)  (1, 1)</code></pre>
+    <ul>
+      <li><strong>The structure is one index field that keeps order,</strong> from a flat dimension to an outer one.
+      A coordinate of the flat dimension is then also a pair: an outer coordinate, and its place among those that the field sends there.
+      The pairs are in the order of the flat dimension.</li>
+      <li><strong>The places are a dimension of their own,</strong> and a role over it is ragged.</li>
+      <li><strong>A <a href="#grids">grid</a> is such an index field that storage or the schedule chose.</strong>
+      The outer dimension has the blocks, and the field is “block of”.</li>
+    </ul>
+    <p>
+      Only a scheduled frame is over the places in blocks.
+      It records, for each ragged role, the roles that its extent depends on.
+      In <code>x[row_cb: cb, col_cb: cb2][row: c, col: c2]</code> both nested roles are over the places of one grid, and the record says that <code>row</code> is in <code>row_cb</code> and <code>col</code> in <code>col_cb</code>.
+      Three rules check it:
+    </p>
+    <ul>
+      <li><strong>In a frame,</strong> the roles that a ragged role depends on are there too, outside it in the order of storage.</li>
+      <li><strong>In a statement,</strong> a variable over places is in the same block in every input that reads it.</li>
+      <li><strong>In an output,</strong> a role over places comes with its block.
+      The way out of a block is to write to the pair, as in <code>x[(st, r)] = …</code>, which is one coordinate of the dimension that is cut.
+      The lists then have to hold <a href="notation.html#coordinates">the numbers of their places</a>.</li>
+    </ul>
+
+    <h2 id="decisions">Decisions</h2>
+    <div class="decision" id="blocks-are-dimensions">
+      <div class="decision-title">A block and its places are two dimensions</div>
+      <p>
+        The variables of a scheduled statement over blocks and over the places in them are ordinary ones, and the only other fact is the grid, an index field that keeps order.
+        Types, reading, writing and <a href="../modules/model.html#one-model-or-two">erasing the schedule</a> then need no rule for blocks beyond the ones for ragged roles.
+        A layout is left with one job, which is to say how a coordinate is stored.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A block as a column that is not a dimension, with the places in it as a second numbering of the dimension that is cut.
+        Every field then has to say which of its nested variables are in a block, a frame with two blocks of one dimension cannot say which place is in which, and strips that are counted have no meaning.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        <a href="../modules/lower.html"><code>lower</code></a> needing a rule that names a block.
+      </p>
+    </div>
+  </article>
+</body>
+</html>

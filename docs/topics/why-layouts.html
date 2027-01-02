@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Why layouts are this way · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Why layouts are this way</h1>
+      <p class="subtitle">
+        The decisions behind <a href="layouts.html">dense, sparse and run layouts</a>, for someone who wants to question or change one.
+        Each has the reason, what else was considered, and what would make us change it.
+      </p>
+    </header>
+
+    <p>
+      How a block is written in a frame is decided on <a href="blocks.html#decisions">blocks</a>, and how each format stores the lists is on <a href="../modules/storage.html#rows-as-lists"><code>storage</code></a>.
+    </p>
+
+    <h2 id="what-a-layout-is">What a layout is</h2>
+    <div class="decision" id="layouts-on-frame-types">
+      <div class="decision-title">Only stored and scheduled frames have a layout, and both have the same one</div>
+      <p>
+        A fill describes what is not stored, so it belongs to a frame that is stored or whose storage has been chosen.
+        <a href="../modules/schedule.html"><code>schedule</code></a> reads the layouts of the stored frames and works out the rest, and <a href="../modules/hail2.html"><code>hail2</code></a> and <a href="../modules/restrict.html"><code>restrict</code></a> never see one.
+        One type serves both, so <a href="../modules/lower.html"><code>lower</code></a> treats a frame that was read and one that was computed alike.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Fills on every frame from the front end on.
+        <code>restrict</code> could then use sparsity, but it would have to keep the fills right through each rewrite, and we have found no rewrite that needs them.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A rewrite before <code>schedule</code> that saves a lot and is only correct, or only worth doing, on a sparse input.
+      </p>
+    </div>
+    <div class="decision" id="one-2d-type">
+      <div class="decision-title">A VDS and a BlockMatrix are ordinary frames with particular layouts</div>
+      <p>
+        The planner has no type for a MatrixTable, a VDS or a BlockMatrix.
+        Whether entries are dense, sparse or runs is a layout, which only <a href="../modules/align.html#only-align-knows-layouts"><code>align</code></a> looks at.
+        Every operation then works on every mix of layouts, and the <code>hl.vds.*</code> methods are compositions of ordinary statements.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A planner type for each, with its own operations, as in Hail&nbsp;2.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Runs needing so many special cases, operation by operation, that they amount to a separate type.
+      </p>
+    </div>
+    <div class="decision" id="layouts-as-statements">
+      <div class="decision-title">A layout is written in the notation of statements, and is not one</div>
+      <p>
+        Brackets and <code>fill</code> say everything a layout holds, so a person reads one notation.
+        The kernels that read a layout are still <a href="../modules/fibers.html#fixed-kernels">a fixed set</a>, chosen by its form.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        State each layout as a statement that defines the field from its stored arrays, as in Insum’s <code>X[row_of[p], col_of[p]] = V[p]</code>, substitute it, and lower the result.
+        Runs and tiles need subscripts we do not have, and substitution gives a gather and a scatter that then have to be recognized as the cheap plan.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        So many layouts that writing the kernels for each becomes the main cost.
+      </p>
+    </div>
+
+    <h2 id="what-the-rest-reads-as">What the rest reads as</h2>
+    <div class="decision" id="fills-per-field-decision">
+      <div class="decision-title">Rows are missing from a frame, and each field has its own fill</div>
+      <p>
+        Fields that share a relation share its rows, but <code>LAD</code> and <code>is_missing(LAD)</code> read differently where a row is missing.
+        One fill for the whole frame would force them into two relations and a join.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+    <div class="decision" id="constant-fills-only">
+      <div class="decision-title">Fills are constants only</div>
+      <p>
+        A fill that varied by row or column would have to be understood by every kernel and by the combining rule.
+        Where a result varies there, <a href="../modules/schedule.html#for-every"><code>for every</code></a> brings the rows back and it is stored in full.
+        The main case that would suffer, mean-centring a sparse matrix, is better handled by rewriting the matrix algebra (<a href="optimizations.html#opt-9">Opt&nbsp;9</a>).
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A fill per row or per column.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A workload where a varying fill cannot be expressed as algebra over a constant-fill matrix, and where storing every value costs too much.
+      </p>
+    </div>
+    <div class="decision" id="where-input-kinds-are-chosen">
+      <div class="decision-title">The input kinds and fills of a scheduled statement are derived when it is made</div>
+      <p>
+        <a href="../modules/lower.html#reading-a-statement-as-a-plan"><code>lower</code></a> needs both to be written down, and they depend on the layouts of its inputs.
+        So the constructor of a scheduled statement asks <code>combine</code>, the module with the fill rule, and <a href="../modules/schedule.html"><code>schedule</code></a> cannot get them wrong.
+        A text states them for its reader, and one that is missing or wrong is an error.
+        The rule still stays a module of its own, because it can be tested against the model one statement at a time, with no boxes, sizes or loop orders.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        <code>schedule</code> writes them on each statement, and the constructor checks them.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The decision for one statement coming to depend on another choice <code>schedule</code> makes.
+      </p>
+    </div>
+    <div class="decision" id="required-fields">
+      <div class="decision-title">The compiler tracks which fields can be <code>NA</code></div>
+      <p>
+        A product of two block-sparse matrices should visit only the blocks that both have.
+        That is right only if 0 times anything is 0, and in Hail <code>0 * NA</code> is <code>NA</code>.
+        So each field is either <em>required</em>, which means that it is never <code>NA</code>, or it is not, and the compiler derives this for every expression from what each function declares.
+        In <code>x * y</code>, an <code>x</code> that is <code>NA</code> always decides the result, and an <code>x</code> that is 0 decides it where <code>y</code> is required.
+      </p>
+      <p>
+        Hail&nbsp;2 tracks the same for its types, a BlockMatrix’s elements included <em>(checked: <code>TypeWithRequiredness.scala:691</code>)</em>.
+        Nothing tracks it in the prototype yet (<a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/track-required-fields.md">the issue</a>).
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A product function of its own for BlockMatrix, in which 0 always wins.
+        It is less to build, but only products would gain from it, and there would be two kinds of <code>*</code> to explain.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Too few fields turning out to be required for any plan to gain from it.
+      </p>
+    </div>
+    <div class="decision open" id="zero-times-nan">
+      <div class="decision-title">Open: whether a zero block can be skipped where the other matrix has <code>NaN</code></div>
+      <p>
+        Knowing that a field is never <code>NA</code> settles products of integers.
+        In floating point, <code>0 * NaN</code> and <code>0 * inf</code> are <code>NaN</code>, so skipping a zero block can still turn a <code>NaN</code> into 0.
+        Hail&nbsp;2 skips the block in a product of two matrices, and refuses to multiply a block-sparse matrix by a number or a vector that has <code>NaN</code> or an infinite value in it <em>(checked: the docs of <code>BlockMatrix</code>, and <code>blockmatrix.py:1472</code>)</em>.
+      </p>
+      <p>
+        <strong>Options.</strong>
+        Skip the block, and document that the result there is 0.
+        It would then depend on whether a block of zeros is stored, which is otherwise never so.
+        Or never skip on a 0 in floating point, which gives up most of what block sparsity saves.
+        Or track which fields are finite as well, which is lost quickly, because a product of two finite numbers can be infinite.
+        We lean to the first, as the one exception to the rule that a layout does not change a result.
+        It is settled with <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/track-required-fields.md">the work on required fields</a>.
+      </p>
+    </div>
+
+    <h2 id="lists-and-rows">Lists and rows</h2>
+    <div class="decision" id="dense-entries-as-lists">
+      <div class="decision-title">Dense entries are lists per row and block, not one row per entry</div>
+      <p>
+        A dense group stores each entry field as a list per row and column block.
+        That matches the stored tiles and hands kernels flat buffers.
+        The layout is part of the schema, not a physical property the optimizer has to preserve.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Pure long form: one DataFusion row per entry, with layout as a physical property.
+        It is the purest reading of SDQL, but it needs pattern-matching on join-and-aggregate plans to recover dense tile and BLAS kernels, so performance would depend on the plan shape the optimizer happens to produce.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        DataFusion being able to carry a dense layout as a physical property that its operators and optimizer preserve.
+      </p>
+    </div>
+    <div class="decision" id="vds-placement">
+      <div class="decision-title">Plans read calls and reference blocks as lists, and each file format chooses how to store them</div>
+      <p>
+        DataFusion does some work for each row it handles, and a list makes one row of the calls of a sample in a strip.
+        Hand-written plans for the counts of <code>sample_qc</code> took 1.4 to 2.9 times as long on a row for each call or block, and those that make dense entries of them and reduce each row 1.2 to 1.5 times (<a href="../modules/storage.html#rows-as-lists">the times</a>).
+        How a file stores the lists is a separate choice, because the fastest file for one format need not be for another.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A row for each call and each block.
+        DataFusion can then join by the variant or the locus with no <code>Unnest</code>, and its row counts say how sparse the data is.
+        In lists, a statement that needs that join unnests them first, and the number of calls has to come from the statistics of the file.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Most statements on sparse entries needing an <code>Unnest</code>, or DataFusion’s joins and aggregates getting much cheaper for each row.
+      </p>
+    </div>
+
+    <h2 id="blocks">Blocks</h2>
+    <div class="decision" id="column-blocks">
+      <div class="decision-title">Stored entries are cut into column blocks as well as strips</div>
+      <p>
+        Entries are stored in blocks of some rows by some columns, where Hail&nbsp;2 cuts a MatrixTable by its rows only.
+        A query can then read a few samples without decoding the others, a result for each sample can be computed one column block at a time with nothing to merge, and a matrix product finds its tiles already stored.
+        The default sizes are not chosen, and wait for <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/full-width-or-blocked.md">measurements of plans that need whole rows</a>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Whole rows, which are simpler to read and better for a result for each variant, and which have to be decoded whole for a single sample.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+        If putting rows back together turns out to be slow, the blocks get wider, up to one that holds every column.
+      </p>
+    </div>
+  </article>
+</body>
+</html>

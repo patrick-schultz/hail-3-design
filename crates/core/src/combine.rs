@@ -2,7 +2,52 @@
 //!
 //! A layout can leave a coordinate out, and says what is read there. An input is required if skipping the
 //! coordinates that it does not have changes nothing, and optional if they have to be visited too. This module
-//! says which, and what the results then read as where nothing is stored.
+//! says which, and what the results then read as where nothing is stored. The idea is on
+//! `docs/topics/layouts.html`, and [`decide`] is called when a scheduled statement is made.
+//!
+//! In a plan that is the kind of join. Two required inputs are an inner join, and two optional ones a full outer
+//! join. In the text, `else` is on a read of an optional input, and `fill` after an output says what it reads as:
+//!
+//! ```text
+//! z[…] = V.LAD[…][0] / Ref.MIN_DP[…]  fill NA                       both required
+//! x[…] = (A.x[…] else 0.0) + (B.x[…] else 0.0)  fill 0.0             both optional
+//! out[c] = {pop = C.pop[c], n = (F.n[c] else 0i64)}                  C has every row, so the output has
+//! ```
+//!
+//! # Statements with no aggregator
+//!
+//! The result reads as what the expression gives on the fills of all its inputs ([`TypedExpr::known`]). It has no
+//! fill if that is not one value: the expression raises there, or reads a field that varies there too.
+//!
+//! A coordinate can be skipped when an input has nothing there if the expression then gives that same fill, whatever
+//! the other inputs have. This is what has to be declared about a function to know that:
+//!
+//! - It is strict in an argument, so `NA` there gives `NA`. Almost every function is, and the exceptions are few:
+//!   `coalesce`, `is_defined`, `if`, `&` and `|`, and `lgt_to_gt` in its list of alleles.
+//! - A value annihilates it in an argument, as false does `&`: the result is the same whatever the others are, even
+//!   `NA`. So 0 does not annihilate `*`, for which the other argument must never be `NA`. Tracking that is not built
+//!   (`docs/topics/why-layouts.html#required-fields`).
+//!
+//! Where nothing is declared the coordinate is taken to matter. That is always correct, and only less sparse. A
+//! declaration that is wrong drops values silently.
+//!
+//! # Statements with an aggregator
+//!
+//! A coordinate matters to a reduction only if what is sent from there would change a state. It does not if the
+//! weight is 0, false or `NA`, or if the value is one that the aggregator skips, as `sum` skips `NA`, and 0 if it is
+//! of integers. A weight `p & q` counts nothing where either part counts nothing, so
+//! `(V.GQ[v, s] >= 20) & R.keep[v]` needs only the calls there are, although without one it is `NA` or false, which
+//! is not one value.
+//!
+//! The fill is what the aggregator gives for nothing: 0 for `sum`, NaN for `mean`. The result has every row if all
+//! the required inputs do. It can have missing rows if one of those has, or if it is written through an index field,
+//! since then only the groups that something reached have a row.
+//!
+//! # Inside a list
+//!
+//! The same decision holds for a list that has only some places. `lower` has kernels for such a list next to one with
+//! every place, and for runs next to those of a small frame. Two lists that each have only some places are not built.
+//! The plan for those is to go through the shorter and seek each place in the longer, or to open both and join.
 //!
 //! Not built yet: updating an aggregator with a fill, scaled by the number of coordinates that were skipped.
 //! An input that needs it is optional.
@@ -55,6 +100,10 @@ pub struct Decision {
 /// Decide for a statement with these outputs, which all have an aggregator or none does. If it adds fields to
 /// the rows of an input, that is the `base`, and the result has its rows. If the base is then optional, the
 /// result has values where the base has no row, so it cannot be the base.
+///
+/// Visiting what this says to gives the same values as visiting every coordinate. No input is optional that could be
+/// required, as far as the declarations tell. If rows can be missing and an output has no fill, the statement cannot
+/// be lowered as it is, and whoever makes it has to bring those rows back.
 pub fn decide(outputs: &[Sent], operands: &[Operand], base: Option<&Name>) -> Decision {
     let everywhere = |field: &FieldRef| {
         let mut operands = operands.iter();

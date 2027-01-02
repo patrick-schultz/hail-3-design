@@ -55,7 +55,7 @@
       <li><strong>TACO (the Tensor Algebra Compiler, <a href="http://tensor-compiler.org/publications.html">publication list</a>):</strong> A stored tensor is a tree of <em>levels</em>, one per dimension, each in its own format (dense, sparse, run-length), and an operation is written once against what a level can do, not once per format.
       A coordinate with no stored value means a <em>fill value</em>, and the fill’s algebra decides whether combining two operands needs the intersection or the union of their stored coordinates.
       Converting between formats is one generic recipe: remap coordinates, count, build.
-      The <a href="../modules/layout.html#design-detail">layout design</a> adopts all three ideas; it does not adopt TACO’s code generator, because DataFusion joins and a fixed set of kernels do the co-iteration.
+      The <a href="layouts.html">layout design</a> adopts all three ideas; it does not adopt TACO’s code generator, because DataFusion joins and a fixed set of kernels do the co-iteration.
       Finch (<a href="https://arxiv.org/abs/2404.16730">arXiv:2404.16730</a>) develops the same model further.</li>
       <li><strong>Continuous Tensors (<a href="https://arxiv.org/abs/2407.01742">arXiv:2407.01742</a>):</strong> The VDS locus dimension is not a 3-billion-row table; it is a <em>piecewise-constant function over a continuous domain</em>.
       Reductions along it name a measure (base pairs, centimorgans), sampling at discrete sites is a gather through an index field, and no legal query may observe where storage happened to cut adjacent equal reference blocks.
@@ -216,7 +216,7 @@
             <td>J. Dong, F. Kjolstad, <em>A Compiler for Operations on Relations with Bag Semantics</em>, <a href="https://arxiv.org/abs/2502.06988">arXiv:2502.06988</a></td>
             <td>A compiler from relational algebra to fused loops over sorted inputs.</td>
             <td>Which coordinate to skip to when several inputs are aligned and only some are required.
-            <a href="../modules/combine.html"><code>combine</code></a> already says which are.</td>
+            <a href="layouts.html#what-to-visit"><code>combine</code></a> already says which are.</td>
             <td>Read, in part, on 2026-12-25</td>
           </tr>
           <tr>

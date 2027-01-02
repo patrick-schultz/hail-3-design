@@ -200,7 +200,7 @@ hl.ld_matrix(mt.LGT.n_alt_alleles(), mt.locus, radius=1e6).write(…)       # (c
       The stored dataset has the fields on <a href="continuous-dimensions.html#a-vds-as-fields">continuous dimensions</a>: <code>R</code> over <code>variant</code>, <code>C</code> over <code>sample</code>, the calls <code>V</code> over both, and the reference data <code>Ref</code> over <code>genome</code> and <code>sample</code>.
       <code>X</code> is the table of exons, which are disjoint, as Hail&nbsp;2 requires here.
       The entries are cut into <a href="combiner.html#strip-edges">genomic strips</a>, and no run crosses from one to the next.
-      A plan reads <a href="../modules/layout.html#vds-placement">a row for each sample in a strip</a>, with a list of its calls or of its runs.
+      A plan reads <a href="why-layouts.html#vds-placement">a row for each sample in a strip</a>, with a list of its calls or of its runs.
     </p>
     <p>
       Everything below was lowered by hand.
@@ -502,7 +502,7 @@ G, M = Write(F4; g as tiles by (st, cb), mean and len as lists by st)</code></pr
     <ul>
       <li><strong>Each line reads only what is stored.</strong>
       A cell where <code>present</code> or <code>covered</code> is false sends nothing, so neither line needs an outer join, and the two sparse inputs are never aligned with each other.
-      Both fields are true wherever something is stored, so <a href="../modules/layout.html#stored-constants">they take no column</a>.</li>
+      Both fields are true wherever something is stored, so <a href="layouts.html#what-a-layout-says">they take no column</a>.</li>
       <li><strong>Calls and runs find their variants in the same way.</strong>
       Each covers a stretch of a coordinate, and a search for its two ends gives the range of variants in it.
       A call covers a stretch of one variant number, a run a stretch of loci.

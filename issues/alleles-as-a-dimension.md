@@ -4,7 +4,7 @@ Blocked by: `issues/group-the-lines-of-a-statement.md`
 
 ## The problem
 
-The design says that `LA` holds coordinates of an allele dimension (`docs/topics/combiner.html#alleles-as-a-dimension`), and that a named allele dimension is the first extension beyond two (`docs/modules/layout.html#more-than-two-dimensions`).
+The design says that `LA` holds coordinates of an allele dimension (`docs/topics/combiner.html#alleles-as-a-dimension`), and that a named allele dimension is the first extension beyond two (`docs/topics/alleles-as-a-dimension.html#more-than-two-dimensions`).
 Neither page works it out.
 Until then the prototype reads `LA`, `LGT` and `LAD` as arrays and calls, and `hl.vds.sample_qc` needs functions of a whole call, `n_singletons`, `n_singletons_of_kind` and `n_of_kind`, that exist only for it.
 
@@ -209,13 +209,13 @@ Stop after each one to show what it taught us.
 
 Each step moves its part of the design onto the pages:
 
-- `docs/modules/layout.html#more-than-two-dimensions` says that the local alleles are a dimension, which this drops. It keys the alleles by their parent, which agrees.
-- `docs/modules/layout.html#coordinates` has no coordinate that is a place in a list of the same entry.
+- `docs/topics/alleles-as-a-dimension.html#more-than-two-dimensions` says that the local alleles are a dimension, which this drops. It keys the alleles by their parent, which agrees.
+- `docs/topics/notation.html#which-coordinate` has no coordinate that is a place in a list of the same entry.
 - `docs/topics/combiner.html#alleles-as-a-dimension` has a flat `allele`, where `allele(site)` is meant, and `LA` as a field in its statements.
-- The decision on local alleles goes on `docs/modules/layout.html`, with its alternatives. The open one on `PL` goes on `docs/modules/layout.html`.
+- The decision on local alleles goes on `docs/topics/alleles-as-a-dimension.html`, with its alternatives, and so does the open one on `PL`.
 
 ## Done when
 
-- The design is on `docs/modules/layout.html` and `docs/topics/alleles-as-a-dimension.html`, which is now a stub, and `docs/topics/combiner.html` agrees with it.
+- The design is on `docs/topics/alleles-as-a-dimension.html`, which is now a stub, and `docs/topics/combiner.html` agrees with it.
 - `sample_qc` runs without `n_singletons`, `n_singletons_of_kind` and `n_of_kind`, or a page says why not.
 - `docs/topics/alleles-as-a-dimension.html#one-ragged-structure` is closed, and `PL` is an open decision with both forms.

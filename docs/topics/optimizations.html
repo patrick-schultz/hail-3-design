@@ -106,7 +106,7 @@
         <span class="pill pill-c">CPU Win: Plausibly 2–10× on Entry Inner Loops</span>
       </div>
       <div class="opt-meta">
-        <span><strong>Applies to:</strong> <a href="../modules/layout.html#design-detail">Layouts</a>, <a href="../modules/types.html#design-detail"><code>zip_map</code></a> &amp; <a href="../modules/aggregators.html#design-detail">Aggregators</a></span>
+        <span><strong>Applies to:</strong> <a href="layouts.html">Layouts</a>, <a href="../modules/types.html#design-detail"><code>zip_map</code></a> &amp; <a href="../modules/aggregators.html#design-detail">Aggregators</a></span>
         <span><strong>Cost:</strong> Local kernel additions behind existing function traits</span>
         <span><strong>Design note:</strong> <a href="nested-aggregator-fast-paths.html">Optimized nested aggregators (step&nbsp;2 in detail)</a></span>
       </div>
@@ -134,7 +134,7 @@
         <span class="pill pill-v">Memory &amp; Cache Residency Win</span>
       </div>
       <div class="opt-meta">
-        <span><strong>Applies to:</strong> <a href="../modules/layout.html#design-detail">Layouts</a>, <a href="../modules/tiles.html#design-detail">Linear Algebra</a> &amp; <a href="physical-planning.html">Scans</a></span>
+        <span><strong>Applies to:</strong> <a href="layouts.html">Layouts</a>, <a href="../modules/tiles.html#design-detail">Linear Algebra</a> &amp; <a href="physical-planning.html">Scans</a></span>
         <span><strong>Cost:</strong> Scan config → Arrow encodings → Vortex refs → fused scan+kernel</span>
       </div>
       <p>
@@ -282,11 +282,11 @@
         <span class="pill pill-c">Memory &amp; CPU Win on Very Sparse or Nearly Full Results (Unmeasured)</span>
       </div>
       <div class="opt-meta">
-        <span><strong>Applies to:</strong> <a href="../modules/layout.html#design-detail">Conversions</a> &amp; <a href="../modules/distributed.html#design-detail">Exchanges</a></span>
+        <span><strong>Applies to:</strong> <a href="layouts.html">Conversions</a> &amp; <a href="../modules/distributed.html#design-detail">Exchanges</a></span>
         <span><strong>Cost:</strong> 1 more conversion-insertion rule + stored-entry counts per tile in manifests</span>
       </div>
       <p>
-        <strong>Baseline trade-off:</strong> In the baseline a result keeps the layout its inputs imply, and a conversion is inserted only for a capability, a level order, or a sink option (<a href="../modules/layout.html#converting-between-layouts">converting between layouts</a>).
+        <strong>Baseline trade-off:</strong> In the baseline a result keeps the layout its inputs imply, and a conversion is inserted only for a capability, a level order, or a sink option (<a href="../modules/schedule.html#converting-between-layouts">converting between layouts</a>).
         Two cases lose.
         A <code>filter_entries</code> that keeps 0.1% of a dense group leaves dense lists and an <code>exists</code> field: every row still carries 4,096 slots and flags per block for about four entries.
         In the other direction, a union of sparse groups that comes out nearly full keeps paying for <code>idx</code> lists and gets no SIMD or BLAS.
@@ -299,7 +299,7 @@
         A writer counts stored entries per tile as it writes, so a sink or an exchange can choose dense or sparse for what it writes, and the manifest carries the counts to the next stage’s scan.
         Nothing is estimated.</li>
         <li><strong>Mid-plan, from estimates.</strong>
-        DataFusion’s row counts do not say how sparse the entries are, because <a href="../modules/layout.html#vds-placement">they are in lists</a>: a row is a sample in a strip, however few calls it has.
+        DataFusion’s row counts do not say how sparse the entries are, because <a href="why-layouts.html#vds-placement">they are in lists</a>: a row is a sample in a strip, however few calls it has.
         The estimate starts from the number of stored entries in <a href="../modules/storage.html#rows-as-lists"><code>dataset.json</code></a>, and <code>schedule</code> has to follow it through the statements itself.
         The Galley optimizer has the rules: lining up two sparse inputs is a join size, a union is a union, and a reduction is a distinct projection.
         What a filter on the entries keeps is only a guess, so step&nbsp;1 comes first.
@@ -343,7 +343,7 @@
         Keep the expansion only if the estimated cost drops; with all-dense operands the unexpanded form is cheaper.</li>
       </ul>
       <p>
-        The pass needs two inputs: declarations of which operators distribute and associate (an extension of the declaration table in <a href="../modules/combine.html#design-detail">fills and combining</a>), and block-level sizes, which are exact for stored inputs (the row count of <code>T</code>) and estimated for intermediates.
+        The pass needs two inputs: declarations of which operators distribute and associate (an extension of the declaration table in <a href="layouts.html#what-to-visit">what a plan can skip</a>), and block-level sizes, which are exact for stored inputs (the row count of <code>T</code>) and estimated for intermediates.
       </p>
       <p>
         <strong>Open questions:</strong> Reordering floating-point products changes the last bits of the result.

@@ -184,7 +184,7 @@ C2 = Unnest(S1)</code></pre>
 
     <h3 id="sparse-lists">Lists that have only some places</h3>
     <p>
-      The calls of a sample in a strip are <a href="layout.html#levels">a sparse list</a>, and the rows of the strip are lists with every place.
+      The calls of a sample in a strip are <a href="../topics/layouts.html#three-ways">a sparse list</a>, and the rows of the strip are lists with every place.
       This is <code>sample_qc</code>, with one output of each kind:
     </p>
     <pre><code>S [strip][v : variant] = R.{alleles}[strip, v]
@@ -259,7 +259,7 @@ F = π[c, y = f(w, if matched is null then 0 else x)](C ⟕[c] π[c, x, matched 
       <li><strong>Where the read goes through an index field,</strong> an <code>NA</code> index gives <code>NA</code> and not the fill, so the test asks for that first.</li>
       <li><strong>A missing row has no list either.</strong>
       A nested field then reads as a list of its fill, as long as the block.
-      The length comes from the <a href="layout.html#grids">grid</a>, never from the row.</li>
+      The length comes from the <a href="../topics/blocks.html#grids">grid</a>, never from the row.</li>
     </ul>
 
     <h4 id="group-join">A reduction with <code>for every</code></h4>
@@ -523,7 +523,7 @@ collect F1</code></pre>
     <p>
       Most forms are lowered in <a href="align.html#three-steps">three steps</a>: align the inputs, compute, and lay out the result.
       On another layout only the first differs.
-      A conversion is never inserted here; <a href="schedule.html"><code>schedule</code></a> writes it (<a href="layout.html#converting-between-layouts">converting between layouts</a>).
+      A conversion is never inserted here; <a href="schedule.html"><code>schedule</code></a> writes it (<a href="schedule.html#converting-between-layouts">converting between layouts</a>).
     </p>
 
     <h3 id="shapes-and-the-fallback">Recognized shapes, and the fallback</h3>

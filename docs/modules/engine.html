@@ -542,7 +542,7 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
     <ul>
       <li><strong>The likely reason is that Hail&nbsp;2 goes through every cell.</strong>
       Its reference data has a row for each locus where some block starts, and each row has a place for every sample.
-      With 4,000 samples that is 3.3 billion places for 11.8 million blocks, where a <a href="layout.html#levels">sparse list</a> has only the blocks.</li>
+      With 4,000 samples that is 3.3 billion places for 11.8 million blocks, where a <a href="../topics/layouts.html#three-ways">sparse list</a> has only the blocks.</li>
       <li><strong>More samples do not change the ratio here, because they bring more blocks.</strong>
       With 1,000 samples a block already starts at 97% of the loci, and with 4,000 at all of them.
       From there on Hail&nbsp;2’s places and our blocks both grow as the samples do.

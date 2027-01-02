@@ -196,7 +196,7 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
     The baseline relies on the first three:</p>
     <ul>
       <li><code>0·m = identity</code>.
-      A coordinate whose weight is zero contributes nothing (<a href="combine.html#design-detail">fills and combining</a>).</li>
+      A coordinate whose weight is zero contributes nothing (<a href="../topics/layouts.html#what-to-visit">what a plan can skip</a>).</li>
       <li><code>(a + b)·m = a·m ⊕ b·m</code>.
       A run split in two contributes what the whole run does.
       This is why aggregates cannot observe where storage cut the runs (<a href="../topics/run-groups.html">run groups</a>).</li>
@@ -269,7 +269,7 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
     <pre><code>F [row] = { ac[r] &lt;- allele_counts(E.GT[r, c]) }                # as long as the largest allele seen
 F1 = F + { cs[r] = call_stats(F.ac[r], len(R.alleles[r])) }     # pads them, and computes the frequencies</code></pre>
     <ul>
-      <li><strong>The empty result is then a constant,</strong> which can be <a href="combine.html#reductions">a fill</a>.</li>
+      <li><strong>The empty result is then a constant,</strong> which can be <a href="../topics/layouts.html#what-to-visit">a fill</a>.</li>
       <li><strong>A field of the group need not be on every input row,</strong> which would take a join.</li>
       <li><strong>An argument that is a plain number is part of the aggregator,</strong> such as the <code>n</code> of <code>take</code>.</li>
       <li><strong>An argument used at each update is part of the body,</strong> even if it does not vary within a group, such as the prior of <code>inbreeding</code> or the range of <code>hist</code>.
@@ -606,7 +606,7 @@ x[row_cb: cb, col_cb: cb2][row: s, col: s2] &lt;- dot(G.z[st, cb][v, s], G.z[st,
       <li><strong>Coordinates a field does not store cost nothing when its fill is <code>NA</code>.</strong>
       An aggregate that skips <code>NA</code> touches only what is stored: <code>hl.agg.sum(mt.LAD[0])</code> scans the variant-level fields alone.
       An aggregator that counts coordinates, such as <code>hl.agg.count()</code>, is a sum of its weight.
-      With a sparsely stored weight it touches only the stored coordinates; with no weight it is the size of the dimension (<a href="combine.html#design-detail">fills and combining</a>).</li>
+      With a sparsely stored weight it touches only the stored coordinates; with no weight it is the size of the dimension (<a href="../topics/layouts.html#what-to-visit">what a plan can skip</a>).</li>
       <li><strong>A constant fill is one weighted update.</strong>
       The unstored coordinates contribute <code>update(fill, weight = domain size − stored count)</code>.
       Example: over a sparse fiber of 4,096 genotypes with 12 stored and fill <code>0/0</code>, <code>call_stats</code> updates on the 12 stored calls and then adds 4,084 copies of <code>0/0</code> in one step.

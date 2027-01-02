@@ -33,7 +33,7 @@
       <strong>Tier 1</strong> (pure planning: no plans, no execution).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="../topics/frames.html"><code>frames</code></a>, <a href="layout.html"><code>layout</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="../topics/frames.html"><code>frames</code></a>, <a href="../topics/layouts.html"><code>layout</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
@@ -112,7 +112,7 @@ pub fn schedule(action: &amp;Action, metadata: &amp;dyn Metadata, limits: &amp;T
       An average over rows never reads a row field from a frame with several rows per variant.</li>
     </ul>
     <p id="any-split">
-      <strong>The result of a scheduled action is the same however <a href="layout.html#grids">counted strips</a> are cut.</strong>
+      <strong>The result of a scheduled action is the same however <a href="../topics/blocks.html#grids">counted strips</a> are cut.</strong>
       The generator picks an action over stored tiles and any split of the rows that keeps their order, with empty strips too, and <a href="model.html#one-model-or-two"><code>model</code></a> evaluates the action with it.
       The law can fail: a statement that squares the count of each strip before adding them up gives another result for another split.
       A result that is over the strips themselves is a type error.
@@ -166,8 +166,8 @@ F2 [cb] (for every cb) = { dp[cb][c] &lt;- mean(E.DP[F1.up[r1], cb][c]) }     # 
 
     <h3 id="two-brackets">Reading the two brackets</h3>
     <p>
-      Every stored dimension is cut into blocks by a <a href="layout.html#grids">grid</a>, so a coordinate is also a pair: a block, and a place within the block.
-      A scheduled subscript can have a variable for each, over <a href="layout.html#blocks-are-dimensions">two dimensions</a>, and it has two brackets.
+      Every stored dimension is cut into blocks by a <a href="../topics/blocks.html#grids">grid</a>, so a coordinate is also a pair: a block, and a place within the block.
+      A scheduled subscript can have a variable for each, over <a href="../topics/blocks.html#blocks-are-dimensions">two dimensions</a>, and it has two brackets.
       The first holds the <strong>top-level</strong> variables, which are columns of the relation.
       The second holds the <strong>nested</strong> ones, which are positions inside the value on each row:
     </p>
@@ -177,7 +177,7 @@ F2 [cb] (for every cb) = { dp[cb][c] &lt;- mean(E.DP[F1.up[r1], cb][c]) }     # 
 E1 = E + { n[r][map E.GQ[r][c]] &lt;- count() }                 # a dictionary on each row</code></pre>
     <p>
       An empty second bracket is left out.
-      A <a href="layout.html#what-a-layout-says">layout</a> is written the same way.
+      A <a href="../topics/layouts.html#what-a-layout-says">layout</a> is written the same way.
     </p>
     <ul>
       <li><strong>Nothing else is new.</strong>
@@ -220,7 +220,7 @@ F4 = F3 + { mean_dp[cb, x][j] = F3.sum_dp[cb, x][j] / X1.size[][x] }</code></pre
       <code>F4</code> needs none, since <code>F3</code> brought the exons back.</li>
     </ul>
     <p>
-      What the fills are, and which inputs are optional, is worked out by <a href="combine.html"><code>combine</code></a>.
+      What the fills are, and which inputs are optional, is worked out by <a href="../topics/layouts.html#what-to-visit"><code>combine</code></a>.
     </p>
 
     <h4 id="for-every"><code>for every</code></h4>
@@ -239,7 +239,7 @@ F4 = F3 + { mean_dp[cb, x][j] = F3.sum_dp[cb, x][j] / X1.size[][x] }</code></pre
     <ol>
       <li>A statement whose result has no constant fill, as <code>0 / size[x]</code> has none, unless a required input has every row.</li>
       <li>A sink that has to hold every coordinate, as the fields of a dimension do.
-      Entries can be written with rows missing, since the <a href="layout.html#what-a-layout-says">stored layout</a> says what they read as.</li>
+      Entries can be written with rows missing, since the <a href="../topics/layouts.html#what-a-layout-says">stored layout</a> says what they read as.</li>
     </ol>
     <p>
       It goes on the reduction that made the frame, if one did, and otherwise on the statement that needs it.
@@ -1119,6 +1119,79 @@ F3 [g] = { s[g] = F2.s[G1.at[g]] }                                            --
       They belong to the <a href="distributed.html#one-dynamic-dimension">queue along the dynamic dimension</a>, which adapts within a stage.
     </p>
 
+    <h3 id="converting-between-layouts">Converting between layouts</h3>
+    <p>
+      Every conversion is the same three steps: compute each entry’s coordinates in the target layout, count entries per parent where the target needs offsets, then build.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Conversion</th>
+            <th>Counts needed</th>
+            <th>Build</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Top-level → nested (pack rows into lists)</td>
+            <td>None when input is sorted</td>
+            <td>In order; offsets from key boundaries, value buffers reused <a class="opt-ref" href="../topics/optimizations.html#opt-4">Opt 4 →</a></td>
+          </tr>
+          <tr>
+            <td>Nested → top-level</td>
+            <td>None</td>
+            <td>Stock <code>Unnest</code></td>
+          </tr>
+          <tr>
+            <td>Sparse or run → dense (densify)</td>
+            <td>None</td>
+            <td>Scatter into the block buffer, starting from fill</td>
+          </tr>
+          <tr>
+            <td>Dense → sparse (sparsify)</td>
+            <td>Non-fill count per fiber</td>
+            <td>In order</td>
+          </tr>
+          <tr>
+            <td>Row-major ↔ column-major within a tile</td>
+            <td>Count per new outer coordinate</td>
+            <td>Prefix sum, then scatter (a stable counting sort)</td>
+          </tr>
+          <tr>
+            <td>Key coordinates → positions (locus → site index)</td>
+            <td>None</td>
+            <td><code>searchsorted</code> against the per-strip site list</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>
+      <code>schedule</code> inserts a conversion in four situations, and none of them is a cost estimate.
+      Choosing a layout by density is a later option (<a class="opt-ref" href="../topics/optimizations.html#opt-8">Opt 8 →</a>).
+    </p>
+    <ol>
+      <li><strong>A consumer needs something the layout lacks.</strong>
+      BLAS needs a dense tile, and a row-wise export needs entries in row order.</li>
+      <li><strong>Two inputs disagree on the order of their brackets.</strong>
+      A frame stored by column cannot be combined with one stored by row unless one of them is converted.</li>
+      <li><strong>Two inputs are in different <a href="../topics/blocks.html#grids">blocks</a>.</strong></li>
+      <li><strong>A sink asks for a layout.</strong>
+      The layout of a written dataset is a write option.</li>
+    </ol>
+    <p>
+      Supporting a new layout in a kernel is therefore an optimization, never needed for a correct answer.
+    </p>
+
+    <div class="opt-note">
+      <a class="opt-ref" href="../topics/optimizations.html#opt-3">Opt 3 →</a>
+      <a class="opt-ref" href="../topics/optimizations.html#opt-4">Opt 4 →</a>
+      <span>In the baseline <code>tcall</code> is <code>int32</code>, and packing <code>K</code> goes through a grouped aggregate.
+      See <strong>Opt&nbsp;3</strong> for narrow types and <strong>Opt&nbsp;4</strong> for zero-copy <code>K</code> packing, dictionary-encoded <code>K</code>, and Vortex-compressed context.</span>
+    </div>
+
     <h3 id="special-cases">Special cases</h3>
 
     <h4 id="folding-a-gather">A gather on a read</h4>
@@ -1138,7 +1211,7 @@ E [row] = read data.E {GT, DP}[row][K1.up[][col1]]                              
     </p>
     <p id="packed-dimensions">
       <strong>Once a dimension is packed, everything over it is read from the packed frame.</strong>
-      <code>C1</code> and <code>K1</code> are both over <code>col1</code>, but <a href="layout.html#coordinates">store it differently</a>: <code>C1</code> keeps the old numbers, with gaps, and <code>K1</code> counts from 0.
+      <code>C1</code> and <code>K1</code> are both over <code>col1</code>, but <a href="../topics/notation.html#which-coordinate">store it differently</a>: <code>C1</code> keeps the old numbers, with gaps, and <code>K1</code> counts from 0.
       So a statement that reads <code>GT[r][c1]</code> takes <code>pop</code> from <code>K1.pop[][c1]</code>.
       Taking it from <code>C1.pop[c1]</code> is an error, never a wrong join.
       If a frame too large to be a value has to be packed and joined as well, the packed frame can hold the old numbers as one more field.

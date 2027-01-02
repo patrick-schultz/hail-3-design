@@ -1,9 +1,29 @@
 //! What is stored where: the layout of a stored or scheduled frame, and its Arrow schema.
 //!
-//! A layout is written with two brackets, `GT[r, cb][c]`. The variables in the first are columns of
-//! the relation, and those in the second are places inside the value on a row.
+//! A field has a value at every combination of its coordinates. Its layout says which of those are stored, and
+//! what the others read as (`docs/topics/layouts.html`). It is written with two brackets, `GT[r, cb][c]`. The
+//! variables in the first are columns of the relation, and those in the second are places inside the value on a
+//! row. These are the layouts in use:
 //!
-//! A layout does not say that a variable is over blocks or over the places in one. Its [`Dimension`] does.
+//! ```text
+//! entries    [row]                {DP[col]}                        dense, a list for each row
+//!            [st, cb]             {z[r, c]}                        dense, a tile for each pair of blocks
+//! calls      [strip, col]         {DP[sparse r : row] fill NA}     the variants that have one, by their numbers
+//! reference  [strip, col]         {DP[sparse p : run] fill NA}     stretches of the genome, by their two ends
+//! rows       [strip]              {AF[r : row]}                    the rows of a strip, next to its calls
+//! a small frame  []               {mean_dp[col]}                   one row, which is a value in the plans that read it
+//! ```
+//!
+//! What is missing can be a whole row, which [`Rows`] says, or a place in a [`Level::Sparse`] list. The fields of a
+//! frame share both, because they are columns of one relation, but each has its own fill: where no call is stored,
+//! its depth reads as `NA`, and whether it is there as false. So [`StoredField::fill`] is there exactly if something
+//! can be missing.
+//!
+//! A layout is of the relation that a scan returns. How a file holds it is known to `storage` alone. A layout does
+//! not say that a variable is over blocks or over the places in one, either. Its [`Dimension`] does.
+//!
+//! A layout changes what a query costs, and never its result. That is a law of the suites that compare a plan with
+//! the model, which knows no layouts.
 //!
 //! Not built yet: a sparse variable next to another nested one, and dictionaries.
 
@@ -114,7 +134,8 @@ impl Level {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stored {
     Column,
-    /// The same value on every row there is, so it takes no column.
+    /// The same value wherever something is stored, so it takes no column. `present` is true for every call there
+    /// is, and reads as false elsewhere.
     Constant(Value),
     /// The same as the last top-level coordinate, as the index field of a filter is, so it takes no column.
     Coordinate,
@@ -216,6 +237,8 @@ pub fn index_values(into: &Dimension) -> HailType {
     }
 }
 
+/// Whether this is a layout that the design allows. That a block is a top-level variable, and outside its places,
+/// is checked by `frames`, which knows the dimensions.
 pub fn validate(layout: &Layout) -> Result<(), LayoutError> {
     let mut columns = BTreeSet::new();
     let listed = layout.listed();

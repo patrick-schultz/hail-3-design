@@ -4,7 +4,7 @@ Reading the papers on sparse alignment and reproducible sums turned up one kerne
 
 ## A miss has to be told from a stored `NA`
 
-When one of two nested operands is optional, the required one is walked, and a coordinate that the other does not store reads the fill (`docs/modules/combine.html#aligning-nested`).
+When one of two nested operands is optional, the required one is walked, and a coordinate that the other does not store reads the fill (`crates/core/src/combine.rs`).
 `places_of` gives `NA` for such a miss, which then looks like a stored `NA`, and `intersect` in `docs/modules/fibers.html#interface` returns matches only.
 
 1. Add a kernel to `fibers` that also marks the misses, kept apart from a stored `NA`.

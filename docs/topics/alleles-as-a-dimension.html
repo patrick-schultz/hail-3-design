@@ -133,6 +133,44 @@ collect F1</code></pre>
       Until then the bit that says whether a call is phased stays in its value, where Hail&nbsp;2 has it.
     </p>
 
+    <h2 id="more-than-two-dimensions">More than two dimensions</h2>
+    <p>
+      Nothing about <a href="frames.html">frames</a> or their <a href="layouts.html">layouts</a> depends on there being two dimensions.
+      A dataset is a set of dimensions and frames that each span some of them, and a <code>Layout</code> holds lists.
+      That is as far as the first version goes: its lowerings, grid and Python API are written for two.
+      The first extension we plan is one more dimension, chosen because it needs no change to storage:
+    </p>
+    <div class="callout">
+      <div class="callout-title">Planned first extension: a named allele dimension</div>
+      <p>
+        <code>alleles</code> and <code>AD</code> are arrays along the same dimension, and <code>info.AF</code> runs along it minus the reference allele, but today nothing records that.
+        Making it a dimension of the dataset says the arrays are aligned, and three things follow:
+      </p>
+      <ul>
+        <li><code>filter_alleles</code> and <code>split_multi</code> become an ordinary filter and an ordinary gather along a dimension, in place of bespoke array rewriting.</li>
+        <li>Per-allele aggregates use <code>each(A)</code> along a named level, with lengths known to match.</li>
+        <li><strong>The local alleles of a call are a dimension too,</strong> and <code>LA</code> is its index field into the alleles.
+        <code>LAD</code> has one depth for each, and <code>LGT</code> points to them.
+        They cannot be only the places of a sparse level over the alleles, because <code>LGT</code> has to point to what is present, and an index field into the alleles can point to any.
+        Hail’s <code>local_to_global(LAD, LA, n_alleles, fill_value=0, number='R')</code> is then a scatter through <code>LA</code>.</li>
+      </ul>
+    </div>
+    <ul>
+      <li><strong>The allele dimension is <a href="alleles-as-a-dimension.html#ragged">ragged</a> in the rows</strong>: its extent is a function of the row (two alleles at most rows, more at multi-allelic ones).
+      Its dimension table is keyed by the parent dimension, <code>(rid, a)</code>, and an Arrow list’s offsets carry the ragged extent.</li>
+      <li><strong><code>PL</code> and <code>LPL</code> are indexed by genotype</strong> (unordered allele pairs), a dimension derived from the allele dimension.
+      Restricting alleles must remap it, as <code>number='G'</code> does in <code>local_to_global</code>.
+      This is not designed yet.
+      Working out the alleles is <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/alleles-as-a-dimension.md">an issue of its own</a>.</li>
+      <li><strong>Phenotypes do not need a stored third dimension.</strong>
+      <code>Y</code> spans <code>{sample, phenotype}</code> and association results span <code>{variant, phenotype}</code>; the three-dimension product <code>G[v,s] · Y[s,p]</code> exists only inside an expression, until the sum over samples removes it.
+      What that needs is one dimension shared between two datasets (here the sample dimension), which no dataset in the first version has.</li>
+      <li><strong>What grows with the number of dimensions:</strong> level orders multiply (two for two dimensions, six for three), so the layouts in use no longer fit one table and choosing among them by cost matters more (<a class="opt-ref" href="optimizations.html#opt-8">Opt 8 →</a>).
+      A task’s <a href="../modules/schedule.html#tasks-are-boxes">box</a> gains a side per dimension, by the same rule.
+      And a third dimension that is both large and dense would need a third dimension in the tile grid.</li>
+      <li><strong>How Python would show a third dimension</strong> is an open question.</li>
+    </ul>
+
     <h2 id="decisions">Decisions</h2>
     <div class="decision" id="headers-go-through-index-fields">
       <div class="decision-title">The header of a frame can go through an index field</div>
@@ -199,7 +237,7 @@ collect F1</code></pre>
     <div class="decision open" id="one-ragged-structure">
       <div class="decision-title">Open: whether everything ragged is recorded in one way</div>
       <p>
-        The elements of an array are <a href="#ragged">a dimension with parents</a>, and the places in a block are <a href="../modules/layout.html#places-in-blocks">a dimension with a grid</a>, which has rules of its own in scheduled frames.
+        The elements of an array are <a href="#ragged">a dimension with parents</a>, and the places in a block are <a href="blocks.html#places-in-blocks">a dimension with a grid</a>, which has rules of its own in scheduled frames.
         Ties under a key have the same structure, and are a flag on the dimension.
         A <a href="why-frames.html#lookup-into-unique-keys">lookup</a> reduces over them, so there the flag already costs a Group that only gives the keys a name.
         One treatment would let a scheduled frame hold any of them in its second bracket under the same rules.

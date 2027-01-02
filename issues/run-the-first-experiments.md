@@ -13,7 +13,7 @@ Cheapest and highest signal first:
    Choose the rule for their shape, the rows of a tile and the default limits.
    Rewrite the numbers of the example on `docs/topics/matrix-products.html` for tasks that have a whole worker.
 3. **Sparse-fiber alignment,** once an operation needs it (`docs/modules/fibers.html#risks`): intersect and union two sparse fibers three ways (walk-and-look-up, a hand-written two-way merge, and unnest, join, pack) at 0.1%, 1% and 10% density and at length ratios of 1:1 and 1:100, with `LA`/`LAD` from a real VDS as one of the inputs.
-   Tells us whether the merge kernel is needed (`docs/modules/combine.html`) and where the crossover with look-up is.
+   Tells us whether the merge kernel is needed (`crates/core/src/combine.rs`) and where the crossover with look-up is.
 4. **DataFusion's sort on wide rows:** one box of a reordering, 64 strips by one column block, sorted on an integer column (`docs/topics/reordering.html#inside-a-task`).
    Run it within memory and with a memory limit that forces it to disk, at several batch sizes, against copying each row to its known place.
    Tells us whether the plan holds up, and which batch size to set.

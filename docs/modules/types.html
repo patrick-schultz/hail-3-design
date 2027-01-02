@@ -29,7 +29,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> nothing of ours.</li>
-      <li><strong>Used by:</strong> <a href="layout.html"><code>layout</code></a>, <a href="functions.html"><code>functions</code></a>, <a href="aggregators.html"><code>aggregators</code></a>, <a href="fibers.html"><code>fibers</code></a>, <a href="tiles.html"><code>tiles</code></a>, <a href="expr.html"><code>expr</code></a>, <a href="storage.html"><code>storage</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="../topics/layouts.html"><code>layout</code></a>, <a href="functions.html"><code>functions</code></a>, <a href="aggregators.html"><code>aggregators</code></a>, <a href="fibers.html"><code>fibers</code></a>, <a href="tiles.html"><code>tiles</code></a>, <a href="expr.html"><code>expr</code></a>, <a href="storage.html"><code>storage</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -116,7 +116,7 @@ pub fn from_arrow(ty: &amp;HailType, array: &amp;dyn Array) -&gt; Vec&lt;Value&g
           </tr>
           <tr>
             <td>MT entries</td>
-            <td>Dense layout: one <code>List</code> column per entry field (other layouts: <a href="layout.html#layouts-in-use">the layouts in use</a>)</td>
+            <td>Dense layout: one <code>List</code> column per entry field (other layouts: <a href="../topics/layouts.html#what-a-layout-says">the layouts in use</a>)</td>
             <td>Free field pruning; flat primitive child buffer for SIMD &amp; BLAS.</td>
           </tr>
         </tbody>

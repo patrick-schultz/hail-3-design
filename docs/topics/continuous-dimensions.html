@@ -224,6 +224,9 @@ R2 [variant1] {+ up: -&gt; variant (1:1, ord)} = filter(R1, is_defined(at))</cod
 
     <h2 id="risks">Risks and remaining work</h2>
     <ul>
+      <li><strong>Counting the entries of a VDS may read every run.</strong>
+      <code>hl.agg.count()</code> on one asks where <code>present</code> or <code>covered</code> is true.
+      A coarser frame of covered regions would make that cheap, and its exact definition is still open.</li>
       <li><strong>Not checked against every <code>hl.vds</code> method.</strong>
       <code>to_dense_mt</code>, <code>interval_coverage</code>, <code>sample_qc</code> and the filters are sketched above.
       <code>to_merged_sparse_mt</code>, <code>segment_reference_blocks</code>, <code>vds.reference_data</code> and anything else that exposes where runs start are not: they need the runs as coordinates, which rule&nbsp;4 forbids without a canonical cut.</li>

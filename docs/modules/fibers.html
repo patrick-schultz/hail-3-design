@@ -27,7 +27,7 @@
       <strong>Tier 0</strong> (leaves: no plans, no execution).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>, <a href="layout.html"><code>layout</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>, <a href="../topics/layouts.html"><code>layout</code></a>.</li>
       <li><strong>Used by:</strong> <a href="model.html"><code>model</code></a>, <a href="df_ext.html"><code>df_ext</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
     </ul>
 
@@ -71,7 +71,7 @@ pub fn transpose(fibers: &amp;[Fiber]) -&gt; Vec&lt;Fiber&gt;;                  
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      The kinds of fiber are described under <a href="layout.html#levels">dense, sparse and runs</a> and the conversions under <a href="layout.html#converting-between-layouts">converting between layouts</a>, both on <code>layout</code>.
+      The kinds of fiber are described under <a href="../topics/layouts.html#three-ways">dense, sparse and runs</a> and the conversions under <a href="schedule.html#converting-between-layouts">converting between layouts</a>, both on <code>layout</code>.
       Which kernel a statement uses is on <a href="align.html#which-lists-line-up"><code>align</code></a>.
       Sampling a run group with <code>searchsorted</code> is on <a href="../topics/run-groups.html">run groups</a>.
     </p>

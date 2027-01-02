@@ -28,7 +28,7 @@
       It is a part of <code>lower</code>, with a page of its own because it is where a new layout goes.
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="../topics/frames.html"><code>frames</code></a>, <a href="layout.html"><code>layout</code></a>, <a href="fibers.html"><code>fibers</code></a>, <a href="df_ext.html"><code>df_ext</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="../topics/frames.html"><code>frames</code></a>, <a href="../topics/layouts.html"><code>layout</code></a>, <a href="fibers.html"><code>fibers</code></a>, <a href="df_ext.html"><code>df_ext</code></a>.</li>
       <li><strong>Used by:</strong> <a href="lower.html"><code>lower</code></a>.</li>
     </ul>
 
@@ -51,7 +51,7 @@ pub struct Covered { pub plan: LogicalPlan, pub ends: [Expr; 2], pub count: Expr
     <h2 id="contract">Contract</h2>
     <ul>
       <li><strong>Element <code>i</code> of every list over a variable is read at the same coordinate,</strong> and every coordinate that the statement has to visit is there once.
-      Which those are is on <a href="combine.html"><code>combine</code></a>, and written in the statement.</li>
+      Which those are is on <a href="../topics/layouts.html#what-to-visit"><code>combine</code></a>, and written in the statement.</li>
       <li>Two inputs that it cannot line up are an error that names the statement, never a wrong answer.</li>
     </ul>
 

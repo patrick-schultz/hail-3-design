@@ -26,8 +26,8 @@ In order. Each step adds as few new parts as it can, so that a failure points at
    - Would change the design: a choice that cannot be written as a mark on the scheduled frames.
 3. **Boxes cut along the columns:** `issues/full-width-or-blocked.md`.
    `schedule` has had nothing to choose so far, and this is its first choice.
-   It comes before storage because it decides the size of the column blocks and how they are packed into files.
-   - Would change the design: column blocks making plans that need whole rows much slower to read (`docs/modules/schedule.html#why-cut-the-columns`).
+   It comes before storage because it decides the default size of the column blocks and how they are packed into files.
+   - Would change the defaults, and not the design: column blocks making plans that need whole rows much slower to read (`docs/modules/schedule.html#why-cut-the-columns`).
 4. **The storage format:** `issues/write-the-format-pages.md` and `issues/vortex-in-the-prototype.md`.
    This comes last because the steps before it show what the format has to support.
    It is measured on an object store too, where nothing has run yet.
@@ -51,6 +51,7 @@ A full replacement of the Hail 2 backend and something narrower, such as QC from
 What follows depends on that choice, so it is not planned here:
 
 - **Breadth:** functions, aggregators, types, the methods of the Python library, import and export, the VDS combiner.
+  The operations of BlockMatrix first need `issues/track-required-fields.md`.
 - **Operation:** cloud storage, a cluster, memory limits, and moving the code to the Hail repo.
 
 ## Other issues

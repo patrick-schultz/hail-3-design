@@ -58,7 +58,7 @@ E1 [row, col] = { x[r, c] = rand_unif(0.0, 1.0, seed=4, uid=[R.uid[r], C.uid[c]]
       It says all that the value depends on, so an expression in two frames, or in a retried task, cannot give two values.</li>
       <li><strong>So the function is pure,</strong> and no pass knows that it is random.
       A filter on it moves like any other, and DataFusion may compute it twice.
-      Its value varies wherever its uid does, which is all that <a href="../modules/combine.html#maps"><code>combine</code></a> has to know.</li>
+      Its value varies wherever its uid does, which is all that <a href="layouts.html#what-to-visit"><code>combine</code></a> has to know.</li>
     </ul>
     <h3 id="aes">PMAC over AES</h3>
     <p>

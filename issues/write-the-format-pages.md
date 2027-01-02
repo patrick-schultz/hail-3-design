@@ -8,7 +8,7 @@ No format page exists yet.
 
 To do:
 
-1. List where the storage documents and `docs/modules/layout.html` disagree: names, levels, placements, sidecars.
+1. List where the storage documents and `docs/topics/layouts.html` disagree: names, levels, placements, sidecars.
 2. Write the format pages, one per file under a new `format` directory in the docs: what is on disk and why, in the layout page's vocabulary.
 3. Cut `docs/modules/storage.html` back to the code that reads and writes the format, and give it its risks.
 4. Say where a dataset stores the extent of a filtered genome dimension (`docs/topics/continuous-dimensions.html#filtering`).

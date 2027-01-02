@@ -84,7 +84,7 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
             <td>nothing of ours</td>
           </tr>
           <tr>
-            <td><a href="../modules/layout.html"><code>layout</code></a></td>
+            <td><a href="layouts.html"><code>layout</code></a></td>
             <td>What is stored where: the layout descriptor, and how a frame with a layout becomes an Arrow schema.</td>
             <td><a href="../modules/types.html"><code>types</code></a></td>
           </tr>
@@ -101,7 +101,7 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
           <tr>
             <td><a href="../modules/fibers.html"><code>fibers</code></a></td>
             <td>The fiber formats, their meaning, and every kernel that moves data between them.</td>
-            <td><a href="../modules/types.html"><code>types</code></a>, <a href="../modules/layout.html"><code>layout</code></a></td>
+            <td><a href="../modules/types.html"><code>types</code></a>, <a href="layouts.html"><code>layout</code></a></td>
           </tr>
           <tr>
             <td><a href="../modules/tiles.html"><code>tiles</code></a></td>
@@ -138,7 +138,7 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
           <tr>
             <td><a href="frames.html"><code>frames</code></a></td>
             <td>The frame IR: dimensions, frames, the index statement, the dimension constructors, and their typing rules.</td>
-            <td><a href="../modules/expr.html"><code>expr</code></a>, <a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/combine.html"><code>combine</code></a></td>
+            <td><a href="../modules/expr.html"><code>expr</code></a>, <a href="layouts.html"><code>layout</code></a>, <a href="layouts.html#what-to-visit"><code>combine</code></a></td>
           </tr>
           <tr>
             <td><a href="../modules/hail2.html"><code>hail2</code></a></td>
@@ -147,9 +147,9 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
             <td><a href="frames.html"><code>frames</code></a>, <a href="../modules/expr.html"><code>expr</code></a></td>
           </tr>
           <tr>
-            <td><a href="../modules/combine.html"><code>combine</code></a></td>
+            <td><a href="layouts.html#what-to-visit"><code>combine</code></a></td>
             <td>The fill rule: which inputs of a statement are required, and what its result reads as where nothing is stored.</td>
-            <td><a href="../modules/expr.html"><code>expr</code></a>, <a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/aggregators.html"><code>aggregators</code></a></td>
+            <td><a href="../modules/expr.html"><code>expr</code></a>, <a href="layouts.html"><code>layout</code></a>, <a href="../modules/aggregators.html"><code>aggregators</code></a></td>
           </tr>
           <tr>
             <td><a href="../modules/restrict.html"><code>restrict</code></a></td>
@@ -159,7 +159,7 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
           <tr>
             <td><a href="../modules/schedule.html"><code>schedule</code></a></td>
             <td>The pass that chooses the loop order, the split across tasks, and which fields share a relation.</td>
-            <td><a href="frames.html"><code>frames</code></a>, <a href="../modules/layout.html"><code>layout</code></a></td>
+            <td><a href="frames.html"><code>frames</code></a>, <a href="layouts.html"><code>layout</code></a></td>
           </tr>
           <tr>
             <td><a href="../modules/model.html"><code>model</code></a></td>
@@ -188,12 +188,12 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
           <tr>
             <td><a href="../modules/storage.html"><code>storage</code></a></td>
             <td>The code that reads and writes the dataset format: table providers, zipped scans, pruning, partitions and sinks.</td>
-            <td><a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/types.html"><code>types</code></a>, <a href="../modules/tiles.html"><code>tiles</code></a>, <a href="frames.html"><code>frames</code></a></td>
+            <td><a href="layouts.html"><code>layout</code></a>, <a href="../modules/types.html"><code>types</code></a>, <a href="../modules/tiles.html"><code>tiles</code></a>, <a href="frames.html"><code>frames</code></a></td>
           </tr>
           <tr>
             <td><a href="../modules/align.html"><code>align</code></a></td>
             <td>The part of <code>lower</code> that joins the inputs of a statement and makes their lists line up, for each kind of level.</td>
-            <td><a href="frames.html"><code>frames</code></a>, <a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/fibers.html"><code>fibers</code></a>, <a href="../modules/df_ext.html"><code>df_ext</code></a></td>
+            <td><a href="frames.html"><code>frames</code></a>, <a href="layouts.html"><code>layout</code></a>, <a href="../modules/fibers.html"><code>fibers</code></a>, <a href="../modules/df_ext.html"><code>df_ext</code></a></td>
           </tr>
           <tr>
             <td><a href="../modules/lower.html"><code>lower</code></a></td>
@@ -254,7 +254,7 @@ denote(execute(lower(o))) == model::eval(o)              for every scheduled act
           <tr>
             <td><a href="../modules/testing.html"><code>testing</code></a></td>
             <td>Generators for property tests, and storing a model frame in any layout and reading it back.</td>
-            <td><a href="../modules/model.html"><code>model</code></a>, <a href="../modules/fibers.html"><code>fibers</code></a>, <a href="../modules/layout.html"><code>layout</code></a>, <a href="../modules/expr.html"><code>expr</code></a>, <a href="frames.html"><code>frames</code></a></td>
+            <td><a href="../modules/model.html"><code>model</code></a>, <a href="../modules/fibers.html"><code>fibers</code></a>, <a href="layouts.html"><code>layout</code></a>, <a href="../modules/expr.html"><code>expr</code></a>, <a href="frames.html"><code>frames</code></a></td>
           </tr>
         </tbody>
       </table>

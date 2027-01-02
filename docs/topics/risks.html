@@ -53,7 +53,7 @@
       By the design <a href="../modules/expr.html#errors">a query fails only if its result depends on what failed</a>, whatever the plan is.
       In the prototype a function that fails ends the query, so a pipeline that filters first can work on a small dataset and fail on a large one.
       Building it touches <code>functions</code>, <code>expr</code>, <code>aggregators</code>, <code>schedule</code>, <code>lower</code>, <code>df_ext</code> and <code>model</code>, and every function added before it has to be changed (<a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/error-values.md">error values</a>).</li>
-      <li><strong>Fill tracking is new logic:</strong> a plan-time evaluator and a small declaration table (<a href="../modules/combine.html#design-detail">fills and combining</a>).
+      <li><strong>Fill tracking is new logic:</strong> a plan-time evaluator and a small declaration table (<a href="layouts.html#what-to-visit">what a plan can skip</a>).
       Missing declarations are safe; a wrong one silently gives wrong values on sparse data, so the table needs property tests against the dense layout.
       None of it is built.</li>
       <li><strong>Continuous-dimension rules:</strong> which statement forms accept a continuous variable is not yet written out as typing rules (<a href="continuous-dimensions.html#risks">continuous dimensions</a>); and anything that exposes where runs start must either define a canonical cut (merge adjacent equal runs) or explicitly document storage dependence.

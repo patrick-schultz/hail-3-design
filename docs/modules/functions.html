@@ -51,7 +51,7 @@ pub struct ScalarFunction {
     pub name: &amp;'static str,
     pub signature: Signature,                    // Hail argument and return types
     pub strict: &amp;'static [bool],                 // per argument: an NA there makes the result NA
-    pub annihilators: &amp;'static [Annihilator],    // (argument, constant, result): 0.0 in either argument of * gives 0.0
+    pub annihilators: &amp;'static [Annihilator],    // (argument, constant, result): 0 in either argument of * gives 0, if the other is never NA
     pub fails: Option&lt;fn(Vec&lt;DfExpr&gt;) -&gt; DfExpr&gt;,   // where it fails on arguments that did not; None: nowhere
     pub build: fn(Vec&lt;DfExpr&gt;) -&gt; DfExpr,        // the DataFusion form, given translated arguments
 }
@@ -90,7 +90,7 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      The declarations (strictness and annihilators) are used by the combining rule on <a href="combine.html#design-detail"><code>combine</code></a>.
+      The declarations (strictness and annihilators) are used by the combining rule on <a href="../topics/layouts.html#what-to-visit"><code>combine</code></a>.
       The genomics functions are listed in the <a href="../topics/build-inventory.html">build inventory</a>.
     </p>
     <h3 id="element-wise-higher-order-functions">Element-wise &amp; higher-order functions</h3>
@@ -106,7 +106,7 @@ pub fn evaluate(expr: &amp;DfExpr, batch: &amp;RecordBatch) -&gt; Result&lt;Arra
       An optional boolean <code>present</code> mask lets it skip the body on filtered-out entries, and the function evaluates in cache-sized slices of the child buffer.
       The mask saves work, and what fails on an entry it leaves out is dropped with the entry (<a href="expr.html#guards">guards</a>).
       The list arguments must share coordinates.
-      Lists from one entry group always do; lists from different groups are aligned first by the rule in <a href="combine.html#design-detail">fills and combining</a> (for a sparse fiber against a dense list, one gather by <code>idx</code>).</li>
+      Lists from one entry group always do; lists from different groups are aligned first by the rule in <a href="../topics/layouts.html#what-to-visit">what a plan can skip</a> (for a sparse fiber against a dense list, one gather by <code>idx</code>).</li>
       <li><code>take(list, idx)</code>: gathers elements within a list.
       A <code>NULL</code> index yields a <code>NULL</code> element—giving <code>trio_matrix</code> missing-parent semantics for free.</li>
       <li><code>take_place(list, i)</code> and <code>search(keys, values)</code>: one element, and the place of a key in sorted lists, one list for each part of the key.

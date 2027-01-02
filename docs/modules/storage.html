@@ -27,7 +27,7 @@
       <strong>Tier 2</strong> (plan building).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="layout.html"><code>layout</code></a>, <a href="types.html"><code>types</code></a>, <a href="tiles.html"><code>tiles</code></a>, <a href="../topics/frames.html"><code>frames</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="../topics/layouts.html"><code>layout</code></a>, <a href="types.html"><code>types</code></a>, <a href="tiles.html"><code>tiles</code></a>, <a href="../topics/frames.html"><code>frames</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
@@ -43,6 +43,12 @@ impl StoredDataset {
     pub fn frame(&amp;self, name: &amp;str) -&gt; Result&lt;Frame&gt;;       // an unscheduled read, which does not say its layout
     pub fn scan(&amp;self, frames: &amp;[FrameName], request: &amp;ScanRequest) -&gt; Result&lt;Arc&lt;dyn TableProvider&gt;&gt;;
 }
+pub struct DatasetType { pub dimensions: Vec&lt;StoredDimension&gt;, pub frames: Vec&lt;(Name, Layout)&gt; }
+pub struct StoredDimension { pub name: Name, pub key: Vec&lt;Name&gt;, pub continuous: bool, pub strips: Option&lt;Name&gt; }   // the blocks it is cut into, which dimensions can share
+pub enum DimensionRestriction { Intervals(Vec&lt;(Value, Value)&gt;), Kept(Vec&lt;u32&gt;) }
+pub struct Cut { pub block: BlockId, pub within: u32 }   // `within` is 0 unless a block is split
+pub struct BlockBox { pub ranges: Vec&lt;(Name, Vec&lt;Range&lt;Cut&gt;&gt;)&gt; }   // what one task reads
+pub enum BoxOrder { Blocked, FullWidth }
 pub struct ScanRequest {
     pub fields: FieldSet,                                    // at every level
     pub restrictions: BTreeMap&lt;DimensionName, DimensionRestriction&gt;,   // intervals of a domain, or the positions a folded gather keeps
@@ -87,6 +93,111 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
     <p>
       How the boxes of a statement become partitions of a scan is under <a href="../topics/physical-planning.html#tasks-and-scans">physical planning</a>.
     </p>
+    <h3 id="dataset-bundles">A stored dataset is a list of frames</h3>
+    <p>
+      The type of a stored dataset is its dimensions and its frames, each with a layout.
+      Reading it gives one relation per frame:
+    </p>
+<pre><code>MatrixTable:   G   []             {…}                              one row: the globals
+               R   [row]          {rid, locus, alleles, …}         which rows exist, sorted by key
+               C   [col]          {cb, j, s, pop, …}               which columns exist
+               E   [row, cb]      {GT[c], DP[c], …}
+
+VDS:           G, C
+               R   [variant]      {locus, alleles, allele_ids, …}  one row per variant
+               V   [strip, cb, j]  {LA[sparse v : variant] fill NA, LGT[sparse v : variant] fill NA, …}     LA holds allele ids
+               Ref [strip, cb, j]  {DP[sparse p : run] fill NA, GQ[sparse p : run] fill NA, …}   runs over the genome
+
+BlockMatrix:   A   [rb, cb]       {x[r, c] fill 0.0}
+
+Table:         G
+               T   [row]          {key…, fields…}</code></pre>
+    <ul>
+      <li><strong>There is no planner type for any of them.</strong>
+      A VDS is one dataset whose dimensions include a genome, and a BlockMatrix is one frame.</li>
+      <li><strong>The frame over one dimension lists its coordinates,</strong> so it always has every row.
+      A row exists because <code>R</code> has it, whether or not any entry is stored there.</li>
+      <li><strong>Each entry field is its own column,</strong> a list and never a list of structs.
+      DataFusion then reads only the fields that are used, and each list is a flat buffer.
+      Where 256 rows of a 4,096-wide block have no nulls, their list buffers are one matrix that BLAS can take as it is.</li>
+      <li><strong>Row fields are not repeated on the entries.</strong>
+      <code>mt.rows()</code> never opens an entry, and <code>annotate_rows(f(locus))</code> is computed once per row.</li>
+      <li><strong><code>V</code> and <code>Ref</code> have no row for a sample with nothing in a strip.</strong>
+      What is read there is the fill, as at a place that a list leaves out.</li>
+      <li><strong><code>V</code> names its row by locus,</strong> which is enough while no two rows share one.
+      After <code>split_multi</code> it needs the full row key or <code>rid</code>.</li>
+      <li>In a VDS the strips are <a href="../topics/combiner.html#strip-edges">stretches of the genome</a> and alleles are named <a href="../topics/combiner.html#allele-ids">by id</a>, so that datasets can be combined without rewriting calls.</li>
+    </ul>
+
+    <div class="figure">
+      <div class="figure-title">A dense dataset: the relations <code>R</code>, <code>C</code> and <code>E</code>, and the small frame <code>K</code> made from <code>C</code></div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 780 330" width="780" height="330" role="img" aria-label="Concrete example showing R dimension table, C dimension table, on-demand derived view K, and E entry fact table with separate list columns for GT, DP, and the exists field">
+          <!-- R table -->
+          <rect x="14" y="16" width="232" height="132" rx="8" fill="rgba(13,148,136,0.07)" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <text x="26" y="36" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">R — over the rows</text>
+          <text x="26" y="51" font-size="9.5" fill="var(--muted-foreground, #475569)">Which rows exist, and their fields</text>
+          <rect x="24" y="60" width="212" height="78" rx="4" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="32" y="76" class="mono" font-size="10" font-weight="700" fill="var(--foreground, #0f172a)">rid | locus   | alleles | AF</text>
+          <line x1="24" y1="82" x2="236" y2="82" stroke="var(--border, #e2e8f0)" />
+          <text x="32" y="96" class="mono" font-size="10" fill="var(--foreground, #1e293b)"> 10 | 1:10050 | [A,G]   | 0.12</text>
+          <text x="32" y="112" class="mono" font-size="10" fill="var(--foreground, #1e293b)"> 11 | 1:10120 | [C,T]   | 0.04</text>
+          <text x="32" y="128" class="mono" font-size="10" fill="var(--muted-foreground, #64748b)"> 12 | 1:10400 | [G,A]   | 0.31</text>
+
+          <!-- C table -->
+          <rect x="268" y="16" width="248" height="132" rx="8" fill="rgba(217,119,6,0.08)" stroke="var(--chart-3, #d97706)" stroke-width="1.5" />
+          <text x="280" y="36" font-size="12" font-weight="700" fill="var(--warning, #b45309)">C — over the columns</text>
+          <text x="280" y="51" font-size="10" fill="var(--muted-foreground, #475569)">Which columns exist, and their fields</text>
+          <rect x="278" y="60" width="228" height="78" rx="4" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="286" y="76" class="mono" font-size="10" font-weight="700" fill="var(--foreground, #0f172a)">cb | j | sample | pop | mean_dp</text>
+          <line x1="278" y1="82" x2="506" y2="82" stroke="var(--border, #e2e8f0)" />
+          <text x="286" y="96" class="mono" font-size="10" fill="var(--foreground, #1e293b)"> 0 | 0 | S0001  | EUR | 31.2</text>
+          <text x="286" y="112" class="mono" font-size="10" fill="var(--foreground, #1e293b)"> 0 | 1 | S0002  | EUR | 28.5</text>
+          <text x="286" y="128" class="mono" font-size="10" fill="var(--foreground, #1e293b)"> 1 | 0 | S4097  | AFR | 35.0</text>
+
+          <!-- K broadcast (derived view, not in bundle) -->
+          <rect x="538" y="16" width="228" height="132" rx="8" fill="rgba(124,58,237,0.06)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" stroke-dasharray="5,3" />
+          <text x="550" y="36" font-size="11.5" font-weight="700" fill="var(--chart-4, #7c3aed)">K — made from C, not stored</text>
+          <text x="550" y="51" font-size="9.5" fill="var(--muted-foreground, #475569)">C’s fields as lists</text>
+          <rect x="548" y="60" width="208" height="78" rx="4" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="556" y="76" class="mono" font-size="10" font-weight="700" fill="var(--foreground, #0f172a)">cb | keep  | mean_dp_list</text>
+          <line x1="548" y1="82" x2="756" y2="82" stroke="var(--border, #e2e8f0)" />
+          <text x="556" y="98" class="mono" font-size="10" fill="var(--foreground, #1e293b)"> 0 | [0,1] | [31.2, 28.5]</text>
+          <text x="556" y="116" class="mono" font-size="10" fill="var(--foreground, #1e293b)"> 1 | [0]   | [35.0]</text>
+          <text x="556" y="131" font-size="9.5" fill="var(--chart-4, #7c3aed)">only the fields that are read</text>
+
+          <!-- Arrows down to E -->
+          <line x1="130" y1="148" x2="130" y2="176" stroke="var(--chart-2, #0d9488)" stroke-width="1.6" stroke-dasharray="4,2" />
+          <polygon points="130,180 125,172 135,172" fill="var(--chart-2, #0d9488)" />
+          <text x="138" y="169" font-size="9.5" font-weight="600" fill="var(--chart-2, #0d9488)">zipped scan on rid</text>
+
+          <line x1="516" y1="82" x2="534" y2="82" stroke="var(--chart-3, #d97706)" stroke-width="1.6" />
+          <polygon points="538,82 530,78 530,86" fill="var(--chart-3, #d97706)" />
+
+          <line x1="652" y1="148" x2="652" y2="176" stroke="var(--chart-4, #7c3aed)" stroke-width="1.6" stroke-dasharray="4,2" />
+          <polygon points="652,180 647,172 657,172" fill="var(--chart-4, #7c3aed)" />
+          <text x="550" y="169" font-size="9.5" font-weight="600" fill="var(--chart-4, #7c3aed)">a value in the plan</text>
+
+          <!-- E table -->
+          <rect x="14" y="182" width="752" height="136" rx="8" fill="rgba(37,99,235,0.07)" stroke="var(--chart-1, #2563eb)" stroke-width="1.6" />
+          <text x="28" y="203" font-size="12.5" font-weight="700" fill="var(--chart-1, #2563eb)">E — over both, sorted by (rid, cb)</text>
+          <text x="410" y="203" font-size="10.5" fill="var(--muted-foreground, #475569)">Each list’s child buffer is a flat contiguous Arrow array</text>
+
+          <rect x="26" y="213" width="728" height="94" rx="5" fill="var(--card, #ffffff)" stroke="var(--border, #cbd5e1)" />
+          <text x="36" y="230" class="mono" font-size="10.5" font-weight="700" fill="var(--foreground, #0f172a)">rid | cb | GT: List&lt;i32&gt;  | DP: List&lt;i32&gt;  | exists: List&lt;bool&gt;</text>
+          <line x1="26" y1="237" x2="754" y2="237" stroke="var(--border, #e2e8f0)" />
+          <text x="36" y="254" class="mono" font-size="10.5" fill="var(--foreground, #1e293b)"> 10 |  0 | [0/0, 0/1]     | [30, 18]       | [true,  true ]</text>
+          <text x="36" y="272" class="mono" font-size="10.5" fill="var(--foreground, #1e293b)"> 11 |  0 | [0/0, NA ]     | [25,  4]       | [true,  false]</text>
+          <text x="36" y="290" class="mono" font-size="10.5" fill="var(--foreground, #1e293b)"> 12 |  0 | [0/0, 0/1]     | [41, 22]       | [true,  true ]</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Column fields that are used with the entries are packed into lists, <code>K</code>, which enters the plan as <a href="lower.html#small-frames-are-values">a value</a>.
+        At <code>rid = 11</code> the second entry was filtered, so its <code>exists</code> is false.
+        Its <code>GT</code> also happens to be <code>NA</code>, which is a separate matter.
+      </div>
+    </div>
+
     <h3 id="zipped-scan">Frames of one dataset are read together</h3>
     <p>
       The files of a stored dataset’s frames are aligned within each partition: the rows frame and an entries frame have the same rows in the same order.
@@ -148,7 +259,7 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
 
     <h3 id="rows-as-lists">Calls and blocks: rows in the file, lists in the plan</h3>
     <p>
-      A plan reads <a href="layout.html#vds-placement">the calls of a sample in a strip as lists</a>.
+      A plan reads <a href="../topics/why-layouts.html#vds-placement">the calls of a sample in a strip as lists</a>.
       In Parquet they are stored as rows, and the scan puts <a href="df_ext.html#pack"><code>PackExec</code></a> above its own operators, which makes the rows into lists without a copy:
     </p>
     <pre><code>the file      col    0   0   1   2   2   2        the scan      col   0       1    2
@@ -216,6 +327,24 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
       The order is the same on four threads.
       <code>benchmarks/placement</code> runs the comparison again <em>(run on 56.0.0, on an Apple M5 Max)</em>.
     </p>
+
+    <h4 id="relation-not-file">A layout is of the relation, and not of the file</h4>
+    <p>
+      The layout of a stored frame is what its scan returns, and all that <a href="schedule.html"><code>schedule</code></a>, <a href="lower.html"><code>lower</code></a> and the kernels know of it.
+      How a file holds that relation is known to this module alone.
+      The main freedom is in how the lengths of lists are stored:
+    </p>
+    <pre><code>calls of samples 0, 1, 2     [a, b]  [c]  [d, e, f]
+
+one sample for each call     0 0 1 2 2 2          # long runs of one number
+one length for each sample   2 1 3                # or where each list starts: 0 2 3 6</code></pre>
+    <ul>
+      <li><strong>Both say the same,</strong> as they do for any <a href="../topics/alleles-as-a-dimension.html#ragged">ragged</a> dimension: the first is the index field from a call to its sample, and the second counts the calls that it sends to each.
+      CF calls them an index variable and a count variable (<a href="../topics/prior-art.html">prior art</a>).</li>
+      <li><strong>Both are read into the offsets of an Arrow list,</strong> which every field of the frame shares.</li>
+      <li><strong>A format uses the one it reads faster.</strong>
+      Two formats can differ, and no plan does.</li>
+    </ul>
 
     <h3 id="vortex">Vortex next to Parquet</h3>
     <p>

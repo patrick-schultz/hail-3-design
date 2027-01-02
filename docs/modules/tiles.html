@@ -71,7 +71,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
 
     <p>
       In Hail&nbsp;3’s storage layout (<code>mt-vds-memory-hierarchy-storage.html</code>), a <code>BlockMatrix</code> is literally a single-field <code>MatrixTable</code> stored on a <code>4096 × 4096</code> tile grid.
-      In the planner it is exactly that: a frame with one <code>float64</code> field, stored as tiles, in which a missing tile reads as <code>0.0</code> (<a href="layout.html#layouts-in-use">the layouts in use</a>).
+      In the planner it is exactly that: a frame with one <code>float64</code> field, stored as tiles, in which a missing tile reads as <code>0.0</code> (<a href="../topics/layouts.html#what-a-layout-says">the layouts in use</a>).
       Nothing below is a separate mechanism:
     </p>
 
@@ -85,7 +85,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
       Where each tile is stored is known when the scan is planned, so the matching is done there, and tiles are never joined.</li>
       <li><strong>Block sparsity is just row absence (zero extra metadata).</strong>
       The block variables are top-level and the fill is <code>0.0</code>, so a tile with no row in <code>T(rb, cb; x)</code> is all zeros.
-      Every sparsity rule is then the combining rule of <a href="combine.html#design-detail">fills and combining</a> applied at the block level:</li>
+      Every sparsity rule is then the combining rule of <a href="../topics/layouts.html#what-to-visit">what a plan can skip</a> applied at the block level:</li>
     </ul>
 
     <p>
@@ -114,7 +114,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
           <tr>
             <td><code>A * B</code> (element-wise)</td>
             <td><code>Inner Join</code> on <code>(rb, cb)</code></td>
-            <td><code>0.0</code> annihilates multiplication, so only the intersection of stored blocks is needed.</td>
+            <td><code>0.0</code> annihilates multiplication where the other matrix is <a href="../topics/why-layouts.html#required-fields">never <code>NA</code></a>, so only the intersection of stored blocks is needed.</td>
           </tr>
           <tr>
             <td><code>A + c</code>, <code>log(A)</code> (non-zero on 0)</td>
@@ -211,7 +211,7 @@ pub fn load(store: Arc&lt;dyn ObjectStore&gt;, rows: Vec&lt;Vec&lt;TileRef&gt;&g
       The fallback is to store the computed input first, as <a href="../topics/matrix-products.html#what-is-stored">a product does</a>.</li>
       <li><strong>Sparsity inside a tile is not built.</strong>
       The baseline is sparse at the block level and dense within a tile, which is what today’s BlockMatrix offers.
-      A matrix that is sparse within tiles would use the sparse-fiber layout (<a href="layout.html#levels">levels</a>) with fill <code>0.0</code>; that needs sparse BLAS-style kernels (sparse × dense product at least), which are not in the inventory.</li>
+      A matrix that is sparse within tiles would use the sparse-fiber layout (<a href="../topics/layouts.html#three-ways">levels</a>) with fill <code>0.0</code>; that needs sparse BLAS-style kernels (sparse × dense product at least), which are not in the inventory.</li>
       <li><strong>Fills are constants.</strong>
       Mean-centering a sparse matrix (<code>A − μ</code> with a per-column <code>μ</code>) produces a fill that varies by column, so the baseline densifies it.
       Keeping it sparse means expanding the product so every term touches only stored entries, not adding per-column fills to every kernel: <code>(A − 1μ<sup>T</sup>)<sup>T</sup>(A − 1μ<sup>T</sup>) = A<sup>T</sup>A − nμμ<sup>T</sup></code> when <code>μ</code> holds the column means.

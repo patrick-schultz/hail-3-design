@@ -116,7 +116,7 @@
       Converting to a dense tile is the same aggregate with “write value” as its monoid.</li>
       <li><strong>Unobservable cuts give the VDS a cheap presence group.</strong>
       Short of <code>blocks()</code>, no query can observe where equal runs are cut, so the VDS can carry a second, much coarser run group: <code>Called(strip, cb, j, lo, hi)</code>, the loci where the sample has an entry at all, meaning <code>V</code> or <code>Ref</code> stores one.
-      It is the presence group of <a href="../modules/combine.html#design-detail">fills and combining</a>.
+      It is the presence group of <a href="layouts.html#what-to-visit">what a plan can skip</a>.
       When a VDS stores <a href="continuous-dimensions.html#what-covered-stores">the loci with neither a block nor a call</a>, <code>Called</code> scans the complement of that list within each strip; otherwise it is derived from <code>Ref</code> and <code>V</code>.
       A query that only reads <code>GT</code> has zero live fields in the <code>Ref</code> group and gets entry presence from <code>Called</code>, so the <a href="../modules/restrict.html#design-detail">demand pass</a> <strong>never emits the <code>Ref</code> scan</strong>.</li>
     </ol>
@@ -201,7 +201,7 @@ dense = mt.select_entries(
     <p>
       This is the per-entry choice Hail&nbsp;2’s <code>to_dense_mt</code> makes (<code>hl.if_else(hl.is_defined(var), var, ref)</code>), without the join that precedes it there.
       Where neither group stores the entry, there is no entry.
-      The expression is strict in neither group, so by the rule in <a href="../modules/combine.html#design-detail">fills and combining</a> the result needs the <em>union</em> of their coordinates.
+      The expression is strict in neither group, so by the rule in <a href="layouts.html#what-to-visit">what a plan can skip</a> the result needs the <em>union</em> of their coordinates.
       So the layer writes it in frames as two <a href="continuous-dimensions.html#lines">lines</a>, stored calls first and reference blocks second.
       Lowering samples the <code>Ref</code> runs at the rows (a <code>Projection</code> with <code>searchsorted</code>) and takes a <code>Union</code> with the call rows.
       Only if a consumer needs dense row-major entries does it add one aggregate that writes them into a tile (<a href="walkthroughs.html#canary-2-standardize">Canary&nbsp;2</a>).
