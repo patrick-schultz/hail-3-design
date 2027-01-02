@@ -45,7 +45,10 @@
     <p>
       Take the five variants and four samples from <a href="frames.html">the page on frames</a>, and look at sample <code>d</code> alone, stored as a VDS.
       Where <code>d</code> has an alternate allele there is a <em>call</em>; elsewhere it is covered by a <em>reference block</em>—a stretch of the genome where a sample matches the reference, stored once with one depth—except at position 400, where it has neither and nothing is known.
-      The figure shows <code>d</code>’s read depth, <code>DP</code>, in three fields stored in the ways that suit them:
+    </p>
+    <p>
+      That gives <code>d</code> three fields with a read depth, <code>DP</code>: the depth of each call, the depth of each reference block, and the two put together as entries, which is what <code>to_dense_mt</code> computes.
+      The figure shows each of them, stored in the way that suits it:
     </p>
     <div class="figure">
       <div class="figure-title">The read depth of sample <code>d</code>, three ways</div>
@@ -129,10 +132,6 @@
       <code>calls.DP</code> has a value at all five variants, and the three that are not stored read as <code>NA</code>.
       Stored dense it would be <code>NA, 28, NA, NA, 31</code>, and every query would give the same answer.
     </p>
-    <p>
-      The three fields are different ones, though: <code>entries.DP</code> is made from the other two, as the call’s depth where there is a call and the block’s depth otherwise.
-      That is what <code>to_dense_mt</code> computes.
-    </p>
 
     <h2 id="what-a-layout-says">A layout says what is stored, and what the rest reads as</h2>
     <p>
@@ -161,9 +160,7 @@ reference [strip, col] {DP[sparse p : run] fill NA, covered[sparse p : run] = Tr
     <p>
       Nothing that a user writes mentions a layout, and neither does any frame before <code>schedule</code>.
       A dataset’s format fixes the layouts of its stored frames, and <code>schedule</code> picks those of the frames it computes.
-    </p>
-    <p>
-      So a layout can change what a query costs, and must never change its result.
+      Since the query does not say how its data is stored, its result must not depend on that either, and only its cost may.
       We test that on generated queries over stored data: each has to give what <a href="../modules/model.html">the model</a> gives, our reference evaluator, which knows no layouts.
     </p>
 
@@ -256,7 +253,7 @@ collect cols1</code></pre>
     <p>
       With two sparse inputs, the same fill rule chooses the join between them.
       Take two BlockMatrices, <code>A</code> and <code>B</code>, each storing only some blocks with <code>fill 0.0</code>.
-      Because <code>A * B</code> is zero wherever either lacks a block, only blocks that both have matter—an <em>inner join</em>, keeping only matching pairs.
+      Because <code>A * B</code>, the elementwise product, is zero wherever either lacks a block, only blocks that both have matter—an <em>inner join</em>, keeping only matching pairs.
       By contrast, <code>A + B</code> is zero only where both lack a block, so any block either has matters—a <em>full outer join</em>, keeping blocks from both sides and reading a missing partner as <code>0.0</code>.
       Hail&nbsp;2 has both rules too, and a third that refuses sparse input, and each BlockMatrix operation names the one it uses <em>(checked: <code>blockmatrix.py:1439</code>)</em>.
       Here they would follow from the fill, for any expression over any fields, so nobody would write one for a new operation.
@@ -267,10 +264,14 @@ collect cols1</code></pre>
       So the compiler will track which fields are <em>required</em>, meaning never missing, as Hail&nbsp;2 does for its types (<a href="why-layouts.html#required-fields">the decision</a>).
       If <code>B</code> is required, as the elements of a BlockMatrix are, a zero in <code>A</code> decides the product and its block can be skipped.
       If <code>B</code> can be missing, only a missing value in <code>A</code> decides it, because that times anything is missing.
+      The same holds with <code>A</code> and <code>B</code> exchanged, so the inner join needs both to be required.
     </p>
     <p>
-      That leaves <code>NaN</code>, which is a value and not a missing one: in floating-point arithmetic <code>0 × NaN</code> is <code>NaN</code>, so skipping a zero block would change it to 0.
-      Hail&nbsp;2 accepts that in a product of two matrices, and whether we do as well is <a href="why-layouts.html#zero-times-nan">an open decision</a>.
+      The compiler sees where a value may be <code>NA</code>, and then it does not skip.
+      What it can’t see is <code>NaN</code>, and in floating-point arithmetic <code>0 × NaN</code> is <code>NaN</code>.
+      Since what an operation means must not depend on how its inputs are stored, leaving out zeros comes with a documented assumption: no data is missing in either matrix, which rules out <code>NaN</code> and infinite values too (<a href="why-layouts.html#zeros-left-out">the decision</a>).
+      That is the normal case in dense linear algebra.
+      Data that can be missing is stored with its <code>NA</code>s left out instead, as the calls are, and then no assumption is needed.
     </p>
     <p>
       All of this part is designed, and not built.
@@ -283,13 +284,15 @@ collect cols1</code></pre>
       But DataFusion, the query engine, does some work for every table row, and a list shares that work among many entries, which our own functions then go through in a tight loop.
       We timed hand-written plans in both forms from the same Parquet files (one thread of an Apple M5 Max, DataFusion 56.0.0, generated data in three shapes; <a href="../modules/storage.html#rows-as-lists">the timings</a>).
       With a row for each entry, counting calls for <code>sample_qc</code> took 2.0 to 2.9 times as long, its counts on reference data 1.4 to 1.8 times, and making dense entries from both and then taking each variant’s mean depth 1.2 to 1.5 times.
-      We have not timed entries that are stored dense with a row for each.
+      (Entries stored dense, with a table row for each, were not timed.)
+    </p>
+    <p>
+      The cost is that DataFusion cannot see into lists, so joining calls by variant first has to make a table row of each.
     </p>
     <p>
       Hail&nbsp;2 keeps a row’s entries in an array too, but as one array of structs, whereas here each field has its own list.
       Hail&nbsp;2 also decodes only the fields that a query uses, but it has to step over the others in every entry <em>(checked: <code>EBaseStruct.scala:218</code>)</em>.
       With a list for each field the others are not read at all, and one field’s values are next to each other in memory.
-      The cost is that DataFusion cannot see into lists, so joining calls by variant first has to make a row of each.
     </p>
 
     <h2 id="costs">What this costs, and what is not built</h2>

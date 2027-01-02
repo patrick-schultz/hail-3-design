@@ -112,7 +112,7 @@ pub fn schedule(action: &amp;Action, metadata: &amp;dyn Metadata, limits: &amp;T
       An average over rows never reads a row field from a frame with several rows per variant.</li>
     </ul>
     <p id="any-split">
-      <strong>The result of a scheduled action is the same however <a href="../topics/blocks.html#grids">counted strips</a> are cut.</strong>
+      <strong>The result of a scheduled action is the same however <a href="../topics/notation.html#grids">counted strips</a> are cut.</strong>
       The generator picks an action over stored tiles and any split of the rows that keeps their order, with empty strips too, and <a href="model.html#one-model-or-two"><code>model</code></a> evaluates the action with it.
       The law can fail: a statement that squares the count of each strip before adding them up gives another result for another split.
       A result that is over the strips themselves is a type error.
@@ -166,8 +166,8 @@ F2 [cb] (for every cb) = { dp[cb][c] &lt;- mean(E.DP[F1.up[r1], cb][c]) }     # 
 
     <h3 id="two-brackets">Reading the two brackets</h3>
     <p>
-      Every stored dimension is cut into blocks by a <a href="../topics/blocks.html#grids">grid</a>, so a coordinate is also a pair: a block, and a place within the block.
-      A scheduled subscript can have a variable for each, over <a href="../topics/blocks.html#blocks-are-dimensions">two dimensions</a>, and it has two brackets.
+      Every stored dimension is cut into blocks by a <a href="../topics/notation.html#grids">grid</a>, so a coordinate is also a pair: a block, and a place within the block.
+      A scheduled subscript can have a variable for each, over <a href="../topics/why-layouts.html#blocks-are-dimensions">two dimensions</a>, and it has two brackets.
       The first holds the <strong>top-level</strong> variables, which are columns of the relation.
       The second holds the <strong>nested</strong> ones, which are positions inside the value on each row:
     </p>
@@ -1177,7 +1177,7 @@ F3 [g] = { s[g] = F2.s[G1.at[g]] }                                            --
       BLAS needs a dense tile, and a row-wise export needs entries in row order.</li>
       <li><strong>Two inputs disagree on the order of their brackets.</strong>
       A frame stored by column cannot be combined with one stored by row unless one of them is converted.</li>
-      <li><strong>Two inputs are in different <a href="../topics/blocks.html#grids">blocks</a>.</strong></li>
+      <li><strong>Two inputs are in different <a href="../topics/notation.html#grids">blocks</a>.</strong></li>
       <li><strong>A sink asks for a layout.</strong>
       The layout of a written dataset is a write option.</li>
     </ol>
@@ -1357,6 +1357,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       The next choice to build is a box cut along the columns, which <a href="#why-cut-the-columns">was better for results per column</a> in hand-written plans.
       The box rule was tried in a small simulation on products and on statistics per row and per column.
       For the product above it found the best of all boxes of its volume, at each of the three input sizes.
+      It counts an input once for each task that reads it, although the tasks of one worker can share a copy, so it may cut the samples sooner than it should.
       The default limits are not chosen, and need the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/run-the-first-experiments.md">first experiments</a>.</li>
       <li><strong>Dense entries and entries that stay sparse each have a schedule of their own.</strong>
       The prototype takes one or the other for a whole action, by whether a statement reads the stored calls or reference blocks where they are, and an action that needs both is an error.

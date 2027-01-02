@@ -4,6 +4,8 @@
 //! is also a pair: a block, and its place among the coordinates of that block. The blocks are a dimension,
 //! which can belong to several grids. The places are another, which is ragged in the blocks, and it knows
 //! its grid. Only scheduled frames are over places. A schedule and its erasure make all of these.
+//! What blocks are for is on `docs/topics/blocks.html`, and the rules for writing them are at
+//! `docs/topics/notation.html#grids`.
 //!
 //! Not built yet: which coordinates are in a block, beyond what a scheduled frame holds; a grid that comes
 //! from another one.

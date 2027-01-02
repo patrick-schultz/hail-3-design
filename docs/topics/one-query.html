@@ -260,6 +260,7 @@ F5 [] = { a0[][c] &lt;- mean(F4.DP[r2][c]) }</code></pre>
       Split by samples, a task has every variant for one group of samples, so its means are final.
       Its counts of calls are not: they are first added up for each variant, and then other tasks read <code>DP</code> for the variants that are kept.
       Hail&nbsp;2 can split a BlockMatrix both ways, and a MatrixTable only by variants.
+      These are the two extremes: a task can also be some variants by some samples, and large data often needs that (<a href="blocks.html#tasks">why</a>).
     </p>
     <div class="figure">
       <div class="figure-title">Two ways to split the entries into tasks</div>

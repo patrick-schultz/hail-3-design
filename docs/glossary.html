@@ -185,7 +185,7 @@
       <dt id="box">Box</dt>
       <dd>
         The part of a <a href="#index-statement">statement</a>’s work that one <a href="#task">task</a> does (<a href="modules/schedule.html#tasks-are-boxes"><code>schedule</code></a>).
-        For example, a box can be some rows by every sample, or every row by one group of samples.
+        A box is some rows by some groups of samples, or by all of them, and its best shape depends on the query (<a href="topics/blocks.html#tasks">why</a>).
       </dd>
       <dt id="model">Model</dt>
       <dd>
@@ -350,12 +350,13 @@
       <dt id="grid">Grid</dt>
       <dd>
         How a dimension is cut into <a href="#block">blocks</a>, such as samples into groups of 4,096.
-        Two frames can be combined block by block, without matching samples, only if they are cut in the same way (<a href="topics/blocks.html#grids">more</a>).
+        Two frames can be combined block by block, without matching samples, only if they are cut in the same way (<a href="topics/blocks.html#cut-alike">more</a>).
       </dd>
       <dt id="block">Block</dt>
       <dd>
         Neighbouring <a href="#coordinate">coordinates</a> of one dimension stored and scheduled together.
         Row blocks are <a href="#strip">strips</a>, and column blocks group samples.
+        A block of entries is where a strip and a column block cross.
       </dd>
       <dt id="place">Place</dt>
       <dd>

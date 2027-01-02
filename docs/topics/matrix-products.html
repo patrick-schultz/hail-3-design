@@ -65,6 +65,10 @@ K [row_cb: cb, col_cb: cb] = {
     else H.x[row_cb: cb2, col_cb: cb][row: s2, col: s]
 }</code></pre>
     <p>
+      This is the design.
+      The prototype stores <code>Z.z</code> itself as tiles, which is simpler and <a href="#what-is-stored">moves more bytes</a>.
+    </p>
+    <p>
       <code>G</code> has the tiles, of 256 rows by 4,096 columns, and <code>M1</code> has the row fields of each strip.
       <code>H</code> reads two tiles of each strip and adds their product to one tile of the result.
       It computes only half of the blocks, and <code>K</code> <a href="#symmetric-products">reads the others from those</a>.

@@ -9,7 +9,7 @@ A task on dense entries can take some rows and every sample, or some blocks of 4
 The prototype has only the first.
 In hand-written plans the second was better for a result per sample, and the first for a result per variant (`docs/modules/schedule.html#why-cut-the-columns`).
 Those plans had their entries in memory.
-Reading every column block took no longer than reading whole rows (`docs/modules/storage.html#vortex`).
+Reading every column block took as long as reading whole rows from Vortex, and 8% longer from Parquet (`docs/modules/storage.html#vortex`).
 We do not know what putting the blocks together costs a plan that needs whole rows.
 
 The storage format waits for the answer, because it has to set the two defaults.

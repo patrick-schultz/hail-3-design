@@ -76,6 +76,8 @@ Write like a senior engineer explaining a plan to their team.
 - **Start from Hail 2.** Introduce an idea by what it replaces or resembles there, and say where the comparison stops.
 - **One running example.** Keep the same dataset and field names through a page, and across pages where you can: `mt`, `AF`, `DP`, `GT`.
 - **Connect the sentences.** Each follows from the one before, and says how: because, so, but. A run of true, unconnected statements is notes; turn it into an argument, a list or a table.
+- **One topic, one section, the general case first.** Treat a trade-off in one place: benefits in one section and costs in another read as two topics. Present the general case as the subject, and the extremes as its special cases.
+- **Fold away what a first read can skip,** such as timings in detail, in a `<details class="deep-dive">` with its conclusion in the preview line. Nothing outside it may depend on what is inside.
 - **Headings make claims.** "A filter makes a new dimension", so that the headings alone tell the story.
 - **Every page has a take-away:** what its reader should understand or believe after reading it, in a sentence or two. Everything on the page supports it, and what does not moves to another page. An idea's problem, example and cost usually support the same one. Rejected alternatives do not: link to them.
 - **Build a page around what is new.** Where Hail 3 does the same as Hail 2, say so in a sentence and move on.

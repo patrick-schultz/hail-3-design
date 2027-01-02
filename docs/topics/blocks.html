@@ -15,102 +15,502 @@
       </div>
       <h1>Blocks</h1>
       <p class="subtitle">
-        How a dimension is cut into blocks that are stored together, and how a frame names a block and a place in it.
+        Rows and columns are cut into blocks that are stored together, so that a query can read only what it needs, and be cut into tasks of any shape.
       </p>
     </header>
 
-    <div class="callout warn">
-      <div class="callout-title">A stub</div>
-      <p>
-        This page’s text comes from an older page, and has not been rewritten for a first reading.
-        It uses the words of <a href="frames.html">fields, dimensions and frames</a> and of <a href="layouts.html">dense, sparse and run layouts</a>.
-        What blocks are good for is not here yet.
-        For now, <a href="../modules/schedule.html#why-cut-the-columns"><code>schedule</code></a> has measurements, and <a href="matrix-products.html">matrix products</a> has their main use.
-      </p>
+    <p>
+      <a href="layouts.html">The previous page</a> showed half of a layout: which values are stored, and what the rest read as.
+      The other half is which values are stored next to each other, by cutting both rows and columns into blocks.
+      Storing entries in blocks lets a query read only the samples and variants it needs, and lets its work be cut into tasks along both dimensions, so that no task has to grow with the number of samples or of variants.
+      We expect blocks to cost time when a query needs whole rows, because a row’s blocks then have to be put back together.
+      Stored datasets with column blocks are decided in the design, and not yet built in the prototype.
+    </p>
+
+    <h2 id="by-rows-only">Hail&nbsp;2 cuts a MatrixTable by its rows only</h2>
+    <p>
+      Hail&nbsp;2 stores a MatrixTable in partitions, each a range of rows with every row’s entries in one array.
+      That serves a query over some of the variants well, because Hail&nbsp;2 reads only the partitions covering that part of the genome.
+      Across samples, however, there is no cut.
+      Each sample’s entry is encoded after the one before it, so getting one sample means stepping over everyone else’s in every row.
+      And because every partition has every sample, a result for each sample, as in <code>annotate_cols</code>, needs all the partitions, each of which holds a partial result for every sample.
+    </p>
+    <p>
+      Hail&nbsp;2’s BlockMatrix does cut both ways, into square blocks of 4,096 by default, because a matrix product needs that.
+      But it is a separate type with one number per cell, so turning a MatrixTable into one writes the data again: <code>from_entry_expr</code> writes a temporary file first <em>(checked: <code>blockmatrix.py:416</code>)</em>.
+    </p>
+    <p>
+      We want to cut any entries both ways without a second type.
+      Because nothing in the <a href="frames.html">frame language</a> says how data is laid out, column blocks can be a fact of storage like the others, and queries do not change.
+    </p>
+
+    <h2 id="what-a-block-is">A block is some rows by some columns, stored together</h2>
+    <p>
+      Take the same five variants and four samples.
+      Rows are cut into <a href="../glossary.html#strip"><em>strips</em></a> and columns into <em>column blocks</em>, and a <a href="../glossary.html#block"><em>block</em></a> is where one strip and one column block cross.
+      The blocks are this small only for the picture: in the design a column block has about 4,096 samples, and a strip up to 4,096 variants, or in a VDS the variants in one stretch of the genome.
+      (The best default sizes are not settled.)
+    </p>
+    <p>
+      Blocks and the layouts from <a href="layouts.html">the previous page</a> are independent.
+      A block says which values lie together, while a layout says how the values within one are written down, so the figure shows one block in three layouts.
+    </p>
+    <div class="figure">
+      <div class="figure-title">Five variants and four samples, in four blocks</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 660 212" width="660" height="212" role="img" aria-label="The read depth of four samples at five variants, cut into two strips and two column blocks, which makes four blocks. The block of strip 1 and column block 1 has 24 and 24 at position 520, and 24 and 31 at position 700. Dense, it is two table rows with a list of two depths each. As a tile it is one table row with four depths. As sparse calls it is one table row, for sample d, with row number 4 and depth 31.">
+          <text x="140" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">Column block 0</text>
+          <text x="226" y="16" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">Column block 1</text>
+          <text x="122" y="46" text-anchor="middle" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">a</text>
+          <text x="158" y="46" text-anchor="middle" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">b</text>
+          <text x="208" y="46" text-anchor="middle" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">c</text>
+          <text x="244" y="46" text-anchor="middle" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">d</text>
+          <text x="2" y="46" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">Strip</text>
+          <text x="92" y="46" text-anchor="end" font-size="10.5" fill="var(--muted-foreground, #475569)">Position</text>
+          <text x="2" y="103" text-anchor="start" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">0</text>
+          <text x="2" y="182" text-anchor="start" font-size="11" font-weight="700" fill="var(--foreground, #0f172a)">1</text>
+          <text x="92" y="77" text-anchor="end" font-size="10.5" fill="var(--muted-foreground, #475569)">100</text>
+          <rect x="104" y="60" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="122" y="77" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">20</text>
+          <rect x="140" y="60" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="158" y="77" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">26</text>
+          <rect x="190" y="60" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="208" y="77" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">22</text>
+          <rect x="226" y="60" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="244" y="77" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">30</text>
+          <text x="92" y="103" text-anchor="end" font-size="10.5" fill="var(--muted-foreground, #475569)">250</text>
+          <rect x="104" y="86" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="122" y="103" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">26</text>
+          <rect x="140" y="86" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="158" y="103" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">21</text>
+          <rect x="190" y="86" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="208" y="103" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">22</text>
+          <rect x="226" y="86" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="244" y="103" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">28</text>
+          <text x="92" y="129" text-anchor="end" font-size="10.5" fill="var(--muted-foreground, #475569)">400</text>
+          <rect x="104" y="112" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="122" y="129" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">20</text>
+          <rect x="140" y="112" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="158" y="129" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">21</text>
+          <rect x="190" y="112" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="208" y="129" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">29</text>
+          <rect x="226" y="112" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="244" y="129" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">NA</text>
+          <text x="92" y="169" text-anchor="end" font-size="10.5" fill="var(--muted-foreground, #475569)">520</text>
+          <rect x="104" y="152" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="122" y="169" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">28</text>
+          <rect x="140" y="152" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="158" y="169" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">29</text>
+          <rect x="190" y="152" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="208" y="169" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">24</text>
+          <rect x="226" y="152" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="244" y="169" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">24</text>
+          <text x="92" y="195" text-anchor="end" font-size="10.5" fill="var(--muted-foreground, #475569)">700</text>
+          <rect x="104" y="178" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="122" y="195" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">22</text>
+          <rect x="140" y="178" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="0.8" />
+          <text x="158" y="195" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">23</text>
+          <rect x="190" y="178" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="208" y="195" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">24</text>
+          <rect x="226" y="178" width="36" height="26" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" />
+          <text x="244" y="195" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">31</text>
+          <text x="306" y="16" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">The block of strip 1 and column block 1, in three layouts</text>
+          <text x="306" y="50" text-anchor="start" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">Dense</text>
+          <text x="306" y="65" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">a table row for each variant</text>
+          <text x="512" y="50" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">DP = [24, 24]</text>
+          <text x="512" y="65" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">DP = [24, 31]</text>
+          <text x="306" y="104" text-anchor="start" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">A tile</text>
+          <text x="306" y="119" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">one table row for the block</text>
+          <text x="512" y="104" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">DP = [24, 24, 24, 31]</text>
+          <text x="306" y="158" text-anchor="start" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">Sparse calls</text>
+          <text x="306" y="173" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">a table row for each sample with any</text>
+          <text x="512" y="158" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">d: r = [4]</text>
+          <text x="512" y="173" text-anchor="start" font-size="10.5" font-family="ui-monospace, Menlo, monospace" fill="var(--foreground, #0f172a)">   DP = [31]</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        The highlighted block has two variants and two samples, and each list on the right is one value in a table row.
+        Rows are numbered from 0 across the dataset, so <code>r = [4]</code> is the variant at position 700.
+        Sample <code>c</code> has no call here, so it has no table row under sparse calls.
+        The data is made up.
+      </div>
+    </div>
+    <p>
+      Each layout on the right turns the highlighted block into table rows differently.
+      Dense entries get one table row for each variant <em>in each column block</em>, with a list of only that block’s samples.
+      A <a href="../glossary.html#tile">tile</a> puts the whole block in one value on one table row, which is what a matrix product wants.
+      Sparse calls get one table row for each sample with any call in the block—here only <code>d</code>—so sample <code>c</code> has none.
+    </p>
+    <p>
+      None of this shows in a query.
+      Only the form that <code>schedule</code> writes names blocks, as the line under <code>grids:</code> on <a href="layouts.html#what-to-visit">the previous page</a> does (<a href="notation.html#grids">the exact rules</a>).
+    </p>
+
+    <h2 id="reading">A query reads only the blocks it needs</h2>
+    <p>
+      A file reader can skip table rows and whole fields, but it cannot skip part of a list.
+      In both file formats we use—Parquet, and Vortex (a newer columnar format)—a list over every sample is decoded whole even for one sample.
+      With column blocks, the other blocks are separate table rows, so the reader skips them.
+    </p>
+    <p>
+      We measured this on one thread with one entry field over 16,384 variants and 4,000 samples, stored in eight blocks of 500 samples.
+      Reading all eight blocks took 0.057&nbsp;s from Vortex, and one block 0.008&nbsp;s; from Parquet it took 0.247&nbsp;s and 0.030&nbsp;s <em>(Apple M5 Max, generated data, Vortex 0.99.0, DataFusion 56.0.0, files already in the operating system’s cache; <a href="../modules/storage.html#vortex">Vortex measurements</a>)</em>.
+      Those runs read test files directly: stored datasets with column blocks are designed, and not built.
+    </p>
+    <p>
+      This only helps, however, when the samples you want are stored near each other, as one cohort usually is.
+      A hundred samples picked at random from 100,000 fall across nearly all 25 column blocks, so almost every block is still read.
+    </p>
+    <p>
+      Nor do sparse calls need column blocks for this.
+      The calls of a VDS are stored sample by sample within a strip, so those of one sample are already together there.
+    </p>
+    <p>
+      The cheapest block to read is one that is not stored.
+      A block where every value is the <a href="layouts.html#what-a-layout-says">fill</a> needs no table rows at all, so a matrix in which only blocks near the diagonal matter, as often with LD (how strongly two variants are correlated), stores only those, as Hail&nbsp;2’s BlockMatrix can.
+      Whether the rest reads as 0 or as <code>NA</code> is the choice of whoever stores it, and leaving out zeros <a href="why-layouts.html#zeros-left-out">assumes that no data is missing</a>.
+      This is designed for matrices and not built.
+    </p>
+
+    <h2 id="tasks">A task is a box of blocks</h2>
+    <p>
+      A <a href="../glossary.html#task"><em>task</em></a> is the unit of work that one thread runs.
+      In Hail&nbsp;2 a task works on a partition, so it always takes some variants and every sample.
+      When entries are stored in blocks, a task is no longer tied to that shape: it can take any range of strips by any range of column blocks, which we call a <a href="../glossary.html#box"><em>box</em></a>.
+    </p>
+    <p>
+      The shape matters because of what a task needs besides its entries.
+      The figure below shows three boxes with the same number of entries, so each has equally many cells to read.
+      What differs is how much each needs for its samples and for its variants.
+      Taking every sample and taking one column block are the two extremes, and between them lie all the boxes that are cut both ways.
+    </p>
+    <div class="figure">
+      <div class="figure-title">Three tasks with the same number of entries</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 620 222" width="620" height="222" role="img" aria-label="Three grids of variants down and samples across, cut into blocks. In each, a task covers the same number of blocks. The first task is two strips by every column block, the second four strips by four column blocks, and the third one a narrow range of columns by every strip. A bar along the top of each task shows what it needs for each of its samples, and a bar along its left what it needs for each of its variants. The first has the longest top bar, the third the longest left bar, and the second has two of middle length.">
+          <text x="92.0" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="var(--foreground, #0f172a)">Every sample</text>
+          <rect x="36" y="52" width="112" height="112" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1" />
+          <line x1="50" y1="52" x2="50" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="36" y1="66" x2="148" y2="66" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="64" y1="52" x2="64" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="36" y1="80" x2="148" y2="80" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="78" y1="52" x2="78" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="36" y1="94" x2="148" y2="94" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="92" y1="52" x2="92" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="36" y1="108" x2="148" y2="108" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="106" y1="52" x2="106" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="36" y1="122" x2="148" y2="122" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="120" y1="52" x2="120" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="36" y1="136" x2="148" y2="136" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="134" y1="52" x2="134" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="36" y1="150" x2="148" y2="150" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <rect x="36" y="80" width="112" height="28" fill="var(--chart-1, #2563eb)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" fill-opacity="0.3" />
+          <rect x="36" y="38" width="112" height="8" fill="var(--chart-3, #d97706)" stroke="var(--chart-3, #d97706)" stroke-width="1" fill-opacity="0.5" />
+          <rect x="22" y="80" width="8" height="28" fill="var(--chart-2, #0d9488)" stroke="var(--chart-2, #0d9488)" stroke-width="1" fill-opacity="0.5" />
+          <text x="92.0" y="182" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">4,096 variants by 1M samples</text>
+          <text x="308.0" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="var(--foreground, #0f172a)">Cut both ways</text>
+          <rect x="252" y="52" width="112" height="112" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1" />
+          <line x1="266" y1="52" x2="266" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="252" y1="66" x2="364" y2="66" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="280" y1="52" x2="280" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="252" y1="80" x2="364" y2="80" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="294" y1="52" x2="294" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="252" y1="94" x2="364" y2="94" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="308" y1="52" x2="308" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="252" y1="108" x2="364" y2="108" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="322" y1="52" x2="322" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="252" y1="122" x2="364" y2="122" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="336" y1="52" x2="336" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="252" y1="136" x2="364" y2="136" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="350" y1="52" x2="350" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="252" y1="150" x2="364" y2="150" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <rect x="280" y="80" width="56" height="56" fill="var(--chart-1, #2563eb)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" fill-opacity="0.3" />
+          <rect x="280" y="38" width="56" height="8" fill="var(--chart-3, #d97706)" stroke="var(--chart-3, #d97706)" stroke-width="1" fill-opacity="0.5" />
+          <rect x="238" y="80" width="8" height="56" fill="var(--chart-2, #0d9488)" stroke="var(--chart-2, #0d9488)" stroke-width="1" fill-opacity="0.5" />
+          <text x="308.0" y="182" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">65,536 variants by 65,536 samples</text>
+          <text x="524.0" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="var(--foreground, #0f172a)">One column block</text>
+          <rect x="468" y="52" width="112" height="112" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1" />
+          <line x1="482" y1="52" x2="482" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="468" y1="66" x2="580" y2="66" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="496" y1="52" x2="496" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="468" y1="80" x2="580" y2="80" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="510" y1="52" x2="510" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="468" y1="94" x2="580" y2="94" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="524" y1="52" x2="524" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="468" y1="108" x2="580" y2="108" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="538" y1="52" x2="538" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="468" y1="122" x2="580" y2="122" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="552" y1="52" x2="552" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="468" y1="136" x2="580" y2="136" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="566" y1="52" x2="566" y2="164" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <line x1="468" y1="150" x2="580" y2="150" stroke="var(--muted-foreground, #475569)" stroke-width="0.5" opacity="0.5" />
+          <rect x="510" y="52" width="28" height="112" fill="var(--chart-1, #2563eb)" stroke="var(--chart-1, #2563eb)" stroke-width="1.5" fill-opacity="0.3" />
+          <rect x="510" y="38" width="28" height="8" fill="var(--chart-3, #d97706)" stroke="var(--chart-3, #d97706)" stroke-width="1" fill-opacity="0.5" />
+          <rect x="454" y="52" width="8" height="112" fill="var(--chart-2, #0d9488)" stroke="var(--chart-2, #0d9488)" stroke-width="1" fill-opacity="0.5" />
+          <text x="524.0" y="182" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">1M variants by 4,096 samples</text>
+          <rect x="36" y="204" width="10" height="10" fill="var(--chart-1, #2563eb)" stroke="var(--chart-1, #2563eb)" stroke-width="1" fill-opacity="0.5" />
+          <text x="52" y="213" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">entries of the task</text>
+          <rect x="200" y="204" width="10" height="10" fill="var(--chart-3, #d97706)" stroke="var(--chart-3, #d97706)" stroke-width="1" fill-opacity="0.5" />
+          <text x="216" y="213" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">what it needs for each sample</text>
+          <rect x="400" y="204" width="10" height="10" fill="var(--chart-2, #0d9488)" stroke="var(--chart-2, #0d9488)" stroke-width="1" fill-opacity="0.5" />
+          <text x="416" y="213" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">what it needs for each variant</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        Each grid represents a dataset of a million variants by a million samples, cut into blocks, and the boxes are not drawn to scale.
+        The bars along the top and left show how much a task needs for its samples and for its variants.
+      </div>
     </div>
 
-    <h2 id="grids">Grids</h2>
+    <h3 id="edges">The entries are the area, and the rest is along the edges</h3>
     <p>
-      A stored dimension is cut into blocks: 4,096 coordinates each, or for the variants of a VDS a stretch of the genome.
-      Blocks of rows are strips and blocks of columns are column blocks.
-    </p>
-    <p>
-      A <strong>grid</strong> is an index field from the dimension to its blocks, “block of”, which keeps order.
-      The blocks are a dimension, and so are the places in them, which are <a href="#places-in-blocks">ragged</a> in the blocks (<a href="#blocks-are-dimensions">decision</a>):
-    </p>
-    <pre><code>row    = (st, r)      r: a place in strip st
-genome = (st, p)      the same strips, cut from another dimension
-col    = (cb, c)</code></pre>
-    <ul>
-      <li><strong>A pair means one coordinate of the dimension that is cut.</strong>
-      So <code>GT[r, cb][c]</code> is over the rows and the columns, and <code>c</code> alone is over neither.
-      At full width, in <code>GT[r][c]</code>, there is no grid, and <code>c</code> is over the columns.</li>
-      <li><strong>The places of a genome are its loci.</strong>
-      Nothing is numbered again, and the extent of a strip is a stretch of the genome.</li>
-      <li><strong>Work is cut only along top-level variables.</strong>
-      A list cannot span batches or tasks, so a nested variable stays within one block, or within the box of a full-width row.</li>
-      <li><strong>Each block has a number,</strong> a field of the frame over the blocks.
-      So an expression can compare two blocks, as the one that computes <a href="matrix-products.html#symmetric-products">half of a symmetric product</a> does.</li>
-      <li><strong>A block with no row stores nothing.</strong>
-      That is how block-sparse matrices and empty strips work, with no extra metadata.</li>
-      <li><strong>Two frames meet block by block if they have the same block dimension,</strong> and place by place if they have the same grid.
-      The calls and the reference data of a VDS are in the same strips, so they meet block by block, one by its variants and the other by its loci.
-      Where the block dimensions differ, <code>schedule</code> puts a conversion in front of one of them.</li>
-      <li><strong>A filter of a blocked frame keeps the blocks</strong> and makes new places.
-      The columns it keeps are then in uneven blocks, and every frame gathered through that filter has the same ones.
-      This holds for any index field that keeps order, and for no other: after a sort there is a new grid, or none.</li>
-      <li><strong>Blocks can also be counted as the rows arrive,</strong> as the strips of <a href="matrix-products.html#strips-are-counted">a product’s stored input</a> are.
-      Where they end then depends on the run, so they have no numbers, and a result that is over them is an error.</li>
-    </ul>
-
-    <h3 id="places-in-blocks">Places in blocks</h3>
-    <p>
-      The places in a block are ragged too, and <code>schedule</code> chooses the blocks.
-      A strip of the variants may hold 4,096 of them, and the last strip fewer:
-    </p>
-    <pre><code>row          0  1  2  3  4
-block of     0  0  0  1  1        # an index field from the rows to their strips, which keeps order
-(st, r)      (0, 0)  (0, 1)  (0, 2)  (1, 0)  (1, 1)</code></pre>
-    <ul>
-      <li><strong>The structure is one index field that keeps order,</strong> from a flat dimension to an outer one.
-      A coordinate of the flat dimension is then also a pair: an outer coordinate, and its place among those that the field sends there.
-      The pairs are in the order of the flat dimension.</li>
-      <li><strong>The places are a dimension of their own,</strong> and a role over it is ragged.</li>
-      <li><strong>A <a href="#grids">grid</a> is such an index field that storage or the schedule chose.</strong>
-      The outer dimension has the blocks, and the field is “block of”.</li>
-    </ul>
-    <p>
-      Only a scheduled frame is over the places in blocks.
-      It records, for each ragged role, the roles that its extent depends on.
-      In <code>x[row_cb: cb, col_cb: cb2][row: c, col: c2]</code> both nested roles are over the places of one grid, and the record says that <code>row</code> is in <code>row_cb</code> and <code>col</code> in <code>col_cb</code>.
-      Three rules check it:
+      In one pass over the data, every way to cut it reads the same number of entries in all, since they are the area of the grid.
+      In most queries everything else belongs to one sample or to one variant, so what a task needs of it is along the edges of its box.
+      There are two kinds, and both count:
     </p>
     <ul>
-      <li><strong>In a frame,</strong> the roles that a ragged role depends on are there too, outside it in the order of storage.</li>
-      <li><strong>In a statement,</strong> a variable over places is in the same block in every input that reads it.</li>
-      <li><strong>In an output,</strong> a role over places comes with its block.
-      The way out of a block is to write to the pair, as in <code>x[(st, r)] = …</code>, which is one coordinate of the dimension that is cut.
-      The lists then have to hold <a href="notation.html#coordinates">the numbers of their places</a>.</li>
+      <li><strong>Inputs:</strong> for each sample, the phenotypes and covariates of a regression; for each variant, its annotations.
+      A task needs those of its own samples and variants in memory while it runs.</li>
+      <li><strong>Results:</strong> for each sample, a mean depth; for each variant, an allele frequency.
+      A task holds these too, and if the other dimension is cut they are only partial, so they also have to be sent and added up.</li>
     </ul>
-
-    <h2 id="decisions">Decisions</h2>
-    <div class="decision" id="blocks-are-dimensions">
-      <div class="decision-title">A block and its places are two dimensions</div>
-      <p>
-        The variables of a scheduled statement over blocks and over the places in them are ordinary ones, and the only other fact is the grid, an index field that keeps order.
-        Types, reading, writing and <a href="../modules/model.html#one-model-or-two">erasing the schedule</a> then need no rule for blocks beyond the ones for ragged roles.
-        A layout is left with one job, which is to say how a coordinate is stored.
-      </p>
-      <p>
-        <strong>Alternatives.</strong>
-        A block as a column that is not a dimension, with the places in it as a second numbering of the dimension that is cut.
-        Every field then has to say which of its nested variables are in a block, a frame with two blocks of one dimension cannot say which place is in which, and strips that are counted have no meaning.
-      </p>
-      <p>
-        <strong>Would reverse it.</strong>
-        <a href="../modules/lower.html"><code>lower</code></a> needing a rule that names a block.
-      </p>
+    <p>
+      Polygenic scores have something on both edges.
+      A score is, for each sample, the sum over variants of the sample’s allele count times a weight of that variant.
+      So 1,000 scores need 1,000 results for each sample and 1,000 weights for each variant, and at eight bytes each that is 8&nbsp;KB for either.
+      This is what the three boxes of the figure need for them, where “a million” is 2<sup>20</sup> (computed):
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Task, 4.3 billion entries</th>
+            <th>Scores of its samples</th>
+            <th>Weights of its variants</th>
+            <th>Together</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Every sample: 4,096 variants by a million samples</td>
+            <td>8.4&nbsp;GB</td>
+            <td>0.03&nbsp;GB</td>
+            <td>8.4&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>Cut both ways: 65,536 by 65,536</td>
+            <td>0.5&nbsp;GB</td>
+            <td>0.5&nbsp;GB</td>
+            <td>1&nbsp;GB</td>
+          </tr>
+          <tr>
+            <td>One column block: a million variants by 4,096 samples</td>
+            <td>0.03&nbsp;GB</td>
+            <td>8.4&nbsp;GB</td>
+            <td>8.4&nbsp;GB</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
+    <p>
+      Each extreme has one short edge, and pays for it with one that is a million long, so it needs eight times what the square box needs.
+      The long edge is also paid for in every task.
+      With 100 million variants there are about 24,000 tasks of this size, and with every sample in each they send 205&nbsp;TB of partial scores in all, twice as much as the 100&nbsp;TB of entries at a byte each.
+      The square boxes send 13&nbsp;TB, and read at most 13&nbsp;TB of weights (computed).
+    </p>
+    <p>
+      Inputs are cheaper than results, because the tasks that run on one worker can share a copy of them, while each needs running results of its own.
+      So 1,000 phenotypes for a million samples take 8&nbsp;GB once on each worker, and not once for each task.
+      That works until they no longer fit: 5,000 phenotypes take 40&nbsp;GB.
+    </p>
+
+    <h3 id="large-data">Only a box cut both ways always keeps its size</h3>
+    <p>
+      The variants always have to be cut.
+      Suppose a task had one column block and <em>every</em> variant.
+      With 100 million variants it would have 400 billion entries, which is too much work for one task: those in the table have 4 billion each.
+      And it would get longer with every variant added to the dataset.
+    </p>
+    <p>
+      Whether the samples have to be cut depends on what the query needs for each of them.
+      An allele frequency needs nothing for a sample, so a task can keep every sample and take fewer variants, and then it has nothing to send.
+      But a query with scores, phenotypes or any other large field of the samples can’t be helped that way: however few variants a task has, its edge of samples stays a million long, and it grows with every sample added.
+      Every Hail&nbsp;2 task on a MatrixTable has that shape.
+    </p>
+    <p>
+      A box cut both ways is the only one that keeps its size whatever the query needs and whichever dimension grows.
+      So the design <a href="../modules/schedule.html#tasks-are-boxes-decision">can cut along every dimension</a>, and we expect to cut both in most queries on very large data that compute or use something for each sample.
+    </p>
+    <p>
+      Cut both ways does not mean square, because the box should be longer along the dimension that needs less.
+      The mean depth of each sample needs a sum and a count, 16&nbsp;bytes, for each sample and nothing for each variant, so its box is tall.
+      On the same data the tasks would send 410&nbsp;GB in all with every sample, 26&nbsp;GB with square boxes, and 1.6&nbsp;GB with one column block by a million variants (computed), for a result of 8&nbsp;MB.
+      Even that last box is cut both ways, since there are 100 million variants.
+    </p>
+
+    <details class="deep-dive" id="measured">
+      <summary>
+        <div class="dd-head">
+          <div class="dd-title-row">
+            <span class="dd-title">Timings: on smaller data, each extreme wins some queries</span>
+          </div>
+          <div class="dd-preview">One column block was faster for a result for each sample.
+          Every sample was faster for a result for each variant, and for a filter that needs one first.</div>
+        </div>
+      </summary>
+      <div class="dd-body">
+        <p>
+          To see how the two edges behave in practice, we timed the two extremes against each other on data small enough for a task to span a dimension, or nearly so.
+          Because the prototype does not yet build column-block tasks for these queries, we ran hand-written plans, 18 tasks at a time on a laptop (Apple M5 Max, DataFusion 56.0.0), over generated entries already in memory in the shape each plan reads, which each plan goes through many times, so reading files is left out.
+          The first two queries use a million samples and 16,384 variants, while the regressions use 500,000 samples with 9,216 variants for one phenotype and 2,304 for 1,000 (<a href="../modules/schedule.html#why-cut-the-columns">all the timings</a>):
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Query</th>
+                <th>Every sample, some variants</th>
+                <th>One column block, many variants</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>The mean depth of each sample</td>
+                <td>1.95&nbsp;s; sends 4.1&nbsp;GB</td>
+                <td>0.76&nbsp;s; sends nothing</td>
+              </tr>
+              <tr>
+                <td>The same, over variants with a call rate above 0.95</td>
+                <td>1.4&nbsp;s; sends 4.1&nbsp;GB</td>
+                <td>2.6&nbsp;s; sends 0.09&nbsp;GB</td>
+              </tr>
+              <tr>
+                <td>Linear regression on one phenotype</td>
+                <td>0.7&nbsp;s; sends nothing</td>
+                <td>1.4&nbsp;s; sends 0.04&nbsp;GB</td>
+              </tr>
+              <tr>
+                <td>Linear regression on 1,000 phenotypes</td>
+                <td>8.1&nbsp;s; sends nothing; holds 4&nbsp;GB of phenotypes</td>
+                <td>9.2&nbsp;s; sends 4.5&nbsp;GB; holds 0.6&nbsp;GB of phenotypes</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The mean depth of each sample builds a result for each sample, so a task with one column block finishes its samples and sends nothing, whereas with every sample each of 256 tasks sends 16&nbsp;MB.
+          Sending is not all that is saved, because with every sample each variant updates the running results of a million samples.
+          Those do not fit in the processor’s cache (the small, fast memory in each core), so when all cores are busy the tasks wait for memory, while the running results of 4,096 samples fit.
+          A loop that goes through a few variants at a time in pieces of 4,096 samples gets most of that cache gain without column blocks (<a href="../modules/schedule.html#order-measured">measured</a>).
+        </p>
+        <p>
+          Adding the filter on call rate (the fraction of samples with a genotype at a variant) flips the timing, because something is needed for each variant from all of its samples before anything can be averaged for each sample.
+          A task with every sample does both in one go.
+          Tasks of one column block instead count the calls of their own samples, send the counts to be added up for each variant, and then go over the entries again, as does any box that does not span the samples.
+          If the filter were on a stored field such as <code>AF</code>, that round would not be needed.
+        </p>
+        <p>
+          Linear regression builds a result for each variant, so a task with every sample sends nothing.
+          With one column block it sends partial sums, two for each variant and phenotype.
+          But it also reads inputs for each sample, the phenotypes.
+          With one phenotype they are small, so taking every sample wins easily.
+          With 1,000 phenotypes they take 4&nbsp;GB that each worker must hold, against 0.6&nbsp;GB in column blocks for its 18 tasks (computed), and the times are close at 8.1 and 9.2&nbsp;s.
+          With more samples or phenotypes they no longer fit.
+          Then the samples have to be cut, or the phenotypes, with the entries read once for each part of them.
+        </p>
+        <p>
+          These runs tested only the extremes, or close to them: with one column block a task had every variant in the first two queries, and half of them in the regressions.
+          Boxes cut both ways have run only for matrix products, as below, and at smaller sizes of the call-rate query.
+        </p>
+      </div>
+    </details>
+
+    <h3 id="products">A matrix product is cut along three dimensions</h3>
+    <p>
+      A relatedness matrix (a number for each pair of samples, saying how alike their genomes are) takes 80&nbsp;GB for 100,000 samples, so the <em>result</em> has to be cut into pairs of column blocks.
+      Each block of the result, about 130&nbsp;MB, needs two column blocks of genotypes across every strip, leaving three dimensions to cut: the samples on one side of the pair, the samples on the other, and the variants.
+      The trade is the same: a longer box along the variants sends fewer partial results, while a wider box along the samples uses each genotype block it reads for more of the result.
+    </p>
+    <p>
+      This runs in the prototype.
+      Above about 23,000 samples it writes the standardized genotypes (each variant’s allele counts, shifted and scaled) as temporary tiles of 256 variants by 4,096 samples, and multiplies them in boxes of up to 4 by 4 blocks of the result and 64 strips by default.
+      Below that size the result fits in memory, so nothing is stored.
+    </p>
+    <p>
+      In the design, a dataset already stored in column blocks can be used as it is with nothing written again, so Hail&nbsp;2’s step from a MatrixTable to a BlockMatrix could often disappear (<a href="matrix-products.html">matrix products</a>).
+      That part is not built.
+    </p>
+
+    <h3 id="choosing">The box depends on the query, so storage has to allow any</h3>
+    <p>
+      Because the right box depends on the query, in the design <code>schedule</code>, the pass that decides how work is divided, sizes the box for each one (<a href="../modules/schedule.html#tasks-are-boxes">the rule</a>).
+      It starts from one block along each dimension, or from every sample if each variant needs a result of its own before the query can go on, as a filter on call rate does.
+      Then it keeps doubling the side that most reduces what all tasks together read and send, until a task would be too long or hold too much memory.
+      What is read counts as well as what is sent, so large inputs shape the box as large results do, although a byte sent counts twice, because it is written and read again.
+      This is designed and not built: apart from large matrix products, every task in the prototype has every sample.
+    </p>
+    <p>
+      That choice needs storage cut both ways.
+      If each variant’s entries were stored as one list, a task with a sixteenth of the samples would still decode all of them, and the sixteen tasks next to each other would each decode the same lists.
+      With column blocks, each task reads only its own blocks.
+      This, more than reading a few samples, is why stored entries will have <a href="why-layouts.html#column-blocks">column blocks</a>.
+    </p>
+    <p>
+      A query that wants whole rows can still have them by reading all the blocks of a strip.
+      In the <a href="#reading">test earlier on this page</a>, that took as long as reading whole rows from Vortex (0.057&nbsp;s), and 8% longer from Parquet.
+      The pieces of each row then have to be put next to each other, however, and we have not timed that.
+    </p>
+    <p>
+      We decided on column blocks all the same, because without them every task that takes some of the samples decodes the others too.
+      If putting rows back together turns out to be slow, the blocks get wider.
+      So only their default size is open: we expect wider blocks to make whole rows cheaper, and narrower ones to help a query that wants a few samples.
+      The measurements that will choose it are tracked in <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/full-width-or-blocked.md">an issue</a>.
+    </p>
+
+    <h2 id="cut-alike">Data that is cut in the same way combines block by block</h2>
+    <p>
+      To get a depth for every cell of a VDS, calls have to be combined with reference data, as on <a href="layouts.html#three-ways">the previous page</a>.
+      That stays inside one strip when both are cut at the same positions, because everything a strip’s variants need sits in that strip of both.
+      In our format, calls and reference data therefore share their strips, so no data moves between tasks.
+    </p>
+    <p>
+      The catch is a reference block that runs across a cut.
+      To keep strips self-contained, the dataset writer cuts any such block in two there.
+      Below is sample <code>d</code> from <a href="layouts.html#three-ways">the previous page</a> as the prototype reads it back after writing it with strip 1 starting at position 520: <code>d</code>’s second reference block, from 480 up to 700, is now two.
+    </p>
+    <pre><code>strip 0   calls      r  = [1]        DP = [28]
+          reference  lo = [1, 480]   hi = [250, 520]   DP = [30, 24]
+strip 1   calls      r  = [4]        DP = [31]
+          reference  lo = [520]      hi = [700]        DP = [24]</code></pre>
+    <p>
+      Because of that split, the variant at position 520 finds its depth, 24, without looking in strip 0.
+      The price is a few more stored reference blocks, at most one for each sample and cut.
+      This is built, and <code>to_dense_mt</code> runs this way today.
+    </p>
+    <p>
+      Hail&nbsp;2, by contrast, leaves reference blocks uncut where its partitions end, so the block covering a variant may start in an earlier partition.
+      Its <code>to_dense_mt</code> therefore runs a scan carrying each sample’s latest block from one partition to the next <em>(checked: <code>hl.scan._densify</code>, <code>vds/methods.py:52</code>)</em>.
+    </p>
+    <p>
+      Combining block by block only works when two datasets are cut at the same places.
+      When they differ, one has to be cut again to match, which takes a pass over its data.
+      The design has a step for that, and it is not built.
+    </p>
+    <p>
+      Matching cuts will also make it cheap to add samples to a VDS: they become new column blocks, and the old blocks stay as they are.
+      That needs a few more things, and is designed and not built (<a href="combiner.html#combining-vdss">combining VDSs</a>).
+    </p>
+
+    <h2 id="built">What is built</h2>
+    <ul>
+      <li><strong>A VDS is stored in strips that its calls and reference data share,</strong> and <code>to_dense_mt</code> goes strip by strip.</li>
+      <li><strong>Large relatedness products use tiles,</strong> in temporary files, and are the only queries whose tasks are cut by column block.</li>
+      <li><strong>Stored datasets have no column blocks yet,</strong> so a scan of one reads every sample.
+      What depends on them, or on blocks that are left out, is not built either.</li>
+    </ul>
+    <p>
+      The next page is on the other dimension a VDS is cut along: <a href="continuous-dimensions.html">the genome</a>, which is not a list of rows at all.
+    </p>
   </article>
 </body>
 </html>

@@ -15,13 +15,13 @@
       </div>
       <h1>Why layouts are this way</h1>
       <p class="subtitle">
-        The decisions behind <a href="layouts.html">dense, sparse and run layouts</a>, for someone who wants to question or change one.
+        The decisions behind <a href="layouts.html">dense, sparse and run layouts</a> and <a href="blocks.html">blocks</a>, for someone who wants to question or change one.
         Each has the reason, what else was considered, and what would make us change it.
       </p>
     </header>
 
     <p>
-      How a block is written in a frame is decided on <a href="blocks.html#decisions">blocks</a>, and how each format stores the lists is on <a href="../modules/storage.html#rows-as-lists"><code>storage</code></a>.
+      How each format stores the lists is decided on <a href="../modules/storage.html#rows-as-lists"><code>storage</code></a>.
     </p>
 
     <h2 id="what-a-layout-is">What a layout is</h2>
@@ -123,10 +123,16 @@
     <div class="decision" id="required-fields">
       <div class="decision-title">The compiler tracks which fields can be <code>NA</code></div>
       <p>
-        A product of two block-sparse matrices should visit only the blocks that both have.
+        The elementwise product of two block-sparse matrices, <code>x * y</code>, should visit only the blocks that both have.
         That is right only if 0 times anything is 0, and in Hail <code>0 * NA</code> is <code>NA</code>.
         So each field is either <em>required</em>, which means that it is never <code>NA</code>, or it is not, and the compiler derives this for every expression from what each function declares.
         In <code>x * y</code>, an <code>x</code> that is <code>NA</code> always decides the result, and an <code>x</code> that is 0 decides it where <code>y</code> is required.
+        The same holds the other way round, so skipping the blocks that either lacks needs both to be required.
+      </p>
+      <p>
+        A matrix product needs more, because it also adds up.
+        Its blocks can be skipped only if the aggregator, <code>dot</code> or <code>sum</code>, also declares that adding 0 changes nothing.
+        For floats neither does today, since <code>-0.0 + 0.0</code> is <code>0.0</code>.
       </p>
       <p>
         Hail&nbsp;2 tracks the same for its types, a BlockMatrix’s elements included <em>(checked: <code>TypeWithRequiredness.scala:691</code>)</em>.
@@ -142,21 +148,34 @@
         Too few fields turning out to be required for any plan to gain from it.
       </p>
     </div>
-    <div class="decision open" id="zero-times-nan">
-      <div class="decision-title">Open: whether a zero block can be skipped where the other matrix has <code>NaN</code></div>
+    <div class="decision" id="zeros-left-out">
+      <div class="decision-title">Zeros are left out only of data that has nothing missing</div>
       <p>
-        Knowing that a field is never <code>NA</code> settles products of integers.
-        In floating point, <code>0 * NaN</code> and <code>0 * inf</code> are <code>NaN</code>, so skipping a zero block can still turn a <code>NaN</code> into 0.
-        Hail&nbsp;2 skips the block in a product of two matrices, and refuses to multiply a block-sparse matrix by a number or a vector that has <code>NaN</code> or an infinite value in it <em>(checked: the docs of <code>BlockMatrix</code>, and <code>blockmatrix.py:1472</code>)</em>.
+        What an operation means never depends on how its inputs are stored.
+        But skipping a zero block in a product is right only if 0 times anything is 0, and <code>0 * NA</code> is <code>NA</code>, and <code>0 * NaN</code> and <code>0 * inf</code> are <code>NaN</code>.
+        So storing a matrix with its zeros left out comes with an assumption, which the docs of every such format and method state: no data is missing, in the matrix or in whatever it is multiplied by, be it <code>NA</code>, <code>NaN</code> or an infinite value.
+        That holds in ordinary dense linear algebra, which is what this storage is for.
+        Data that can be missing is stored with its <code>NA</code>s left out instead, and that needs no assumption, because <code>NA</code> times anything is <code>NA</code>.
       </p>
       <p>
-        <strong>Options.</strong>
-        Skip the block, and document that the result there is 0.
-        It would then depend on whether a block of zeros is stored, which is otherwise never so.
-        Or never skip on a 0 in floating point, which gives up most of what block sparsity saves.
-        Or track which fields are finite as well, which is lost quickly, because a product of two finite numbers can be infinite.
-        We lean to the first, as the one exception to the rule that a layout does not change a result.
-        It is settled with <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/track-required-fields.md">the work on required fields</a>.
+        Where a field may be <code>NA</code>, the compiler sees it, since it knows <a href="#required-fields">which fields are required</a>.
+        Then it does not skip, so the plan is slower and the result is right.
+        It can’t see <code>NaN</code> or infinite values, so for those it relies on the assumption, as it relies on a file being sorted when the file says so.
+        If the assumption is false, the result is wrong, and not another meaning of the product.
+      </p>
+      <p>
+        Hail&nbsp;2 makes the same assumption in a product of two matrices <em>(checked: <code>blockmatrix.py:1472</code>)</em>.
+        Its docs say that it refuses to multiply a block-sparse matrix by a number or a vector that has <code>NaN</code> or an infinite value in it.
+        In the code we found that check for a vector <em>(<code>BlockMatrix.scala:847</code>)</em>, and for a number <code>bm * b</code> keeps the missing blocks as they are <em>(<code>blockmatrix.py:1471</code>; read, not run)</em>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Let the result be 0 wherever a zero block is not stored, and document it: then the same matrix gives two answers, depending on how it was written.
+        Never skip on a 0 in floating point, which gives up what block sparsity saves in products.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Real uses of matrices with zeros left out next to values that are <code>NaN</code> on purpose.
       </p>
     </div>
 
@@ -202,7 +221,8 @@
       <div class="decision-title">Stored entries are cut into column blocks as well as strips</div>
       <p>
         Entries are stored in blocks of some rows by some columns, where Hail&nbsp;2 cuts a MatrixTable by its rows only.
-        A query can then read a few samples without decoding the others, a result for each sample can be computed one column block at a time with nothing to merge, and a matrix product finds its tiles already stored.
+        A task can then be <a href="blocks.html#tasks">a box that is cut both ways</a> and read only its own entries, which is the only shape that keeps its size whatever the query needs and whichever dimension grows.
+        A query can also read a few samples without decoding the others, and a matrix product finds its tiles already stored.
         The default sizes are not chosen, and wait for <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/full-width-or-blocked.md">measurements of plans that need whole rows</a>.
       </p>
       <p>
@@ -213,6 +233,23 @@
         <strong>Would reverse it.</strong>
         Nothing we expect.
         If putting rows back together turns out to be slow, the blocks get wider, up to one that holds every column.
+      </p>
+    </div>
+    <div class="decision" id="blocks-are-dimensions">
+      <div class="decision-title">A block and its places are two dimensions</div>
+      <p>
+        The variables of a scheduled statement over blocks and over the places in them are ordinary ones, and the only other fact is the grid, an index field that keeps order.
+        Types, reading, writing and <a href="../modules/model.html#one-model-or-two">erasing the schedule</a> then need no rule for blocks beyond the ones for ragged roles.
+        A layout is left with one job, which is to say how a coordinate is stored.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A block as a column that is not a dimension, with the places in it as a second numbering of the dimension that is cut.
+        Every field then has to say which of its nested variables are in a block, a frame with two blocks of one dimension cannot say which place is in which, and strips that are counted have no meaning.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        <a href="../modules/lower.html"><code>lower</code></a> needing a rule that names a block.
       </p>
     </div>
   </article>

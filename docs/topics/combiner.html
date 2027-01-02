@@ -181,6 +181,7 @@ Ref1 [genome, sample] = Ref.{DP, …}[p, s]</code></pre>
       An output block is an input block with its column block number shifted.
       With matching edges the task has nothing to do but copy it, and with a format in which two datasets can share a file, not even that.
       Then adding samples writes only the new blocks and a new rows frame.
+      Hail&nbsp;2 writes every row again, because a row’s entries are in one array, and renumbers the alleles in each call’s <code>LA</code> <em>(checked: <code>combine.py:459</code>)</em>.
     </p>
     <p>
       As for <a href="../modules/schedule.html#concatenated">any concatenation</a>, column blocks are not filled up, so 10 cohorts of 1,000 samples leave short blocks.

@@ -450,7 +450,7 @@ one length for each sample   2 1 3                # or where each list starts: 0
       Vortex fails where a sum overflows, and DataFusion and Hail&nbsp;2 wrap around.
       Its authors accept the difference for now <em>(checked: <code>vortex-datafusion/src/convert/exprs/mod.rs</code>, <code>DefaultExpressionConverter</code>)</em>, so our scans refuse such an expression.
       What overflow should do is <a href="expr.html#integer-overflow">open</a>.</li>
-      <li><strong>Blocks of samples cost nothing when every sample is read,</strong> in time or in size.
+      <li><strong>Blocks of samples cost little when every sample is read:</strong> nothing from Vortex, and 8% more time from Parquet.
       A plan that needs whole rows still has to put the blocks together, which was not timed.</li>
       <li><strong>A scan cannot read a part of each list,</strong> in either format.
       Vortex reads the elements from the first list it needs to the last <em>(checked: <code>vortex-layout/src/layouts/list/reader.rs:219</code>)</em>.
