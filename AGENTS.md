@@ -33,7 +33,11 @@ Only `docs/` is published, so a page links to an issue, or any other file outsid
 
 ## Decisions
 
-There is no ADR directory. A decision that spans modules is recorded on the page of the idea it concerns, as one anchored block:
+There is no ADR directory. A decision that spans modules is recorded as one anchored block.
+A page that teaches an idea gives the reason in a sentence, where the reader would ask, and links to the block.
+The blocks of an idea are together on a page for whoever questions the design, as `docs/topics/why-frames.html` has those of the frame language.
+An idea that has no such page yet keeps its blocks at the end of its own page.
+A block has:
 
 - a title that states the decision ("Keep our own expression tree");
 - one to three sentences: the context, the decision, the reason;
@@ -56,7 +60,7 @@ Planned work is recorded in two places, and each item in only one. `tools/check.
 
 | Kind | Where | When |
 | --- | --- | --- |
-| Open decision | A block on the page it concerns. | A question whose answer changes the design. |
+| Open decision | A block, with the other decisions on the same idea. | A question whose answer changes the design. |
 | Issue | `issues/<slug>.md` | A piece of work with an end: an investigation, a check, a rewrite. |
 
 When a change to the design leaves pages behind, list them in one issue, with what is superseded on each.

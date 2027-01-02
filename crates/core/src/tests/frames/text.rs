@@ -1,4 +1,10 @@
 //! What an action prints can be read back, and what cannot be read is an error that says where.
+//!
+//! The action that is read prints as the same text and has the same result. Reading goes through the
+//! constructors, and a fact of an index field that is not the one they find is an error. So a printout that
+//! leaves out a fact, a weight or a dimension fails the law. A scheduled action has the same plan too, which is
+//! tested with `lower`. What the text does not have is facts of the stored datasets: how many coordinates a
+//! stored list has, and the layout of what is stored in strips.
 
 use std::collections::BTreeMap;
 

@@ -28,7 +28,7 @@
       <strong>Tier 1</strong> (pure planning: no plans, no execution).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="../topics/frames.html"><code>frames</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
@@ -130,7 +130,7 @@ F [row] = { mean_z[r] &lt;- mean(Z1.z[r, c1]) }</code></pre>
       So stopping early costs work and is never wrong.
     </p>
     <p>
-      Any body can be moved this way, because the index field of a Filter is <a href="frames.html#facts">never <code>NA</code></a>.
+      Any body can be moved this way, because the index field of a Filter is <a href="../topics/notation.html#facts">never <code>NA</code></a>.
       A gather through a Lookup could move only through a body that is strict in what it reads there, or with a test that the index is defined (<a href="../topics/algebra.html#never-na">why</a>).
     </p>
     <h4 id="reading-through-copies">Frames that only copy</h4>
@@ -188,7 +188,7 @@ N1 [row, grp1] = { n[r, C3.at[c1]] &lt;- sum(n_alt_alleles(E.GT[r, C2.up[c1]])) 
 
     <h3 id="map-into-lines">A map below a choice</h3>
     <p>
-      When a dense call is made from a <a href="frames.html#lines">stored call or a reference block</a>, a map often follows it, such as the number of alternate alleles.
+      When a dense call is made from a <a href="../topics/continuous-dimensions.html#lines">stored call or a reference block</a>, a map often follows it, such as the number of alternate alleles.
       <code>first</code> only chooses a value and does not change it, so the map can be applied to each line:
     </p>
 <pre><code># as emitted

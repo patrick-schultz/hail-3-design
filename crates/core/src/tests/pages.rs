@@ -106,12 +106,17 @@ impl Example {
                 vec![&exon],
                 vec![("start", Int32), ("end", Int32), ("size", Int32)],
             ),
-            // What `python/examples/one_query.py` writes.
+            // What `python/examples/one_query.py` writes, and a gene for each row.
             (
                 &mt,
                 "rows",
                 vec![&position],
-                vec![("position", Int32), ("rsid", Str), ("AF", Float64)],
+                vec![
+                    ("position", Int32),
+                    ("rsid", Str),
+                    ("AF", Float64),
+                    ("gene", Str),
+                ],
             ),
             (&mt, "cols", vec![&person], vec![("s", Str), ("pop", Str)]),
             (

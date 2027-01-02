@@ -28,7 +28,7 @@
       One general statement replaces a list of node kinds, and <a href="../modules/lower.html#risks"><code>lower</code></a> dispatches on its form.
       This holds for everything that is built, with <a href="../modules/lower.html#risks">three exceptions</a>; a reduction with <code>for every</code> is not.
       If the dispatch grows past what a person can follow, the change is not local: it touches <code>frames</code>, <code>schedule</code>, <code>lower</code>, <code>model</code> and <code>hail2</code>.
-      The fallback is fewer, more specific nodes, down to the whole-dataset design kept at the tag <code>whole-dataset-nodes</code> (<a href="../modules/frames.html#frames-first">frames first</a>).
+      The fallback is fewer, more specific nodes, down to the whole-dataset design kept at the tag <code>whole-dataset-nodes</code> (<a href="why-frames.html#frames-first">frames first</a>).
       The next test is the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/alleles-as-a-dimension.md">alleles as a dimension</a>.</li>
       <li><strong>Nothing has run against an object store.</strong>
       Datasets and exchanges were on a local disk, where a request costs almost nothing.

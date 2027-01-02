@@ -21,7 +21,7 @@
 
     <p>
       No other page needs this one to be understood.
-      It is here for two uses: to check that a rewrite is correct, and to see whether the <a href="../modules/frames.html">frame IR</a> is missing an operation.
+      It is here for two uses: to check that a rewrite is correct, and to see whether the <a href="frames.html">frame IR</a> is missing an operation.
       The words of category theory stay on this page.
     </p>
 
@@ -140,7 +140,7 @@
     <p>
       A map out of <code>X₁ + X₂</code> is the same as a pair of maps, one out of each part.
       This is the universal property of the sum.
-      So a field with several <a href="../modules/frames.html#lines">lines</a> is one whose iteration space is a sum, written as one equation per part.
+      So a field with several <a href="continuous-dimensions.html#lines">lines</a> is one whose iteration space is a sum, written as one equation per part.
       It needs no Concat to be written.
       The iteration space of a whole statement is the sum of those of its lines, and each part is pushed to one field.
     </p>
@@ -265,7 +265,7 @@ P1 [gene] = { x[g] = S.x[g] * T.score[g] }</code></pre>
     <h3 id="skipping-na">Aggregators that see <code>NA</code></h3>
     <p>
       The laws need the same conditions for an aggregator that skips <code>NA</code> and for one that sees it, such as <code>collect</code> and <code>first</code>.
-      The second kind is <a href="../modules/frames.html#na-as-a-value">defined by the first</a>: it is the skipping aggregator given <code>{x}</code>, which is never <code>NA</code>.
+      The second kind is <a href="why-frames.html#na-as-a-value">defined by the first</a>: it is the skipping aggregator given <code>{x}</code>, which is never <code>NA</code>.
       So wrapping is a body that is not strict, and two rewrites hold only for an aggregator that skips <code>NA</code>:
     </p>
     <ul>
@@ -279,14 +279,14 @@ P1 [gene] = { x[g] = S.x[g] * T.score[g] }</code></pre>
     <h3 id="order">Order</h3>
     <p>
       An aggregator that is only associative, such as <code>collect</code>, sees the values that land on one coordinate in their dimension’s order.
-      Every law still holds except that pushes compose only if the first map <a href="../modules/frames.html#facts">keeps order</a>.
+      Every law still holds except that pushes compose only if the first map <a href="notation.html#facts">keeps order</a>.
       With arbitrary maps and an aggregator that builds lists, composing them gave a different result in 5,575 of 20,000 cases with maps that are never <code>NA</code>, and in none, with <code>NA</code> or without, when the first map kept order.
       That is why keeping order is one of the facts recorded about an index field.
     </p>
 
     <h2 id="ragged-dimensions">Ragged dimensions</h2>
     <p>
-      A <a href="../modules/frames.html#ragged">ragged</a> dimension, such as the alleles of a variant, is a family of sets: <code>allele(r)</code> for each row <em>r</em>.
+      A <a href="alleles-as-a-dimension.html#ragged">ragged</a> dimension, such as the alleles of a variant, is a family of sets: <code>allele(r)</code> for each row <em>r</em>.
       The header of a frame is then a <strong>context</strong>, in which the dimension of a later role can depend on earlier coordinates:
     </p>
     <pre><code>[r: row, s: sample, a: allele(r)]        # its points: a row, a sample, and an allele of that row</code></pre>
@@ -371,7 +371,7 @@ P1 [gene] = { x[g] = S.x[g] * T.score[g] }</code></pre>
       <li><strong>Cutting the parent into blocks cuts the family.</strong>
       A family over <code>A + B</code> is one over <em>A</em> and one over <em>B</em>.</li>
       <li><strong>Reducing the places and then the parents is one reduction,</strong> also for an aggregator that depends on order, because the map to the parent keeps order.</li>
-      <li><strong>The <a href="../modules/frames.html#facts">facts</a> about an index field mean what they did,</strong> with a coordinate of a ragged dimension being its parent and its place together.
+      <li><strong>The <a href="notation.html#facts">facts</a> about an index field mean what they did,</strong> with a coordinate of a ragged dimension being its parent and its place together.
       If the map of the parents is one-to-one, and so is the field under each parent, then the whole is.
       For keeping order, the map of the parents has to keep order and be one-to-one.</li>
       <li><strong>A child cannot outlive its parent.</strong>
@@ -386,7 +386,7 @@ P1 [gene] = { x[g] = S.x[g] * T.score[g] }</code></pre>
 
     <h2 id="constructors">The constructors</h2>
     <p>
-      Each <a href="../modules/frames.html#lookup-and-join">dimension constructor</a> is a standard construction on finite sets:
+      Each <a href="notation.html#lookup-and-join">dimension constructor</a> is a standard construction on finite sets:
     </p>
     <div class="table-wrap">
       <table>

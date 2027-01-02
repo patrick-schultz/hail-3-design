@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fields, dimensions and frames · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / The ideas</div>
+      </div>
+      <h1>Fields, dimensions and frames</h1>
+      <p class="subtitle">
+        The one kind of data in Hail&nbsp;3, and the two kinds of operation on it.
+      </p>
+    </header>
+
+    <p>
+      In Hail&nbsp;3 every dataset is made of one kind of data: fields over dimensions.
+      Every query is made of two kinds of operation: one computes fields, and the other makes or connects dimensions, and records the connection in an index field.
+      Because nothing else connects two dimensions, every join is written out where the compiler can see it.
+      This page builds that language on one small example, five variants and four samples, that you can check by hand.
+    </p>
+
+    <h2 id="one-idea">Hail&nbsp;2 has an operation for each kind of data</h2>
+    <p>
+      Hail&nbsp;2’s IR has a separate set of whole-dataset operations for each type: 34 for Tables, 31 for MatrixTables and 12 for BlockMatrices <em>(counted in <code>TableIR.scala</code>, <code>MatrixIR.scala</code> and <code>BlockMatrixIR.scala</code> of 0.2.140)</em>.
+      Many repeat one idea across scopes, so a MatrixTable alone has a filter for rows, one for columns and one for entries.
+      The types do not stay separate, either: early in compilation every MatrixTable operation becomes a Table operation with each row’s entries in an array <em>(checked: <code>LoweringPipeline.scala:57</code>)</em>.
+      That fixes how entries are laid out and split, by rows, before any pass could choose another way.
+    </p>
+    <p>
+      We want a small language that does not say how data is laid out: about a dozen operations in the design, one of which does all the computing.
+      The rest of this page builds it.
+    </p>
+
+    <h2 id="dimensions-and-fields">A field says which dimensions it varies along</h2>
+    <p>
+      A <a href="../glossary.html#dimension"><strong>dimension</strong></a> is something fields vary along: here <code>row</code> for variants and <code>col</code> for samples.
+      A <a href="../glossary.html#field"><strong>field</strong></a> says which dimensions it varies along, and nothing else tells a row field from an entry field.
+      Below is our example’s MatrixTable: a name, its dimensions in square brackets, and its fields in braces (<code>AF</code> is alternate-allele frequency, <code>gene</code> the variant’s gene, <code>s</code> and <code>pop</code> sample ID and population, and <code>DP</code> read depth, how many sequencing reads cover the site in that sample):
+    </p>
+    <pre><code>rows    [row]      {position, AF, gene}
+cols    [col]      {s, pop}
+entries [row, col] {GT, DP}</code></pre>
+    <p>
+      Each line is a <a href="../glossary.html#frame"><strong>frame</strong></a>: the fields that vary along exactly the same dimensions.
+      Hail&nbsp;2’s types then differ only in what is in the brackets.
+      A MatrixTable is the three frames above, which share <code>row</code> and <code>col</code>; a Table is a frame over one dimension, and a BlockMatrix is a single field over two.
+      Globals would fit the same way, as a frame with empty brackets over no dimension (designed, not built).
+      Because the brackets only name dimensions, nothing stops at two: a field over variants, samples and alleles needs one more label, and one over variants and phenotypes needs another, with no new type.
+      (What is built so far has at most two.)
+    </p>
+    <p>
+      A Table is a frame, but a frame is not a table in storage or in the engine.
+      Which fields sit together in a frame never changes what a query means, so what the engine sees as one table is decided later, by <code>schedule</code>, which can put several frames into one.
+    </p>
+
+    <h2 id="fields-are-total">A field has a value everywhere, and the value may be missing</h2>
+    <p>
+      A field has a value at every combination of coordinates of its dimensions.
+      That value can be missing, written <code>NA</code>, as in Hail&nbsp;2, but there is no second kind of nothing.
+      In Hail&nbsp;2 an entry can also be <em>filtered</em>, which differs from one whose fields are <code>NA</code>.
+      Here the layer that emulates Hail&nbsp;2 keeps an ordinary Boolean field saying which entries exist and uses it in aggregations, so users see what they see in Hail&nbsp;2 (<a href="../modules/hail2.html#entry-filtering">entry filtering</a>; <code>filter_entries</code> is not built yet).
+    </p>
+    <p>
+      Every operation therefore follows one rule for missing values, and a stored dataset that leaves values out, as a VDS does, differs in how it is stored and not in what it means (<a href="why-frames.html#total-fields">the alternatives</a>).
+    </p>
+
+    <h2 id="what-a-dimension-is">A dimension is an ordered list with an identity</h2>
+    <p>
+      A dimension is an ordered list of <em>coordinates</em>, such as the variants in the dataset.
+      Every frame along it refers to that same dimension, so the compiler knows <code>rows</code> and <code>entries</code> line up: both say <code>row</code>, and nobody compares positions or alleles to match a variant’s <code>AF</code> with its calls.
+      In Hail&nbsp;2 all fields of one MatrixTable line up this way; here it holds for any frames over the same dimension, whichever dataset they belong to.
+    </p>
+    <p>
+      A dimension can still have a <em>key</em>: fields it is sorted by, as <code>position</code> sorts <code>row</code> in our example.
+      That order lets a lookup or join find a coordinate by its key.
+      But the key is not what tells coordinates apart, because as in Hail&nbsp;2, two rows may have the same key and still be two coordinates, like two variants at one position.
+      A dimension may also have no key at all.
+      Take <code>col</code>: the samples stay in the order they came in, as a MatrixTable’s columns do in Hail&nbsp;2, and the column key <code>s</code> does not sort them.
+      So to the frame language <code>col</code> has no key, and <code>s</code> is an ordinary field.
+    </p>
+    <p>
+      With equal keys or none, only the order tells coordinates apart, so a coordinate is a place in the list.
+      But unlike an array index, that place is not a number a query can use: after a filter, a row’s number depends on how many rows before it were kept, and finding it takes a pass over the data.
+      So a query that wants row numbers must ask for them to be computed, as <code>add_row_index</code> does in Hail&nbsp;2 (<a href="why-frames.html#coordinates-are-opaque">decision</a>).
+      That operation is not built yet.
+    </p>
+    <p>
+      Not every dimension is a list, however.
+      The genome is a dimension too: a continuous stretch rather than a list of coordinates, with <a href="continuous-dimensions.html">a page of its own</a>.
+    </p>
+
+    <h3 id="same-dimension">Filtering twice gives two dimensions</h3>
+    <p>
+      Each filter makes a new dimension, even when two are written alike.
+      So after <code>a = mt.filter_rows(mt.AF &lt; 0.01)</code> and <code>b = mt.filter_rows(mt.AF &lt; 0.01)</code>, a field of <code>b</code> cannot be used in <code>a.annotate_rows</code>.
+      Hail&nbsp;2 rejects that too, so a user sees nothing new.
+    </p>
+    <p>
+      Still, those two filters plainly keep the same rows, so why not treat them as one dimension?
+      Because the compiler would have to prove from the text of two conditions that they keep the same rows, when the fields they read may themselves be defined differently.
+      A mistake there would line up the wrong rows with no error.
+    </p>
+    <p>
+      Instead, if you want the same rows, filter once: an operation that computes fields makes no dimension, so everything computed from one filtered dataset lines up.
+      If you really have two filtered datasets, look one up from the other by key, which puts the join in the program where it can be seen (<a href="why-frames.html#new-dimension-each-call">decision</a>).
+    </p>
+
+    <h2 id="index-fields">Filters, groups, sorts and lookups connect dimensions with an index field</h2>
+    <p>
+      To see how dimensions connect, consider one task on our five-variant, four-sample MatrixTable: count the rare alternate alleles in each gene for each sample.
+      A single rare variant is seen in too few people to test by itself, so rare variants are often added up over a gene.
+      In Python that takes two calls:
+    </p>
+    <pre><code>rare = mt.filter_rows(mt.AF &lt; 0.01)
+by_gene = rare.group_rows_by('gene').aggregate(n_alt=hl.agg.sum(rare.GT.n_alt_alleles()))</code></pre>
+    <p>
+      Each call becomes a line that makes a dimension.
+      Here are those two lines in the frame language, with names shortened from what the prototype prints and the lines that read the input fields left out:
+    </p>
+    <pre><code>rare [row1] {+ up: -&gt; row (1:1, ord)} = filter(rows, AF &lt; 0.01)
+genes [row2 : key(gene)] {gene}, rare2 [row1] {+ to_group: -&gt; row2 (onto)} = group(rare, gene)</code></pre>
+    <p>
+      In the first line, <code>rare [row1]</code> is a frame over a new dimension for the kept variants.
+      The braces with a plus mean all the fields of <code>rows</code> plus one more, <code>up</code>, an <a href="../glossary.html#index-field"><strong>index field</strong></a> whose value at each kept variant is the variant it was in <code>row</code>.
+      The second line makes two frames: <code>genes</code>, over a new dimension <code>row2</code> with one coordinate per gene and <code>gene</code> as its key, and <code>rare2</code>, which is <code>rare</code> plus another index field, <code>to_group</code>, from each kept variant to its gene.
+      The marks in parentheses are explained below.
+    </p>
+    <p>
+      An index field is like a foreign key in a database or an array of positions in NumPy, except that its type names the dimension it points into, so pointing into the wrong one fails when the query is built.
+    </p>
+    <div class="figure">
+      <div class="figure-title">Five variants, four rare ones, two genes</div>
+      <div class="svg-wrap">
+        <svg viewBox="0 0 768 244" width="768" height="244" role="img" aria-label="Five variants with their allele frequency and gene, and the number of alternate alleles that each of four samples has. Four variants are rare. An index field called up points from each of those to the variant it was. Another, to_group, points from each to its gene. F has a count for each of the two genes and each sample.">
+          <text x="58" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">entries</text>
+          <text x="58" y="32" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">[row, col]</text>
+          <text x="220" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-1, #2563eb)">rows</text>
+          <text x="220" y="32" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">[row]</text>
+          <text x="410" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-2, #0d9488)">rare</text>
+          <text x="410" y="32" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">[row1]</text>
+          <text x="566" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">genes</text>
+          <text x="566" y="32" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">[row2]</text>
+          <text x="708" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="var(--chart-4, #7c3aed)">F</text>
+          <text x="708" y="32" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">[row2, col]</text>
+          <text x="16" y="52" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">a</text>
+          <text x="666" y="52" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">a</text>
+          <text x="44" y="52" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">b</text>
+          <text x="694" y="52" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">b</text>
+          <text x="72" y="52" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">c</text>
+          <text x="722" y="52" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">c</text>
+          <text x="100" y="52" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">d</text>
+          <text x="750" y="52" text-anchor="middle" font-size="10" fill="var(--muted-foreground, #475569)">d</text>
+          <rect x="2" y="59" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="16" y="77" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="30" y="59" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="44" y="77" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="58" y="59" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="72" y="77" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="86" y="59" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="100" y="77" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="140" y="59" width="160" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="152" y="77" text-anchor="start" font-size="10.5" fill="var(--foreground, #0f172a)">0.004</text>
+          <text x="288" y="77" text-anchor="end" font-size="10.5" fill="var(--foreground, #0f172a)">BRCA1</text>
+          <rect x="2" y="95" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1.3" stroke-dasharray="4 3" />
+          <text x="16" y="113" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">1</text>
+          <rect x="30" y="95" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1.3" stroke-dasharray="4 3" />
+          <text x="44" y="113" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">0</text>
+          <rect x="58" y="95" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1.3" stroke-dasharray="4 3" />
+          <text x="72" y="113" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">0</text>
+          <rect x="86" y="95" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1.3" stroke-dasharray="4 3" />
+          <text x="100" y="113" text-anchor="middle" font-size="10.5" fill="var(--muted-foreground, #475569)">2</text>
+          <rect x="140" y="95" width="160" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--muted-foreground, #475569)" stroke-width="1.3" stroke-dasharray="4 3" />
+          <text x="152" y="113" text-anchor="start" font-size="10.5" fill="var(--muted-foreground, #475569)">0.2</text>
+          <text x="288" y="113" text-anchor="end" font-size="10.5" fill="var(--muted-foreground, #475569)">BRCA1</text>
+          <rect x="2" y="131" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="16" y="149" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="30" y="131" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="44" y="149" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="58" y="131" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="72" y="149" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="86" y="131" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="100" y="149" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">NA</text>
+          <rect x="140" y="131" width="160" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="152" y="149" text-anchor="start" font-size="10.5" fill="var(--foreground, #0f172a)">0.002</text>
+          <text x="288" y="149" text-anchor="end" font-size="10.5" fill="var(--foreground, #0f172a)">BRCA1</text>
+          <rect x="2" y="167" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="16" y="185" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="30" y="167" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="44" y="185" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="58" y="167" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="72" y="185" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="86" y="167" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="100" y="185" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="140" y="167" width="160" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="152" y="185" text-anchor="start" font-size="10.5" fill="var(--foreground, #0f172a)">0.008</text>
+          <text x="288" y="185" text-anchor="end" font-size="10.5" fill="var(--foreground, #0f172a)">TP53</text>
+          <rect x="2" y="203" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="16" y="221" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="30" y="203" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="44" y="221" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="58" y="203" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="72" y="221" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="86" y="203" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="100" y="221" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="140" y="203" width="160" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-1, #2563eb)" stroke-width="1.3" />
+          <text x="152" y="221" text-anchor="start" font-size="10.5" fill="var(--foreground, #0f172a)">0.001</text>
+          <text x="288" y="221" text-anchor="end" font-size="10.5" fill="var(--foreground, #0f172a)">TP53</text>
+          <rect x="366" y="59" width="88" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" />
+          <text x="410" y="77" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">kept</text>
+          <line x1="366" y1="73" x2="309.0" y2="73.0" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <polygon points="302,73 310.0,68.8 310.0,77.2" fill="var(--chart-2, #0d9488)" />
+          <rect x="366" y="131" width="88" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" />
+          <text x="410" y="149" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">kept</text>
+          <line x1="366" y1="145" x2="309.0" y2="145.0" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <polygon points="302,145 310.0,140.8 310.0,149.2" fill="var(--chart-2, #0d9488)" />
+          <rect x="366" y="167" width="88" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" />
+          <text x="410" y="185" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">kept</text>
+          <line x1="366" y1="181" x2="309.0" y2="181.0" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <polygon points="302,181 310.0,176.8 310.0,185.2" fill="var(--chart-2, #0d9488)" />
+          <rect x="366" y="203" width="88" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-2, #0d9488)" stroke-width="1.3" />
+          <text x="410" y="221" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">kept</text>
+          <line x1="366" y1="217" x2="309.0" y2="217.0" stroke="var(--chart-2, #0d9488)" stroke-width="1.5" />
+          <polygon points="302,217 310.0,212.8 310.0,221.2" fill="var(--chart-2, #0d9488)" />
+          <text x="334" y="62" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-2, #0d9488)">up</text>
+          <rect x="532" y="95.0" width="68" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="566" y="113.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">BRCA1</text>
+          <rect x="532" y="185.0" width="68" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="566" y="203.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">TP53</text>
+          <line x1="454" y1="73" x2="524.7" y2="106.0" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+          <polygon points="531,109.0 522.0,109.4 525.5,101.8" fill="var(--chart-4, #7c3aed)" />
+          <line x1="454" y1="145" x2="524.7" y2="112.0" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+          <polygon points="531,109.0 525.5,116.2 522.0,108.6" fill="var(--chart-4, #7c3aed)" />
+          <line x1="454" y1="181" x2="524.2" y2="197.4" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+          <polygon points="531,199.0 522.3,201.3 524.2,193.1" fill="var(--chart-4, #7c3aed)" />
+          <line x1="454" y1="217" x2="524.2" y2="200.6" stroke="var(--chart-4, #7c3aed)" stroke-width="1.5" />
+          <polygon points="531,199.0 524.2,204.9 522.3,196.7" fill="var(--chart-4, #7c3aed)" />
+          <text x="497" y="62" text-anchor="middle" font-size="11" font-weight="700" fill="var(--chart-4, #7c3aed)">to_group</text>
+          <rect x="652" y="95.0" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="666" y="113.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="680" y="95.0" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="694" y="113.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="708" y="95.0" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="722" y="113.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="736" y="95.0" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="750" y="113.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="652" y="185.0" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="666" y="203.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="680" y="185.0" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="694" y="203.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">1</text>
+          <rect x="708" y="185.0" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="722" y="203.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">0</text>
+          <rect x="736" y="185.0" width="28" height="28" rx="5" fill="var(--card, #ffffff)" stroke="var(--chart-4, #7c3aed)" stroke-width="1.3" />
+          <text x="750" y="203.0" text-anchor="middle" font-size="10.5" fill="var(--foreground, #0f172a)">1</text>
+        </svg>
+      </div>
+      <div class="figure-caption">
+        The dashed variant is too common and is filtered out; <code>entries</code> shows each sample’s alternate-allele count.
+        Follow the arrows: <code>up</code> from a kept variant to what it was, <code>to_group</code> from it to its gene.
+        <code>F</code> is computed below, and the data is made up.
+      </div>
+    </div>
+    <p>
+      Four operations run today and make index fields; three create a new dimension, while Lookup points into an existing one:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Operation</th>
+            <th>What it makes</th>
+            <th>Its index field</th>
+            <th>In Hail&nbsp;2</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Filter</strong></td>
+            <td>The coordinates where a condition holds, as a new dimension</td>
+            <td><code>up: -&gt; row (1:1, ord)</code>, from each one that is kept to the one it was</td>
+            <td><code>filter_rows</code>, <code>filter_cols</code></td>
+          </tr>
+          <tr>
+            <td><strong>Group</strong></td>
+            <td>One coordinate for each distinct value of some fields</td>
+            <td><code>to_group: -&gt; row2 (onto)</code>, from each old coordinate to its group</td>
+            <td><code>group_rows_by</code></td>
+          </tr>
+          <tr>
+            <td><strong>Sort</strong></td>
+            <td>The same coordinates in another order</td>
+            <td><code>up: -&gt; col (1:1, onto)</code>, from each place to the one it was</td>
+            <td><code>mt.cols()</code>, which sorts by the column key</td>
+          </tr>
+          <tr>
+            <td><strong>Lookup</strong></td>
+            <td>No new dimension</td>
+            <td><code>at: -&gt;? gene</code>, from each row to the match in the other table, whose dimension is called <code>gene</code> here, or <code>NA</code></td>
+            <td><code>ht[mt.gene]</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      In the language each one works the same whichever dimension it is given, so there is one Filter for rows and columns alike.
+      The prototype runs Filter on both, but Group only on rows, and Sort only on columns or on a table without entries.
+      A join of two large tables with every pair of matches, an explode, and a union are designed the same way, as a new dimension with index fields to where its coordinates come from, and are not built (<a href="notation.html#lookup-and-join">the full list</a> says what each returns).
+      A lookup takes a table whose key has no repeats; for one that repeats, the design groups it by the key first.
+    </p>
+
+    <h2 id="through-an-index-field">You read through an index field, or write through it</h2>
+    <p>
+      Making <code>row1</code> and <code>row2</code> moved no data: <code>entries</code> is still over <code>row</code>, and nothing says that the compiler should filter the entries, or when.
+      A field gets from one dimension to another only by being read through an index field, or written through it.
+      The statement below uses both to compute our example’s result, <code>F</code>, from the calls in <code>entries</code>:
+    </p>
+    <pre><code>F [row2, col] = { n_alt[rare2.to_group[r1], c] &lt;- sum(n_alt_alleles(entries.GT[rare.up[r1], c])) }</code></pre>
+    <p>
+      Here <code>r1</code> is a kept variant and <code>c</code> a sample; they are loop variables, and the statement holds for every combination of them.
+      On the right, <code>entries.GT[rare.up[r1], c]</code> <em>reads through</em> <code>up</code>, from the kept variant to the stored one, to get its call.
+      This is what NumPy does in <code>GT[up, :]</code>, and is called a <a href="../glossary.html#gather"><strong>gather</strong></a>.
+      On the left, <code>n_alt[rare2.to_group[r1], c]</code> <em>writes through</em> <code>to_group</code>, sending the count to the variant’s gene.
+      Because several variants send to one gene, the arrow is <code>&lt;-</code> and names what combines them, <code>sum</code>.
+    </p>
+    <p>
+      Check it in the figure: sample <code>b</code> has one alternate allele at the first <code>BRCA1</code> variant and none at the third, so <code>1</code>, while the common variant in the second row does not count, because no kept variant points to it.
+      (For sample <code>d</code>, the missing call at the third variant is skipped by <code>sum</code>, giving <code>0</code>.)
+    </p>
+    <p>
+      A filter, a join and a group-by are all here as subscripts, and each subscript through an index field is a place where rows must be matched.
+      Every join is therefore visible in the program, so later passes can ask of each one whether it is needed.
+      In this query none is left: <code>schedule</code> reads a variant’s fields and its entries as one table row, so the filter and the group act on both at once.
+    </p>
+
+    <h3 id="known-facts">What is known about an index field saves work</h3>
+    <p>
+      The marks say what is known about an index field.
+      They are worked out from the operation that made it, and nobody declares them.
+      There are four facts:
+    </p>
+    <ul>
+      <li><strong><code>1:1</code>:</strong> no two coordinates point to the same place, so writing through it needs nothing to combine values.</li>
+      <li><strong><code>onto</code>:</strong> every coordinate of the dimension it points into is pointed to, so writing through it leaves no gaps.</li>
+      <li><strong><code>ord</code>:</strong> it keeps order, so sorted rows stay sorted and no sort is needed.</li>
+      <li><strong><code>-&gt;</code> rather than <code>-&gt;?</code>:</strong> it is never <code>NA</code>, so a read through it always finds something.
+      Through <code>-&gt;?</code>, a read gives <code>NA</code> where the index field is <code>NA</code>.</li>
+    </ul>
+    <p>
+      In our example <code>up</code> is <code>1:1</code> and <code>ord</code> because a filter drops rows and moves none, and it is not <code>onto</code> because nothing points to the dropped variant.
+      <code>to_group</code> is <code>onto</code> because a gene is only there if a variant has it.
+      <a href="notation.html#facts">What makes each fact true</a> lists which operation gives which fact.
+    </p>
+
+    <h2 id="the-index-statement">One kind of statement does all the computing</h2>
+    <p>
+      The line that computed <code>F</code> is an <a href="../glossary.html#index-statement"><strong>index statement</strong></a>, and it is the only kind of line that computes.
+      Read one from its left side.
+      A variable that stands there by itself is kept, so there is a result for each of its values.
+      A variable that is not there is combined over, and one that goes through an index field sends its values to where that points, as <code>r1</code> does above.
+      Wherever several values can meet, the line has <code>&lt;-</code> and an aggregator; otherwise it has <code>=</code>.
+      Here are Hail&nbsp;2 calls you already know, written as statements (names are shortened, number-type conversions are left out, and <code>found</code> is the frame that the lookup makes):
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>In Hail&nbsp;2</th>
+            <th>As a statement</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>mt.annotate_rows(odds=mt.AF / (1 - mt.AF))</code></td>
+            <td><code>odds[r] = rows.AF[r] / (1 - rows.AF[r])</code><br />
+            One value for each row.</td>
+          </tr>
+          <tr>
+            <td><code>mt.annotate_entries(x=mt.DP / mt.mean_dp)</code></td>
+            <td><code>x[r, c] = entries.DP[r, c] / cols.mean_dp[c]</code><br />
+            A column field is read at every entry of its column.</td>
+          </tr>
+          <tr>
+            <td><code>mt.annotate_rows(n=hl.agg.sum(mt.DP))</code></td>
+            <td><code>n[r] &lt;- sum(entries.DP[r, c])</code><br />
+            Combines over the columns, since <code>c</code> is not on the left.</td>
+          </tr>
+          <tr>
+            <td><code>mt.annotate_cols(dp=hl.agg.mean(mt.DP))</code></td>
+            <td><code>dp[c] &lt;- mean(entries.DP[r, c])</code><br />
+            Combines over the rows.</td>
+          </tr>
+          <tr>
+            <td><code>mt.annotate_rows(score=ht[mt.gene].score)</code></td>
+            <td><code>score[r] = ht.score[found.at[r]]</code><br />
+            Reads through the index field of a lookup.</td>
+          </tr>
+          <tr>
+            <td><code>rare.group_rows_by('gene').aggregate(…)</code></td>
+            <td><code>n_alt[rare2.to_group[r1], c] &lt;- sum(…)</code><br />
+            Writes through the index field of a group.</td>
+          </tr>
+          <tr>
+            <td>A relatedness matrix, or <code>A.T @ A</code> on a BlockMatrix</td>
+            <td><code>x[c, c2] &lt;- dot(z[r, c], z[r, c2])</code><br />
+            Combines over the rows, for every pair of columns.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      So annotating rows, columns or entries is not three operations, and neither is aggregating over rows or over columns: which it is shows in the subscripts.
+      Broadcasting is no operation either, since a column field is simply read at <code>c</code> whatever else the statement goes over.
+      The last row is a matrix product (with <code>z</code> holding the entries and <code>dot</code> the dot product), an aggregation with two column variables, which is why a BlockMatrix would need no operations of its own.
+      (The relatedness matrix runs, and operations on a BlockMatrix are not built.)
+    </p>
+    <p>
+      Because all of those operations are one kind of statement, a compiler pass, such as one that moves filters or chooses which fields to read, has one form of computation to handle beside the few operations that make dimensions, rather than one case for each of Hail&nbsp;2’s operations.
+      A statement also leaves how it runs open on purpose: it says what each value is, not in what order its variables are gone over or how the work is split among machines.
+      <a href="one-query.html#schedule"><code>schedule</code></a> decides both.
+    </p>
+    <p>
+      One thing the table above does not show is that a statement can have more than one line writing into the same field.
+      That is how the calls and the reference data of a VDS are put together, with one line for each (<a href="continuous-dimensions.html#lines">several lines for one field</a>).
+    </p>
+
+    <h2 id="costs">What this costs, and what is not built</h2>
+    <p>
+      One small language has two costs:
+    </p>
+    <ul>
+      <li><strong><code>lower</code> must recognize many special cases.</strong>
+      Because one general form covers annotations, aggregations and matrix products, the last pass has to spot each shape and produce the right plan for it.
+      It does so for what is built; if that grows too complicated, the fallback is a few more specific kinds of statement (<a href="why-frames.html#frames-first">frames first</a>).</li>
+      <li><strong>Index fields expose joins Hail&nbsp;2 never has.</strong>
+      Because Hail&nbsp;2 stores a row and its entries together, it never joins them; here those joins are visible and our passes must remove them, and a join they miss makes a plan slow, not wrong.</li>
+    </ul>
+    <p>
+      Not built yet are joins returning every pair of matches, explodes, unions, running totals (scans), and sorting in descending order.
+      Frames written by hand that need one give an error that names it.
+      From Python such a method is simply missing, as most of Hail&nbsp;2’s are (<a href="code-structure.html#built">what is built</a> has the list).
+      Designed and partly built is a dimension with a list of its own under each row, such as a variant’s alleles (<a href="alleles-as-a-dimension.html">alleles as a dimension</a>).
+    </p>
+    <p>
+      Go to <a href="notation.html">notation</a> for everything that can be written, and <a href="why-frames.html">why the frame language is this way</a> for the decisions behind it and their alternatives.
+    </p>
+
+    <h2 id="whole-example">The whole example</h2>
+    <p>
+      Here are all the frames of the example, with shorter names and only the fields that are needed.
+      The prototype first gives the filtered entries a frame of their own, which <a href="one-query.html#restrict"><code>restrict</code></a> then removes.
+      Python can aggregate <code>F</code> further, and cannot return it yet, since <code>entries()</code> is not built.
+      <code>dims:</code> lists the dimensions that are read, and <code>collect</code> asks for the result.
+    </p>
+    <pre class="unscheduled" id="gene-counts"><code>dims:
+  row : key(position)
+  col : unkeyed
+rows [row] = read mt.rows {AF, gene}
+rare [row1] {+ up: -&gt; row (1:1, ord)} = filter(rows, AF &lt; 0.01)
+genes [row2 : key(gene)] {gene}, rare2 [row1] {+ to_group: -&gt; row2 (onto)} = group(rare, gene)
+entries [row, col] = read mt.entries {GT}
+F [row2, col] = { n_alt[rare2.to_group[r1], c] &lt;- sum(n_alt_alleles(entries.GT[rare.up[r1], c])) }
+collect F</code></pre>
+  </article>
+</body>
+</html>

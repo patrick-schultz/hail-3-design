@@ -28,7 +28,7 @@
       <strong>Tier 2</strong> (plan building).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>, <a href="align.html"><code>align</code></a>, <a href="df_ext.html"><code>df_ext</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="../topics/frames.html"><code>frames</code></a>, <a href="align.html"><code>align</code></a>, <a href="df_ext.html"><code>df_ext</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
@@ -70,7 +70,7 @@ pub fn lower(action: &amp;ScheduledAction, source: &amp;dyn Source) -&gt; Result
       Plan-shape cases, one per row of the tables below: the stated form produces the stated plan, with the stated number of joins.
     </p>
     <p id="same-plan-from-the-text">
-      <strong>An action that is <a href="frames.html#scheduled-text-round-trip">read back from its printout</a> has the same plan.</strong>
+      <strong>An action that is read back from its printout has the same plan.</strong>
       The logical plans with their schemas, and the physical plans, are compared for generated scheduled actions and for generated pipelines on stored datasets.
       A printout without the cuts of a scan, a <code>fill</code>, the size of a box or the number of tasks fails the law <em>(run)</em>.
     </p>
@@ -224,7 +224,7 @@ F2 = γ[s; over(count)(weight = zip_map(if GQ &gt;= 20 then hi − lo, GQ, lo, h
 
     <h4 id="runs-that-meet">Runs that meet other runs</h4>
     <p>
-      A Lookup of <a href="frames.html#lookup-and-join">what contains a point</a>, at every point of the genome, is a list of runs too: one for each interval.
+      A Lookup of <a href="../topics/notation.html#lookup-and-join">what contains a point</a>, at every point of the genome, is a list of runs too: one for each interval.
       The intervals are a small frame, so that list is a value.
       What the reference data gives to each interval is this:
     </p>
@@ -552,7 +552,7 @@ collect F1</code></pre>
       The issue is <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/make-lower-local.md">leave no choice to <code>lower</code></a>.
       Every join in the plans was a Lookup, an index field in a subscript, or two inputs read at the same variable <em>(run on generated actions)</em>.
       Still a bet is a reduction with <code>for every</code>, and the rest is in the issue <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/raise-confidence-in-lower.md">raise confidence in <code>lower</code></a>.
-      The fallback is recorded on <a href="frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
+      The fallback is recorded on <a href="../topics/why-frames.html#frames-first"><code>frames</code></a>: fewer, more specific nodes.</li>
       <li><strong>Entries that stay sparse hold in the forms that three methods need.</strong>
       These are a reduction of calls to each sample or to each variant, one that also reads a field of the variants, a reduction of runs with a measure, runs that are grouped by the intervals they meet, and dense calls <em>(run on generated actions)</em>.
       Any other form is an error, such as two sparse lists that are lined up with each other, or sparse calls after a filter on the variants.

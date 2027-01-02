@@ -280,7 +280,7 @@ write L to ld</code></pre>
       <li>The genome is <a href="continuous-dimensions.html#filtering">filtered like the samples</a> of Canary&nbsp;1: a Filter, and a gather for the fields that span it.</li>
       <li>Hail&nbsp;2 writes the standardized matrix to a temporary file, through <code>BlockMatrix.from_entry_expr</code>.
       The layer <a href="../modules/hail2.html#temporary-files">does not copy that</a>; whether <code>z</code> is stored is for <code>schedule</code> to decide.</li>
-      <li>Dense calls have two <a href="../modules/frames.html#lines">lines</a> for one field.
+      <li>Dense calls have two <a href="continuous-dimensions.html#lines">lines</a> for one field.
       The first one that has a value for a cell decides it, even if that value is <code>NA</code>.</li>
       <li>The <code>exists</code> field of the dense matrix is left out.
       It is true exactly where a call or a reference block is.

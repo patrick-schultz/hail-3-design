@@ -22,7 +22,7 @@
 
     <h2 id="two-kinds-of-dimension">Two kinds of dimension</h2>
     <p>
-      A <a href="../modules/frames.html#what-a-dimension-is">discrete dimension</a> is a list of coordinates.
+      A <a href="frames.html#what-a-dimension-is">discrete dimension</a> is a list of coordinates.
       A <strong>continuous dimension</strong> is an ordered domain, such as the loci of a reference genome, whose points nobody lists.
       It has a key like any other, here <code>locus</code>, and it is filtered like any other (<a href="#filtering">below</a>).
       Four rules follow from not listing the points:
@@ -39,7 +39,7 @@
       In base pairs each point weighs one, so the reduction means what it would if the points were listed.
       The measure is the aggregator’s weight, and the aggregator must accept its type (<a href="../modules/aggregators.html#design-detail">scalars</a>): <code>count</code> takes base pairs but not centimorgans.</li>
       <li><strong>Reading it at the coordinates of a discrete dimension is a gather.</strong>
-      The discrete dimension has an <a href="../modules/frames.html#index-fields">index field</a> whose values are points of the continuous one, and a subscript goes through it.</li>
+      The discrete dimension has an <a href="frames.html#index-fields">index field</a> whose values are points of the continuous one, and a subscript goes through it.</li>
       <li><strong>No result depends on where the pieces are cut.</strong>
       Two equal runs that touch are the same field as their union.
       For an aggregate this is the scaling law <code>(a + b)·m = a·m ⊕ b·m</code>; for floating-point state it holds up to rounding.</li>
@@ -124,6 +124,43 @@ F [exon, sample] = { dp[G1.x_of[p], s] &lt;- mean(Ref.DP[p, s])  weight bp(p) }<
       How these lower (the <code>searchsorted</code> change of coordinates, the difference array behind <code>runs(A)</code>, clipping) is on <a href="run-groups.html">run groups</a>.
     </p>
 
+    <h2 id="lines">Several lines for one field</h2>
+    <p>
+      Parts of a frame can come from different places.
+      A field then has several lines, which are written like a function defined by several equations: the same field on the left, at different indices.
+    </p>
+    <pre><code>D [all] {s}, C1a [col] {+ to_d: -&gt; all (1:1, ord)}, C2a [sample] {+ to_d: -&gt; all (1:1, ord)} = concat(C1, C2)
+E [row, all] = {
+  DP[r, C1a.to_d[c]] = E1.DP[r, c]                               # no cell can get two values
+  DP[r, C2a.to_d[s]] = E2.DP[r, s]
+}
+
+F [variant, sample] = {
+  DP[v, s] &lt;- first(V.DP[v, s])  where V.present[v, s]           # the call if there is one
+  DP[v, s] &lt;- first(Ref.DP[R1.at[v], s])  where Ref.covered[R1.at[v], s]   # otherwise the reference
+}</code></pre>
+    <ul>
+      <li><strong>An aggregator combines the values that reach one cell,</strong> from any line of the field.
+      It is one function, so every line sends it the same types, and it sees their values in the order of the lines.
+      <code>first</code> takes the first value that was sent, even if that value is <code>NA</code>.</li>
+      <li><strong><code>=</code> is allowed only when no cell can get two values,</strong> and that has to follow from the types.
+      Each line writes every one of its variables, through one-to-one index fields, and along some dimension the lines go through different inputs of one Concat, or onto parts of a genome that are known not to overlap.</li>
+      <li><strong>A cell no line reaches</strong> has the aggregator’s empty result, or <code>NA</code> if there is no aggregator.</li>
+      <li><strong><code>where</code> is a weight of 0 or 1,</strong> as anywhere else.
+      It is needed above because fields are <a href="frames.html#fields-are-total">total</a>: without it a missing call would hide the reference value below it.</li>
+      <li><strong>A line can move along several dimensions at once,</strong> as in an outer <a href="../modules/hail2.html#unions"><code>union_cols</code></a>.</li>
+      <li><strong>A field that is scanned has one line.</strong></li>
+    </ul>
+    <p>
+      A Concat is needed only when the new dimension is wanted for itself.
+      Counting alleles per variant over two cohorts is one <code>sum</code> with two lines.
+    </p>
+    <p id="many-reads">
+      <strong>Many datasets with the same fields are one read.</strong>
+      <code>read([p1, p2, …])</code> is the Concat of the reads, and a line over it stands for one line per dataset, all alike.
+      The list of paths is data, so <a href="combiner.html#many-inputs">100,000 files</a> make the IR and the plan no larger than two do.
+    </p>
+
     <h2 id="filtering">Filtering a continuous dimension</h2>
     <p>
       A filter makes a smaller dimension, by the same constructor as for samples:
@@ -161,7 +198,7 @@ R2 [variant1] {+ up: -&gt; variant (1:1, ord)} = filter(R1, is_defined(at))</cod
     </p>
     <p>
       <strong>None of this costs anything in the plan.</strong>
-      A coordinate is <a href="../modules/frames.html#what-a-dimension-is">opaque</a>, so a point of <code>genome1</code> is stored as the locus it came from.
+      A coordinate is <a href="frames.html#what-a-dimension-is">opaque</a>, so a point of <code>genome1</code> is stored as the locus it came from.
       Then <code>G2.up</code> is the identity and takes no column, and the filter is only a clipping of runs: the larger of the two starts and the smaller of the two ends.
     </p>
     <p>
@@ -259,7 +296,7 @@ R2 [variant1] {+ up: -&gt; variant (1:1, ord)} = filter(R1, is_defined(at))</cod
       <p>
         A genome has no list of coordinates that could differ between datasets, so all of them share one, and reference data from several datasets combines with no comparison of keys.
         A dataset that covers part of it, such as one written after a filter, is on a Filter of that genome, and the index field of the Filter leads back.
-        So reference data is put together by a statement with one <a href="../modules/frames.html#lines">line</a> per dataset, all writing onto the genome: for new samples in <a href="combiner.html">the combiner</a>, and for other chromosomes in <a href="../modules/hail2.html#unions"><code>union_rows</code></a>.
+        So reference data is put together by a statement with one <a href="#lines">line</a> per dataset, all writing onto the genome: for new samples in <a href="combiner.html">the combiner</a>, and for other chromosomes in <a href="../modules/hail2.html#unions"><code>union_rows</code></a>.
       </p>
       <p>
         <strong>Alternatives.</strong>

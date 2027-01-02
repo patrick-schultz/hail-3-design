@@ -55,7 +55,7 @@ Datasets are Parquet files unless `format="vortex"` is given, which needs `uv ru
 
 `python/tests/test_pipeline.py` writes a small generated dataset and runs a pipeline over it.
 
-The IR is the frame IR: dimensions, fields, frames and one index statement (`docs/modules/frames.html`).
+The IR is the frame IR: dimensions, fields, frames and one index statement (`docs/topics/frames.html`).
 The design it replaced, about twenty whole-dataset nodes with a demand side table, is kept at the git tag `whole-dataset-nodes` as the fallback.
 
 ## Finding work

@@ -17,7 +17,7 @@ It was worked out on paper, and only its small identities and the six laws were 
   A function strict in an argument is one that sends the base point of that argument to the base point.
 - **An aggregator's states form a commutative monoid,** on which the natural numbers act, and for some aggregators the integers or the reals.
   An aggregator is a map from the first level to the second that sends `NA` to the identity.
-  One that sees `NA` is such a map after the value is wrapped (`docs/modules/frames.html#na-as-a-value`).
+  One that sees `NA` is such a map after the value is wrapped (`docs/topics/why-frames.html#na-as-a-value`).
   Such maps are the same as linear maps out of the bags of values, which is how SDQL's model comes back once we aggregate.
   [Provenance for Aggregate Queries](https://arxiv.org/abs/1101.1110) has a related construction.
 - **Taking an aggregator's result leads back to the first level, and need not keep the base point:** the result of the identity is `NA` for `max` and 0 for `sum`.
@@ -31,7 +31,7 @@ The model describes commutative aggregators.
 For one that depends on order, bags become lists, and what survives has to be worked out.
 
 1. Say how three things relate: a value that is `NA`, a value a weight of 0 keeps from being sent, and a cell nothing reaches.
-   In the model the first two are the same, unless the value was wrapped, and the last is the identity of the aggregator's state (`docs/modules/frames.html#lines`).
+   In the model the first two are the same, unless the value was wrapped, and the last is the identity of the aggregator's state (`docs/topics/continuous-dimensions.html#lines`).
 2. Derive `combine::decide` from it (`docs/modules/combine.html#design-detail`).
    An input is required if the body gives its zero wherever that input is zero, and the inputs are optional if it does so only where all of them are.
    "Strict in this argument" and "`0.0` annihilates `*`" should be one rule about two different zeros.

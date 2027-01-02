@@ -30,7 +30,7 @@ F1 [sample] = {
 }
 ```
 
-The lines of `F1` go over different variables: `deep` over the calls, and the others over the copies in them (`docs/modules/frames.html#lines-decision`).
+The lines of `F1` go over different variables: `deep` over the calls, and the others over the copies in them (`docs/topics/why-frames.html#lines-decision`).
 
 The depths are `AD[v, s, a]`, over `[variant, sample, allele]`.
 
@@ -101,7 +101,7 @@ What it costs:
 
 ### 1. A ragged dimension is written with its parents
 
-`docs/modules/frames.html#ragged` has the design, with its decision and the alternatives, and `docs/topics/notation.html#ragged` the text.
+`docs/topics/alleles-as-a-dimension.html#ragged` has the design, with its decision and the alternatives, and `docs/topics/notation.html#ragged` the text.
 The frames, the text and `model` have it, with `elements` as the only constructor.
 `restrict` and `schedule` reject a program with a ragged dimension.
 
@@ -113,7 +113,7 @@ Not part of this issue:
 
 ### 2. A call says which dimension its numbers count
 
-`docs/modules/frames.html#calls-hold-coordinates` has the design, with its decision and the alternatives, and `docs/topics/notation.html#calls` the text.
+`docs/topics/alleles-as-a-dimension.html#calls-hold-coordinates` has the design, with its decision and the alternatives, and `docs/topics/notation.html#calls` the text.
 The frames, the text and `model` have it.
 `restrict` and `schedule` reject a program with such a call.
 
@@ -134,7 +134,7 @@ Still to decide or to build:
   The alternative is a check in the lookup, which takes one more join.
 - **The kind of an allele** should be a function of two strings, `allele_kind(ref, alt)`, in place of `allele_kinds(R.alleles[r])[pos]`.
 - **Other values that hold coordinates,** such as `LA` as an `array -> allele`, and a call inside a struct. The rule is the same for each.
-- **Phasing** (`docs/modules/frames.html#phasing`), as an index field from a copy to a haplotype of its phase set:
+- **Phasing** (`docs/topics/alleles-as-a-dimension.html#phasing`), as an index field from a copy to a haplotype of its phase set:
 
   ```
   C [variant, sample, copy] {elem: -> allele, hap: ->? hap(set, sample)}
@@ -173,7 +173,7 @@ For calls with two copies `PL` is a symmetric matrix over the alleles, stored as
   ```
 
   A sum over both roles counts a heterozygote twice, which `min` does not mind and a sum of probabilities does.
-  It also needs an exception to `docs/modules/frames.html#symmetry`, under which no field is marked as symmetric.
+  It also needs an exception to `docs/topics/why-frames.html#symmetry`, under which no field is marked as symmetric.
   Here the triangle would be the layout of one short list, which is more contained than half of a large matrix.
 - **Over a `genotype` dimension** of unordered pairs of alleles, with its two alleles as index fields.
   Sums are right, and no field is symmetric.
@@ -184,7 +184,7 @@ A call with one copy has a likelihood for each allele, which neither form covers
 
 ### 6. One rule for everything ragged
 
-The places in a block, the elements of an array, the alleles of a variant and the copies of a call follow the same rule, which closes `docs/modules/frames.html#one-ragged-structure`.
+The places in a block, the elements of an array, the alleles of a variant and the copies of a call follow the same rule, which closes `docs/topics/alleles-as-a-dimension.html#one-ragged-structure`.
 Ties under a key stay a flag on the dimension, because nothing reduces over them yet.
 
 ### Hail 2 scripts
@@ -216,6 +216,6 @@ Each step moves its part of the design onto the pages:
 
 ## Done when
 
-- The design is on `docs/modules/layout.html` and `docs/modules/frames.html`, and `docs/topics/combiner.html` agrees with it.
+- The design is on `docs/modules/layout.html` and `docs/topics/alleles-as-a-dimension.html`, which is now a stub, and `docs/topics/combiner.html` agrees with it.
 - `sample_qc` runs without `n_singletons`, `n_singletons_of_kind` and `n_of_kind`, or a page says why not.
-- `docs/modules/frames.html#one-ragged-structure` is closed, and `PL` is an open decision with both forms.
+- `docs/topics/alleles-as-a-dimension.html#one-ragged-structure` is closed, and `PL` is an open decision with both forms.

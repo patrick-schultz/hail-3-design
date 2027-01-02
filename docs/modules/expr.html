@@ -29,7 +29,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>, <a href="functions.html"><code>functions</code></a>, <a href="aggregators.html"><code>aggregators</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="frames.html"><code>frames</code></a>, <a href="hail2.html"><code>hail2</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="model.html"><code>model</code></a>, <a href="lower.html"><code>lower</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="../topics/frames.html"><code>frames</code></a>, <a href="hail2.html"><code>hail2</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="model.html"><code>model</code></a>, <a href="lower.html"><code>lower</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -346,7 +346,7 @@ p &amp; q             value:  p AND q                          failed:  one of t
     <div class="decision" id="local-aggregation">
       <div class="decision-title">An expression may aggregate over an array, and over nothing else</div>
       <p>
-        An aggregation over rows, columns or entries is always a <a href="frames.html#the-index-statement">statement</a>, and a front end takes it out of the expression.
+        An aggregation over rows, columns or entries is always a <a href="../topics/frames.html#the-index-statement">statement</a>, and a front end takes it out of the expression.
         Hail&nbsp;2’s <code>xs.aggregate(f)</code> can stand anywhere: in a sort key, in a lambda, in a branch of a conditional.
         Taking it out of a branch would evaluate what <a href="#errors">the conditional guards</a>, so it stays, as one node: a statement whose only variables range over the array and its elements.
       </p>

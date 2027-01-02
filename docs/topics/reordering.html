@@ -27,7 +27,7 @@
     <pre class="unscheduled"><code>W [row1 : key*(gene)] {+ up: -&gt; row (1:1, onto)} = sort(R, gene)
 E1 [row1, col] = E.{GT}[W.up[w], c]                                # the entries follow: a gather</code></pre>
     <p>
-      <a href="../modules/frames.html#lookup-and-join">Sort</a> handles row fields only.
+      <a href="notation.html#lookup-and-join">Sort</a> handles row fields only.
       Its result <code>W</code> is stored before the entries are read, and it says which old row each new row comes from.
       Counting it gives the exact number of rows that go from each input strip to each output strip.
       So the plan for the entries needs no sampling, and one plan serves every column block and every field.

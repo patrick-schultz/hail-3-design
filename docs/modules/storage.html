@@ -27,7 +27,7 @@
       <strong>Tier 2</strong> (plan building).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="layout.html"><code>layout</code></a>, <a href="types.html"><code>types</code></a>, <a href="tiles.html"><code>tiles</code></a>, <a href="frames.html"><code>frames</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="layout.html"><code>layout</code></a>, <a href="types.html"><code>types</code></a>, <a href="tiles.html"><code>tiles</code></a>, <a href="../topics/frames.html"><code>frames</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
@@ -70,7 +70,7 @@ pub async fn write(store: Arc&lt;dyn ObjectStore&gt;, path: &amp;Path, ty: &amp;
       <code>scan</code> after <code>write</code> returns what was written.
       <code>write</code> puts <a href="#small-strips">neighbouring strips</a> of a task together for as long as whole ones fit, and splits one only if it has more than 4,096 rows.
       It keeps the <a href="../topics/combiner.html#strip-edges">strip edges of a VDS</a> as they are.
-      <code>open_many</code> presents the <a href="frames.html#many-reads">Concat</a> of its datasets, and raises if their fields differ.
+      <code>open_many</code> presents the <a href="../topics/continuous-dimensions.html#many-reads">Concat</a> of its datasets, and raises if their fields differ.
       A scan with a request equals the full scan filtered and projected by that request.
       The provider’s declared ordering and partitioning are true of what it returns.
       A dataset that would not read back is not written: lists of the wrong length and rows that are not sorted by their key are errors.
@@ -488,6 +488,35 @@ vds/reference/part-00000.parquet   # strip, col, genome lo, genome hi, DP, …  
         In separate files, as <a href="#zipped-scan">planned</a>, a new row field does not rewrite the entries, and the row fields are stored once when entries are cut into column blocks.
         The second needs a scan of our own, and so does any other layout with column blocks.
         It is decided with the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/write-the-format-pages.md">format</a>.
+      </p>
+    </div>
+    <div class="decision open" id="hail-2-files">
+      <div class="decision-title">Open: what rewrites Hail&nbsp;2 datasets into the new format</div>
+      <p>
+        Teams have large <code>.mt</code>, <code>.ht</code> and <code>.vds</code> datasets, and the prototype cannot read them.
+        We only need to rewrite such a dataset once, into the new format, and not to run queries on the old files.
+        So a conversion can be simple and read every field, and no other part of the design has to know of the old format.
+        What is open is which program does it.
+      </p>
+      <p>
+        <strong>We lean towards a reader for Hail&nbsp;2’s format in Hail&nbsp;3,</strong> used only by the conversion.
+        Each dataset describes its own encoding, so a decoder in Rust can follow that description, as Hail&nbsp;2 does.
+        Nobody then needs Hail&nbsp;2 installed to keep using their data.
+      </p>
+      <p>
+        <strong>Not worked out.</strong>
+        Which older versions of the format to support.
+        How a VDS is converted: Hail&nbsp;2 stores its calls and reference blocks by row, and the <a href="#first-format">new format</a> stores them by sample within a <a href="../glossary.html#strip">strip</a>.
+        Nothing has been built or timed.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A new export method in Hail&nbsp;2, which writes the new format.
+        It needs no decoder in Rust, but a writer in Scala, and a last release of Hail&nbsp;2 that everyone with old data has to run.
+      </p>
+      <p>
+        <strong>Would decide it.</strong>
+        A small decoder in Rust, tried on a dense dataset and a VDS, to see how much work it is.
       </p>
     </div>
 

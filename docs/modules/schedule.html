@@ -33,7 +33,7 @@
       <strong>Tier 1</strong> (pure planning: no plans, no execution).
     </p>
     <ul>
-      <li><strong>Depends on:</strong> <a href="frames.html"><code>frames</code></a>, <a href="layout.html"><code>layout</code></a>.</li>
+      <li><strong>Depends on:</strong> <a href="../topics/frames.html"><code>frames</code></a>, <a href="layout.html"><code>layout</code></a>.</li>
       <li><strong>Used by:</strong> <a href="engine.html"><code>engine</code></a>.</li>
     </ul>
 
@@ -96,7 +96,7 @@ pub fn schedule(action: &amp;Action, metadata: &amp;dyn Metadata, limits: &amp;T
       Two statements that share a relation get one box.</li>
       <li><strong>Products.</strong>
       A computed input is materialized at its smallest form, unless the box spans every column and both sides come from one strip.
-      The strips of that input are counted as its rows arrive, and the result is <a href="frames.html#any-split">the same however they are cut</a>.</li>
+      The strips of that input are counted as its rows arrive, and the result is the same however they are cut (<a href="#any-split">below</a>).</li>
       <li><strong>Cuts.</strong>
       With one strip much larger than the rest, the boxes still hold about equal bytes.
       A reduction by the leading key of a stored frame gets no group in two boxes.</li>
@@ -111,6 +111,12 @@ pub fn schedule(action: &amp;Action, metadata: &amp;dyn Metadata, limits: &amp;T
       A row aggregate used by an entry map makes no join in the full-width order, and one in the blocked order.
       An average over rows never reads a row field from a frame with several rows per variant.</li>
     </ul>
+    <p id="any-split">
+      <strong>The result of a scheduled action is the same however <a href="layout.html#grids">counted strips</a> are cut.</strong>
+      The generator picks an action over stored tiles and any split of the rows that keeps their order, with empty strips too, and <a href="model.html#one-model-or-two"><code>model</code></a> evaluates the action with it.
+      The law can fail: a statement that squares the count of each strip before adding them up gives another result for another split.
+      A result that is over the strips themselves is a type error.
+    </p>
 
     <h2 id="design-detail">Design detail</h2>
 
@@ -277,7 +283,7 @@ F4 = F3 + { mean_dp[cb, x][j] = F3.sum_dp[cb, x][j] / X1.size[][x] }</code></pre
       <li>From the rest of their metadata: coordinates per dimension, and the stored bytes of each strip and column block.
       These are sizes after compression, for dense layouts too.</li>
       <li>For each aggregator, the size of its state and whether it is commutative.</li>
-      <li>For each index field, whether it <a href="frames.html#facts">keeps order</a>.</li>
+      <li>For each index field, whether it <a href="../topics/notation.html#facts">keeps order</a>.</li>
     </ul>
     <p>
       Fills, and whether a level is dense or sparse, do not affect the choice across blocks; they govern how a level is coiterated inside one.
@@ -1199,7 +1205,7 @@ F2 [cb, strip, exon, j] = { dp[cb, strip, F1.x[cb, strip, j, p], j] &lt;- sum(F1
 F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x, j]) }</code></pre>
     <ul>
       <li><strong>When.</strong>
-      The index field that groups the rows <a href="frames.html#facts">keeps order</a>, and the rows are not already sorted by group.
+      The index field that groups the rows <a href="../topics/notation.html#facts">keeps order</a>, and the rows are not already sorted by group.
       If it does not keep order, every strip may hold every group, and the reduction is left as it is.</li>
       <li><strong>Why the results are equal.</strong>
       <a href="../topics/algebra.html#laws">Pushes compose</a>, for any aggregator, since the order is kept.
@@ -1235,7 +1241,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
 
     <h4 id="new-order">Entries in a new order</h4>
     <p>
-      After a <a href="frames.html#lookup-and-join">Sort</a> of the rows, the entries follow by a gather whose reads and writes are in different orders.
+      After a <a href="../topics/notation.html#lookup-and-join">Sort</a> of the rows, the entries follow by a gather whose reads and writes are in different orders.
       The sorted rows are marked Materialize.
       Once they are stored, the pass knows how many rows go from each input strip to each output strip, and writes the gather as one round, or as two or more with an intermediate dataset between them.
       How it chooses is on <a href="../topics/reordering.html#rounds">reordering a dataset</a>.
@@ -1243,7 +1249,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
 
     <h4 id="concatenated">Concatenated dimensions</h4>
     <p>
-      A <a href="frames.html#lookup-and-join">Concat</a> moves no data by itself, and the pass keeps it that way:
+      A <a href="../topics/notation.html#lookup-and-join">Concat</a> moves no data by itself, and the pass keeps it that way:
     </p>
     <ul>
       <li><strong>With no key, the blocks of the result are the inputs’ blocks, side by side.</strong>
@@ -1257,7 +1263,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       The last strip a task writes is usually short, because the number of rows in a key range is not known before the run.</li>
     </ul>
     <p>
-      In a statement with several <a href="frames.html#lines">lines</a> that share no input each has a schedule of its own.
+      In a statement with several <a href="../topics/continuous-dimensions.html#lines">lines</a> that share no input each has a schedule of its own.
       The statement says one thing more, whether its rows are needed in order, which decides between two kinds of union (<a href="lower.html#forms-and-plans">forms and their plans</a>).
       An aggregate over the result does not need order; a write does.
     </p>
@@ -1290,7 +1296,7 @@ F3 [cb, exon] (for every cb, exon) = { dp[cb, x][j] &lt;- sum(F2.dp[cb, strip, x
       <li><strong>More than two dimensions.</strong>
       Boxes work for any number of them, but the two orders inside a box are written for two.</li>
       <li><strong>Merging is a restructuring, not an annotation.</strong>
-      It is a small part of the regrouping that the <a href="frames.html#the-field-graph">field graph</a> would need, worked through for the <a href="../topics/walkthroughs.html">canaries</a> only.
+      It is a small part of the regrouping that the <a href="../topics/why-frames.html#the-field-graph">field graph</a> would need, worked through for the <a href="../topics/walkthroughs.html">canaries</a> only.
       A missed case is an extra join, never a wrong answer, and the fallback is to merge nothing.</li>
       <li><strong>Reducing within a strip was tested for its results only.</strong>
       On 20,000 random cases, in Python, it gave the same lists as a direct <code>collect</code>.

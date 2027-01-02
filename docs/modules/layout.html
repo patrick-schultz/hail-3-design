@@ -29,7 +29,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="types.html"><code>types</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="fibers.html"><code>fibers</code></a>, <a href="frames.html"><code>frames</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="schedule.html"><code>schedule</code></a>, <a href="storage.html"><code>storage</code></a>, <a href="align.html"><code>align</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="fibers.html"><code>fibers</code></a>, <a href="../topics/frames.html"><code>frames</code></a>, <a href="combine.html"><code>combine</code></a>, <a href="schedule.html"><code>schedule</code></a>, <a href="storage.html"><code>storage</code></a>, <a href="align.html"><code>align</code></a>, <a href="testing.html"><code>testing</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -71,7 +71,7 @@ pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the fram
     <h2 id="contract">Contract</h2>
     <ul>
       <li><code>validate</code> accepts exactly the layouts the design allows, such as those where every field has a fill if anything can be missing.
-      That a block is top-level and outside its places is checked by <a href="frames.html#places-in-blocks"><code>frames</code></a>, which knows the dimensions.</li>
+      That a block is top-level and outside its places is checked by <a href="#places-in-blocks"><code>frames</code></a>, which knows the dimensions.</li>
       <li><code>schema</code> is deterministic.
       It does not hold the fills or whether rows are missing; those stay in the layout.</li>
       <li>A field reads the same in every layout.
@@ -87,7 +87,7 @@ pub fn schema(layout: &amp;Layout) -&gt; arrow::datatypes::Schema;   // the fram
     <p>
       How values are stored varies a lot.
       Joint-called genotypes are dense, the calls of a VDS exist only where a sample differs from the reference, and reference depth is constant over long runs of loci.
-      A <a href="frames.html#fields-are-total">field is total</a> all the same: it has a value at every combination of coordinates.
+      A <a href="../topics/frames.html#fields-are-total">field is total</a> all the same: it has a value at every combination of coordinates.
       The layout says which of those values are stored, where, and what the others read as.
     </p>
 
@@ -169,7 +169,7 @@ A   [rb, cb]                     {x[r, c] fill 0.0}</code></pre>
 one sample for each call     0 0 1 2 2 2          # long runs of one number
 one length for each sample   2 1 3                # or where each list starts: 0 2 3 6</code></pre>
     <ul>
-      <li><strong>Both say the same,</strong> as they do for any <a href="frames.html#ragged">ragged</a> dimension: the first is the index field from a call to its sample, and the second counts the calls that it sends to each.
+      <li><strong>Both say the same,</strong> as they do for any <a href="../topics/alleles-as-a-dimension.html#ragged">ragged</a> dimension: the first is the index field from a call to its sample, and the second counts the calls that it sends to each.
       CF calls them an index variable and a count variable (<a href="../topics/prior-art.html">prior art</a>).</li>
       <li><strong>Both are read into the offsets of an Arrow list,</strong> which every field of the frame shares.</li>
       <li><strong>A format uses the one it reads faster.</strong>
@@ -283,7 +283,7 @@ runs,   top-level    (cb, j, lo, hi; DP) = (0, 5, 1000, 5000; 30), (0, 5, 6500, 
     </p>
     <p>
       A <strong>grid</strong> is an index field from the dimension to its blocks, “block of”, which keeps order.
-      The blocks are a dimension, and so are the places in them, which are <a href="frames.html#places-in-blocks">ragged</a> in the blocks (<a href="#blocks-are-dimensions">decision</a>):
+      The blocks are a dimension, and so are the places in them, which are <a href="#places-in-blocks">ragged</a> in the blocks (<a href="#blocks-are-dimensions">decision</a>):
     </p>
     <pre><code>row    = (st, r)      r: a place in strip st
 genome = (st, p)      the same strips, cut from another dimension
@@ -308,6 +308,36 @@ col    = (cb, c)</code></pre>
       This holds for any index field that keeps order, and for no other: after a sort there is a new grid, or none.</li>
       <li><strong>Blocks can also be counted as the rows arrive,</strong> as the strips of <a href="../topics/matrix-products.html#strips-are-counted">a product’s stored input</a> are.
       Where they end then depends on the run, so they have no numbers, and a result that is over them is an error.</li>
+    </ul>
+
+    <h4 id="places-in-blocks">Places in blocks</h4>
+    <p>
+      The places in a block are ragged too, and <code>schedule</code> chooses the blocks.
+      A strip of the variants may hold 4,096 of them, and the last strip fewer:
+    </p>
+    <pre><code>row          0  1  2  3  4
+block of     0  0  0  1  1        # an index field from the rows to their strips, which keeps order
+(st, r)      (0, 0)  (0, 1)  (0, 2)  (1, 0)  (1, 1)</code></pre>
+    <ul>
+      <li><strong>The structure is one index field that keeps order,</strong> from a flat dimension to an outer one.
+      A coordinate of the flat dimension is then also a pair: an outer coordinate, and its place among those that the field sends there.
+      The pairs are in the order of the flat dimension.</li>
+      <li><strong>The places are a dimension of their own,</strong> and a role over it is ragged.</li>
+      <li><strong>A <a href="layout.html#grids">grid</a> is such an index field that storage or the schedule chose.</strong>
+      The outer dimension has the blocks, and the field is “block of”.</li>
+    </ul>
+    <p>
+      Only a scheduled frame is over the places in blocks.
+      It records, for each ragged role, the roles that its extent depends on.
+      In <code>x[row_cb: cb, col_cb: cb2][row: c, col: c2]</code> both nested roles are over the places of one grid, and the record says that <code>row</code> is in <code>row_cb</code> and <code>col</code> in <code>col_cb</code>.
+      Three rules check it:
+    </p>
+    <ul>
+      <li><strong>In a frame,</strong> the roles that a ragged role depends on are there too, outside it in the order of storage.</li>
+      <li><strong>In a statement,</strong> a variable over places is in the same block in every input that reads it.</li>
+      <li><strong>In an output,</strong> a role over places comes with its block.
+      The way out of a block is to write to the pair, as in <code>x[(st, r)] = …</code>, which is one coordinate of the dimension that is cut.
+      The lists then have to hold <a href="layout.html#coordinates">the numbers of their places</a>.</li>
     </ul>
 
     <h3 id="dataset-bundles">A stored dataset is a list of frames</h3>
@@ -504,7 +534,7 @@ Table:         G
       </ul>
     </div>
     <ul>
-      <li><strong>The allele dimension is <a href="frames.html#ragged">ragged</a> in the rows</strong>: its extent is a function of the row (two alleles at most rows, more at multi-allelic ones).
+      <li><strong>The allele dimension is <a href="../topics/alleles-as-a-dimension.html#ragged">ragged</a> in the rows</strong>: its extent is a function of the row (two alleles at most rows, more at multi-allelic ones).
       Its dimension table is keyed by the parent dimension, <code>(rid, a)</code>, and an Arrow list’s offsets carry the ragged extent.</li>
       <li><strong><code>PL</code> and <code>LPL</code> are indexed by genotype</strong> (unordered allele pairs), a dimension derived from the allele dimension.
       Restricting alleles must remap it, as <code>number='G'</code> does in <code>local_to_global</code>.

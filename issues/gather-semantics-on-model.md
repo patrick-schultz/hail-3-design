@@ -13,4 +13,4 @@ To do:
 2. Complete the list of exceptions to "at most one correct result" (`docs/modules/model.html#correct-result`): go through the aggregators and the Hail 2 methods for choices left unspecified, and say whether a random function with a fixed seed is one.
 3. Leave on the other pages only how the module implements the statement, with a link to it.
 
-Done when a reader can learn what any frame evaluates to from the `model` page and `docs/modules/frames.html` alone.
+Done when a reader can learn what any frame evaluates to from the `model` page and `docs/topics/frames.html` alone.

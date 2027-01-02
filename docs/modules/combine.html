@@ -28,7 +28,7 @@
     </p>
     <ul>
       <li><strong>Depends on:</strong> <a href="expr.html"><code>expr</code></a>, <a href="layout.html"><code>layout</code></a>, <a href="aggregators.html"><code>aggregators</code></a>.</li>
-      <li><strong>Used by:</strong> <a href="frames.html"><code>frames</code></a>.</li>
+      <li><strong>Used by:</strong> <a href="../topics/frames.html"><code>frames</code></a>.</li>
     </ul>
 
     <h2 id="interface">Interface</h2>
@@ -176,7 +176,7 @@ out[c] = {pop = C.pop[c], n = (F.n[c] else 0i64)}</code></pre>
       In <code>mt.DP / mt.mean_dp</code> no row is missing, so both inputs are required, and <code>zip_map</code> runs over the two lists.</li>
       <li><strong>Densifying a VDS.</strong>
       Written as one map, <code>hl.if_else(present, V.DP, Ref.DP)</code> is strict in neither input, so both are optional and have to be aligned.
-      Written as two <a href="frames.html#lines">lines</a>, one that sends stored calls and one that sends reference blocks, each input is required in its own line and nothing is aligned.
+      Written as two <a href="../topics/continuous-dimensions.html#lines">lines</a>, one that sends stored calls and one that sends reference blocks, each input is required in its own line and nothing is aligned.
       So the <a href="hail2.html">Hail 2 layer</a> writes <code>to_dense_mt</code> the second way.</li>
     </ul>
 

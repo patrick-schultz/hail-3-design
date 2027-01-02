@@ -71,7 +71,7 @@ pub struct ModelBackend { /* reads stored datasets into the model, evaluates, en
 
     <h2 id="design-detail">Design detail</h2>
     <p>
-      The passes end to end are on <a href="frames.html#two-forms-and-the-passes"><code>frames</code></a>.
+      The passes end to end are on <a href="../topics/one-query.html">one query, from Python to the workers</a>.
       The sizes <code>schedule</code> needs come from stored metadata, through the adapter this module supplies.
       The plans of materialized frames run first, in dependency order, and their results are inputs to the plans that read them (<a href="schedule.html#several-readers">frames with several readers</a>).
       What happens after lowering is on <a href="../topics/physical-planning.html">physical planning</a>, with <a href="../topics/physical-planning.html#session-settings">the DataFusion settings</a> that this module makes.

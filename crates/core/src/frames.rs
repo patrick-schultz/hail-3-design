@@ -6,6 +6,21 @@
 //! builds, so a [`Frame`] is always well typed. What a frame means is what
 //! [`model`](crate::model) evaluates it to.
 //!
+//! The ideas are on `docs/topics/frames.html`, the text on `docs/topics/notation.html`, and the decisions on
+//! `docs/topics/why-frames.html`.
+//!
+//! The contract:
+//!
+//! - A line of a statement means the same whatever other lines are there.
+//! - How a scheduled frame is lowered can be told from the frame and the headers of those it reads. This is a
+//!   rule for whoever changes the IR.
+//! - Every node can be restated as statements about single fields over the same dimensions, index fields and
+//!   weights. So the frame IR holds no concept that a graph of fields would lack.
+//! - Every pass before `lower` takes frames and returns frames, and its output evaluates to the same result as
+//!   its input. None applies a set of rules to a fixed point.
+//! - The statement and the constructors are public and can be matched on, because `restrict`, `schedule`, `lower`
+//!   and `model` each handle every form.
+//!
 //! Unscheduled frames are here, and scheduled ones in the child `scheduled`. An [`Action`] prints as text
 //! that [`Action::parse`] reads back, and a [`ScheduledAction`] as text that [`ScheduledAction::parse`] does.
 //!
@@ -64,7 +79,13 @@ pub use crate::text::ParseError;
 ///
 /// Every call of a dimension constructor makes a new dimension, so two are equal if they come from
 /// the same call. A dimension of a stored dataset is the same whenever that dataset is read, and a
-/// continuous one is the same wherever its domain is, unless it is the places in the blocks of a grid.
+/// continuous one is the same wherever its domain is, unless it is the places in the blocks of a grid. The
+/// strips that a dataset is stored in, and the places in them, are named by the dataset and its version. Its rows
+/// and its genome are cut into the same strips by two grids, so the strips are one dimension and the places two.
+/// A pass that rewrites a constructor without changing its coordinates keeps the dimension.
+///
+/// Coordinates that share a key are ties, told apart only by their order. The keys are those that have at least
+/// one coordinate, so a key is gone when a filter drops all of its coordinates.
 #[derive(Clone, Debug)]
 pub struct Dimension(Arc<DimensionNode>);
 

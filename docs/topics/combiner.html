@@ -63,7 +63,7 @@ V1 [site, sample] = {
 }
 Ref1 [genome, sample] = Ref.{DP, …}[p, s]</code></pre>
     <p>
-      A <a href="../modules/frames.html#coordinates-are-opaque">coordinate is opaque</a>, and its stored form is ours to choose.
+      A <a href="why-frames.html#coordinates-are-opaque">coordinate is opaque</a>, and its stored form is ours to choose.
       Two choices here make most of the statements do nothing:
     </p>
     <ul>
@@ -96,9 +96,9 @@ Ref1 [genome, sample] = Ref.{DP, …}[p, s]</code></pre>
 
     <h2 id="many-inputs">Many inputs are one read</h2>
     <p>
-      Written out, the statements above have one <a href="../modules/frames.html#lines">line</a> per input, and there may be 100,000 of them.
+      Written out, the statements above have one <a href="continuous-dimensions.html#lines">line</a> per input, and there may be 100,000 of them.
       They are alike except for the file they read.
-      So a list of datasets with the same fields is <a href="../modules/frames.html#many-reads">one read</a>, and the list is data, like <a href="matrix-products.html#list-of-boxes">the pairs of tiles of a product</a>.
+      So a list of datasets with the same fields is <a href="continuous-dimensions.html#many-reads">one read</a>, and the list is data, like <a href="matrix-products.html#list-of-boxes">the pairs of tiles of a product</a>.
       The plan has one scan, whatever the number of files.
     </p>
     <p>

@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Why the frame language is this way · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Why the frame language is this way</h1>
+      <p class="subtitle">
+        The decisions behind <a href="frames.html">fields, dimensions and frames</a>, for someone who wants to question or change one.
+        Each has the reason, what else was considered, and what would make us change it.
+      </p>
+    </header>
+
+    <p>
+      The decisions about alleles and arrays are on <a href="alleles-as-a-dimension.html#decisions">alleles as a dimension</a>.
+      All of them are written in the <a href="notation.html">notation</a> of frames.
+    </p>
+
+    <h2 id="what-data-is">What data is</h2>
+    <div class="decision" id="dimensions-and-fields-decision">
+      <div class="decision-title">A dataset is dimensions and fields</div>
+      <p>
+        The IR defines a dataset as named dimensions plus fields that each declare the dimensions they span, as xarray does.
+        Scopes stop being special cases, a third dimension needs no new nodes, and missingness gets one precise meaning.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Fixed kinds, Table and MatrixTable, with operations named by scope.
+        Relations only, with no dimension concept, which cannot say that a row with no entries is still a row.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A required Hail operation that has no reading as fields over dimensions.
+      </p>
+    </div>
+    <div class="decision" id="total-fields">
+      <div class="decision-title">Fields are total, and <code>NA</code> is the only missing</div>
+      <p>
+        Hail&nbsp;2 has a second kind of nothing, the filtered entry.
+        The IR does not: every field has a value at every combination of its dimensions’ coordinates.
+        Hail&nbsp;2’s own representation is a nullable entry struct, which is a total field, so everything it does with filtered entries can be written with an explicit Boolean field.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Partial fields with one domain per dataset (Hail&nbsp;2), per entry field group, or per field.
+        The per-group form needed three rules about which entries exist, and the union of every group’s stored coordinates.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A use of entry filtering that an explicit field or weight cannot express, or that it makes much more expensive.
+        A survey of about seventy call sites found none (<a href="../modules/hail2.html#entry-filtering">entry filtering</a>).
+      </p>
+    </div>
+    <div class="decision" id="roles-not-positions">
+      <div class="decision-title">A frame refers to its dimensions by role, never by position</div>
+      <p>
+        Code that depends on the order of dimensions breaks silently when one is added or two are swapped.
+        A frame’s dimensions are a set of roles, a subscript is matched by the dimension its variable ranges over, and a role needs a name of its own only where a frame uses one dimension twice.
+        Index variables are local to a statement, so no name is fixed across datasets.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        An ordered list of dimensions, as in NumPy and TACO.
+        Dimension names fixed for a whole dataset and matched by spelling, as in xarray and the named-tensor proposals; a name then cannot say that two uses are the same dimension, or that two dimensions with one label differ.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+    <div class="decision" id="coordinates-are-opaque">
+      <div class="decision-title">Coordinates are opaque, and a position is computed on request</div>
+      <p>
+        We construct most dimensions ourselves and want to stay free in how their coordinates are held.
+        So the IR promises nothing about a coordinate’s value or type, and an integer position is a field a statement asks for.
+        A plain matrix gets its integers from a range key, not from a promise about every dimension.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Every dimension numbered from 0, as xarray’s positional indexing assumes.
+        In a distributed plan that costs a count of the rows ahead of each partition after every filter.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A common operation that needs positions on a keyed dimension and cannot afford the pass.
+      </p>
+    </div>
+    <div class="decision" id="keys-and-ties">
+      <div class="decision-title">A keyed dimension is unique keys, with ties under them</div>
+      <p>
+        Hail keys may repeat, a table may have no key, and order beyond the key is observable.
+        Repeated keys are ties: an innermost anonymous ragged dimension under a unique key.
+        Keys are then always unique where anything matches on them, which removes the “first match” rule, the uniqueness flag and the separate handling of <code>all_matches</code>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One flat sequence with a key that may repeat and a uniqueness flag.
+        The key as the coordinate’s identity, with a hidden tie-breaking field.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Operations on rows becoming awkward to state because every one must mention both keys and ties.
+      </p>
+    </div>
+
+    <h2 id="how-dimensions-meet">How dimensions meet</h2>
+    <div class="decision" id="new-dimension-each-call">
+      <div class="decision-title">Every constructor call makes a new dimension</div>
+      <p>
+        Two dimensions are the same if they come from one call, or are named alike by something stored: a dataset and its version, a genome, or the <code>n</code> of a Range.
+        Nothing compares how two dimensions were made, so two different ones are never taken for the same.
+        A constructor need not give the same coordinates each time, and a pass can rewrite a condition and keep its dimension.
+        Hail&nbsp;2 works this way too: combining fields of two tables that were built separately is an error, and the user writes a lookup by key.
+        How a stored dataset states its version belongs to the <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/write-the-format-pages.md">format pages</a>, which are not written.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        The same construction gives the same dimension, so that a table filtered twice by one condition lines up with itself.
+        Comparing the way a condition is written is not enough, since the fields it reads may be defined differently, and a mistake there gives a wrong answer with no error.
+        Most of the gain can be had later from a pass that merges equal frames, which is common subexpression elimination.
+        It also saves computing them twice.
+        A Lookup from a dimension into itself then becomes the identity, if its key is unique.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Users who often filter a dimension with no key twice and need the results to line up, since there no lookup can do it.
+      </p>
+    </div>
+    <div class="decision" id="shared-dimensions">
+      <div class="decision-title">Dimensions are shared, and alignment is explicit</div>
+      <p>
+        A dimension has an identity that fields refer to.
+        Fields on the same dimension combine directly; fields on different dimensions combine only through a Lookup or a Join.
+        A self-join on a key never has to be proved to be the identity, and a join over billions of coordinates is always visible in the program.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Each dataset owns its dimensions, as in Hail&nbsp;2.
+        Implicit alignment by label, as in xarray, which hides joins and has no good answer for repeated keys.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+    <div class="decision" id="index-fields-decision">
+      <div class="decision-title">Index fields are the one way a field moves between dimensions</div>
+      <p>
+        Every dimension constructor makes index fields; reading through one is a gather and writing through one is a reduce-by, and either may appear as a subscript.
+        An index field lives on a frame like any other field, so a statement that uses one has its frame as an input.
+        A join is computed once and fields are pulled through it on request.
+        The notation is the indirect Einsum of the Insum paper.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A node per relationship that carries the fields it moves: a join node, a filter node, a grouped-aggregate node.
+        A free-standing map between two dimensions, which hides the join it takes to read through it.
+        Dimensions written as expressions of others, such as <code>col1 + col2</code>, with rules for moving fields between them.
+        They say nothing that an index field does not say once it knows its constructor, and data still needs a way to move in both directions.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        <code>schedule</code> being unable to remove most of the joins that index fields make visible.
+      </p>
+    </div>
+    <div class="decision" id="lookup-into-unique-keys">
+      <div class="decision-title">A Lookup points at a coordinate, so a key with ties is grouped first</div>
+      <p>
+        <a href="#keys-and-ties">Keys are unique, also in a table with ties</a>, but there the keys are not a dimension with a name.
+        A coordinate of the table is a key and a place among its ties, so an index field has nothing to point to that means the key alone.
+        A Group by the key gives the keys a name, with an index field from each row to its key.
+        It finds no new groups, since they are the keys the table already has.
+        The front end then says with an aggregator what becomes of the ties: <code>first</code>, or <code>collect</code> for <code>all_matches</code>.
+      </p>
+      <pre><code>G [grp : key(gene)] {gene}, T1 [t] {+ to: -&gt; grp (onto, ord)} = group(T, gene)
+G1 [grp] = { score[T1.to[t]] &lt;- first(T.score[t]) }
+R1 [row] {+ at: -&gt;? grp} = lookup(R.{gene} in G)
+R2 [row] = { score[r] = G1.score[R1.at[r]] }</code></pre>
+      <p>
+        A table stored by its key is read once, by an aggregate that needs no sort and no exchange below the merge join.
+        This was checked on a plan with the aggregate put in by hand, in one partition and in three <em>(run on 56.0.0)</em>.
+        <code>schedule</code> does not accept a lookup in groups yet.
+      </p>
+      <p>
+        A lookup by the first fields of a longer key works the same way, with a Group by those fields.
+        That was not run.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A Lookup that points at a key and never at one of its ties, so that a field read through it is a list of the matches.
+        It says the same with fewer frames, but the index field then points at something that is not a coordinate, and every pass has to know that.
+        Or the keys and the ties as two roles of every table with ties, as for other <a href="alleles-as-a-dimension.html#ragged">ragged dimensions</a>.
+        A Lookup would need no Group, and every operation on rows would have to name both.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A table that is not stored by the key it is looked up by, if grouping it costs more than a join that allows repeats.
+      </p>
+    </div>
+    <div class="decision" id="intervals-are-two-fields">
+      <div class="decision-title">An interval is two fields of a key, and a Lookup allows no overlap</div>
+      <p>
+        <code>lookup(R.{locus} in X, contains)</code> takes a frame whose key is a start and an end, which is not in the interval.
+        A table of Hail&nbsp;2 that is keyed by an interval gets those two fields in the <code>hail2</code> layer.
+        An overlap is found when the plan runs, since a Lookup could only give one of the matches.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        An interval type, with ends that can be open or closed.
+        Every rule about intervals would then have four cases, for what a shift by one position already says.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Intervals over a type where the next value cannot be named, such as a float, that have to keep an end that is in them.
+      </p>
+    </div>
+    <div class="decision" id="sort-is-a-constructor">
+      <div class="decision-title">Sort is a dimension constructor of its own</div>
+      <p>
+        <code>key_by</code> and <code>order_by</code> keep every coordinate and change only their order and key.
+        Sort takes a frame over one dimension, so the entries are not part of it: they follow by a gather through the index field it makes.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A Group on the sort fields, which gives their distinct values and says nothing about the order of what is grouped.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+    <div class="decision" id="concat-points-into-the-result">
+      <div class="decision-title">Concat’s index fields point from the inputs into the result</div>
+      <p>
+        <code>union_rows</code> and <code>union_cols</code> put the coordinates of several dimensions into one.
+        Like Group, Concat gives each input an index field into the new dimension, so every index field still has one dimension it points into.
+        Keyed inputs are merged and not sorted, because they are in key order already.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One index field from the result, pointing into one of several dimensions: a second kind of index field.
+        One from the result into each input, <code>NA</code> where the coordinate came from another: then nothing says that exactly one of them is defined, and reading through them is an outer join per input.
+        A Concat of the inputs followed by a Sort, which sorts rows that are sorted.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Nothing we expect.
+      </p>
+    </div>
+    <div class="decision" id="index-field-physical-form">
+      <div class="decision-title">An index field is stored only if a coordinate of its dimension can be</div>
+      <p>
+        A stored index field holds <a href="../modules/layout.html#coordinates">the coordinate</a> of the dimension it points into, such as its key.
+        If the key repeats and the dimension has no row id, a key does not say which row is meant.
+        To store such an index field is an error that names it, since no method of the <a href="../modules/hail2.html">Hail 2 layer</a> produces one.
+        For alleles, <a href="combiner.html#la-stores-ids"><code>LA</code> stores keys</a>.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A pipeline that needs one.
+        The writer would then add a row id to the dimension.
+      </p>
+    </div>
+
+    <h2 id="how-fields-are-computed">How fields are computed</h2>
+    <div class="decision" id="one-node">
+      <div class="decision-title">One node computes: the index statement</div>
+      <p>
+        Map, zip, broadcast, reduce, scan, gather, reduce-by and the matrix product are forms of one statement in tensor index notation.
+        A statement reads its inputs through index fields, evaluates a body, and writes through index fields (<a href="algebra.html#statement">the algebra</a>).
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A node per form.
+        A separate set of linear-algebra nodes, as Hail&nbsp;2’s BlockMatrix is.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The table of shapes <code>lower</code> recognizes becoming harder to read than a list of node kinds.
+      </p>
+    </div>
+    <div class="decision" id="lines-decision">
+      <div class="decision-title">A statement is a list of independent lines</div>
+      <p>
+        Results that one pass can compute often go over different variables: <code>n_het</code> counts calls, and <code>n_transition</code> the copies in them.
+        So each line has its own variables, inputs and clauses, and a statement is no more than the lines that write into one frame.
+        Which lines share a join is <a href="../modules/schedule.html"><code>schedule</code></a>’s choice, because it does not change the result.
+      </p>
+      <p>
+        One field can have several lines.
+        Maps out of a sum of dimensions are tuples of maps, one per part, so writing from several frames is the same operation as writing from one, and one aggregator settles collisions within a line and between lines.
+      </p>
+      <p>
+        Three things that a pass could share are still several statements: results with different columns before the second bracket, a line that needs the finished result of another, and a scan next to lines over other variables.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One loop for all fields of a statement.
+        <code>n_het</code> next to <code>n_transition</code> is then counted once for each copy, which is a wrong answer that nothing reports.
+        If a line that leaves out a variable is an error, the two are two statements, and something else has to say that they share a pass.
+      </p>
+      <p>
+        One loop for each block of lines, with a line of its own for each field in every block.
+        The blocks would mean nothing, and a front end would have to choose them.
+      </p>
+      <p>
+        For several lines of one field: a node of its own that only moves data, with its own rules for overlap and for which values are sent.
+        A map over the concatenated dimension that chooses an input for each coordinate: no new form, but the plan is a union only if a pass splits it, and it cannot combine values that collide.
+        A Concat of whole frames along one dimension, whose inputs may differ in that one dimension only.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Statements whose plan cannot be read off the scheduled form.
+      </p>
+    </div>
+    <div class="decision" id="many-reads-decision">
+      <div class="decision-title">Many datasets with the same fields are one read</div>
+      <p>
+        A combiner has up to 100,000 inputs that differ only in their path.
+        As lines they would each pass through every pass and become a scan of their own; as one read they are a list that one scan goes through.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        One line for each, joined by a pass that finds the ones that are alike.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Inputs that mostly differ in their fields.
+      </p>
+    </div>
+    <div class="decision" id="na-as-a-value">
+      <div class="decision-title">An aggregator or a Group that sees <code>NA</code> means the one that skips it, given a wrapped value</div>
+      <p>
+        Most aggregators skip <code>NA</code>, but <code>collect</code>, <code>counter</code>, <code>first</code> and Group treat it as a value, as Hail&nbsp;2 does.
+        We keep that, and define it by the simpler rule that <code>NA</code> is never sent: <code>collect(x)</code> means the skipping <code>collect</code> of <code>{x}</code> with each struct then opened, and <code>group(T, gene)</code> means a Group by <code>{gene}</code>.
+        A struct with an <code>NA</code> field is not itself <code>NA</code>, so one model covers both kinds, and no plan holds the struct.
+      </p>
+      <p>
+        A rewrite that is correct only for an aggregator that skips <code>NA</code> <a href="algebra.html#skipping-na">asks for that</a>.
+        Users of the Hail 2 layer see <a href="../modules/hail2.html#missing-keys">what they see in Hail&nbsp;2</a> for a missing key.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        Make the rule the behaviour: no aggregator sees <code>NA</code>, a key with an <code>NA</code> in it has no group, and a front end writes the wrapper.
+        Then a map over an array, which is an Unnest and a Collect, drops the elements that are <code>NA</code> unless it is written with a wrapper, and <code>first</code> puts the reference value where <a href="continuous-dimensions.html#lines">a call is missing</a>.
+        Both mistakes give a wrong answer and no error.
+        Group’s index field could also be <code>NA</code>.
+        The gain is small, because <code>sum</code>, <code>mean</code> and <code>max</code> skip <code>NA</code> already.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Deciding that users should see the rule too, so that rows with a missing key are in no group.
+      </p>
+    </div>
+    <div class="decision" id="symmetry">
+      <div class="decision-title">No field is marked as symmetric</div>
+      <p>
+        A product of a matrix with itself is symmetric, and only half of it has to be computed.
+        <code>schedule</code> says so with <a href="matrix-products.html#symmetric-products">two ordinary statements</a>: one computes half of the blocks, and the other reads the rest from those.
+        The result has every value, so no reader, sink or rewrite has to know that it is symmetric.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A declared property of a field, under which a missing block reads as the transpose of its mirror.
+        Every reader of such a field would have to know the property, and half of the matrix would mean something else than the statement it came from.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Symmetric matrices that are so large that storing or moving both halves is what they cost, and readers that could use one.
+      </p>
+    </div>
+    <div class="decision" id="no-loop-node">
+      <div class="decision-title">The IR has no loop over the dataset</div>
+      <p>
+        A loop within a row is a function on a value, such as a regression solver.
+        A loop over the whole dataset, as in PCA, is a program that runs one action after another (<a href="../modules/hail-python.html#loops">loops</a>).
+        Each step is then planned from the exact sizes of the last, and no pass has to reason about a frame that depends on itself.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A loop node.
+        It would let steps overlap, or recompute only what changed, and no method we have looked at can use either.
+        A loop with a fixed number of steps needs no node to be planned as a whole, since leaving out the <code>persist</code> puts every step in one action.
+        DataFusion’s own recursive plan runs in one partition and starts its state again at each step <em>(read in 56.0.0, not run: recursive_query.rs:168, 370)</em>.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        A method whose state is as large as the entries, or one with thousands of very short steps.
+      </p>
+    </div>
+
+    <h2 id="the-compiler">How the compiler uses frames</h2>
+    <div class="decision" id="frames-first">
+      <div class="decision-title">Build the frame IR first; the field graph is a later layer</div>
+      <p>
+        The field graph is the cleaner model, but lowering it needs a regrouping pass nobody has built.
+        Frames make that pass’s decisions explicit, Hail&nbsp;2’s surface is already frame-shaped, and regrouping can be added in front later without changing anything behind it.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        The field graph as the only IR.
+        About twenty whole-dataset nodes named by scope, with a side table of what each node’s consumers need, which is worked out in full at the tag <code>whole-dataset-nodes</code> of this repository.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Toward the field graph alone: regrouping proving simple and reliable.
+        Toward whole-dataset nodes: the index statement proving too general to lower predictably.
+      </p>
+    </div>
+    <div class="decision" id="passes-write-ir">
+      <div class="decision-title">Every pass before <code>lower</code> takes frames and returns frames</div>
+      <p>
+        A restriction or a loop order kept beside the IR is metadata that <code>lower</code> would have to consult.
+        Written into the IR, each decision can be read, and each pass has a contract that can be tested alone against the model.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        An analysis that produces a side table handed to <code>lower</code> with the IR.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        The passes growing into rule sets applied to a fixed point.
+      </p>
+    </div>
+    <h3 id="the-field-graph">The field graph</h3>
+    <p>
+      A later layer, not built first.
+      In a field graph the nodes are single fields and dimensions, and a dataset is only a named bundle of them.
+      A field nobody refers to is simply not in the graph.
+      An xarray-style library would target it.
+    </p>
+    <p>
+      A frame node is several field-graph statements that share an iteration space, with the grouping made explicit.
+      Going from the field graph to frames is a <em>regrouping</em> pass that fuses statements over the same index variables.
+      That pass is the unproven part, which is why frames come first: Hail&nbsp;2’s surface is already frame-shaped, so the <a href="../modules/hail2.html">Hail 2 layer</a> needs no regrouping.
+      <code>schedule</code> does a small part of it, with one local rule and a join as the fallback (<a href="../modules/schedule.html#merge-frames">decision</a>).
+    </p>
+    <p>
+      The same split appears in the TACO papers, where index notation says what to compute and concrete index notation adds loop order and temporaries.
+      That comparison is from memory and has not been re-read.
+    </p>
+
+    <h2 id="not-checked">What has not been checked</h2>
+    <ul>
+      <li><strong>Lowering from frames may not stay mechanical.</strong>
+      One general statement means <code>lower</code> dispatches on a statement’s shape.
+      The fallback if that grows too complicated is local to <code>frames</code> and <code>lower</code>: split the statement back into a few node kinds.</li>
+      <li><strong>Concat, and a field with several lines, were tested for meaning only.</strong>
+      Both unions, a union of up to four datasets on both dimensions, dense calls from reference and variant data, and moving a filter through each were compared with direct evaluation in Python, on 20,000 small random cases.
+      Of these, only dense calls are <a href="walkthroughs.html#canary-2-standardize">scheduled and lowered</a>.</li>
+      <li><strong>Lines over different variables are not scheduled yet,</strong> except those over the calls next to those over the reference data, which have a pass each.
+      All of <code>sample_qc</code> is one statement that agrees with Hail&nbsp;2 in <code>model</code> <em>(run)</em>.
+      How it becomes one pass is in <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/group-the-lines-of-a-statement.md">an issue</a>.</li>
+      <li><strong>Filtering a range-keyed dimension keeps its integers.</strong>
+      A key survives a filter, so the rows of a filtered matrix keep their original numbers.
+      NumPy renumbers from 0; doing so here is a scan the front end adds.
+      Which of the two BlockMatrix’s methods need has not been checked.</li>
+      <li><strong>Not checked against every requirement.</strong>
+      The statement has been walked through entry maps, row and column aggregates, lookups, joins, scans, the matrix product and <a href="statistical-methods.html">six statistical methods</a>.
+      It has not been walked through the block-sparse matrix operations, the interval match, or a gather along a dimension stored in lists when the two sides are blocked differently.</li>
+      <li><strong>The field graph and its regrouping pass are not designed.</strong></li>
+    </ul>
+
+  </article>
+</body>
+</html>

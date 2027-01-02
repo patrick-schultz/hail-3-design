@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Alleles as a dimension · Hail 3 design</title>
+  <link rel="stylesheet" href="../assets/style.css" />
+  <script src="../assets/doc.js"></script>
+</head>
+<body>
+  <article class="doc">
+    <header class="doc-header">
+      <div class="header-top">
+        <div class="eyebrow"><a href="../index.html">Hail 3 design</a> / Topics</div>
+      </div>
+      <h1>Alleles as a dimension</h1>
+      <p class="subtitle">
+        A variant has its own list of alleles, and a call is a list of numbers that count them.
+        This page has the design for both: a dimension with a list of its own under each row, and a call that says what its numbers count.
+      </p>
+    </header>
+
+    <div class="callout warn">
+      <div class="callout-title">Designed, and partly built</div>
+      <p>
+        The frames, their text and <a href="../modules/model.html"><code>model</code></a> have what is on this page, and no query with it runs yet.
+        The <a href="https://github.com/patrick-schultz/hail-3-design/blob/main/issues/alleles-as-a-dimension.md">issue</a> has the rest of the design and the steps.
+        This page is a stub: its text comes from an older page, and has not been rewritten for a first reading.
+        It uses the words of <a href="frames.html">fields, dimensions and frames</a>.
+      </p>
+    </div>
+
+    <h2 id="ragged">A ragged dimension has a list for each coordinate of another</h2>
+    <p>
+      A dimension is <strong>ragged</strong> if it has a list of coordinates for each coordinate of another, its <strong>parent</strong>.
+      The alleles of a variant are one: <code>allele</code> 1 means something only next to the variant it belongs to.
+      A dimension can have several parents, as the copies of a call have a variant and a sample, and a parent can be ragged itself.
+    </p>
+    <pre class="unscheduled"><code>A [row, allele : range in row] {elem, pos} = elements(R.alleles)
+R1 [row1] {+ up: -&gt; row (1:1, ord)} = filter(R, AF &gt; 0.01)
+A1 [row1, allele(R1.up)] = {
+  is_alt[r1, a] = A.pos[R1.up[r1], a] &gt; 0
+  old[r1, a]: -&gt; allele(R1.up) = a  for r1, a in A[R1.up[r1], a]
+}
+F [row] = { n[r] &lt;- count()  over a in A[r, a] }</code></pre>
+    <ul>
+      <li><strong>It is always written with its parents:</strong> <code>A.pos[r, a]</code>, and never <code>A.pos[a]</code>.
+      An index field into it says which parent it lands under, so nobody has to prove that it stays in the same row.</li>
+      <li><strong>A header can go through an index field.</strong>
+      <code>allele(R1.up)</code> has the alleles of the row that a filtered row came from.
+      So any subexpression can be a field of some frame (<a href="#headers-go-through-index-fields">decision</a>).</li>
+      <li><strong>One rule checks reads and writes.</strong>
+      A coordinate under the parent <em>u</em> fits a role whose parent is at <em>t</em> if <em>u</em> and <em>t</em> have one <a href="algebra.html#substitution">normal form</a>, in which copies of index fields are taken out.
+      Two paths that only the data make equal are rejected, and a program that needs them says so with a Lookup.</li>
+      <li><strong>A child cannot outlive its parent.</strong>
+      No output keeps <code>a</code> and reduces the row it is in.</li>
+      <li><strong>The facts about an index field are about the parent and the place together.</strong>
+      A merge can send the alleles of its input rows onto those of the merged rows, though no single row’s go to all of them.</li>
+    </ul>
+    <p>
+      The constructors are given frames over one dimension, so a filter, a sort or a group within each row is an error that says it is not built.
+      <a href="algebra.html#constructors">The mathematics is the same</a> for them.
+    </p>
+
+    <h2 id="arrays-are-values">Arrays are values, with two bridges to dimensions</h2>
+    <p>
+      An array is an ordinary value: it can be a row key, sit in a set, be <code>NA</code> or be empty.
+      Array functions such as <code>len</code> and indexing are scalar functions.
+      Two bridges connect arrays to dimensions:
+    </p>
+    <ul>
+      <li><strong>Elements</strong> is a dimension constructor: the elements of each array are a <a href="#ragged">ragged</a> dimension under every role of its frame, with a field that has each element and one that has its position.
+      An array that is <code>NA</code> has none.</li>
+      <li><strong>Collect</strong> is the way back: a reduction over the elements, for each parent, with the aggregator that builds an array.</li>
+    </ul>
+    <p>
+      <strong>Unnest</strong> makes one flat dimension of a frame and its elements: a coordinate for each pair, with an index field to the parent.
+      It is for a result that has a row for each element, as after <code>explode_rows</code>.
+    </p>
+    <p>
+      The same idea reads the other way.
+      Subscripting only some of a frame’s roles yields the value over the rest: a <a href="../glossary.html#fiber">fiber</a> when one dimension remains, a <a href="../glossary.html#tile">tile</a> when two do.
+      <code>E[r, cb]</code> is one row’s entries across a column block.
+      A scheduled statement writes the remaining dimensions in <a href="../modules/schedule.html#two-brackets">a second bracket</a>, so <code>E[r, cb][c]</code> is one entry, inside the value on row <code>(r, cb)</code>.
+    </p>
+
+    <h2 id="calls-hold-coordinates">A call says which dimension its numbers count</h2>
+    <p>
+      A call is a list of up to two numbers, and <code>0/2</code> means something only if we know what they count.
+      So a field of calls says which dimension its numbers are coordinates of, with its parents:
+    </p>
+    <pre class="unscheduled"><code>dims:
+  row    : key(locus, alleles)
+  col    : unkeyed
+  allele : range in row
+
+A [row, allele] = read data@1.A {kind}
+G [row, col] = read data@1.G {GT: call -&gt; allele in A}
+C [row, col, copy : range in (row, col)] {elem: -&gt; allele} = elements(G.GT)
+F [row, allele] = { ac[r, C.elem[r, c, i]] &lt;- count() }
+F1 [col] = {
+  n_het[c] &lt;- count()  where is_het(G.GT[r, c])
+  n_transition[c] &lt;- count()  where A.kind[r, C.elem[r, c, i]] == 'ti'
+}
+collect F1</code></pre>
+    <ul>
+      <li><strong>The call is the value</strong> for a question about all of it, such as <code>is_het</code>.
+      Its values are the same as those of a call that does not say what it counts.</li>
+      <li><strong><code>elements</code> gives a dimension for its parts,</strong> as it does for an array.
+      There is a coordinate for each copy, and an index field from it to the allele.
+      A missing call has no copies.</li>
+      <li><strong>Statements carry what a call holds,</strong> and <a href="#ragged">the rules for parents</a> are those of an index field.
+      <code>G.GT[R1.up[r1], c]</code> has the type <code>call -&gt; allele(R1.up)</code>.
+      To keep one call per column and reduce the rows is an error, because its alleles are those of some row.</li>
+      <li><strong>Calls that are compared, or are two choices for one value, hold the same.</strong>
+      A literal such as <code>call(0, 1)</code> takes the dimension of the calls that it is used with.</li>
+      <li><strong>There is a coordinate for every number.</strong>
+      One with none is an error when the plan runs, so <code>elem</code> is never <code>NA</code>.
+      It is found where a call gets its dimension: when a dataset is written, in the lookup below, and where a literal becomes the value of a field.
+      It ends the query at once, as <a href="../modules/expr.html#failed-coordinates">a key that failed</a> does, so a call that may have such a number is made <code>NA</code> first, with a conditional.</li>
+    </ul>
+    <p>
+      A dataset says what its calls hold, and the read names a frame that lists it, because a run has to know how many there are.
+      A call that says nothing, as in a Hail&nbsp;2 script, is looked up by its numbers: <code>lookup(G.{num} in A, number)</code>.
+      <code>A</code> has one role over a dimension that <code>G</code> does not have, which is what the numbers count, and its other roles are in the same place as in <code>G</code>.
+    </p>
+    <p id="phasing">
+      <strong>The copies have no order.</strong>
+      A phased call has one, but it means something only together with other calls of the sample that are in the same phase set.
+      So a phase set is not a property of a call, and <code>elements</code> gives no position.
+      The planned form is an index field from a copy to the haplotype it is on, which is one of two for each phase set and sample, and is <code>NA</code> if the call is not phased.
+      Where the order has a meaning of its own, as when a trio is phased, the two haplotypes have names.
+      Until then the bit that says whether a call is phased stays in its value, where Hail&nbsp;2 has it.
+    </p>
+
+    <h2 id="decisions">Decisions</h2>
+    <div class="decision" id="headers-go-through-index-fields">
+      <div class="decision-title">The header of a frame can go through an index field</div>
+      <p>
+        <code>A.kind[R1.up[r1], a]</code> has a value for each filtered row and each allele of the row it came from.
+        A frame can hold it only if its header can say <code>[row1, allele(R1.up)]</code>.
+        The type checker works that out from where a statement writes, so a front end states nothing, and the text shows it.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A constructor for a parent that changes, <code>A1 [row1, allele1] {+ up: -&gt; allele} = along(A, R1.up)</code>.
+        Then a header holds only roles.
+        But naming a subexpression can take a new dimension, and going through two index fields in turn gives another dimension than going through both at once, so what <code>restrict</code> makes would depend on the order of its rewrites.
+      </p>
+      <p>
+        The parent in every header, <code>F [row, allele(row)]</code>.
+        Each line is complete, and there is more to read.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Many programs whose paths are equal and have different normal forms.
+      </p>
+    </div>
+    <div class="decision" id="arrays-are-values-decision">
+      <div class="decision-title">Arrays are values; Elements and Collect are the bridges</div>
+      <p>
+        Arrays stay a value type, with two bridges to dimensions built from what the IR already has.
+        The aggregator combinators <code>over</code>, <code>each</code>, <code>by</code> and <code>runs</code> are then reductions over a dimension, and the IR has none of them.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        No array type: every array-valued field is a field on a child dimension.
+        That re-expresses keys, sets and comparisons as dimensions and buys nothing.
+        Unnest as the bridge: a flat dimension with an index field to the parent.
+        Then a statement needs the fact that an element and its parent agree, a reduction within a row has to group by the row, and a frame over two elements of one row needs a join.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        <code>lower</code> failing to turn a reduction over the elements of each row into the in-place nested path.
+      </p>
+    </div>
+    <div class="decision" id="calls-hold-coordinates-decision">
+      <div class="decision-title">A call says which dimension its numbers count</div>
+      <p>
+        A field of calls holds coordinates of a dimension, such as the alleles of its row, and <code>elements</code> gives an index field to them.
+        This is part of the type and not of the use, so a call cannot be read with the alleles of another variant, or an <code>LGT</code> as a <code>GT</code>.
+        It adds nothing that a dimension of copies with an index field does not express: a map from <em>I</em> to the lists over <em>D</em> is a family of places over <em>I</em> with a map to <em>D</em>.
+      </p>
+      <p>
+        <strong>Alternatives.</strong>
+        A constructor that names the dimension wherever a call is taken apart, <code>copies(V.GT in A)</code>.
+        Then each use can name the wrong frame, and the result looks right.
+        No call value: <code>GT</code> is only a field over the copies, and one number is its layout.
+        Then <code>is_het</code> is a reduction inside a condition, and whether a call is missing needs a field of its own.
+        Only functions of whole calls, which need a new one for each question about the alleles.
+        <code>NA</code> for a number that counts to nothing, which leaves the copy out of a count without a word.
+      </p>
+      <p>
+        <strong>Would reverse it.</strong>
+        Many calls whose dimension is hard to name, so that most programs start with lookups.
+        If other values come to hold coordinates, as <code>LA</code> would as an array, the rule extends to them.
+      </p>
+    </div>
+    <div class="decision open" id="one-ragged-structure">
+      <div class="decision-title">Open: whether everything ragged is recorded in one way</div>
+      <p>
+        The elements of an array are <a href="#ragged">a dimension with parents</a>, and the places in a block are <a href="../modules/layout.html#places-in-blocks">a dimension with a grid</a>, which has rules of its own in scheduled frames.
+        Ties under a key have the same structure, and are a flag on the dimension.
+        A <a href="why-frames.html#lookup-into-unique-keys">lookup</a> reduces over them, so there the flag already costs a Group that only gives the keys a name.
+        One treatment would let a scheduled frame hold any of them in its second bracket under the same rules.
+        It has to show that a list inside a value, as in <code>AD[r][c, i]</code>, needs no rule of its own: its extent depends on two roles, which the record allows and nothing builds yet.
+      </p>
+    </div>
+
+  </article>
+</body>
+</html>

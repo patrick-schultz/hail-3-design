@@ -144,7 +144,7 @@
       <dd>
         An axis data varies along, such as variants (<code>row</code>), samples (<code>col</code>) or genome loci.
         Each has its own identity: reading a dataset twice gives the same dimensions, while a filter or sort makes a new one.
-        Fields align only when they share a dimension, never by equal keys (<a href="modules/frames.html#what-a-dimension-is"><code>frames</code></a>).
+        Fields align only when they share a dimension, never by equal keys (<a href="topics/frames.html#what-a-dimension-is">more</a>).
       </dd>
       <dt id="field">Field</dt>
       <dd>
@@ -153,18 +153,18 @@
       </dd>
       <dt id="frame">Frame</dt>
       <dd>
-        The <a href="#field">fields</a> spanning the same <a href="#dimension">dimensions</a>, such as all row fields of a MatrixTable, treated as one table.
-        A <a href="#scheduled">scheduled frame</a> can also hold extra dimensions as nested lists (<a href="modules/frames.html#dimensions-and-fields"><code>frames</code></a>).
+        The <a href="#field">fields</a> spanning the same <a href="#dimension">dimensions</a>, such as all row fields of a MatrixTable, the unit that our compiler works on.
+        A <a href="#scheduled">scheduled frame</a> can also hold extra dimensions as nested lists (<a href="topics/frames.html#dimensions-and-fields">more</a>).
       </dd>
       <dt id="index-field">Index field</dt>
       <dd>
         A <a href="#field">field</a> pointing into another <a href="#dimension">dimension</a>, like a foreign key.
-        After filtering <code>row</code> to <code>row1</code>, an index field on <code>row1</code> records each kept row’s original variant (<a href="modules/frames.html#index-fields"><code>frames</code></a>).
+        After filtering <code>row</code> to <code>row1</code>, an index field on <code>row1</code> records each kept row’s original variant (<a href="topics/frames.html#index-fields">more</a>).
       </dd>
       <dt id="index-statement">Statement</dt>
       <dd>
         The one computing operation in the IR: one or more <a href="#line">lines</a> computing the <a href="#field">fields</a> of a <a href="#frame">frame</a>.
-        Annotations, aggregations and matrix products are all statements (<a href="modules/frames.html#the-index-statement"><code>frames</code></a>).
+        Annotations, aggregations and matrix products are all statements (<a href="topics/frames.html#the-index-statement">more</a>).
       </dd>
       <dt id="schedule">Schedule</dt>
       <dd>
@@ -262,7 +262,7 @@
       <dd>
         One equation in a <a href="#index-statement">statement</a>, such as <code>mean_dp[c] &lt;- mean(DP[r, c])</code>.
         It names the output field, inputs, expression, and which index variables are kept, reduced or scanned.
-        Variables are local to it, and several lines can feed one field (<a href="modules/frames.html#lines"><code>frames</code></a>).
+        Variables are local to it, and several lines can feed one field (<a href="topics/continuous-dimensions.html#lines">more</a>).
       </dd>
       <dt id="action">Action</dt>
       <dd>

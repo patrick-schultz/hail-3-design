@@ -16,7 +16,7 @@
       <h1>Notation</h1>
       <p class="subtitle">
         How frames are written: on these pages, by an action that is printed, and by a person who writes one for a test.
-        What the forms mean is on <a href="../modules/frames.html"><code>frames</code></a> and <a href="../modules/schedule.html"><code>schedule</code></a>.
+        What the forms mean is on <a href="frames.html">fields, dimensions and frames</a> and <a href="../modules/schedule.html"><code>schedule</code></a>.
       </p>
     </header>
 
@@ -138,7 +138,7 @@ Genome [genome] {locus} = points(genome)</code></pre>
       <li><strong>Different dimensions have different names.</strong>
       Those with one label are numbered: <code>row</code>, <code>row1</code>, <code>row2</code>.
       A dimension that a constructor makes is in the header of its frame, and not under <code>dims:</code>.
-      A continuous dimension that is read has no number, because <a href="../modules/frames.html#same-dimension">its domain identifies it</a>.</li>
+      A continuous dimension that is read has no number, because <a href="why-frames.html#new-dimension-each-call">its domain identifies it</a>.</li>
       <li><strong>A role is written if it is not the dimension’s label,</strong> as in <code>[row: col, col]</code>.
       The role of <code>[col1]</code> is <code>col</code>, because a filter keeps the label.</li>
       <li><strong>A frame over no dimension</strong> has the header <code>[]</code>.</li>
@@ -147,12 +147,12 @@ Genome [genome] {locus} = points(genome)</code></pre>
       The order has no other meaning, because a frame’s dimensions are a set.
       To swap two variables is an error if the line ties one of them to its dimension elsewhere.
       Otherwise it only renames them: in <code>first(E.DP[c, r]) over c, r</code>, <code>c</code> is over <code>row</code>.
-      Where a frame has one dimension twice, every subscript <a href="../modules/frames.html#roles-not-positions">names its role</a>, and they can be in any order:</li>
+      Where a frame has one dimension twice, every subscript <a href="why-frames.html#roles-not-positions">names its role</a>, and they can be in any order:</li>
     </ul>
     <pre class="unscheduled"><code>K [row: col, col] = { x[row: c, col: c2] &lt;- sum(E.DP[r, c] * E.DP[r, c2]) }
 F [col] = { x[c] &lt;- sum(K.x[col: c, row: c2]) }</code></pre>
     <p id="ragged">
-      <strong>A <a href="../modules/frames.html#ragged">ragged</a> dimension</strong> has its parents after <code>in</code> where it is introduced: under <code>dims:</code>, or in the header of the frame that makes it.
+      <strong>A <a href="alleles-as-a-dimension.html#ragged">ragged</a> dimension</strong> has its parents after <code>in</code> where it is introduced: under <code>dims:</code>, or in the header of the frame that makes it.
       After that a header names them only if it has to.
     </p>
     <pre class="unscheduled"><code>A [row, allele : range in row] {elem, pos} = elements(R.alleles)
@@ -171,7 +171,7 @@ P [row, row2: row, allele(row2)] = { x[row: r, row2: r2, allele: a] = R.AF[r] * 
       <li><strong>An arrow says the same,</strong> <code>-&gt; allele(R1.up)</code>, and what is known comes after it: <code>-&gt; allele(R1.up) (1:1)</code>.</li>
     </ul>
     <p id="calls">
-      <strong>A call that <a href="../modules/frames.html#calls-hold-coordinates">holds coordinates</a></strong> is written with its dimension where it is read, looked up or computed:
+      <strong>A call that <a href="alleles-as-a-dimension.html#calls-hold-coordinates">holds coordinates</a></strong> is written with its dimension where it is read, looked up or computed:
     </p>
     <pre class="unscheduled"><code>dims:
   row    : key(locus, alleles)
@@ -193,7 +193,7 @@ collect F</code></pre>
 
     <h2 id="index-fields">Index fields</h2>
     <p>
-      An index field is written with an arrow to the dimension it points into, and with <a href="../modules/frames.html#facts">what is known about it</a>:
+      An index field is written with an arrow to the dimension it points into, and with <a href="#facts">what is known about it</a>:
     </p>
     <div class="table-wrap">
       <table>
@@ -238,6 +238,100 @@ collect F</code></pre>
       A filter then makes <code>&gt;=&gt; col</code>, a sort <code>&gt;-&gt;&gt; col</code> and a group <code>-&gt;&gt; grp</code>.
     </p>
 
+    <h3 id="facts">What makes each fact true</h3>
+    <p>
+      Most rewrites and most cheap plans depend on four facts about an index field:
+    </p>
+    <ul>
+      <li><strong>One-to-one:</strong> no two coordinates point to the same place.
+      Writing through it needs no aggregate.</li>
+      <li><strong>Onto:</strong> every coordinate is pointed to.
+      Writing through it leaves no gaps to fill.</li>
+      <li><strong>Keeps order:</strong> a later coordinate never points to an earlier place.
+      Sorted input stays sorted, so several inputs need a merge and not a sort.</li>
+      <li><strong>Never <code>NA</code>:</strong> every coordinate points somewhere.
+      A gather through it can move below any body, a subscript that the field does not depend on can be dropped, and a reduction read through it can be done after the gather (<a href="algebra.html#never-na">why the others cannot</a>).</li>
+    </ul>
+    <p>
+      They follow from the constructor and the keys, and nobody declares them:
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Made by</th>
+            <th>Points from, to</th>
+            <th>One-to-one</th>
+            <th>Onto</th>
+            <th>Keeps order</th>
+            <th>Never <code>NA</code></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Filter</td>
+            <td>new → old</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>Sort</td>
+            <td>new → old</td>
+            <td>Yes</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>Join</td>
+            <td>new → each side</td>
+            <td>If the other side’s key is unique</td>
+            <td>For a side that keeps its unmatched rows</td>
+            <td>By key, not among equal keys</td>
+            <td>If the unmatched rows of the other side are not kept</td>
+          </tr>
+          <tr>
+            <td>Unnest</td>
+            <td>new → parent</td>
+            <td>No</td>
+            <td>No: an array can be empty</td>
+            <td>Yes</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>Group</td>
+            <td>old → new</td>
+            <td>From a dimension on which the fields are unique</td>
+            <td>Yes</td>
+            <td>If grouped by a prefix of the key</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>Concat</td>
+            <td>each old → new</td>
+            <td>Yes</td>
+            <td>Together: each new coordinate is pointed to exactly once</td>
+            <td>Yes</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>Lookup</td>
+            <td>asking → a key</td>
+            <td>If the asking fields are unique</td>
+            <td>No</td>
+            <td>If the asking dimension is sorted by them</td>
+            <td>No</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Going through two index fields in a row keeps each fact that both have.
+      A Filter carries the index fields of its frame along, and they are no longer onto, because it may have dropped the only row that pointed somewhere.
+    </p>
+
     <h2 id="constructors">Reads and dimension constructors</h2>
     <p>
       What is made is on the left: the new dimension with its key, and the fields.
@@ -272,6 +366,129 @@ R1 [row] {+ at: -&gt;? interval} = lookup(R.{locus} in X, contains)           # 
 C3 [col3 : unkeyed] {+ up: -&gt; col (1:1, onto)} = sort(C, mean_dp desc)     # ordered, no new key
 R2 [row] = read data.R {locus, info.AF}                                    # one field of a struct
 Ref [genome, sample] = read vds.Ref {DP} where genome in X.interval        # only these stretches</code></pre>
+
+    <h3 id="lookup-and-join">What each constructor returns</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Constructor</th>
+            <th>Returns</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Filter</td>
+            <td>A frame over the coordinates where a condition holds: the given frame’s fields, and an index field into the old dimension</td>
+            <td>On either kind of dimension (<a href="continuous-dimensions.html#filtering">filtering a genome</a>).
+            Order is preserved.</td>
+          </tr>
+          <tr>
+            <td>Group</td>
+            <td>A frame with one coordinate per distinct value of some fields, and the given frame with an index field into it</td>
+            <td>A reduction by a dimension’s own key needs no constructor: it is a reduction over the ties.
+            A Group by it gives an index field into the keys.
+            <code>NA</code> is a value like any other here, with a coordinate of its own, as in Hail&nbsp;2’s <code>agg.group_by</code> <em>(checked: GroupedAggregator.scala:75)</em>.
+            The fields may span several dimensions, as when entries are grouped by <code>GQ</code>.
+            The second frame is a Lookup of those fields in the first that always finds its group, so it matches <code>NA</code> with <code>NA</code>.</td>
+          </tr>
+          <tr>
+            <td>Lookup</td>
+            <td>The asking frame with an index field into the other dimension, whose <a href="why-frames.html#lookup-into-unique-keys">key has no ties</a></td>
+            <td>At most one match.
+            <code>NA</code> where there is none, or where part of the asking key is <code>NA</code>, <a href="../modules/hail2.html#missing-keys">as in Hail&nbsp;2</a>.
+            The asking dimension is unchanged.
+            A lookup by <a href="alleles-as-a-dimension.html#calls-hold-coordinates">the numbers of a call</a> gives a call that holds coordinates, and one that is not there is an error.</td>
+          </tr>
+          <tr>
+            <td>Join</td>
+            <td>A frame with one coordinate per matching pair, and an index field into each side</td>
+            <td>Inner, left, right or outer.
+            Ordered by key; the order among equal keys is unspecified.</td>
+          </tr>
+          <tr>
+            <td>Sort</td>
+            <td>A frame over the same coordinates in the order of some fields: the given frame’s fields, and an index field into the old dimension</td>
+            <td>The fields may become the key.
+            Ties keep their old order, and <code>NA</code> is last.
+            Strings are compared by their UTF-8 bytes, as in Hail&nbsp;2 <em>(checked: BinaryOrdering.scala)</em> and in DataFusion.
+            Fields over other dimensions follow by a gather (<a href="reordering.html">reordering a dataset</a>).</td>
+          </tr>
+          <tr>
+            <td>Elements</td>
+            <td>A frame over the roles of the given one and a new dimension <a href="#ragged">under all of them</a>, holding each element of an array and its position, or an index field to <a href="alleles-as-a-dimension.html#calls-hold-coordinates">what a call holds</a></td>
+            <td>The only one so far that makes a ragged dimension.
+            Its key is a range under each parent, so the position is free.</td>
+          </tr>
+          <tr>
+            <td>Unnest</td>
+            <td>A frame with one coordinate per array element, holding the element, an index field to the parent, and its position</td>
+            <td>See above.</td>
+          </tr>
+          <tr>
+            <td>Concat</td>
+            <td>A frame with every coordinate of the given frames, holding their fields, and each given frame with an index field into it</td>
+            <td>The frames have the same fields.
+            If all are keyed by the same fields, the result is in key order, with ties in the order of the inputs.
+            If they have no key, they follow one another.
+            Fields over other dimensions follow by a statement with one <a href="#lines">line</a> per input.</td>
+          </tr>
+          <tr>
+            <td>Range</td>
+            <td>A frame over the integers from 0 to <code>n</code>, holding them</td>
+            <td>The dimension of a list whose length is known when the query is written, such as the phenotypes or covariates of a regression.
+            Its integers are values, so they can index an array: <code>y[c, p] = C.ys[c][P.i[p]]</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Lookup and Join take a match rule: equality on a prefix of the key, or “this interval contains that point”.
+      A Lookup is given a frame that holds the key and not only a dimension, because the values of a key are fields.
+      So whatever a Lookup has to be joined with is one of its inputs.
+    </p>
+    <p>
+      An interval is <a href="why-frames.html#intervals-are-two-fields">two fields of the key</a>, which are where it starts and where it ends.
+      The start is in it and the end is not, and one with an <code>NA</code> end contains nothing.
+      A Lookup of what contains a value finds at most one, so it is an error if two of the intervals overlap.
+      A Join would give every match, and allow that.
+    </p>
+    <p>
+      If the key of a table has ties, the front end <a href="why-frames.html#lookup-into-unique-keys">groups it by the key first</a>, and says with an aggregator what becomes of the matches.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Hail 2</th>
+            <th>Frame IR</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>ht[key].x</code></td>
+            <td>Lookup, gather; if the key repeats, in a Group by the key, reduced with <code>first</code></td>
+          </tr>
+          <tr>
+            <td><code>all_matches=True</code></td>
+            <td>The same, reduced with <code>collect</code></td>
+          </tr>
+          <tr>
+            <td><code>group_by(key).aggregate(…)</code>, <code>distinct()</code></td>
+            <td>A reduction over the ties</td>
+          </tr>
+          <tr>
+            <td><code>ht.join(other)</code></td>
+            <td>Join; the flat table is the product of the two sides’ ties</td>
+          </tr>
+          <tr>
+            <td><code>semi_join</code>, <code>anti_join</code></td>
+            <td>Lookup, then Filter on whether it is <code>NA</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <h2 id="statements">Statements</h2>
     <p>
@@ -329,9 +546,26 @@ F4 [row] = { dp[r] &lt;- mean(E.DP[r, c])  weight C.mean_dp[c] }</code></pre>
       A line can have both, as in <code>where E.GQ[r, c] &gt;= 20  weight C.mean_dp[c]</code>.</li>
     </ul>
 
+    <h3 id="exact-rules">Exact rules for a line</h3>
+    <ul>
+      <li><strong>A line is one loop over its variables,</strong> however many inputs it has.
+      A matrix product is the triple loop over <code>r, c, c2</code>, and a kernel replaces that loop where one exists.
+      To multiply three inputs in pairs, write two statements with a frame between them.</li>
+      <li><strong>The reduced variables are an ordered list.</strong>
+      An aggregator that is only associative, such as <code>collect</code>, fixes the order of the loops to the one written.
+      Over two dimensions <a href="../modules/aggregators.html#order-across-two-dimensions">there is no such promise</a>.</li>
+      <li><strong>A scan is exclusive and keeps its dimension.</strong>
+      In <code>x[r] = scan sum(R.AF[r])  over r</code> each row gets the sum of those before it, in the dimension’s order.
+      It goes over one discrete dimension at a time, and is not built.</li>
+      <li><strong>An output can hold coordinates, and is then an index field.</strong>
+      Its body is a subscript and not an expression, so it copies an index field or goes through two: <code>kid[t]: -&gt; col = C1.up[T.kid[t]]</code>.
+      It takes no aggregator.
+      In an ordinary expression a coordinate has no value, and using one is an error.</li>
+    </ul>
+
     <h3 id="lines">Lines are independent</h3>
     <p>
-      <a href="../modules/frames.html#lines-decision">Each line goes over its own variables,</a> and its own inputs list their coordinates.
+      <a href="why-frames.html#lines-decision">Each line goes over its own variables,</a> and its own inputs list their coordinates.
       So a line that reads nothing at a variable has <code>over</code> or <code>for</code>, whatever the line above it reads:
     </p>
     <pre class="unscheduled"><code>F [row] = {
@@ -339,7 +573,7 @@ F4 [row] = { dp[r] &lt;- mean(E.DP[r, c])  weight C.mean_dp[c] }</code></pre>
   n[r] &lt;- count()  over c in C  for r in R
 }</code></pre>
     <p>
-      Lines with the same field on the left <a href="../modules/frames.html#lines">send their values to one aggregator,</a> which sees them in the order of the lines.
+      Lines with the same field on the left <a href="continuous-dimensions.html#lines">send their values to one aggregator,</a> which sees them in the order of the lines.
       They are printed next to each other.
       Here an entry of low quality gets the mean depth of its sample:
     </p>
@@ -366,6 +600,12 @@ F4 [row] = { dp[r] &lt;- mean(E.DP[r, c])  weight C.mean_dp[c] }</code></pre>
       <li><strong>A frame with no field</strong> is <code>R.{}</code> if it has the coordinates of another frame.
       Otherwise its line has a place and no value: <code>F [grp, col] = { [G.to[r], c]  for c in E[r, c] }</code>.</li>
     </ul>
+
+    <p id="generated-names">
+      A field can have any name, because a Hail field can.
+      A pass that adds a field gives it a plain identifier, such as <code>at</code>, and adds a number if the frame has a field of that name, as in <code>at_2</code>.
+      So no name is reserved, and only a user’s name can need quotes when it is printed.
+    </p>
 
     <h2 id="scheduled">What the scheduled form adds</h2>
     <p>
@@ -472,7 +712,7 @@ collect F</code></pre>
       Written to, as in <code>x[(strip, r)] = S.x[strip][r]</code>, it takes rows out of their blocks.</li>
       <li><strong>The blocks a dataset is stored in</strong> are named after it: <code>row = (strip, r) by vds.strips</code>.
       If its genome is cut into the same strips, that is a second line with the same <code>strip</code>.</li>
-      <li><strong>Which block a place is in is not written,</strong> since it <a href="../modules/frames.html#ragged">follows from what a statement reads</a>.</li>
+      <li><strong>Which block a place is in is not written,</strong> since it <a href="../modules/layout.html#places-in-blocks">follows from what a statement reads</a>.</li>
       <li><strong><code>numbers(cb)</code></strong> is the frame of the blocks, with their numbers.
       Nothing is stored for it.
       Blocks that are counted as the rows arrive have no numbers.</li>

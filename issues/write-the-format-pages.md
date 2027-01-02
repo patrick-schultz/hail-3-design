@@ -14,7 +14,7 @@ To do:
 4. Say where a dataset stores the extent of a filtered genome dimension (`docs/topics/continuous-dimensions.html#filtering`).
 5. Allow strips of different heights, or reads of part of a block; the intermediate dataset of a reordering needs one of them (`docs/topics/reordering.html#the-intermediate-dataset`). Writing after a filter needs the first (`docs/modules/storage.html#small-strips`).
 6. Allow column blocks of different widths; concatenating columns leaves short ones (`docs/modules/schedule.html#concatenated`).
-7. Say what identifies a version of a stored dataset, since two reads of one version share their dimensions (`docs/modules/frames.html#same-dimension`).
+7. Say what identifies a version of a stored dataset, since two reads of one version share their dimensions (`docs/topics/why-frames.html#new-dimension-each-call`).
 8. Say how a VDS records which part of the genome it covers (`docs/topics/continuous-dimensions.html#joining-genomes`).
 9. Say where a VDS stores its strip edges, and the ids of a row's alleles (`docs/topics/combiner.html#strip-edges`, `docs/topics/combiner.html#allele-ids`).
 10. Put neighbouring blocks together in one file, so that many small ones are one request; most blocks of an exome VDS are small (`docs/topics/combiner.html#strip-skew`).

@@ -31,7 +31,7 @@ These are open, and the page takes the first choice named in each.
 Forms with no row in the tables on `docs/modules/lower.html`:
 
 1. **Two optional inputs in different sparse layouts.**
-   The page avoids this by writing dense calls as two lines (`docs/modules/frames.html#lines`), which the Hail 2 layer emits for `to_dense_mt`.
+   The page avoids this by writing dense calls as two lines (`docs/topics/continuous-dimensions.html#lines`), which the Hail 2 layer emits for `to_dense_mt`.
    A user who writes the same choice as one `if_else` still needs a full outer join between a sparse and a run layout, which is not built; the fallback makes each input dense first.
    To decide: whether a pass turns such an `if_else` into lines.
 2. **A weight over two kept dimensions.**
@@ -47,14 +47,14 @@ Questions for the notation and the passes before `lower`:
 ## Found while lowering Canary 3
 
 Canary 3 is written out at `docs/topics/walkthroughs.html#canary-3-structural-2d-transforms`, by hand.
-It needed one new dimension constructor, Sort (`docs/modules/frames.html#sort-is-a-constructor`), and no other new node.
+It needed one new dimension constructor, Sort (`docs/topics/why-frames.html#sort-is-a-constructor`), and no other new node.
 The page takes the first choice named in each.
 
 A question for the passes before `lower`:
 
 1. **Repeated sample ids.**
    In Hail 2 `trio_matrix` silently uses the last sample with an id, and `concordance` refuses repeated ids.
-   A Lookup needs a key without ties (`docs/modules/frames.html#lookup-into-unique-keys`), so the front end has to say what happens.
+   A Lookup needs a key without ties (`docs/topics/why-frames.html#lookup-into-unique-keys`), so the front end has to say what happens.
 
 ## Found while writing down missing rows
 
@@ -75,7 +75,7 @@ They needed no new node, and were not lowered row by row through the tables on `
 
 ## The fallback
 
-Fewer, more specific nodes, down to the previous design at the git tag `whole-dataset-nodes` (`docs/modules/frames.html#frames-first`).
+Fewer, more specific nodes, down to the previous design at the git tag `whole-dataset-nodes` (`docs/topics/why-frames.html#frames-first`).
 
 ## Done when
 

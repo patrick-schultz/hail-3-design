@@ -296,7 +296,7 @@ G [st, cb] = { z[st, cb][v, s] = F1.z[(st, v)][(cb, s)] }</code></pre>
       The blocks above the diagonal are products, and those below it are sums of nothing, which are 0.0.
       <code>fill 0.0</code> says that <a href="../modules/schedule.html#missing-rows">their rows are missing</a>.</li>
       <li><strong><code>K</code> has every row and every value,</strong> so whatever reads it needs to know nothing.
-      The other form would be a frame that holds half and is marked symmetric, and <a href="../modules/frames.html#symmetry">we do not have it</a>.</li>
+      The other form would be a frame that holds half and is marked symmetric, and <a href="why-frames.html#symmetry">we do not have it</a>.</li>
     </ul>
     <p>
       The <code>if</code> for <code>K</code> reads <code>H</code> at two places, which looks like a join of <code>H</code> with itself.
@@ -517,7 +517,7 @@ workers:       γ final(exchange(γ partial[; tile(dot)(z, z)](InTasks[workers](
     <div class="decision" id="strips-are-counted">
       <div class="decision-title">A stored input is cut into strips by counting the rows that a partition computes</div>
       <p>
-        <code>dot</code> reduces the rows, so which strip a row is in changes no result, which <a href="../modules/frames.html#any-split">the suite of <code>frames</code></a> checks with generated splits.
+        <code>dot</code> reduces the rows, so which strip a row is in changes no result, which <a href="../modules/schedule.html#any-split">a test</a> checks with generated splits.
         A result over the strips themselves would depend on the run, and is an error.
         Counting gives full tiles after any filter, and a partition needs nothing from its neighbours.
         This is for the temporary input of a product that reduces the rows.

@@ -126,7 +126,8 @@
       <li><strong>A Rust backend replaces the Scala one.</strong>
       It turns a pipeline into a query plan, and DataFusion optimizes and runs that plan.</li>
       <li><strong>Datasets get a new format,</strong> designed together with the backend: a directory of Vortex files.
-      The prototype can also use Parquet, and cannot read Hail&nbsp;2’s files.</li>
+      The prototype can also use Parquet, and cannot read Hail&nbsp;2’s files.
+      Existing datasets would be <a href="modules/storage.html#hail-2-files">rewritten once</a> into the new format.</li>
     </ul>
 
     <h2 id="core-idea">One idea replaces four types</h2>
@@ -138,7 +139,7 @@
       The idea that replaces them has three parts, and a MatrixTable shows all of them.
       Its variants are a <a href="glossary.html#dimension"><strong>dimension</strong></a>, and its samples are another.
       A <a href="glossary.html#field"><strong>field</strong></a> has a value at every point of its dimensions: <code>AF</code> has one for each variant, and <code>GT</code> has one for each variant and sample.
-      The fields that span the same dimensions make up a <a href="glossary.html#frame"><strong>frame</strong></a>, which is one table to the engine.
+      The fields that span the same dimensions make up a <a href="glossary.html#frame"><strong>frame</strong></a>, the unit that our compiler works on.
       A MatrixTable is four frames:
     </p>
     <div class="figure">
@@ -316,7 +317,7 @@
       <li><strong><code>lower</code> may not stay simple.</strong>
       One kind of statement covers annotations, aggregations and matrix products, so <code>lower</code> must recognize its many forms, as it does for what is built.
       It is meant to make no choices of its own, and three are left.
-      If that gets out of hand, the fallback is to use more specific kinds of statement (<a href="modules/frames.html#frames-first">frames first</a>), which would touch most of the compiler.</li>
+      If that gets out of hand, the fallback is to use more specific kinds of statement (<a href="topics/why-frames.html#frames-first">frames first</a>), which would touch most of the compiler.</li>
       <li><strong>DataFusion can claim an order that does not hold.</strong>
       It may then drop a sort that was needed, and give a wrong result without an error.
       We know of one such bug.
@@ -343,7 +344,7 @@
         <tbody>
           <tr>
             <td>The ideas</td>
-            <td><a href="modules/frames.html"><code>frames</code></a> for dimensions, fields and frames, and <a href="topics/notation.html">how they are written</a>; <a href="modules/layout.html"><code>layout</code></a> for dense, sparse and run-length data; <a href="topics/continuous-dimensions.html">continuous dimensions</a> and <a href="topics/run-groups.html">run groups</a> for how a VDS works</td>
+            <td><a href="topics/frames.html">Fields, dimensions and frames</a>, and <a href="topics/notation.html">how they are written</a>; <a href="modules/layout.html"><code>layout</code></a> for dense, sparse and run-length data; <a href="topics/continuous-dimensions.html">continuous dimensions</a> and <a href="topics/run-groups.html">run groups</a> for how a VDS works</td>
           </tr>
           <tr>
             <td>How a query runs</td>
@@ -359,11 +360,11 @@
           </tr>
           <tr>
             <td>One subject in depth</td>
-            <td><a href="topics/matrix-products.html">Matrix products</a>, <a href="topics/statistical-methods.html">statistical methods as frames</a>, <a href="topics/reordering.html">reordering a dataset</a>, <a href="topics/algebra.html">the algebra of fields</a>, <a href="topics/prior-art.html">prior art</a></td>
+            <td><a href="topics/matrix-products.html">Matrix products</a>, <a href="topics/statistical-methods.html">statistical methods as frames</a>, <a href="topics/reordering.html">reordering a dataset</a>, <a href="topics/why-frames.html">why the frame language is this way</a>, <a href="topics/algebra.html">the algebra of fields</a>, <a href="topics/prior-art.html">prior art</a></td>
           </tr>
           <tr>
             <td>What is planned</td>
-            <td><a href="topics/optimizations.html">Optional optimizations</a> and <a href="topics/nested-aggregator-fast-paths.html">fast paths for nested aggregators</a>; <a href="topics/combiner.html">combining VDSs and gVCFs</a>; the storage format, in <a href="modules/storage.html"><code>storage</code></a> and two older documents that do not match the layout design, <a href="background/mt-vds-memory-hierarchy-storage.html">storage around the memory hierarchy</a> and <a href="background/columnar-format-evolution-proposal.md">evolving the columnar format</a></td>
+            <td><a href="topics/optimizations.html">Optional optimizations</a> and <a href="topics/nested-aggregator-fast-paths.html">fast paths for nested aggregators</a>; <a href="topics/alleles-as-a-dimension.html">alleles as a dimension</a>; <a href="topics/combiner.html">combining VDSs and gVCFs</a>; the storage format, in <a href="modules/storage.html"><code>storage</code></a> and two older documents that do not match the layout design, <a href="background/mt-vds-memory-hierarchy-storage.html">storage around the memory hierarchy</a> and <a href="background/columnar-format-evolution-proposal.md">evolving the columnar format</a></td>
           </tr>
           <tr>
             <td>The code</td>

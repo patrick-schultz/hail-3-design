@@ -2,7 +2,7 @@
 
 ## The problem
 
-A statement is a list of independent lines (`docs/modules/frames.html#lines-decision`).
+A statement is a list of independent lines (`docs/topics/why-frames.html#lines-decision`).
 `schedule` has to say which of them share a join, and `lower` has to follow it.
 Today the lines of a statement have to go over the same variables.
 Two cases are exceptions: dense calls, where every field has a line for each of two inputs, and lines over sparse calls next to lines over the reference data, which get a pass each.

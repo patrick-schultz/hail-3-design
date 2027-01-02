@@ -20,12 +20,13 @@ Every page is written by the steps of the `dev-docs` skill, and its outline is a
 | Section | Pages | From |
 | --- | --- | --- |
 | Start here | The overview, one query, the glossary | Written |
-| The ideas | Fields, dimensions and frames; dense, sparse and run layouts; how a VDS works; the notation | `docs/modules/frames.html`, `docs/modules/layout.html`, `docs/modules/combine.html`, `docs/topics/continuous-dimensions.html`, `docs/topics/run-groups.html`, `docs/topics/notation.html` |
+| The ideas | Fields, dimensions and frames | Written |
+| The ideas | Dense, sparse and run layouts; how a VDS works; the notation | `docs/modules/layout.html`, `docs/modules/combine.html`, `docs/topics/continuous-dimensions.html`, `docs/topics/run-groups.html`, `docs/topics/notation.html` |
 | How a query runs | From frames to a plan; how work is split and scheduled; what DataFusion does; running on workers; how we know a result is right | `docs/modules/restrict.html`, `docs/modules/schedule.html`, `docs/modules/lower.html`, `docs/topics/datafusion-delegation.html`, `docs/topics/physical-planning.html`, `docs/modules/distributed.html`, `docs/modules/model.html`, `docs/topics/walkthroughs.html` |
 | For Hail 2 users | What stays the same; what differs: failures, random numbers, filtered entries, overflow | `docs/modules/hail2.html`, `docs/modules/hail-python.html`, `docs/modules/expr.html`, `docs/topics/random-numbers.html` |
 | Evidence | One page of performance; one page of risks and open decisions | `docs/modules/engine.html`, `docs/modules/schedule.html`, `docs/topics/risks.html` |
-| Going deeper | Matrix products; statistical methods; reordering a dataset; the algebra of fields; prior art | The topic pages of those names |
-| Planned | Optimizations, each by its name; alleles as a dimension; the combiner; the storage format | `docs/topics/optimizations.html`, `docs/topics/nested-aggregator-fast-paths.html`, `docs/topics/combiner.html`, `docs/modules/storage.html` |
+| Going deeper | Matrix products; statistical methods; reordering a dataset; why the frame language is this way; the algebra of fields; prior art | The topic pages of those names |
+| Planned | Optimizations, each by its name; alleles as a dimension (a stub); the combiner; the storage format | `docs/topics/alleles-as-a-dimension.html`, `docs/topics/optimizations.html`, `docs/topics/nested-aggregator-fast-paths.html`, `docs/topics/combiner.html`, `docs/modules/storage.html` |
 
 ## Steps
 

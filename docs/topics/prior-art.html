@@ -41,13 +41,13 @@
     </p>
     <ul>
       <li><strong>xarray (<a href="https://docs.xarray.dev/en/stable/user-guide/data-structures.html">data structures</a>):</strong> A dataset is named dimensions plus variables that each declare the dimensions they span.
-      The <a href="../modules/frames.html#dimensions-and-fields">frame IR</a> takes that model, which removes rows, columns, entries and globals as separate concepts.
+      The <a href="frames.html#dimensions-and-fields">frame IR</a> takes that model, which removes rows, columns, entries and globals as separate concepts.
       It departs in one place: a dimension has an identity of its own, so fields are aligned by the dimension they refer to and never by a name or a label.
       Rush’s <em>Tensor Considered Harmful</em> gives the other rule we keep: nothing depends on the position of a dimension.</li>
       <li><strong>Tensor index notation, and Insum (<a href="https://arxiv.org/abs/2510.17505">arXiv:2510.17505</a>):</strong> <code>K[c, c2] = Σ<sub>r</sub> X[r, c] * X[r, c2]</code> says what to compute and nothing about how.
       Map, reduce, broadcast and the matrix product are one statement form, and the loop order is a separate decision, as in TACO’s concrete index notation.
       Insum adds index arrays as subscripts: a gather when read, a reduction when written.
-      That is our <a href="../modules/frames.html#index-fields">index field</a>, and it is how joins, filters and groupings enter the same notation.</li>
+      That is our <a href="frames.html#index-fields">index field</a>, and it is how joins, filters and groupings enter the same notation.</li>
       <li><strong>SDQL (Semi-Ring Dictionary Query Language, <a href="https://arxiv.org/abs/2103.06376">arXiv:2103.06376</a>):</strong> A table, matrix, or tensor is just a nested dictionary, and nesting <code>{r → {c → v}}</code> is mathematically identical to a compound key <code>{(r, c) → v}</code>.
       Furthermore, every aggregator is a monoid, so arbitrarily nested reductions (like <code>agg.array_agg(agg.group_by(..., agg.call_stats(...)))</code>) flatten into <em>one single-pass sum under a compound group key</em>.
       (SDQL assumes commutative monoids; Hail’s are only associative, which <a href="../modules/aggregators.html#design-detail">the aggregator framework</a> accounts for.
@@ -591,7 +591,7 @@
       That could make our discrete and continuous reductions one form.</li>
       <li><strong>The two stored forms of a ragged array (CF).</strong>
       A count variable gives each parent its number of children; an index variable gives each child its parent.
-      These are the two candidates in <a href="../modules/frames.html#index-field-physical-form">the physical form of an index field</a>.</li>
+      These are the two candidates in <a href="why-frames.html#index-field-physical-form">the physical form of an index field</a>.</li>
       <li><strong>The dimension-to-level map (MLIR).</strong>
       Levels are affine expressions over dimensions, which covers blocked and linearized storage in one description.
       It is a model for describing layouts declaratively.</li>

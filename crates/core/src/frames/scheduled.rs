@@ -11,6 +11,10 @@
 //! dimension that the grid cuts, which is what they mean. A block without its places means itself, so
 //! reducing the places is a reduction through the grid.
 //!
+//! An input or a subscript that no line needs is an error: it would be computed, and a person could not see it
+//! in the printout. The inputs are in the order in which the lines read them, because the order of the joins
+//! follows from it.
+//!
 //! What a statement makes of rows that are not stored is decided by [`combine`](crate::combine). An input that
 //! is read as its fill where it has nothing is [optional](Scheduled::is_optional).
 //!

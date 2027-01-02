@@ -218,7 +218,7 @@ pub enum Len { Given, FromData }       // FromData: as long as the longest list 
     <h3 id="na-as-a-value">Aggregators that see <code>NA</code></h3>
     <p>
       Most aggregators skip <code>NA</code>, and say so in <code>skips</code>.
-      One that does not is <a href="frames.html#na-as-a-value">defined as</a> the skipping aggregator given <code>{x}</code>, with the structs opened in the result.
+      One that does not is <a href="../topics/why-frames.html#na-as-a-value">defined as</a> the skipping aggregator given <code>{x}</code>, with the structs opened in the result.
       For <code>x</code> = 3, <code>NA</code>, <code>NA</code>, 5, 5 and <code>k</code> = a, <code>NA</code>, a, <code>NA</code>, <code>NA</code>, Hail&nbsp;2 gives the same as that definition <em>(run on 0.2.139)</em>:
     </p>
     <div class="table-wrap">
@@ -288,7 +288,7 @@ F1 = F + { cs[r] = call_stats(F.ac[r], len(R.alleles[r])) }     # pads them, and
 
     <h3 id="four-combinators-and-a-weight-one-trick">Four combinators and a weight, one trick: group-index rewriting</h3>
     <p>
-      In the <a href="frames.html#the-index-statement">frame IR</a> a reduction is part of a statement, and Hail&nbsp;2’s aggregator combinators are ways of writing one.
+      In the <a href="../topics/frames.html#the-index-statement">frame IR</a> a reduction is part of a statement, and Hail&nbsp;2’s aggregator combinators are ways of writing one.
       One of them adds a weight, and each of the others adds a variable:
     </p>
     <div class="table-wrap">

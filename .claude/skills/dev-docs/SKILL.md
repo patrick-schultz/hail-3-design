@@ -44,7 +44,7 @@ Each fact has one **home**, chosen by what would make it change. Everywhere else
 | --- | --- |
 | An idea, what something means, why the design is this way | The guide, on the page of that idea |
 | An interface, a contract, the forms a module accepts, its algorithm, what it does not do yet | The Rust docs of that module |
-| A decision that spans modules | A decision block beside the idea it concerns |
+| A decision that spans modules | The reason, in a sentence, on the page of the idea; the decision block, with its alternatives, on the page of that idea’s decisions, such as `docs/topics/why-frames.html` |
 | A decision that only one module can see | The Rust docs of that module, as a sentence with its reason |
 | A measurement | The guide's performance page; the readme beside the benchmark says how to run it |
 | Something designed and not built | The guide's "Planned" section; the page it would change gets one sentence and a link |
@@ -77,7 +77,7 @@ Write like a senior engineer explaining a plan to their team.
 - **One running example.** Keep the same dataset and field names through a page, and across pages where you can: `mt`, `AF`, `DP`, `GT`.
 - **Connect the sentences.** Each follows from the one before, and says how: because, so, but. A run of true, unconnected statements is notes; turn it into an argument, a list or a table.
 - **Headings make claims.** "A filter makes a new dimension", so that the headings alone tell the story.
-- **Every page has a take-away:** what its reader should understand or believe after reading it, in a sentence or two. Everything on the page supports it, and what does not moves to another page. An idea's problem, example, cost and decisions usually support the same one.
+- **Every page has a take-away:** what its reader should understand or believe after reading it, in a sentence or two. Everything on the page supports it, and what does not moves to another page. An idea's problem, example and cost usually support the same one. Rejected alternatives do not: link to them.
 - **Build a page around what is new.** Where Hail 3 does the same as Hail 2, say so in a sentence and move on.
 - **Plain words.** Use the everyday word, and a term of ours only where the exact concept matters, with its gloss at first use.
 - **A figure for a shape, a table for a comparison, code for a form.** Each is explained by the text beside it.
@@ -137,6 +137,7 @@ Write fresh from the outline, reusing sentences that fit; trimming in place keep
 - Move **only here** content to its new home before cutting it, with its citations, caveats and rejected options.
 - Keep the meaning of the design. If a statement looks wrong or two pages disagree, report it.
 - Move decision blocks whole, with their ids.
+- Leave no page half replaced. When a page is rewritten, everything else on the old one goes to a home in the same change, if need be as a stub of a planned page that says it is one, and the old page is deleted.
 - When restructuring a list, table or diagram, compare the old and new items by script.
 - If another agent writes the prose, check every fact in its brief against the code before you send it. The writer has no reason to doubt the brief, so its mistakes end up on the page.
 - Repoint inbound links, which the survey lists, in pages, issues, code, readmes and `AGENTS.md`.
@@ -147,6 +148,7 @@ Done when every row of the table is carried out.
 
 Give a fresh subagent only the page and the pages it tells its reader to read first, with the guide reader's column above.
 Ask it to say what it took away from the page, explain the example in its own words, and list each term it had to guess, each step it could not follow, and each claim it doubts.
+Ask it also to go through every paragraph and list those where a sentence does not follow from the one before, or the reader cannot tell why it is there. True statements side by side are easy to miss, because nothing in them is wrong.
 
 Done when that is the take-away you proposed, and every item on its list is fixed or is a question for the user.
 

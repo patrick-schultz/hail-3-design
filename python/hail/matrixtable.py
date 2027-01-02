@@ -77,7 +77,7 @@ class MatrixTable:
         return Table(self._mt.rows())
 
     def cols(self) -> Table:
-        """The column fields. A column key would sort them, which is not built yet."""
+        """The column fields, as a table sorted by the column key if there is one."""
         return Table(self._mt.cols())
 
 
