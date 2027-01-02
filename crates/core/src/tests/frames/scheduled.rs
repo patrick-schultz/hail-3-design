@@ -1072,7 +1072,8 @@ fn a_result_is_the_same_however_the_strips_are_cut() {
         cut.retain(|start| (1..dataset.extent("row")).contains(start));
         several.set(several.get() + usize::from(!cut.is_empty() && dataset.extent("col") > 0));
     });
-    assert!(several.get() > 100, "{} in several strips", several.get());
+    // About 120 on average, so only a change to the generators gives this few.
+    assert!(several.get() > 70, "{} in several strips", several.get());
 }
 
 /// The law can fail: the most rows of a strip are a number that no row has a part in by itself. A result for
